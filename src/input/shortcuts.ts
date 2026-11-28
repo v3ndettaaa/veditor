@@ -7,7 +7,7 @@ export type ShortcutAction = Extract<ToolType,
 const STORAGE_KEY = 'veditor_shortcuts_v1';
 
 export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
-  select: 'v', hand: 'space', lasso: 'q', pen: 'p', highlighter: 'h',
+  select: 'v', hand: 'b', lasso: 'q', pen: 'p', highlighter: 'h',
   eraser: 'e', rectangle: 'r', ellipse: 'o', line: 'l', arrow: 'a',
   polygon: 'g', text: 't', stamp: 'm'
 };

@@ -9,11 +9,11 @@ export class PalmRejectionEngine {
   private _maxTouchContactSize: number = 22;   // Contact width/height threshold (px)
 
   public registerPointer(e: PointerEvent): boolean {
-    const isPen = e.pointerType === 'pen';
+    const isStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
 
-    if (isPen) {
+    if (isStylus) {
       this._lastPenActivityTime = Date.now();
-      return false; // Not a palm, legitimate pen input
+      return false; // Not a palm, legitimate stylus input
     }
 
     if (e.pointerType === 'touch') {

@@ -104,6 +104,8 @@ class StateStore {
     strokeSmoothing: 'medium',
     palmRejectionEnabled: true,
     stylusInvertedEraserEnabled: true,
+    touchPanEnabled: true,
+    spacebarBehavior: 'toggle-pen',
     drawingCursor: 'pen',
     stampPreset: 'APPROVED',
     noteColor: '#ebd09e',
@@ -573,11 +575,18 @@ class StateStore {
     }
   }
 
+  public getPageRotationsForDoc(docId: string): Record<number, number> {
+    return this._pageRotationsByDoc.get(docId) ?? {};
+  }
+
   public rotatePage(pageIndex: number, deltaDeg = 90) {
     const rotations = this.pageRotations;
     const current = rotations[pageIndex] || 0;
     // Normalize to [0,360) so -90 becomes 270 (consistent badge + geometry).
     rotations[pageIndex] = ((current + deltaDeg) % 360 + 360) % 360;
+    if (this._activeDocument) {
+      this._activeDocument.lastModifiedAt = Date.now();
+    }
     this.notify();
   }
 
@@ -590,6 +599,7 @@ class StateStore {
       const current = rotations[i] || 0;
       rotations[i] = ((current + deltaDeg) % 360 + 360) % 360;
     }
+    doc.lastModifiedAt = Date.now();
     this.notify();
   }
 
@@ -671,6 +681,8 @@ class StateStore {
       strokeSmoothing: 'medium',
       palmRejectionEnabled: true,
       stylusInvertedEraserEnabled: true,
+      touchPanEnabled: true,
+      spacebarBehavior: 'toggle-pen',
       drawingCursor: 'pen',
       highlighterStraightLine: false,
       highlighterTipShape: 'round',

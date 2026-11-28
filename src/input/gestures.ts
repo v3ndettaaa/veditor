@@ -13,7 +13,9 @@ export interface GestureCallbacks {
 
 export class GestureEngine {
   private _activeTouches: Map<number, Point> = new Map();
+  private _lastDistance: number = 0;
   private _initialDistance: number = 0;
+  private _pinchEngaged: boolean = false;
   private _lastMidpoint: Point | null = null;
   private _isGestureActive: boolean = false;
 
@@ -22,15 +24,19 @@ export class GestureEngine {
 
     this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (this._activeTouches.size === 2) {
+    if (this._activeTouches.size >= 2) {
+      const wasActive = this._isGestureActive;
       this._isGestureActive = true;
       const pts = Array.from(this._activeTouches.values());
-      this._initialDistance = distance(pts[0], pts[1]);
+      const dist = distance(pts[0], pts[1]);
+      this._initialDistance = dist;
+      this._lastDistance = dist;
+      this._pinchEngaged = false;
       this._lastMidpoint = {
         x: (pts[0].x + pts[1].x) / 2,
         y: (pts[0].y + pts[1].y) / 2
       };
-      return true; // Gesture started, consume event
+      return !wasActive || true; // Two-finger gesture active, consume event
     }
 
     return false;
@@ -41,7 +47,7 @@ export class GestureEngine {
 
     this._activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (this._isGestureActive && this._activeTouches.size === 2) {
+    if (this._isGestureActive && this._activeTouches.size >= 2) {
       const pts = Array.from(this._activeTouches.values());
       const currentDist = distance(pts[0], pts[1]);
       const currentMid: Point = {
@@ -49,16 +55,25 @@ export class GestureEngine {
         y: (pts[0].y + pts[1].y) / 2
       };
 
-      if (this._initialDistance > 0 && Math.abs(currentDist - this._initialDistance) > 4) {
-        const scaleFactor = currentDist / this._initialDistance;
-        callbacks.onPinchZoom(scaleFactor, currentMid);
-        this._initialDistance = currentDist;
+      // Require a tiny initial separation delta (2px) once to distinguish pinch from pure pan,
+      // then emit continuous smooth frame-by-frame scale factors without deadzone stutter.
+      if (!this._pinchEngaged && this._initialDistance > 0 && Math.abs(currentDist - this._initialDistance) >= 2) {
+        this._pinchEngaged = true;
+      }
+
+      if (this._pinchEngaged && this._lastDistance > 4 && currentDist > 4) {
+        const rawFactor = currentDist / this._lastDistance;
+        if (Math.abs(rawFactor - 1) > 0.002) {
+          const clampedFactor = Math.max(0.5, Math.min(2.0, rawFactor));
+          callbacks.onPinchZoom(clampedFactor, currentMid);
+          this._lastDistance = currentDist;
+        }
       }
 
       if (this._lastMidpoint) {
         const dx = currentMid.x - this._lastMidpoint.x;
         const dy = currentMid.y - this._lastMidpoint.y;
-        if (Math.hypot(dx, dy) > 2) {
+        if (Math.hypot(dx, dy) > 0.5) {
           callbacks.onPan(dx, dy);
         }
       }
@@ -76,9 +91,38 @@ export class GestureEngine {
     if (this._activeTouches.size < 2) {
       this._isGestureActive = false;
       this._initialDistance = 0;
+      this._lastDistance = 0;
+      this._pinchEngaged = false;
       this._lastMidpoint = null;
+    } else {
+      // Re-anchor remaining two fingers so lifting a 3rd finger doesn't jump.
+      const pts = Array.from(this._activeTouches.values());
+      const dist = distance(pts[0], pts[1]);
+      this._initialDistance = dist;
+      this._lastDistance = dist;
+      this._lastMidpoint = {
+        x: (pts[0].x + pts[1].x) / 2,
+        y: (pts[0].y + pts[1].y) / 2
+      };
     }
     return had && wasActive;
+  }
+
+  public reset(): void {
+    this._activeTouches.clear();
+    this._isGestureActive = false;
+    this._initialDistance = 0;
+    this._lastDistance = 0;
+    this._pinchEngaged = false;
+    this._lastMidpoint = null;
+  }
+
+  get activeTouchCount(): number {
+    return this._activeTouches.size;
+  }
+
+  public hasTouch(pointerId: number): boolean {
+    return this._activeTouches.has(pointerId);
   }
 
   get isGestureActive(): boolean {

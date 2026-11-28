@@ -31,8 +31,8 @@ import { SignatureDialogComponent } from './ui/components/signature-dialog';
 import { FloatingPropsBarComponent, floatingPropsBar } from './ui/components/floating-props';
 import { AnnotationContextMenu } from './ui/components/context-menu';
 import { showToast } from './ui/components/toast';
-import { openDocumentSession, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate } from './io/storage';
-import { saveActiveDocument, saveActiveDocumentAs, forgetFileHandle, rememberFileHandle, isDocumentDirty, flushPendingSessionSave } from './io/save';
+import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter } from './io/storage';
+import { saveActiveDocument, saveActiveDocumentAs, autoSaveDocumentToDisk, forgetFileHandle, rememberFileHandle, isDocumentDirty, flushPendingSessionSave } from './io/save';
 import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
 import { openPrintDialog } from './ui/components/print-dialog';
 import { promptPdfPassword } from './ui/components/password-dialog';
@@ -68,6 +68,8 @@ import { Annotation, DocumentSession, NotebookSpec, Point, StickyNoteAnnotation,
 import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
+import { palmRejection } from './input/palm-rejection';
+import { classifyTouchPointerDown, resolveSpacebarTogglePen } from './input/input-helpers';
 import { shortcutManager } from './input/shortcuts';
 import { isDesktop, isElectron } from './core/platform';
 import {
@@ -182,9 +184,12 @@ class VeditorApp {
     startY: number;
     scrollL: number;
     scrollT: number;
-    canvas: HTMLCanvasElement;
+    canvas: HTMLElement;
+    isTouchPan?: boolean;
+    pageIndex?: number;
+    moved?: boolean;
   } | null = null;
-  /** Tool to restore when a held Space (temporary hand) is released. */
+  /** Remembered non-pen tool for Spacebar Toggle Pen (or held Space temporary hand). */
   private _spacePrevTool: ToolType | null = null;
   /** Last hand-tool press, for manual double-press quick-select detection. */
   private _lastHandTap: { time: number; x: number; y: number } | null = null;
@@ -421,10 +426,11 @@ class VeditorApp {
       }
     });
 
-    // 9. Pause background IndexedDB auto-saves while a stroke is in progress,
-    //    auto-save every history-backed annotation/undo/redo edit, and flush
-    //    when the tab hides or unloads so recent changes are never lost.
+    // 9. Pause background auto-saves while a stroke is in progress, wire silent
+    //    disk auto-save for opened desktop / granted-handle PDFs, auto-save every
+    //    history-backed edit, and flush when the tab hides or unloads.
     setAutoSavePausePredicate(() => pointerHandler.isPointerDown);
+    setAutoSaveDiskWriter((doc) => autoSaveDocumentToDisk(doc));
     history.onChange(() => triggerAutoSave());
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
@@ -432,12 +438,14 @@ class VeditorApp {
         if (store.activeDocument) void flushDocPosition(store.activeDocument);
       }
     });
-    window.addEventListener('pagehide', () => {
+    const flushAllOnUnload = () => {
       void flushAutoSave();
       for (const doc of store.openDocuments.values()) {
         void flushDocPosition(doc);
       }
-    });
+    };
+    window.addEventListener('pagehide', flushAllOnUnload);
+    window.addEventListener('beforeunload', flushAllOnUnload);
 
     // 10. Subscribe to document/page changes
     store.subscribe(() => {
@@ -543,7 +551,8 @@ class VeditorApp {
             savedScrollTop: session.savedScrollTop,
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
-            userBookmarks: session.userBookmarks
+            userBookmarks: session.userBookmarks,
+            formValues: session.formValues
           });
           if (!loadedId) {
             await deleteRecentDocument(docId).catch(() => {});
@@ -620,7 +629,8 @@ class VeditorApp {
           savedScrollTop: session.savedScrollTop,
           savedScrollLeft: session.savedScrollLeft,
           annotations: session.annotations,
-          userBookmarks: session.userBookmarks
+          userBookmarks: session.userBookmarks,
+          formValues: session.formValues
         });
         if (!loadedId) {
           await deleteRecentDocument(docId).catch(() => {});
@@ -700,7 +710,8 @@ class VeditorApp {
         savedScrollTop: existing.savedScrollTop,
         savedScrollLeft: existing.savedScrollLeft,
         annotations: existing.annotations,
-        userBookmarks: existing.userBookmarks
+        userBookmarks: existing.userBookmarks,
+        formValues: existing.formValues
       } : undefined,
       path
     );
@@ -822,6 +833,7 @@ class VeditorApp {
       savedScrollLeft?: number;
       annotations?: DocumentSession['annotations'];
       userBookmarks?: DocumentSession['userBookmarks'];
+      formValues?: DocumentSession['formValues'];
     },
     nativeFilePath?: string
   ): Promise<string | null> {
@@ -891,11 +903,6 @@ class VeditorApp {
         throw new Error(isFa ? 'این فایل پی‌دی‌اف فاقد صفحه قابل نمایش است.' : 'PDF document contains 0 readable pages.');
       }
 
-      // Only persist to IndexedDB / Recent Library AFTER pdfEngine confirms valid & unlocked PDF!
-      if (!existingDocId) {
-        void openDocumentSession(name, masterBytes, undefined, docId).catch(() => {});
-      }
-
       if (!loadingOverlayActive) {
         loadingOverlayActive = true;
         showToast(`Loading ${name}…`, 'progress');
@@ -936,7 +943,9 @@ class VeditorApp {
           : extractedUserBookmarks;
       const existingOrInitialFormValues = existingSession?.formValues && Object.keys(existingSession.formValues).length > 0
         ? existingSession.formValues
-        : extractedFormValues;
+        : initialState?.formValues && Object.keys(initialState.formValues).length > 0
+          ? initialState.formValues
+          : extractedFormValues;
 
       const session: DocumentSession = {
         id: docId,
@@ -958,8 +967,9 @@ class VeditorApp {
         notebook,
         nativeFilePath
       };
-      // Persist metadata (pageCount, notebook spec) to recent store without rewriting full bytes.
-      void saveDocumentSession(session, { includeBytes: false }).catch(() => {});
+      // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
+      // saveDocumentSession race that could wipe nativeFilePath, pageCount, and annotations).
+      void saveDocumentSession(session, { includeBytes: !existingDocId }).catch(() => {});
 
       this.showPdfLoading(
         name,
@@ -2416,6 +2426,112 @@ class VeditorApp {
       }
     });
 
+    // Surface / Tablet Touch Gesture Coordinator (capture phase on scroll container):
+    // Handles 2-finger pinch-to-zoom & 2-finger pan seamlessly even when fingers span
+    // across two pages or the grey margin, plus rejects accidental palm touches before
+    // they can draw or pan, and cleans up touch pointers globally on window pointerup.
+    const isInteractiveTouchTarget = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(
+        el.closest('button, input, textarea, select, a, .modal-overlay, .floating-toolbar, .side-panel, .inline-text-editor, .pdf-form-field, .pdf-link-hotspot')
+      );
+    };
+
+    this._scrollContainer.addEventListener('pointerdown', (e) => {
+      if (!store.activeDocument || e.pointerType !== 'touch') return;
+      if (isInteractiveTouchTarget(e.target)) return;
+
+      const palmRejected =
+        store.toolSettings.palmRejectionEnabled &&
+        !gestureEngine.isGestureActive &&
+        palmRejection.registerPointer(e);
+
+      if (palmRejected) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      const gestureStarted = gestureEngine.handlePointerDown(e);
+      if (gestureStarted || gestureEngine.isGestureActive) {
+        const activePage = pointerHandler.activePageIndex;
+        const hadLiftedDrag = activePage >= 0 && Boolean(pointerHandler.getSelectDragExcludedIds(activePage));
+        pointerHandler.cancelActiveStroke();
+        if (hadLiftedDrag) this.repaintAllRenderedAnnotations();
+        this.endHandPan();
+        this.hideFloatingToolCursor();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      // If the user starts a 1-finger drag directly on the grey margin/gutter outside a page canvas,
+      // allow smooth touch panning there too.
+      const targetEl = e.target as HTMLElement | null;
+      const onCanvas = Boolean(targetEl?.classList?.contains('scratchpad-canvas'));
+      if (!onCanvas && store.toolSettings.touchPanEnabled !== false) {
+        this.commitZoomPreview();
+        e.preventDefault();
+        try {
+          this._scrollContainer.setPointerCapture(e.pointerId);
+        } catch (_) {}
+        this._handPan = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          scrollL: this._scrollContainer.scrollLeft,
+          scrollT: this._scrollContainer.scrollTop,
+          canvas: this._scrollContainer,
+          isTouchPan: true,
+          moved: false
+        };
+      }
+    }, { capture: true });
+
+    this._scrollContainer.addEventListener('pointermove', (e) => {
+      if (!store.activeDocument || e.pointerType !== 'touch') return;
+      if (gestureEngine.isGestureActive || gestureEngine.activeTouchCount >= 2) {
+        this.hideFloatingToolCursor();
+        const consumed = gestureEngine.handlePointerMove(e, this.gestureCallbacks());
+        if (consumed || gestureEngine.isGestureActive) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId && this._handPan.canvas === this._scrollContainer) {
+        e.preventDefault();
+        const dx = e.clientX - this._handPan.startX;
+        const dy = e.clientY - this._handPan.startY;
+        if (Math.hypot(dx, dy) > 4) this._handPan.moved = true;
+        this._scrollContainer.scrollLeft = this._handPan.scrollL - dx;
+        this._scrollContainer.scrollTop = this._handPan.scrollT - dy;
+      }
+    }, { capture: true });
+
+    const handleGlobalTouchEnd = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      const wasGesture = gestureEngine.isGestureActive;
+      gestureEngine.handlePointerUp(e);
+      if (wasGesture) {
+        if (!gestureEngine.isGestureActive) {
+          this.commitZoomPreview();
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId && this._handPan.canvas === this._scrollContainer) {
+        try {
+          this._scrollContainer.releasePointerCapture(e.pointerId);
+        } catch (_) {}
+        this.endHandPan();
+      }
+    };
+    window.addEventListener('pointerup', handleGlobalTouchEnd, { capture: true });
+    window.addEventListener('pointercancel', handleGlobalTouchEnd, { capture: true });
+
     // Refresh High-DPI Viewport Chunk when panning/scrolling at high zoom:
     // deadzone hysteresis avoids reallocating or repainting chunks while the
     // visible screen stays inside the padded chunk window, and fast-scroll
@@ -3171,20 +3287,37 @@ class VeditorApp {
       // coordinates derived from bounding rects would be wrong — flush the
       // real zoom first so draw / pan / marquee all start 1:1.
       this.commitZoomPreview();
-      // Two-finger touch takes over as pinch-zoom/pan: abort any in-progress
-      // single-finger stroke so the gesture zooms the PDF and draws nothing.
+      // Surface / Tablet touch handling:
+      // - Two-finger pinch-zoom/pan is coordinated at `_scrollContainer` capture phase;
+      // - Single-finger touch pans the page when `touchPanEnabled` is on (while stylus & mouse draw).
       if (e.pointerType === 'touch') {
-        const gestureStarted = gestureEngine.handlePointerDown(e);
-        if (gestureStarted) {
-          const hadLiftedDrag = Boolean(pointerHandler.getSelectDragExcludedIds(pageIndex));
-          pointerHandler.cancelActiveStroke();
-          if (hadLiftedDrag) onRepaint();
-          this.endHandPan();
+        const touchAction = classifyTouchPointerDown({
+          palmRejected: store.toolSettings.palmRejectionEnabled && palmRejection.registerPointer(e),
+          gestureStarted: false,
+          gestureActive: gestureEngine.isGestureActive,
+          touchPanEnabled: store.toolSettings.touchPanEnabled !== false
+        });
+        if (touchAction === 'pinch-gesture' || touchAction === 'ignore-palm') {
           e.preventDefault();
           return;
         }
-        if (gestureEngine.isGestureActive) {
+        if (touchAction === 'touch-pan') {
           e.preventDefault();
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch (_) {}
+          this._handPan = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            scrollL: this._scrollContainer.scrollLeft,
+            scrollT: this._scrollContainer.scrollTop,
+            canvas,
+            isTouchPan: true,
+            pageIndex,
+            moved: false
+          };
+          this.hideFloatingToolCursor();
           return;
         }
       }
@@ -3207,7 +3340,7 @@ class VeditorApp {
         return;
       }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      // Hand tool: drag pans the page like a trackpad — never draws (except stylus eraser button).
+      // Hand tool: drag pans the page like a trackpad — never draws (except stylus eraser button/tail).
       if (store.activeTool === 'hand' && !pointerHandler.isStylusEraserEvent(e)) {
         // Double-press quick-select. Detected manually on pointerdown because
         // `dblclick` is unreliable here: canceled pointerdowns and touch
@@ -3276,8 +3409,7 @@ class VeditorApp {
       // While a two-finger gesture is active, moves only zoom/pan — never draw.
       if (e.pointerType === 'touch') {
         this.hideFloatingToolCursor();
-        const consumed = gestureEngine.handlePointerMove(e, this.gestureCallbacks());
-        if (consumed || gestureEngine.isGestureActive) {
+        if (gestureEngine.isGestureActive) {
           e.preventDefault();
           return;
         }
@@ -3286,8 +3418,13 @@ class VeditorApp {
       }
       if (this._handPan && e.pointerId === this._handPan.pointerId) {
         e.preventDefault();
-        this._scrollContainer.scrollLeft = this._handPan.scrollL - (e.clientX - this._handPan.startX);
-        this._scrollContainer.scrollTop = this._handPan.scrollT - (e.clientY - this._handPan.startY);
+        const dx = e.clientX - this._handPan.startX;
+        const dy = e.clientY - this._handPan.startY;
+        if (Math.hypot(dx, dy) > 4) {
+          this._handPan.moved = true;
+        }
+        this._scrollContainer.scrollLeft = this._handPan.scrollL - dx;
+        this._scrollContainer.scrollTop = this._handPan.scrollT - dy;
         return;
       }
       if (!pointerHandler.isPointerDown) {
@@ -3364,22 +3501,31 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerup', (e) => {
-      if (e.pointerType === 'touch') {
-        const wasGesture = gestureEngine.isGestureActive;
-        gestureEngine.handlePointerUp(e);
-        if (wasGesture) {
-          // Last finger lifted: commit crisp resolution immediately (0ms delay).
-          e.preventDefault();
-          this.commitZoomPreview();
-          return;
-        }
+      if (e.pointerType === 'touch' && gestureEngine.isGestureActive) {
+        e.preventDefault();
+        return;
       }
       if (this._handPan && e.pointerId === this._handPan.pointerId) {
+        const finishedPan = this._handPan;
         e.preventDefault();
         try {
           canvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
         this.endHandPan();
+        // Tap (without dragging) on Select tool still selects/deselects annotations cleanly.
+        if (finishedPan.isTouchPan && !finishedPan.moved && store.activeTool === 'select') {
+          const point = pointerHandler.pagePointForEvent(e, canvas);
+          const hit = selectionManager.findAnnotationAtPoint(
+            point,
+            store.activeDocument?.annotations[pageIndex] || []
+          );
+          if (hit) {
+            store.selectAnnotation(hit.id);
+          } else {
+            store.clearSelection();
+          }
+          onRepaint();
+        }
         return;
       }
       e.preventDefault();
@@ -3407,14 +3553,9 @@ class VeditorApp {
         this.cancelPendingElectronHover();
       }
       this.hideFloatingToolCursor();
-      if (e.pointerType === 'touch') {
-        const wasGesture = gestureEngine.isGestureActive;
-        gestureEngine.handlePointerUp(e);
-        if (wasGesture) {
-          e.preventDefault();
-          this.commitZoomPreview();
-          return;
-        }
+      if (e.pointerType === 'touch' && gestureEngine.isGestureActive) {
+        e.preventDefault();
+        return;
       }
       if (this._handPan && e.pointerId === this._handPan.pointerId) {
         e.preventDefault();
@@ -4480,9 +4621,13 @@ class VeditorApp {
   }
 
   private setupGlobalShortcuts() {
-    // Hold Space for a temporary hand tool (Figma-style); release restores.
+    // When Spacebar is configured to 'hold-hand', releasing Space restores the previous tool.
     window.addEventListener('keyup', (e) => {
-      if (e.key === ' ' && this._spacePrevTool) {
+      if (
+        e.key === ' ' &&
+        store.toolSettings.spacebarBehavior === 'hold-hand' &&
+        this._spacePrevTool
+      ) {
         const prev = this._spacePrevTool;
         this._spacePrevTool = null;
         // If the user picked another tool mid-hold, don't override it.
@@ -4538,12 +4683,24 @@ class VeditorApp {
         return;
       }
 
-      // Hold Space to pan (ignored with modifiers and on key repeat).
-      if (e.key === ' ' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Spacebar quick action:
+      // - Default ('toggle-pen'): tap Space to switch to Pen and tap again to return to previous tool.
+      // - Optional ('hold-hand'): hold Space for temporary Hand pan, release to restore.
+      if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        if (store.activeTool !== 'hand' && this._spacePrevTool === null) {
-          this._spacePrevTool = store.activeTool;
-          store.setActiveTool('hand');
+        if (e.repeat) return;
+        if (store.toolSettings.spacebarBehavior === 'hold-hand') {
+          if (store.activeTool !== 'hand' && this._spacePrevTool === null) {
+            this._spacePrevTool = store.activeTool;
+            store.setActiveTool('hand');
+          }
+        } else {
+          const { nextTool, nextPrevTool } = resolveSpacebarTogglePen(
+            store.activeTool,
+            this._spacePrevTool
+          );
+          this._spacePrevTool = nextPrevTool;
+          store.setActiveTool(nextTool);
         }
         return;
       }
@@ -4852,7 +5009,8 @@ class VeditorApp {
           savedScrollTop: session.savedScrollTop,
           savedScrollLeft: session.savedScrollLeft,
           annotations: session.annotations,
-          userBookmarks: session.userBookmarks
+          userBookmarks: session.userBookmarks,
+          formValues: session.formValues
         });
         return;
       }
@@ -4899,7 +5057,8 @@ class VeditorApp {
           savedScrollTop: session.savedScrollTop,
           savedScrollLeft: session.savedScrollLeft,
           annotations: session.annotations,
-          userBookmarks: session.userBookmarks
+          userBookmarks: session.userBookmarks,
+          formValues: session.formValues
         });
       } else if (session) {
         await deleteRecentDocument(savedSessionId).catch(() => {});

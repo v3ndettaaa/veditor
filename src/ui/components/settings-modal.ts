@@ -11,7 +11,7 @@ import { t, tr } from '../i18n';
 import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolType } from '../../core/types';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
-import { clearAllStorage } from '../../io/storage';
+import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
 import { getToolShortLabel } from './toolbar';
 import { shortcutManager, type ShortcutAction } from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
@@ -64,6 +64,8 @@ export class SettingsModalComponent {
       strokeSmoothing: tools.strokeSmoothing,
       palmRejectionEnabled: tools.palmRejectionEnabled,
       stylusInvertedEraserEnabled: tools.stylusInvertedEraserEnabled,
+      touchPanEnabled: tools.touchPanEnabled !== false,
+      spacebarBehavior: tools.spacebarBehavior || 'toggle-pen',
       drawingCursor: tools.drawingCursor,
     });
   }
@@ -412,6 +414,11 @@ export class SettingsModalComponent {
       });
     });
 
+    const touchPanToggle = this._container.querySelector<HTMLInputElement>('#touch-pan-toggle');
+    touchPanToggle?.addEventListener('change', () => {
+      store.updateToolSettings({ touchPanEnabled: touchPanToggle.checked });
+    });
+
     const palmToggle = this._container.querySelector<HTMLInputElement>('#palm-toggle');
     palmToggle?.addEventListener('change', () => {
       store.updateToolSettings({ palmRejectionEnabled: palmToggle.checked });
@@ -420,6 +427,15 @@ export class SettingsModalComponent {
     const invertedEraserToggle = this._container.querySelector<HTMLInputElement>('#inverted-eraser-toggle');
     invertedEraserToggle?.addEventListener('change', () => {
       store.updateToolSettings({ stylusInvertedEraserEnabled: invertedEraserToggle.checked });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-set-spacebar]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-set-spacebar') as 'toggle-pen' | 'hold-hand' | null;
+        if (mode === 'toggle-pen' || mode === 'hold-hand') {
+          store.updateToolSettings({ spacebarBehavior: mode });
+        }
+      });
     });
 
     // Viewer & Reading visual controls
@@ -524,6 +540,7 @@ export class SettingsModalComponent {
         const ms = parseInt(btn.getAttribute('data-set-autosave') || '', 10);
         if (Number.isFinite(ms)) {
           store.updateAppSettings({ autoSaveIntervalMs: ms });
+          reschedulePendingAutoSave();
         }
       });
     });

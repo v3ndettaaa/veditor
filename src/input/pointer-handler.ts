@@ -66,6 +66,7 @@ import { floatingPropsBar } from '../ui/components/floating-props';
 import { openInlineEditor } from '../ui/components/inline-editor';
 import { drawingCursorValue } from '../ui/cursor';
 import { isElectron } from '../core/platform';
+import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
 
 export class PointerHandler {
   private _isPointerDown: boolean = false;
@@ -1884,7 +1885,7 @@ export class PointerHandler {
     if (isElectron()) {
       floatingPropsBar?.hideForProgrammaticSelection();
     }
-    if (mode === 'resize' && !isElectron()) {
+    if (mode === 'resize') {
       const targetPt = resolveDraggedHandleTargetPoint(selected[0], hit, pt);
       this._activeLoupeTarget = targetPt;
       if (this._pageScratchCtx && this._pageScratchCanvas && scratchCanvas) {
@@ -2680,21 +2681,13 @@ export class PointerHandler {
               doc.lastModifiedAt = Date.now();
               const currentAnn = updatedList[0];
               let loupeBox: BoundingBox | null = null;
-              if (isElectron()) {
-                this._activeLoupeTarget = null;
-                this.withScratchOffset(c, cv, () => {
-                  annotationEngine.renderCommittedAnnotations(c, updatedList, [], rs);
-                  selectionManager.render(c, updatedList, rs);
-                });
-              } else {
-                const targetPt = resolveDraggedHandleTargetPoint(currentAnn, drag.handle, drag.lastPt);
-                this._activeLoupeTarget = targetPt;
-                this.withScratchOffset(c, cv, () => {
-                  annotationEngine.renderCommittedAnnotations(c, updatedList, [], rs);
-                  selectionManager.render(c, updatedList, rs);
-                  loupeBox = this.renderHandleLoupe(c, scratchCanvas, pageIndex, targetPt, rs);
-                });
-              }
+              const targetPt = resolveDraggedHandleTargetPoint(currentAnn, drag.handle, drag.lastPt);
+              this._activeLoupeTarget = targetPt;
+              this.withScratchOffset(c, cv, () => {
+                annotationEngine.renderCommittedAnnotations(c, updatedList, [], rs);
+                selectionManager.render(c, updatedList, rs);
+                loupeBox = this.renderHandleLoupe(c, scratchCanvas, pageIndex, targetPt, rs);
+              });
               const selDirty = updatedList.length > 0
                 ? this.computeSelectionDirtyBox(
                     mergeBoundingBoxes(updatedList.map(getAnnotationSelectionBox)),
@@ -4173,11 +4166,7 @@ export class PointerHandler {
   }
 
   public isStylusEraserEvent(e: PointerEvent): boolean {
-    return (
-      store.toolSettings.stylusInvertedEraserEnabled !== false &&
-      e.pointerType === 'pen' &&
-      ((e.buttons & 32) !== 0 || (e as any).button === 5)
-    );
+    return isStylusEraserPointerEvent(e, store.toolSettings.stylusInvertedEraserEnabled !== false);
   }
 
   public isStylusEraserCursorCanvas(canvas: HTMLCanvasElement): boolean {
@@ -4204,12 +4193,12 @@ export class PointerHandler {
   private restoreStylusEraserCursor(upEvent?: PointerEvent): void {
     if (!this._stylusEraserCursorCanvas) return;
     // On pointerup, e.button === 5 can be the button that was just released, so only
-    // keep the eraser cursor if the eraser button bit (32) is still held down.
+    // keep the eraser cursor if the eraser tail/button is still actively engaged.
     if (
-      upEvent &&
-      store.toolSettings.stylusInvertedEraserEnabled !== false &&
-      upEvent.pointerType === 'pen' &&
-      (upEvent.buttons & 32) !== 0 &&
+      shouldKeepStylusEraserCursorOnUp(
+        upEvent,
+        store.toolSettings.stylusInvertedEraserEnabled !== false
+      ) &&
       store.activeTool !== 'eraser'
     ) {
       this.setCanvasCursor(this._stylusEraserCursorCanvas, this.getCachedDrawingCursor('eraser'));

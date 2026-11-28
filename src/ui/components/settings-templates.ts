@@ -247,7 +247,7 @@ export function renderTabPane(
     case 'input':
       return renderInputTab(tools);
     case 'shortcuts':
-      return renderShortcutsTab(bindings);
+      return renderShortcutsTab(bindings, tools);
     case 'viewer':
       return renderViewerTab(app);
     case 'performance':
@@ -802,6 +802,20 @@ function renderInputTab(tools: ToolSettings): string {
           </div>
 
           ${renderSwitchRow({
+            id: 'touch-pan-toggle',
+            checked: tools.touchPanEnabled !== false,
+            title: tr('Finger Touch Pans Page (Stylus Draws)', 'جابه‌جایی صفحه با انگشت (نوشتن با قلم)'),
+            desc: tr(
+              'Drag with one finger to pan and scroll smoothly, pinch with two fingers to zoom, and write exclusively with your stylus or mouse.',
+              'کشیدن با یک انگشت صفحه را جابه‌جا می‌کند، پینچ دو انگشتی بزرگ‌نمایی انجام می‌دهد و نوشتن با قلم نوری یا ماوس انجام می‌شود.'
+            ),
+            note: tr(
+              'Ideal for Surface and touchscreen tablets. Turn this off if you want to draw directly with your finger.',
+              'ایده‌آل برای سرفس و تبلت‌های لمسی. اگر می‌خواهید مستقیماً با انگشت خود نقاشی یا یادداشت کنید این گزینه را خاموش کنید.'
+            ),
+          })}
+
+          ${renderSwitchRow({
             id: 'palm-toggle',
             checked: !!tools.palmRejectionEnabled,
             title: tr('Intelligent Palm Rejection', 'تشخیص هوشمند کف دست (Palm Rejection)'),
@@ -828,6 +842,35 @@ function renderInputTab(tools: ToolSettings): string {
               'به‌محض رها کردن دکمه پاک‌کن یا برگرداندن قلم، ابزار قبلی شما به‌طور خودکار برمی‌گردد.'
             ),
           })}
+
+          <div class="sg-row sg-row-stacked">
+            <div class="sg-row-top-split">
+              <div class="sg-row-body">
+                <div class="sg-row-title">${tr('Spacebar Quick Action', 'عملکرد سریع کلید Space')}</div>
+                <div class="sg-row-desc">${tr('Choose whether pressing Space toggles Pen ↔ previous tool or holds Hand pan.', 'انتخاب کنید زدن کلید Space ابزار قلم را با ابزار قبلی جابه‌جا کند یا حالت موقت دست را فعال نماید.')}</div>
+              </div>
+              <div class="sg-segmented" role="group" aria-label="${tr('Spacebar Quick Action', 'عملکرد سریع کلید Space')}">
+                <button
+                  type="button"
+                  class="sg-seg-btn ${(tools.spacebarBehavior || 'toggle-pen') === 'toggle-pen' ? 'is-active' : ''}"
+                  data-set-spacebar="toggle-pen"
+                  aria-pressed="${(tools.spacebarBehavior || 'toggle-pen') === 'toggle-pen'}"
+                >${tr('Toggle Pen', 'تاگل قلم')}</button>
+                <button
+                  type="button"
+                  class="sg-seg-btn ${tools.spacebarBehavior === 'hold-hand' ? 'is-active' : ''}"
+                  data-set-spacebar="hold-hand"
+                  aria-pressed="${tools.spacebarBehavior === 'hold-hand'}"
+                >${tr('Hold to Pan', 'نگه‌داشتن برای جابه‌جایی')}</button>
+              </div>
+            </div>
+            ${renderNote(
+              tr(
+                'In Toggle Pen mode, tap Space once to jump straight to the Pen tool and tap Space again to jump back to whatever tool you were using before.',
+                'در حالت «تاگل قلم»، با یک بار زدن Space به قلم می‌روید و با زدن دوباره Space دقیقاً به ابزار قبلی خود برمی‌گردید.'
+              )
+            )}
+          </div>
         </div>
       </section>
     </div>
@@ -837,7 +880,7 @@ function renderInputTab(tools: ToolSettings): string {
 /* --------------------------------------------------------------------------
  * 4. KEYBOARD SHORTCUTS
  * -------------------------------------------------------------------------- */
-function renderShortcutsTab(bindings: Record<ShortcutAction, string>): string {
+function renderShortcutsTab(bindings: Record<ShortcutAction, string>, tools?: ToolSettings): string {
   const formatKeycap = (raw: string) => {
     if (raw === 'space') return 'Space';
     return raw.length === 1 ? raw.toUpperCase() : raw;
@@ -899,11 +942,14 @@ function renderShortcutsTab(bindings: Record<ShortcutAction, string>): string {
       </button>`;
   };
 
+  const isHoldHand = tools?.spacebarBehavior === 'hold-hand';
   const systemHints = [
     { labelEn: 'Undo / Redo', labelFa: 'بازگشت / تکرار عمل', keys: ['Ctrl + Z', 'Ctrl + Shift + Z'] },
     { labelEn: 'Print Document', labelFa: 'چاپ سند', keys: ['Ctrl + P'] },
     { labelEn: 'Lock Aspect Ratio', labelFa: 'حفظ تناسب اندازه', keys: ['Shift + Drag'] },
-    { labelEn: 'Temporary Hand Pan', labelFa: 'جابه‌جایی موقت صفحه', keys: ['Space'] },
+    isHoldHand
+      ? { labelEn: 'Temporary Hand Pan', labelFa: 'جابه‌جایی موقت صفحه', keys: ['Space (Hold)'] }
+      : { labelEn: 'Toggle Pen ↔ Previous Tool', labelFa: 'جابه‌جایی قلم ↔ ابزار قبلی', keys: ['Space'] },
   ];
 
   return `
@@ -1293,7 +1339,7 @@ function renderStorageTab(app: AppSettings): string {
             <div class="sg-row-top-split">
               <div class="sg-row-body">
                 <div class="sg-row-title">${tr('Annotation Save Interval', 'فاصله زمانی ذخیره خودکار یادداشت‌ها')}</div>
-                <div class="sg-row-desc">${tr('How frequently ink strokes, notes, and changes commit to IndexedDB.', 'هر چند ثانیه تغییرات و یادداشت‌های شما در حافظه محلی ذخیره شوند.')}</div>
+                <div class="sg-row-desc">${tr('How frequently ink strokes and edits auto-save to local storage and opened PDF files.', 'هر چند ثانیه تغییرات و یادداشت‌های شما در حافظه محلی و فایل PDF بازشده ذخیره شوند.')}</div>
               </div>
               <div class="sg-segmented" role="group" aria-label="${tr('Auto-Save Frequency', 'فاصله زمانی ذخیره خودکار')}">
                 ${intervals
@@ -1312,8 +1358,8 @@ function renderStorageTab(app: AppSettings): string {
             </div>
             ${renderNote(
               tr(
-                '15 seconds is ideal for most workflows. Choose 5 seconds for intensive live lecture notes, or 30–60 seconds to reduce disk writes on massive PDFs.',
-                '۱۵ ثانیه برای اکثر کارها بهترین تعادل است. برای جزوه‌نویسی سریع ۵ ثانیه و برای فایل‌های بسیار حجیم ۳۰ تا ۶۰ ثانیه را انتخاب کنید.'
+                '15 seconds is ideal for most workflows. Opened desktop PDFs and permitted files also auto-save directly to disk on this cadence.',
+                '۱۵ ثانیه برای اکثر کارها بهترین تعادل است. فایل‌های PDF بازشده در دسکتاپ نیز در همین بازه به‌صورت خودکار روی دیسک ذخیره می‌شوند.'
               )
             )}
           </div>

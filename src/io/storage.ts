@@ -88,37 +88,47 @@ export function createDocumentId(): string {
   return `doc-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
 }
 
+let idbWriteQueue: Promise<void> = Promise.resolve();
+
+function enqueueIdbWrite(task: () => Promise<void>): Promise<void> {
+  const next = idbWriteQueue.catch(() => {}).then(task);
+  idbWriteQueue = next.catch(() => {});
+  return next;
+}
+
 export async function openDocumentSession(name: string, fileData: Uint8Array, folderId?: string | null, existingId?: string): Promise<string> {
   const id = existingId || createDocumentId();
 
-  try {
-    const db = await getDB();
-    const session: DocumentSession = {
-      id,
-      name,
-      // Note: idb structured-clones on put; no extra JS copy needed here.
-      fileData,
-      pageCount: 0,
-      pages: [],
-      bookmarks: [],
-      annotations: {},
-      layers: {},
-      activePageIndex: 0,
-      createdAt: Date.now(),
-      lastModifiedAt: Date.now()
-    };
+  await enqueueIdbWrite(async () => {
+    try {
+      const db = await getDB();
+      const session: DocumentSession = {
+        id,
+        name,
+        // Note: idb structured-clones on put; no extra JS copy needed here.
+        fileData,
+        pageCount: 0,
+        pages: [],
+        bookmarks: [],
+        annotations: {},
+        layers: {},
+        activePageIndex: 0,
+        createdAt: Date.now(),
+        lastModifiedAt: Date.now()
+      };
 
-    await db.put('documents', session);
-    await db.put('recent', {
-      id,
-      name,
-      pageCount: 0,
-      lastOpenedAt: Date.now(),
-      folderId: folderId || null
-    });
-  } catch (err) {
-    console.warn('Could not persist document to IndexedDB (continuing in-memory):', err);
-  }
+      await db.put('documents', session);
+      await db.put('recent', {
+        id,
+        name,
+        pageCount: 0,
+        lastOpenedAt: Date.now(),
+        folderId: folderId || null
+      });
+    } catch (err) {
+      console.warn('Could not persist document to IndexedDB (continuing in-memory):', err);
+    }
+  });
 
   return id;
 }
@@ -186,38 +196,41 @@ export async function getDocumentSession(id: string): Promise<DocumentSession | 
 }
 
 export async function saveDocumentSession(session: DocumentSession, opts?: { includeBytes?: boolean }): Promise<void> {
-  try {
-    const db = await getDB();
-    let fileData = session.fileData;
-    if (!opts?.includeBytes) {
-      // Autosave / metadata path: never rewrite large PDF bytes. Preserve
-      // whatever is already stored so annotation saves stay cheap.
-      try {
-        const existing = await db.get('documents', session.id);
-        if (existing?.fileData) fileData = existing.fileData;
-        else if (fileData && existing && !('fileData' in existing)) fileData = fileData;
-        // If no existing bytes and caller omitted them, keep current (may be undefined).
-      } catch (_) {}
-    }
-    const cleanSession: DocumentSession = {
-      ...session,
-      fileData
-    };
-    await db.put('documents', cleanSession);
+  return enqueueIdbWrite(async () => {
+    try {
+      const db = await getDB();
+      let fileData = session.fileData;
+      if (!opts?.includeBytes) {
+        // Autosave / metadata path: never rewrite large PDF bytes when already stored.
+        // Preserve whatever is already stored so annotation saves stay cheap, while
+        // falling back to session.fileData if this is the first write for this ID.
+        try {
+          const existing = await db.get('documents', session.id);
+          if (existing?.fileData && existing.fileData.byteLength > 0) {
+            fileData = existing.fileData;
+          }
+        } catch (_) {}
+      }
+      const cleanSession: DocumentSession = {
+        ...session,
+        fileData
+      };
+      await db.put('documents', cleanSession);
 
-    const existingRecent = await db.get('recent', session.id);
-    await db.put('recent', {
-      id: session.id,
-      name: session.name,
-      pageCount: session.pageCount,
-      lastOpenedAt: Date.now(),
-      folderId: existingRecent?.folderId || null,
-      thumbnailDataUrl: existingRecent?.thumbnailDataUrl,
-      notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook)
-    });
-  } catch (err) {
-    console.warn('Could not auto-save document to IndexedDB:', err);
-  }
+      const existingRecent = await db.get('recent', session.id);
+      await db.put('recent', {
+        id: session.id,
+        name: session.name,
+        pageCount: session.pageCount,
+        lastOpenedAt: Date.now(),
+        folderId: existingRecent?.folderId || null,
+        thumbnailDataUrl: existingRecent?.thumbnailDataUrl,
+        notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook)
+      });
+    } catch (err) {
+      console.warn('Could not auto-save document to IndexedDB:', err);
+    }
+  });
 }
 
 /* --------------------------------------------------------------------------
@@ -461,6 +474,7 @@ let autoSaveIdleHandle: number | null = null;
 let autoSaveInFlight: Promise<void> = Promise.resolve();
 const pendingAutoSaveDocIds = new Set<string>();
 let shouldPauseAutoSave: () => boolean = () => false;
+let autoSaveDiskWriter: ((doc: DocumentSession) => Promise<boolean>) | null = null;
 
 export const MIN_AUTO_SAVE_DELAY_MS = 1000;
 export const MAX_AUTO_SAVE_DELAY_MS = 60000;
@@ -476,6 +490,15 @@ export function resolveAutoSaveDelayMs(configuredMs?: number): number {
 
 export function setAutoSavePausePredicate(predicate: () => boolean): void {
   shouldPauseAutoSave = predicate;
+}
+
+/**
+ * Registers an optional silent disk writer (e.g. Electron native file path or
+ * pre-authorized File System Access handle) invoked during auto-save after
+ * the IndexedDB session snapshot is secured.
+ */
+export function setAutoSaveDiskWriter(writer: ((doc: DocumentSession) => Promise<boolean>) | null): void {
+  autoSaveDiskWriter = writer;
 }
 
 function clearAutoSaveHandles(): void {
@@ -503,7 +526,29 @@ async function persistPendingDocs(targetDocId?: string, sessionOverride?: Docume
       store.openDocuments.get(id) ??
       (store.activeDocument?.id === id ? store.activeDocument : undefined);
     if (!doc) continue;
+
+    const snapshotModifiedAt = doc.lastModifiedAt ?? 0;
+
+    // 1. Always commit lightweight session + annotations to IndexedDB immediately.
     await saveDocumentSession(doc, { includeBytes: false });
+
+    // 2. When the document has an already-authorized disk destination (desktop file path
+    //    or granted File System Access handle), silently write updated PDF bytes to disk
+    //    without ever popping up a dialog.
+    if (autoSaveDiskWriter && doc.fileData) {
+      try {
+        await autoSaveDiskWriter(doc);
+      } catch (err) {
+        console.warn('Silent disk auto-save failed (IndexedDB copy is safe):', err);
+      }
+    }
+
+    // 3. If the user made new edits while this auto-save was running, re-queue cleanly
+    //    so trailing strokes are never left behind.
+    if ((doc.lastModifiedAt ?? 0) > snapshotModifiedAt && store.openDocuments.has(id)) {
+      pendingAutoSaveDocIds.add(id);
+      scheduleAutoSaveTimer(resolveAutoSaveDelayMs(store.appSettings.autoSaveIntervalMs));
+    }
   }
 }
 
@@ -538,6 +583,13 @@ function scheduleAutoSaveTimer(delayMs: number): void {
   }, delayMs);
 }
 
+/** Reschedules any pending auto-save timer immediately when the user changes cadence in Settings. */
+export function reschedulePendingAutoSave(): void {
+  if (pendingAutoSaveDocIds.size === 0) return;
+  clearAutoSaveHandles();
+  scheduleAutoSaveTimer(resolveAutoSaveDelayMs(store.appSettings.autoSaveIntervalMs));
+}
+
 export function triggerAutoSave(docId?: string): void {
   const targetId = docId ?? store.activeDocument?.id;
   if (!targetId) return;
@@ -547,7 +599,7 @@ export function triggerAutoSave(docId?: string): void {
 }
 
 /**
- * Immediately commits any pending auto-saved session(s) to IndexedDB.
+ * Immediately commits any pending auto-saved session(s) to IndexedDB and disk.
  * Call on tab switch, tab close, app hide, and window close so recent edits
  * are never stranded in an un-fired timer.
  */

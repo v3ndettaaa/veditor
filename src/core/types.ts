@@ -566,6 +566,10 @@ export interface ToolSettings {
   strokeSmoothing: 'none' | 'subtle' | 'medium' | 'high';
   palmRejectionEnabled: boolean;
   stylusInvertedEraserEnabled: boolean;
+  /** Single-finger touch drags pan/scroll the page instead of drawing (stylus & mouse still draw). */
+  touchPanEnabled?: boolean;
+  /** Spacebar shortcut behavior: toggle between Pen and previous tool, or hold to temporarily pan. */
+  spacebarBehavior?: 'toggle-pen' | 'hold-hand';
   drawingCursor: DrawingCursorType;
   stampPreset: string;
   noteColor: string;

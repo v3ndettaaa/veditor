@@ -18,10 +18,12 @@ import { showToast } from '../ui/components/toast';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
 import { isDesktop } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
+import type { DocumentSession } from '../core/types';
 import { nativeSaveAsDialog, nativeWriteFile } from './native-fs';
 import { tr } from '../ui/i18n';
 
 const fileHandles = new Map<string, any>();
+const activeSavesByDocId = new Set<string>();
 let pendingSessionPersist: Promise<void> = Promise.resolve();
 
 /**
@@ -57,8 +59,8 @@ export function isDocumentDirty(docId: string): boolean {
   return (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
 }
 
-function hasUserPageRotations(): boolean {
-  for (const rot of Object.values(store.pageRotations)) {
+function hasUserPageRotations(rotations: Record<number, number> = store.pageRotations): boolean {
+  for (const rot of Object.values(rotations)) {
     if (((rot || 0) % 360 + 360) % 360 !== 0) {
       return true;
     }
@@ -70,12 +72,15 @@ function hasUserPageRotations(): boolean {
  * Fast metadata-only rotation pass on already-built PDF bytes so rotated saves
  * never pay for a second full annotation sync + image encode pass.
  */
-async function bakeRotationsIntoBytes(baseBytes: Uint8Array): Promise<Uint8Array> {
+async function bakeRotationsIntoBytes(
+  baseBytes: Uint8Array,
+  rotations: Record<number, number> = store.pageRotations
+): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(baseBytes, { ignoreEncryption: true, updateMetadata: false });
   const pdfPages = pdfDoc.getPages();
   let modified = false;
   for (let idx = 0; idx < pdfPages.length; idx++) {
-    const userRot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
+    const userRot = ((rotations[idx] || 0) % 360 + 360) % 360;
     if (userRot !== 0) {
       const nativeRot = ((pdfPages[idx].getRotation().angle % 360) + 360) % 360;
       pdfPages[idx].setRotation(degrees((nativeRot + userRot) % 360));
@@ -95,7 +100,9 @@ async function buildSavedBytes(opts?: Partial<PDFExportOptions>): Promise<Uint8A
     darkMode: opts?.darkMode === true,
     embedCompositeAnnotations: opts?.embedCompositeAnnotations ?? true,
     bakePageRotations: opts?.bakePageRotations ?? true,
-    password: opts?.password
+    password: opts?.password,
+    document: opts?.document,
+    pageRotations: opts?.pageRotations
   });
 }
 
@@ -132,6 +139,92 @@ async function writeHandle(handle: any, bytes: Uint8Array): Promise<boolean> {
 }
 
 /**
+ * Silent handle write for background auto-save: ONLY writes if readwrite
+ * permission is already granted so auto-save never interrupts with a prompt.
+ */
+async function writeHandleSilent(handle: any, bytes: Uint8Array): Promise<boolean> {
+  try {
+    if (typeof handle.queryPermission === 'function') {
+      const perm = await handle.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') return false;
+    }
+    const writable = await handle.createWritable();
+    await writable.write(bytes as any);
+    await writable.close();
+    return true;
+  } catch (e) {
+    console.warn('Silent file handle auto-save failed:', e);
+    return false;
+  }
+}
+
+/**
+ * Silent background auto-save to disk for documents with an already-authorized
+ * destination (desktop `nativeFilePath` or pre-granted browser File System Access
+ * handle). Never opens dialogs, never clobbers newer edits made mid-export, and
+ * clears the dirty state once disk bytes match `doc.lastModifiedAt`.
+ */
+export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<boolean> {
+  if (!doc?.fileData) return false;
+  if (activeSavesByDocId.has(doc.id)) return false;
+
+  const isDirty = (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
+  if (!isDirty) return false;
+
+  const desktopPath = isDesktop() ? doc.nativeFilePath : undefined;
+  const browserHandle = !desktopPath ? fileHandles.get(doc.id) : undefined;
+  if (!desktopPath && !browserHandle) return false;
+
+  // On browser handles, verify permission up front before doing PDF export work.
+  if (browserHandle && typeof browserHandle.queryPermission === 'function') {
+    try {
+      const perm = await browserHandle.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') return false;
+    } catch {
+      return false;
+    }
+  }
+
+  activeSavesByDocId.add(doc.id);
+  const snapshotModifiedAt = doc.lastModifiedAt ?? Date.now();
+  try {
+    const rotations = store.getPageRotationsForDoc(doc.id);
+    const sessionBytes = await buildSavedBytes({
+      document: doc,
+      pageRotations: rotations,
+      flatten: false,
+      embedCompositeAnnotations: true,
+      bakePageRotations: false
+    });
+    const diskBytes = hasUserPageRotations(rotations)
+      ? await bakeRotationsIntoBytes(sessionBytes, rotations)
+      : sessionBytes;
+
+    let wrote = false;
+    if (desktopPath) {
+      wrote = await nativeWriteFile(desktopPath, diskBytes);
+    } else if (browserHandle) {
+      wrote = await writeHandleSilent(browserHandle, diskBytes);
+    }
+
+    if (!wrote) return false;
+
+    doc.fileData = sessionBytes;
+    // Advance lastSavedAt ONLY to the snapshot timestamp we exported. If the user
+    // drew another stroke mid-export, lastModifiedAt > lastSavedAt stays true!
+    doc.lastSavedAt = Math.max(doc.lastSavedAt ?? 0, snapshotModifiedAt);
+    await saveDocumentSession(doc, { includeBytes: true });
+    store.notify();
+    return true;
+  } catch (err) {
+    console.warn('Silent auto-save to disk failed:', err);
+    return false;
+  } finally {
+    activeSavesByDocId.delete(doc.id);
+  }
+}
+
+/**
  * Save: writes writings directly into the same PDF that was opened.
  * Retains and writes through the disk file handle without creating copies.
  */
@@ -139,6 +232,9 @@ export async function saveActiveDocument(): Promise<boolean> {
   const doc = store.activeDocument;
   if (!doc?.fileData) {
     showToast(tr('No PDF document loaded to save', 'هیچ سند PDF برای ذخیره باز نیست'), 'error');
+    return false;
+  }
+  if (activeSavesByDocId.has(doc.id)) {
     return false;
   }
 
@@ -177,17 +273,21 @@ export async function saveActiveDocument(): Promise<boolean> {
       }
     }
 
+    activeSavesByDocId.add(doc.id);
     showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
 
     // Build session bytes ONCE (un-flattened, un-rotated); if pages are rotated,
     // apply /Rotate metadata in a fast ~5ms pass instead of rebuilding everything twice.
+    const rotations = store.getPageRotationsForDoc(doc.id);
     const sessionBytes = await buildSavedBytes({
+      document: doc,
+      pageRotations: rotations,
       flatten: false,
       embedCompositeAnnotations: true,
       bakePageRotations: false
     });
-    const diskBytes = hasUserPageRotations()
-      ? await bakeRotationsIntoBytes(sessionBytes)
+    const diskBytes = hasUserPageRotations(rotations)
+      ? await bakeRotationsIntoBytes(sessionBytes, rotations)
       : sessionBytes;
 
     doc.fileData = sessionBytes;
@@ -238,6 +338,8 @@ export async function saveActiveDocument(): Promise<boolean> {
     console.error('Save failed:', e);
     showToast(tr(`Save failed: ${e.message}`, `خطا در ذخیره‌سازی: ${e.message}`), 'error');
     return false;
+  } finally {
+    activeSavesByDocId.delete(doc.id);
   }
 }
 

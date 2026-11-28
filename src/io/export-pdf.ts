@@ -20,7 +20,7 @@ import {
   resolveSafeRasterScale,
   screenRectToPdfRect
 } from '../core/pdf-flatten';
-import type { Annotation } from '../core/types';
+import type { Annotation, DocumentSession } from '../core/types';
 import unicodeFontUrl from '@fontsource/vazirmatn/files/vazirmatn-arabic-400-normal.woff?url';
 
 let cachedUnicodeFontBytes: Uint8Array | null = null;
@@ -101,6 +101,10 @@ export interface PDFExportOptions {
   bakePageRotations?: boolean;
   /** Optional user password to encrypt the exported PDF with RC4-128 security. */
   password?: string;
+  /** Optional explicit document to export (defaults to `store.activeDocument`). */
+  document?: DocumentSession;
+  /** Optional explicit user page rotations map (defaults to `store.pageRotations`). */
+  pageRotations?: Record<number, number>;
 }
 
 export class PDFExporter {
@@ -108,10 +112,11 @@ export class PDFExporter {
    * Exports document with annotations.
    */
   public async exportPDF(options: PDFExportOptions = { flatten: true, dpi: 150 }): Promise<Uint8Array> {
-    const doc = store.activeDocument;
+    const doc = options.document ?? store.activeDocument;
     if (!doc || !doc.fileData) {
       throw new Error('No PDF document loaded to export');
     }
+    const userRotations = options.pageRotations ?? store.getPageRotationsForDoc(doc.id);
 
     // Load original PDF using pdf-lib to preserve structure and metadata
     const pdfDoc = await PDFDocument.load(doc.fileData, { ignoreEncryption: true, updateMetadata: false });
@@ -122,7 +127,7 @@ export class PDFExporter {
     if (options.bakePageRotations !== false) {
       const pdfPages = pdfDoc.getPages();
       for (let idx = 0; idx < pdfPages.length; idx++) {
-        const userRot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
+        const userRot = ((userRotations[idx] || 0) % 360 + 360) % 360;
         if (userRot !== 0) {
           const nativeRot = ((pdfPages[idx].getRotation().angle % 360) + 360) % 360;
           pdfPages[idx].setRotation(degrees((nativeRot + userRot) % 360));

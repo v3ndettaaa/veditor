@@ -2787,6 +2787,7 @@ input.prop-num-input::-webkit-inner-spin-button {
   position: relative;
   margin: 0 auto;
   min-height: 100%;
+  touch-action: none;
 }
 
 .document-pages-wrapper.is-zoom-previewing {
@@ -2801,6 +2802,7 @@ input.prop-num-input::-webkit-inner-spin-button {
   border-radius: 4px;
   overflow: hidden;
   contain: layout style paint;
+  touch-action: none;
 }
 
 .pdf-page-container.is-zoom-target {

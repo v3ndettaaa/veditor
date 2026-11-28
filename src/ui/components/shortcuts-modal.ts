@@ -45,7 +45,10 @@ export class ShortcutsModalComponent {
           { key: 'V', desc: tr('Select & transform', 'انتخاب و تغییر شکل') },
           { key: 'Q', desc: tr('Lasso select', 'انتخاب کمند (آزاد)') },
           { key: 'Alt + drag', desc: tr('Lasso select from any tool', 'انتخاب کمند از درون هر ابزار') },
-          { key: 'Space (hold)', desc: tr('Hand — drag to pan', 'ابزار دست — جابه‌جایی صفحه') },
+          { key: 'Space', desc: store.toolSettings.spacebarBehavior === 'hold-hand'
+            ? tr('Hand (hold) — drag to pan', 'ابزار دست (نگه‌داشتن) — جابه‌جایی صفحه')
+            : tr('Toggle Pen ↔ previous tool', 'جابه‌جایی بین قلم و ابزار قبلی') },
+          { key: 'B', desc: tr('Hand — drag to pan', 'ابزار دست — جابه‌جایی صفحه') },
           { key: 'Esc', desc: tr('Cancel marquee / close dialog', 'لغو انتخاب / بستن پنجره') },
           { key: 'P', desc: tr('Freehand pen', 'قلم آزاد') },
           { key: 'H', desc: tr('Highlighter', 'ماژیک هایلایت') },
