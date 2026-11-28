@@ -31,7 +31,7 @@ import { SignatureDialogComponent } from './ui/components/signature-dialog';
 import { FloatingPropsBarComponent, floatingPropsBar } from './ui/components/floating-props';
 import { AnnotationContextMenu } from './ui/components/context-menu';
 import { showToast } from './ui/components/toast';
-import { openDocumentSession, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, setAutoSavePausePredicate } from './io/storage';
+import { openDocumentSession, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate } from './io/storage';
 import { saveActiveDocument, saveActiveDocumentAs, forgetFileHandle, rememberFileHandle, isDocumentDirty, flushPendingSessionSave } from './io/save';
 import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
 import { openPrintDialog } from './ui/components/print-dialog';
@@ -408,7 +408,10 @@ class VeditorApp {
       clearFormFieldsCache(tabId);
       history.removeDocument(tabId);
       forgetFileHandle(tabId);
-      if (closedDoc) void flushDocPosition(closedDoc);
+      if (closedDoc) {
+        void flushAutoSave(closedDoc.id, closedDoc);
+        void flushDocPosition(closedDoc);
+      }
       // Nothing left open: the landing page is about to show. Reset the
       // scroll container so it doesn't inherit a bottom-scrolled offset
       // from whatever document was just closed.
@@ -418,8 +421,23 @@ class VeditorApp {
       }
     });
 
-    // 9. Pause background IndexedDB auto-saves while a stroke is in progress
+    // 9. Pause background IndexedDB auto-saves while a stroke is in progress,
+    //    auto-save every history-backed annotation/undo/redo edit, and flush
+    //    when the tab hides or unloads so recent changes are never lost.
     setAutoSavePausePredicate(() => pointerHandler.isPointerDown);
+    history.onChange(() => triggerAutoSave());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        void flushAutoSave();
+        if (store.activeDocument) void flushDocPosition(store.activeDocument);
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      void flushAutoSave();
+      for (const doc of store.openDocuments.values()) {
+        void flushDocPosition(doc);
+      }
+    });
 
     // 10. Subscribe to document/page changes
     store.subscribe(() => {
@@ -1261,6 +1279,7 @@ class VeditorApp {
         if (previousDoc) {
           previousDoc.savedScrollTop = this._scrollContainer.scrollTop;
           previousDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
+          void flushAutoSave(previousDoc.id);
         }
         this._docSwitchSeq++;
         this._lastDocId = null;
@@ -1297,6 +1316,7 @@ class VeditorApp {
       if (prevDoc) {
         prevDoc.savedScrollTop = this._scrollContainer.scrollTop;
         prevDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
+        void flushAutoSave(prevDoc.id);
       }
       const targetDoc = store.activeDocument;
       const targetPage = store.activePageIndex;
@@ -4703,6 +4723,7 @@ class VeditorApp {
    * false cancels the OS close request.
    */
   private async confirmAppClose(): Promise<boolean> {
+    await flushAutoSave();
     await flushPendingSessionSave();
     for (const doc of store.openDocuments.values()) {
       await flushDocPosition(doc);

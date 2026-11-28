@@ -10,7 +10,7 @@
  * pages or restyling the paper is just a rebuild; see src/core/notebook.ts.
  */
 
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, rgb, degrees } from 'pdf-lib';
 import {
   PaperStyle,
   PaperPattern,
@@ -390,12 +390,18 @@ function drawPage(
 export interface BuildNotebookPdfOptions {
   cover?: NotebookCoverSpec | null;
   orientation?: NotebookOrientation;
+  /** Optional raw PDF bytes whose page(s) are embedded as the notebook paper background. */
+  pdfTemplateBytes?: Uint8Array | null;
 }
 
 /**
  * Builds the complete notebook PDF for a spec and paper page count.
  * When `options.cover` is active (not `'none'`), Page 1 (index 0) is rendered as
  * the matching vector book cover followed by `paperPageCount` paper sheets.
+ * When `options.pdfTemplateBytes` is provided, each paper sheet preserves the
+ * template PDF's exact native page size and rotation edge-to-edge (zero white
+ * margins or letterboxing) and cycles cleanly for multi-page templates, with
+ * the optional Cover Page 1 matched to the template's effective dimensions.
  */
 export async function buildNotebookPdf(
   paper: PaperStyle,
@@ -405,12 +411,69 @@ export async function buildNotebookPdf(
 ): Promise<Uint8Array> {
   const { width, height } = resolveNotebookPageDimensions(pageSize, options?.orientation ?? 'portrait');
   const pdfDoc = await PDFDocument.create();
+  const sheetCount = Math.max(1, paperPageCount);
+  const wantsCover = Boolean(options?.cover && hasNotebookCover(options.cover));
 
-  if (options?.cover && hasNotebookCover(options.cover)) {
+  const templateBytes = options?.pdfTemplateBytes;
+  if (templateBytes && templateBytes.byteLength > 0) {
+    const sourceDoc = await PDFDocument.load(templateBytes, { ignoreEncryption: true });
+    const sourcePages = sourceDoc.getPages();
+    if (sourcePages.length > 0) {
+      const uniqueCount = Math.min(sourcePages.length, sheetCount);
+      const uniqueTemplates: Array<{
+        embedded: Awaited<ReturnType<PDFDocument['embedPage']>> | null;
+        width: number;
+        height: number;
+        rotation: number;
+      }> = [];
+
+      for (let idx = 0; idx < uniqueCount; idx++) {
+        const srcPage = sourcePages[idx];
+        const rotAngle = ((srcPage.getRotation().angle % 360) + 360) % 360;
+        const hasContents = Boolean(srcPage.node.Contents());
+        const embedded = hasContents ? await pdfDoc.embedPage(srcPage) : null;
+        const fallbackSize = srcPage.getSize();
+        uniqueTemplates.push({
+          embedded,
+          width: embedded ? embedded.width : fallbackSize.width,
+          height: embedded ? embedded.height : fallbackSize.height,
+          rotation: rotAngle
+        });
+      }
+
+      // Match optional cover page to the template's exact effective dimensions
+      if (wantsCover && options?.cover) {
+        const firstTpl = uniqueTemplates[0];
+        const swapped = firstTpl.rotation === 90 || firstTpl.rotation === 270;
+        const coverW = swapped ? firstTpl.height : firstTpl.width;
+        const coverH = swapped ? firstTpl.width : firstTpl.height;
+        drawNotebookCoverPage(pdfDoc.addPage([coverW, coverH]), options.cover, coverW, coverH);
+      }
+
+      for (let i = 0; i < sheetCount; i++) {
+        const tpl = uniqueTemplates[i % uniqueTemplates.length];
+        const page = pdfDoc.addPage([tpl.width, tpl.height]);
+        if (tpl.embedded) {
+          page.drawPage(tpl.embedded, {
+            x: 0,
+            y: 0,
+            width: tpl.width,
+            height: tpl.height
+          });
+        }
+        if (tpl.rotation !== 0) {
+          page.setRotation(degrees(tpl.rotation));
+        }
+      }
+      return await pdfDoc.save();
+    }
+  }
+
+  if (wantsCover && options?.cover) {
     drawNotebookCoverPage(pdfDoc.addPage([width, height]), options.cover, width, height);
   }
 
-  for (let i = 0; i < Math.max(1, paperPageCount); i++) {
+  for (let i = 0; i < sheetCount; i++) {
     drawPage(pdfDoc.addPage([width, height]), paper, width, height);
   }
 

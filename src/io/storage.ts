@@ -4,7 +4,7 @@
  */
 
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import { DocumentSession, PDFFolder, RecentDocItem, NotebookSpec } from '../core/types';
+import { DocumentSession, PDFFolder, RecentDocItem, NotebookSpec, CustomPdfTemplate } from '../core/types';
 import { store } from '../core/store';
 
 interface VeditorDB extends DBSchema {
@@ -43,13 +43,17 @@ interface VeditorDB extends DBSchema {
       annotations: any;
     };
   };
+  pdfTemplates: {
+    key: string;
+    value: CustomPdfTemplate;
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<VeditorDB>> | null = null;
 
 function getDB() {
   if (!dbPromise) {
-    dbPromise = openDB<VeditorDB>('veditor-db', 1, {
+    dbPromise = openDB<VeditorDB>('veditor-db', 2, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('documents')) {
           db.createObjectStore('documents', { keyPath: 'id' });
@@ -63,10 +67,21 @@ function getDB() {
         if (!db.objectStoreNames.contains('versions')) {
           db.createObjectStore('versions', { keyPath: 'id' });
         }
+        if (!db.objectStoreNames.contains('pdfTemplates')) {
+          db.createObjectStore('pdfTemplates', { keyPath: 'id' });
+        }
       }
     });
   }
   return dbPromise;
+}
+
+/** Strips embedded PDF template bytes when writing lightweight metadata to `recent`. */
+export function stripHeavyNotebookSpec(notebook?: NotebookSpec): NotebookSpec | undefined {
+  if (!notebook) return undefined;
+  if (!notebook.pdfTemplateBytes) return notebook;
+  const { pdfTemplateBytes: _omit, ...light } = notebook;
+  return light;
 }
 
 export function createDocumentId(): string {
@@ -198,10 +213,65 @@ export async function saveDocumentSession(session: DocumentSession, opts?: { inc
       lastOpenedAt: Date.now(),
       folderId: existingRecent?.folderId || null,
       thumbnailDataUrl: existingRecent?.thumbnailDataUrl,
-      notebook: session.notebook ?? existingRecent?.notebook
+      notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook)
     });
   } catch (err) {
     console.warn('Could not auto-save document to IndexedDB:', err);
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * Custom PDF Templates (IndexedDB `pdfTemplates` store)
+ * -------------------------------------------------------------------------- */
+
+export async function getPdfTemplates(): Promise<CustomPdfTemplate[]> {
+  try {
+    const db = await getDB();
+    const all = await db.getAll('pdfTemplates');
+    return all.sort((a, b) => b.createdAt - a.createdAt);
+  } catch (err) {
+    console.warn('Could not load PDF templates from IndexedDB:', err);
+    return [];
+  }
+}
+
+export async function getPdfTemplate(id: string): Promise<CustomPdfTemplate | undefined> {
+  try {
+    const db = await getDB();
+    return await db.get('pdfTemplates', id);
+  } catch (err) {
+    console.warn('Could not load PDF template:', err);
+    return undefined;
+  }
+}
+
+export async function savePdfTemplate(template: CustomPdfTemplate): Promise<void> {
+  const db = await getDB();
+  await db.put('pdfTemplates', template);
+}
+
+export async function renamePdfTemplate(id: string, newName: string): Promise<CustomPdfTemplate | null> {
+  const trimmed = newName.trim().slice(0, 64);
+  if (!trimmed) return null;
+  try {
+    const db = await getDB();
+    const existing = await db.get('pdfTemplates', id);
+    if (!existing) return null;
+    const updated: CustomPdfTemplate = { ...existing, name: trimmed };
+    await db.put('pdfTemplates', updated);
+    return updated;
+  } catch (err) {
+    console.warn('Could not rename PDF template:', err);
+    return null;
+  }
+}
+
+export async function deletePdfTemplate(id: string): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.delete('pdfTemplates', id);
+  } catch (err) {
+    console.warn('Could not delete PDF template:', err);
   }
 }
 
@@ -378,51 +448,137 @@ export async function assignDocToFolder(docId: string, folderId: string | null):
   }
 }
 
-// Stroke-aware Auto-save debouncer: never serializes to IndexedDB while the
-// user is actively drawing a stroke (eliminates random mid-stroke GC/IDB stalls).
-let autoSaveTimer: any = null;
+// Stroke-aware Auto-save scheduler:
+// 1. Tracks the exact modified document ID(s) so switching tabs never drops an
+//    outgoing document's save or corrupts the newly active tab.
+// 2. Honors `store.appSettings.autoSaveIntervalMs` as a bounded trailing delay
+//    (instead of an infinite-reset debounce), so continuous writing still
+//    commits reliably on schedule without ever running mid-stroke.
+// 3. Never overwrites `doc.lastModifiedAt`, so a delayed auto-save cannot
+//    falsely re-dirty a document that was just manually saved.
+let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSaveIdleHandle: number | null = null;
+let autoSaveInFlight: Promise<void> = Promise.resolve();
+const pendingAutoSaveDocIds = new Set<string>();
 let shouldPauseAutoSave: () => boolean = () => false;
+
+export const MIN_AUTO_SAVE_DELAY_MS = 1000;
+export const MAX_AUTO_SAVE_DELAY_MS = 60000;
+export const DEFAULT_AUTO_SAVE_DELAY_MS = 15000;
+
+/** Clamps the configured auto-save interval into a safe operational range. */
+export function resolveAutoSaveDelayMs(configuredMs?: number): number {
+  if (typeof configuredMs !== 'number' || !Number.isFinite(configuredMs) || configuredMs <= 0) {
+    return DEFAULT_AUTO_SAVE_DELAY_MS;
+  }
+  return Math.max(MIN_AUTO_SAVE_DELAY_MS, Math.min(MAX_AUTO_SAVE_DELAY_MS, Math.round(configuredMs)));
+}
 
 export function setAutoSavePausePredicate(predicate: () => boolean): void {
   shouldPauseAutoSave = predicate;
 }
 
-export function triggerAutoSave() {
-  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+function clearAutoSaveHandles(): void {
+  if (autoSaveTimer !== null) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
   if (autoSaveIdleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
     (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(autoSaveIdleHandle);
     autoSaveIdleHandle = null;
   }
+}
+
+async function persistPendingDocs(targetDocId?: string, sessionOverride?: DocumentSession): Promise<void> {
+  const ids = targetDocId
+    ? (pendingAutoSaveDocIds.has(targetDocId) ? [targetDocId] : [])
+    : Array.from(pendingAutoSaveDocIds);
+
+  if (ids.length === 0) return;
+
+  for (const id of ids) {
+    pendingAutoSaveDocIds.delete(id);
+    const doc =
+      (sessionOverride && sessionOverride.id === id ? sessionOverride : undefined) ??
+      store.openDocuments.get(id) ??
+      (store.activeDocument?.id === id ? store.activeDocument : undefined);
+    if (!doc) continue;
+    await saveDocumentSession(doc, { includeBytes: false });
+  }
+}
+
+function scheduleAutoSaveTimer(delayMs: number): void {
+  if (autoSaveTimer !== null || autoSaveIdleHandle !== null) return;
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = null;
+    if (pendingAutoSaveDocIds.size === 0) return;
     if (shouldPauseAutoSave()) {
-      // Stylus/pointer is currently down — wait until the stroke finishes!
-      triggerAutoSave();
+      // Stylus/pointer is currently down — retry shortly once the stroke finishes.
+      scheduleAutoSaveTimer(400);
       return;
     }
-    const flush = async () => {
+    const runFlush = () => {
       autoSaveIdleHandle = null;
+      if (pendingAutoSaveDocIds.size === 0) return;
       if (shouldPauseAutoSave()) {
-        triggerAutoSave();
+        scheduleAutoSaveTimer(400);
         return;
       }
-      const doc = store.activeDocument;
-      if (doc) {
-        doc.lastModifiedAt = Date.now();
-        await saveDocumentSession(doc);
-      }
+      autoSaveInFlight = autoSaveInFlight
+        .catch(() => {})
+        .then(() => persistPendingDocs());
     };
     if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
       autoSaveIdleHandle = (window as unknown as {
         requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
-      }).requestIdleCallback(() => {
-        void flush();
-      }, { timeout: 600 });
+      }).requestIdleCallback(runFlush, { timeout: 600 });
     } else {
-      void flush();
+      runFlush();
     }
-  }, 1500);
+  }, delayMs);
+}
+
+export function triggerAutoSave(docId?: string): void {
+  const targetId = docId ?? store.activeDocument?.id;
+  if (!targetId) return;
+  pendingAutoSaveDocIds.add(targetId);
+  const delayMs = resolveAutoSaveDelayMs(store.appSettings.autoSaveIntervalMs);
+  scheduleAutoSaveTimer(delayMs);
+}
+
+/**
+ * Immediately commits any pending auto-saved session(s) to IndexedDB.
+ * Call on tab switch, tab close, app hide, and window close so recent edits
+ * are never stranded in an un-fired timer.
+ */
+export function flushAutoSave(docId?: string, sessionOverride?: DocumentSession): Promise<void> {
+  if (!docId) {
+    clearAutoSaveHandles();
+  } else if (pendingAutoSaveDocIds.size === 1 && pendingAutoSaveDocIds.has(docId)) {
+    clearAutoSaveHandles();
+  }
+  autoSaveInFlight = autoSaveInFlight
+    .catch(() => {})
+    .then(() => persistPendingDocs(docId, sessionOverride));
+  return autoSaveInFlight;
+}
+
+/** Cancels a queued auto-save for a document that was just explicitly saved or discarded. */
+export function cancelPendingAutoSave(docId?: string): void {
+  if (docId) {
+    pendingAutoSaveDocIds.delete(docId);
+    if (pendingAutoSaveDocIds.size === 0) {
+      clearAutoSaveHandles();
+    }
+  } else {
+    pendingAutoSaveDocIds.clear();
+    clearAutoSaveHandles();
+  }
+}
+
+/** Returns whether any auto-save write is currently queued (useful for diagnostics/tests). */
+export function hasPendingAutoSave(docId?: string): boolean {
+  return docId ? pendingAutoSaveDocIds.has(docId) : pendingAutoSaveDocIds.size > 0;
 }
 
 /**
@@ -454,11 +610,13 @@ export async function flushDocPosition(doc: DocumentSession): Promise<void> {
 
 export async function clearAllStorage(): Promise<void> {
   try {
+    cancelPendingAutoSave();
     const db = await getDB();
     await db.clear('documents');
     await db.clear('recent');
     await db.clear('signatures');
     await db.clear('versions');
+    await db.clear('pdfTemplates');
     const storage = getStorageSafe();
     if (storage) {
       storage.removeItem(FOLDERS_STORAGE_KEY);

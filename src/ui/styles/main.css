@@ -950,7 +950,7 @@ body.theme-dark .header-docs-unsaved {
 .header-docs-menu-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--border-subtle);
@@ -986,15 +986,6 @@ body.theme-dark .header-docs-menu-footer {
 .header-docs-footer-btn:hover {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
-}
-
-.header-docs-footer-btn.is-new {
-  color: var(--accent);
-}
-
-.header-docs-footer-btn.is-new:hover {
-  background: var(--accent-subtle);
-  color: var(--accent);
 }
 
 .header-docs-footer-btn.is-danger:hover {

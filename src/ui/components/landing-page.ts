@@ -1125,20 +1125,26 @@ export class LandingPageComponent {
       paper: preset ? { ...preset.paper } : undefined,
       initialTab: 'cover',
       onClose: () => host.remove(),
-      onSubmit: async ({ title, cover, paper, pageSize, orientation, pageCount }) => {
+      onSubmit: async ({ title, cover, paper, pageSize, orientation, pageCount, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
         try {
           const baseName = title || tr('Untitled Notebook', 'دفتر بدون عنوان');
           const fileName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
           const activeCover = cover.category === 'none' ? NO_COVER_SPEC : cover;
           const bytes = await buildNotebookPdf(paper, pageSize, pageCount, {
             cover: activeCover,
-            orientation
+            orientation,
+            pdfTemplateBytes: pdfTemplateBytes ?? null
           });
           await this._callbacks.onOpenBytes(fileName, bytes, {
             paper,
             pageSize,
             orientation,
-            cover: activeCover
+            cover: activeCover,
+            ...(pdfTemplateId ? {
+              pdfTemplateId,
+              pdfTemplateName,
+              pdfTemplateBytes: pdfTemplateBytes ?? undefined
+            } : {})
           });
         } catch (err) {
           console.error('Error generating notebook:', err);
@@ -1162,9 +1168,12 @@ export class LandingPageComponent {
       paper: doc.notebook.paper,
       pageSize: doc.notebook.pageSize,
       orientation: doc.notebook.orientation ?? 'portrait',
+      pdfTemplateId: doc.notebook.pdfTemplateId ?? null,
+      pdfTemplateName: doc.notebook.pdfTemplateName,
+      pdfTemplateBytes: doc.notebook.pdfTemplateBytes ?? null,
       initialTab: 'cover',
       onClose: () => host.remove(),
-      onSubmit: async ({ title, cover, paper, pageSize, orientation }) => {
+      onSubmit: async ({ title, cover, paper, pageSize, orientation, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
         try {
           const activeCover = cover.category === 'none' ? NO_COVER_SPEC : cover;
           const ok = await notebookController.restyleStoredNotebook(doc.id, {
@@ -1172,7 +1181,10 @@ export class LandingPageComponent {
             cover: activeCover,
             paper,
             pageSize,
-            orientation
+            orientation,
+            pdfTemplateId,
+            pdfTemplateName,
+            pdfTemplateBytes
           });
           if (ok) {
             this._recentDocs = await getRecentDocuments();

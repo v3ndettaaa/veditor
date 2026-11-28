@@ -339,12 +339,8 @@ export class HeaderComponent {
                 ${fa ? 'سندی با این نام یافت نشد' : 'No matching documents'}
               </div>
             </div>
-            <div class="header-docs-menu-footer">
-              <button type="button" class="header-docs-footer-btn is-new" id="header-docs-open-new">
-                ${getIconSvg('plus', 12, 2.1)}
-                <span>${fa ? 'باز کردن یا جدید' : 'Open or new'}</span>
-              </button>
-              ${tabs.length > 1 ? `
+            ${tabs.length > 1 ? `
+              <div class="header-docs-menu-footer">
                 <div class="header-docs-footer-actions">
                   <button type="button" class="header-docs-footer-btn" id="header-docs-close-others">
                     ${t('header.closeOthers')}
@@ -353,8 +349,8 @@ export class HeaderComponent {
                     ${t('header.closeAll')}
                   </button>
                 </div>
-              ` : ''}
-            </div>
+              </div>
+            ` : ''}
           </div>
         </div>
       </div>
@@ -536,12 +532,6 @@ export class HeaderComponent {
       this.applyDocsFilter(val);
     });
 
-    this._container.querySelector('#header-docs-open-new')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setDropdownOpen(false);
-      this._onAddTabRequested();
-    });
-
     this._container.querySelector('#header-add-tab-btn')?.addEventListener('click', () => {
       this.setDropdownOpen(false);
       this._onAddTabRequested();
@@ -633,12 +623,24 @@ export class HeaderComponent {
       paper: doc.notebook.paper,
       pageSize: doc.notebook.pageSize,
       orientation: doc.notebook.orientation ?? 'portrait',
+      pdfTemplateId: doc.notebook.pdfTemplateId ?? null,
+      pdfTemplateName: doc.notebook.pdfTemplateName,
+      pdfTemplateBytes: doc.notebook.pdfTemplateBytes ?? null,
       initialTab: 'cover',
       onClose: () => host.remove(),
-      onSubmit: async ({ title, cover, paper, pageSize, orientation }) => {
+      onSubmit: async ({ title, cover, paper, pageSize, orientation, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
         try {
           showToast(fa ? 'در حال اعمال تنظیمات دفترچه…' : 'Updating notebook style…', 'progress');
-          await notebookController.restyle({ title, cover, paper, pageSize, orientation });
+          await notebookController.restyle({
+            title,
+            cover,
+            paper,
+            pageSize,
+            orientation,
+            pdfTemplateId,
+            pdfTemplateName,
+            pdfTemplateBytes
+          });
           showToast(fa ? 'جلد و کاغذ دفترچه به‌روزرسانی شد' : 'Notebook style updated', 'success');
         } catch (err: any) {
           showToast(fa ? `خطا در اعمال تنظیمات: ${err.message}` : `Could not update notebook: ${err.message}`, 'error');

@@ -21,6 +21,22 @@ class HistoryManager {
   private _maxStackSize: number = 150;
   private _docHistories: Map<string, { undoStack: Command[]; redoStack: Command[] }> = new Map();
   private _currentDocId: string | null = null;
+  private _changeListeners: Set<() => void> = new Set();
+
+  public onChange(listener: () => void): () => void {
+    this._changeListeners.add(listener);
+    return () => this._changeListeners.delete(listener);
+  }
+
+  private notifyChanged(): void {
+    for (const listener of this._changeListeners) {
+      try {
+        listener();
+      } catch (e) {
+        console.error('Error in history change listener:', e);
+      }
+    }
+  }
 
   public switchDocument(docId: string | null) {
     // Idempotent: this is invoked from store listeners, so notifying when the
@@ -79,6 +95,7 @@ class HistoryManager {
         redoStack: [...this._redoStack]
       });
     }
+    this.notifyChanged();
     store.notify(hint);
   }
 
@@ -93,6 +110,7 @@ class HistoryManager {
         redoStack: [...this._redoStack]
       });
     }
+    this.notifyChanged();
     store.notify();
     return true;
   }
@@ -108,6 +126,7 @@ class HistoryManager {
         redoStack: [...this._redoStack]
       });
     }
+    this.notifyChanged();
     store.notify();
     return true;
   }

@@ -28,6 +28,7 @@ import {
 } from '../io/notebook-covers';
 import {
   getDocumentSession,
+  getPdfTemplate,
   saveDocumentSession,
   updateRecentThumbnail
 } from '../io/storage';
@@ -47,6 +48,9 @@ export interface NotebookRestyleOptions {
   orientation?: NotebookOrientation;
   cover?: NotebookCoverSpec | null;
   title?: string;
+  pdfTemplateId?: string | null;
+  pdfTemplateName?: string;
+  pdfTemplateBytes?: Uint8Array | null;
 }
 
 export class NotebookController {
@@ -83,9 +87,19 @@ export class NotebookController {
 
     this._rebuilding = true;
     try {
+      let templateBytes = spec.pdfTemplateBytes ?? null;
+      if (!templateBytes && spec.pdfTemplateId) {
+        const storedTpl = await getPdfTemplate(spec.pdfTemplateId);
+        if (storedTpl?.pdfBytes) {
+          templateBytes = storedTpl.pdfBytes;
+          spec = { ...spec, pdfTemplateBytes: storedTpl.pdfBytes };
+        }
+      }
+
       const bytes = await buildNotebookPdf(spec.paper, spec.pageSize, paperPageCount, {
         cover: spec.cover,
-        orientation: spec.orientation ?? 'portrait'
+        orientation: spec.orientation ?? 'portrait',
+        pdfTemplateBytes: templateBytes
       });
 
       const isActive = store.activeDocument?.id === doc.id;
@@ -165,11 +179,25 @@ export class NotebookController {
   ): Promise<boolean> {
     if (!doc.notebook) return false;
     const oldSpec = doc.notebook;
+    const updatingTemplate = opts.pdfTemplateId !== undefined;
+    const nextPdfTemplateId = updatingTemplate ? opts.pdfTemplateId : oldSpec.pdfTemplateId;
+    const nextPdfTemplateName = updatingTemplate
+      ? (opts.pdfTemplateId ? opts.pdfTemplateName : undefined)
+      : oldSpec.pdfTemplateName;
+    const nextPdfTemplateBytes = updatingTemplate
+      ? (opts.pdfTemplateId ? (opts.pdfTemplateBytes ?? undefined) : undefined)
+      : oldSpec.pdfTemplateBytes;
+
     const nextSpec: NotebookSpec = {
       paper: { ...oldSpec.paper, ...(opts.paper ?? {}) },
       pageSize: opts.pageSize ?? oldSpec.pageSize,
       orientation: opts.orientation ?? oldSpec.orientation ?? 'portrait',
-      cover: opts.cover !== undefined ? opts.cover : oldSpec.cover
+      cover: opts.cover !== undefined ? opts.cover : oldSpec.cover,
+      ...(nextPdfTemplateId ? {
+        pdfTemplateId: nextPdfTemplateId,
+        pdfTemplateName: nextPdfTemplateName,
+        pdfTemplateBytes: nextPdfTemplateBytes
+      } : {})
     };
 
     const hadCover = hasNotebookCover(oldSpec);

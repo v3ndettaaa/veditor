@@ -13,7 +13,7 @@ import type { PDFExportOptions } from './export-pdf';
 import { imageExporter } from './export-image';
 import { dataExporter } from './export-data';
 import { buildZipBlob } from './zip';
-import { saveDocumentSession } from './storage';
+import { saveDocumentSession, cancelPendingAutoSave } from './storage';
 import { showToast } from '../ui/components/toast';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
 import { isDesktop } from '../core/platform';
@@ -33,6 +33,7 @@ export function flushPendingSessionSave(): Promise<void> {
 }
 
 function persistSessionInBackground(doc: any): void {
+  if (doc?.id) cancelPendingAutoSave(doc.id);
   pendingSessionPersist = pendingSessionPersist
     .catch(() => {})
     .then(() => saveDocumentSession(doc, { includeBytes: true }))

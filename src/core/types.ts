@@ -406,6 +406,25 @@ export function resolveNotebookPageDimensions(
 }
 
 /**
+ * A user-imported PDF stored locally in IndexedDB so its page(s) can be reused
+ * as the background template for any number of notebooks.
+ */
+export interface CustomPdfTemplate {
+  id: string;
+  name: string;
+  pdfBytes: Uint8Array;
+  /** Native PDF point width of Page 1. */
+  width: number;
+  /** Native PDF point height of Page 1. */
+  height: number;
+  /** Total pages inside the source template PDF. */
+  pageCount: number;
+  /** Rendered data URL thumbnail of Page 1 for instant gallery preview. */
+  thumbnailDataUrl: string;
+  createdAt: number;
+}
+
+/**
  * Marks a document as an app-generated notebook rather than an imported file.
  * Its bytes are fully derived from this spec plus its page count, so it can be
  * re-styled or extended by rebuilding them.
@@ -415,6 +434,12 @@ export interface NotebookSpec {
   pageSize: PageSizeName;
   orientation?: NotebookOrientation;
   cover?: NotebookCoverSpec | null;
+  /** When set, each notebook paper page stamps this imported PDF template. */
+  pdfTemplateId?: string | null;
+  /** Display name snapshot of the active PDF template. */
+  pdfTemplateName?: string;
+  /** Embedded copy of the template PDF bytes so extending/restyling survives template deletion. */
+  pdfTemplateBytes?: Uint8Array;
 }
 
 export interface DocumentSession {
