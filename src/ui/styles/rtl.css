@@ -75,11 +75,25 @@
 }
 
 [dir="rtl"] .header-logo {
-  padding: 4px 4px 4px 10px;
+  padding: 3px 3px 3px 10px;
 }
 
 [dir="rtl"] .header-logo-wordmark {
   letter-spacing: 0;
+}
+
+[dir="rtl"] .header-logo-wordmark::after {
+  transform-origin: right center;
+  background: linear-gradient(
+    270deg,
+    var(--accent) 0%,
+    color-mix(in srgb, var(--accent) 58%, #a855f7) 64%,
+    transparent 100%
+  );
+}
+
+[dir="rtl"] .header-docs-trigger {
+  padding: 0 6px 0 9px;
 }
 
 [dir="rtl"] .header-docs-menu {

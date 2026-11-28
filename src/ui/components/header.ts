@@ -75,25 +75,117 @@ export class HeaderComponent {
       this.setDropdownOpen(false);
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this._dropdownOpen) {
+      if (!this._dropdownOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
         this.setDropdownOpen(false);
+        this._container.querySelector<HTMLElement>('#header-docs-dropdown-btn')?.focus();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.moveFocusedItem(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.moveFocusedItem(-1);
+      } else if (e.key === 'Enter' && this._focusedTabIndex >= 0) {
+        const items = Array.from(
+          this._container.querySelectorAll<HTMLElement>('.header-docs-item:not(.is-hidden)')
+        );
+        const focused = items[this._focusedTabIndex];
+        const tabId = focused?.getAttribute('data-tab-id');
+        if (tabId) {
+          e.preventDefault();
+          this.setDropdownOpen(false);
+          store.switchDocumentTab(tabId);
+        }
       }
     });
 
     this.render();
   }
 
+  private _focusedTabIndex = -1;
+
   private setDropdownOpen(open: boolean): void {
     this._dropdownOpen = open;
     const menu = this._container.querySelector<HTMLElement>('#header-docs-menu');
     const trigger = this._container.querySelector<HTMLElement>('#header-docs-dropdown-btn');
+    const shell = this._container.querySelector<HTMLElement>('.header-docs-shell');
     if (menu) {
       menu.classList.toggle('is-open', open);
+    }
+    if (shell) {
+      shell.classList.toggle('is-open', open);
     }
     if (trigger) {
       trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
       trigger.classList.toggle('is-open', open);
     }
+    if (open) {
+      this._focusedTabIndex = -1;
+      const filterInput = this._container.querySelector<HTMLInputElement>('#header-docs-filter');
+      if (filterInput) {
+        filterInput.value = '';
+        this.applyDocsFilter('');
+        requestAnimationFrame(() => filterInput.focus());
+      }
+    } else {
+      this.clearFocusedItem();
+    }
+  }
+
+  private clearFocusedItem(): void {
+    this._focusedTabIndex = -1;
+    this._container.querySelectorAll('.header-docs-item.is-kb-focus').forEach(el => {
+      el.classList.remove('is-kb-focus');
+    });
+  }
+
+  private moveFocusedItem(delta: number): void {
+    const items = Array.from(
+      this._container.querySelectorAll<HTMLElement>('.header-docs-item:not(.is-hidden)')
+    );
+    if (items.length === 0) return;
+
+    if (this._focusedTabIndex < 0) {
+      const activeIdx = items.findIndex(el => el.classList.contains('active'));
+      this._focusedTabIndex = activeIdx >= 0 ? activeIdx : 0;
+    } else {
+      this._focusedTabIndex = (this._focusedTabIndex + delta + items.length) % items.length;
+    }
+
+    items.forEach((el, idx) => {
+      el.classList.toggle('is-kb-focus', idx === this._focusedTabIndex);
+    });
+    items[this._focusedTabIndex]?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private applyDocsFilter(query: string): void {
+    const normalized = query.trim().toLowerCase();
+    const items = this._container.querySelectorAll<HTMLElement>('.header-docs-item');
+    let visibleCount = 0;
+    items.forEach(item => {
+      const name = (item.getAttribute('data-tab-name') || '').toLowerCase();
+      const match = !normalized || name.includes(normalized);
+      item.classList.toggle('is-hidden', !match);
+      if (match) visibleCount++;
+    });
+    const emptyEl = this._container.querySelector<HTMLElement>('#header-docs-empty');
+    if (emptyEl) {
+      emptyEl.hidden = visibleCount > 0;
+    }
+    this.clearFocusedItem();
+  }
+
+  private formatByteSize(bytes?: number): string {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  private safeHexColor(val?: string): string | null {
+    if (!val) return null;
+    return /^#[0-9a-fA-F]{3,8}$/.test(val.trim()) ? val.trim() : null;
   }
 
   public render(): void {
@@ -113,7 +205,8 @@ export class HeaderComponent {
       activeDoc?.id ?? '',
       tabs.map(t => {
         const d = store.openDocuments.get(t.id);
-        return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
+        const annotCount = d ? Object.values(d.annotations).reduce((sum, arr) => sum + arr.length, 0) : 0;
+        return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
       lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0
     ].join('|');
@@ -123,6 +216,9 @@ export class HeaderComponent {
 
     const activeTabName = activeDoc?.name || tabs[0]?.name || t('header.documents');
     const activeDirty = activeDoc ? isDocumentDirty(activeDoc.id) : false;
+    const activeCover = activeDoc?.notebook?.cover;
+    const activeCoverBg = this.safeHexColor(activeCover?.bgColor);
+    const activeCoverInk = this.safeHexColor(activeCover?.inkColor) || '#ffffff';
 
     this._container.innerHTML = `
       <div class="header-left">
@@ -131,70 +227,134 @@ export class HeaderComponent {
         </button>
 
         <div class="header-logo" id="header-logo-btn" role="button" tabindex="0" aria-label="${escapeHtml(t('appName'))}">
-          <span class="header-logo-frame">
-            <img src="${APP_LOGO_DATA_URL}" alt="veditor" class="header-logo-icon" decoding="sync">
+          <span class="header-logo-frame" aria-hidden="true">
+            <span class="header-logo-ring"></span>
+            <span class="header-logo-sheen"></span>
+            <img src="${APP_LOGO_DATA_URL}" alt="" class="header-logo-icon" decoding="sync">
           </span>
           <span class="header-logo-wordmark">${t('appName')}</span>
         </div>
 
         <div class="document-tabs-bar header-docs-dropdown-wrap" ${tabs.length === 0 ? 'style="display:none;"' : ''}>
-          <button type="button"
-                  id="header-docs-dropdown-btn"
-                  class="header-docs-trigger ${this._dropdownOpen ? 'is-open' : ''}"
-                  aria-haspopup="listbox"
-                  aria-expanded="${this._dropdownOpen ? 'true' : 'false'}"
-                  title="${escapeHtml(activeTabName)} (${tabs.length} ${fa ? 'باز' : 'open'})">
-            <span class="doc-tab-icon">${getIconSvg('fileText', 15)}</span>
-            <span class="doc-tab-title">${escapeHtml(activeTabName)}</span>
-            ${activeDirty ? `<span class="doc-tab-dirty" title="${t('header.unsavedChanges')}">●</span>` : ''}
-            <span class="header-docs-count" title="${tabs.length} ${fa ? 'پی‌دی‌اف باز' : `open PDF${tabs.length === 1 ? '' : 's'}`}">${tabs.length}</span>
-            <span class="header-docs-chevron">${getIconSvg('chevronDown', 14)}</span>
-          </button>
+          <div class="header-docs-shell ${this._dropdownOpen ? 'is-open' : ''}">
+            <button type="button"
+                    id="header-docs-dropdown-btn"
+                    class="header-docs-trigger ${this._dropdownOpen ? 'is-open' : ''}"
+                    aria-haspopup="listbox"
+                    aria-expanded="${this._dropdownOpen ? 'true' : 'false'}"
+                    title="${escapeHtml(activeTabName)} (${tabs.length} ${fa ? 'باز' : 'open'})">
+              <span class="doc-tab-icon ${isNotebook ? 'is-notebook' : ''}"${isNotebook && activeCoverBg ? ` style="--nb-bg:${activeCoverBg};--nb-ink:${activeCoverInk};"` : ''}>
+                ${getIconSvg(isNotebook ? 'book' : 'fileText', 13, 1.95)}
+              </span>
+              <span class="doc-tab-title">${escapeHtml(activeTabName)}</span>
+              ${activeDirty ? `<span class="doc-tab-dirty" title="${t('header.unsavedChanges')}" aria-label="${t('header.unsavedChanges')}"></span>` : ''}
+              <span class="header-docs-count" title="${tabs.length} ${fa ? 'پی‌دی‌اف باز' : `open document${tabs.length === 1 ? '' : 's'}`}">${tabs.length}</span>
+              <span class="header-docs-chevron">${getIconSvg('chevronDown', 13, 2)}</span>
+            </button>
 
-          <button type="button" id="header-add-tab-btn" class="doc-tab-add" title="${t('header.openInNewTab')}">
-            ${getIconSvg('plus', 15)}
-          </button>
+            <button type="button" id="header-add-tab-btn" class="doc-tab-add" title="${t('header.openInNewTab')}" aria-label="${t('header.openInNewTab')}">
+              ${getIconSvg('plus', 14, 2)}
+            </button>
+          </div>
 
           <div id="header-docs-menu" class="header-docs-menu ${this._dropdownOpen ? 'is-open' : ''}" role="listbox" aria-label="${t('header.openDocuments')}">
             <div class="header-docs-menu-header">
-              <span>${t('header.openDocuments')}</span>
-              <span class="badge">${tabs.length}</span>
+              <span class="header-docs-menu-title">${t('header.openDocuments')}</span>
+              <span class="header-docs-menu-count">${tabs.length} ${fa ? 'باز' : 'open'}</span>
             </div>
+            ${tabs.length >= 4 ? `
+              <div class="header-docs-search-wrap">
+                <span class="header-docs-search-icon" aria-hidden="true">${getIconSvg('search', 13, 2)}</span>
+                <input type="search"
+                       id="header-docs-filter"
+                       class="header-docs-search-input"
+                       placeholder="${fa ? 'جستجو در اسناد باز…' : 'Filter open documents…'}"
+                       autocomplete="off"
+                       spellcheck="false">
+              </div>
+            ` : ''}
             <div class="header-docs-menu-list">
               ${tabs.map(tab => {
                 const isActive = activeDoc?.id === tab.id;
                 const dirty = isDocumentDirty(tab.id);
                 const docSession = store.openDocuments.get(tab.id);
                 const pagesCount = docSession?.pageCount || 0;
+                const currentPage = docSession ? Math.min(pagesCount || 1, (docSession.activePageIndex || 0) + 1) : 1;
+                const tabIsNotebook = notebookController.isNotebook(docSession ?? null);
+                const cover = docSession?.notebook?.cover;
+                const coverBg = this.safeHexColor(cover?.bgColor);
+                const coverSpine = this.safeHexColor(cover?.spineColor) || this.safeHexColor(cover?.accentColor);
+                const coverInk = this.safeHexColor(cover?.inkColor) || '#ffffff';
+                const annotCount = docSession
+                  ? Object.values(docSession.annotations).reduce((sum, arr) => sum + arr.length, 0)
+                  : 0;
+                const sizeLabel = tabIsNotebook ? '' : this.formatByteSize(docSession?.fileData?.byteLength);
+
+                const metaParts: string[] = [];
+                if (pagesCount > 1) {
+                  metaParts.push(fa ? `صفحه ${currentPage} از ${pagesCount}` : `Page ${currentPage} / ${pagesCount}`);
+                } else if (pagesCount === 1) {
+                  metaParts.push(fa ? '۱ صفحه' : '1 page');
+                }
+                if (annotCount > 0) {
+                  metaParts.push(fa ? `${annotCount} حاشیه` : `${annotCount} ${annotCount === 1 ? 'note' : 'notes'}`);
+                }
+                if (tabIsNotebook) {
+                  metaParts.push(fa ? 'دفترچه' : 'Notebook');
+                } else if (sizeLabel) {
+                  metaParts.push(sizeLabel);
+                }
+
+                const thumbStyle = tabIsNotebook && coverBg
+                  ? ` style="--nb-bg:${coverBg};--nb-spine:${coverSpine || coverBg};--nb-ink:${coverInk};"`
+                  : '';
+
                 return `
                   <div class="doc-tab header-docs-item ${isActive ? 'active' : ''}"
                        data-tab-id="${escapeHtml(tab.id)}"
+                       data-tab-name="${escapeHtml(tab.name)}"
                        role="option"
                        aria-selected="${isActive ? 'true' : 'false'}"
                        title="${escapeHtml(tab.name)}">
-                    <span class="doc-tab-icon">${getIconSvg('fileText', 14)}</span>
+                    <span class="header-docs-thumb ${tabIsNotebook ? 'is-notebook' : 'is-pdf'}"${thumbStyle} aria-hidden="true">
+                      ${getIconSvg(tabIsNotebook ? 'book' : 'fileText', 14, 1.85)}
+                    </span>
                     <div class="header-docs-item-info">
-                      <span class="doc-tab-title">${escapeHtml(tab.name)}</span>
-                      ${pagesCount > 0 ? `<span class="header-docs-item-meta">${pagesCount} ${fa ? 'صفحه' : (pagesCount === 1 ? 'page' : 'pages')}</span>` : ''}
+                      <div class="header-docs-item-title-row">
+                        <span class="doc-tab-title">${escapeHtml(tab.name)}</span>
+                        ${dirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}">${fa ? 'ذخیره‌نشده' : 'Unsaved'}</span>` : ''}
+                      </div>
+                      ${metaParts.length > 0 ? `<span class="header-docs-item-meta">${metaParts.map(p => `<span>${escapeHtml(p)}</span>`).join('<span class="header-docs-meta-sep" aria-hidden="true">·</span>')}</span>` : ''}
                     </div>
-                    ${dirty ? `<span class="doc-tab-dirty" title="${t('header.unsavedChanges')}">●</span>` : ''}
-                    <button type="button" class="doc-tab-close" data-close-tab="${escapeHtml(tab.id)}" title="${t('header.closeTab')}" aria-label="${t('header.closeTab')} ${escapeHtml(tab.name)}">
-                      ${getIconSvg('close', 12)}
-                    </button>
+                    <div class="header-docs-item-actions">
+                      ${isActive ? `<span class="header-docs-active-check" aria-hidden="true">${getIconSvg('check', 13, 2.3)}</span>` : ''}
+                      <button type="button" class="doc-tab-close" data-close-tab="${escapeHtml(tab.id)}" title="${t('header.closeTab')}" aria-label="${t('header.closeTab')} ${escapeHtml(tab.name)}">
+                        ${getIconSvg('close', 12, 2)}
+                      </button>
+                    </div>
                   </div>
                 `;
               }).join('')}
-            </div>
-            ${tabs.length > 1 ? `
-              <div class="header-docs-menu-footer">
-                <button type="button" class="header-docs-footer-btn" id="header-docs-close-others">
-                  ${t('header.closeOthers')}
-                </button>
-                <button type="button" class="header-docs-footer-btn is-danger" id="header-docs-close-all">
-                  ${t('header.closeAll')}
-                </button>
+              <div id="header-docs-empty" class="header-docs-empty" hidden>
+                ${fa ? 'سندی با این نام یافت نشد' : 'No matching documents'}
               </div>
-            ` : ''}
+            </div>
+            <div class="header-docs-menu-footer">
+              <button type="button" class="header-docs-footer-btn is-new" id="header-docs-open-new">
+                ${getIconSvg('plus', 12, 2.1)}
+                <span>${fa ? 'باز کردن یا جدید' : 'Open or new'}</span>
+              </button>
+              ${tabs.length > 1 ? `
+                <div class="header-docs-footer-actions">
+                  <button type="button" class="header-docs-footer-btn" id="header-docs-close-others">
+                    ${t('header.closeOthers')}
+                  </button>
+                  <button type="button" class="header-docs-footer-btn is-danger" id="header-docs-close-all">
+                    ${t('header.closeAll')}
+                  </button>
+                </div>
+              ` : ''}
+            </div>
           </div>
         </div>
       </div>
@@ -212,15 +372,17 @@ export class HeaderComponent {
           <div class="toolbar-separator" style="height:20px;"></div>
         ` : ''}
 
-        <button id="header-save-btn" class="header-btn primary" ${!activeDoc ? 'style="display:none;"' : ''} title="${t('header.saveTooltip')}">
-          ${getIconSvg('save', 15)}
-          <span>${t('actions.save')}</span>
-        </button>
+        <div class="header-save-group" ${!activeDoc ? 'style="display:none;"' : ''}>
+          <button id="header-save-btn" class="header-btn header-save-primary" title="${t('header.saveTooltip')}">
+            ${getIconSvg('save', 14, 1.85)}
+            <span>${t('actions.save')}</span>
+          </button>
 
-        <button id="header-saveas-btn" class="header-btn" ${!activeDoc ? 'style="display:none;"' : ''} title="${t('header.saveAsTooltip')}">
-          ${getIconSvg('saveAll', 15)}
-          <span>${t('actions.saveAs')}</span>
-        </button>
+          <button id="header-saveas-btn" class="header-btn header-save-secondary" title="${t('header.saveAsTooltip')}">
+            ${getIconSvg('fileDown', 14, 1.85)}
+            <span>${t('actions.saveAs')}</span>
+          </button>
+        </div>
 
         <button id="header-print-btn" class="header-btn" ${!activeDoc ? 'style="display:none;"' : ''} title="${fa ? 'چاپ سند (Ctrl+P)' : 'Print Document (Ctrl+P)'}">
           ${getIconSvg('printer', 15)}
@@ -367,6 +529,17 @@ export class HeaderComponent {
         const tabId = tabEl.getAttribute('data-tab-id');
         if (tabId) this.openTabContextMenu(e as MouseEvent, tabId);
       });
+    });
+
+    this._container.querySelector<HTMLInputElement>('#header-docs-filter')?.addEventListener('input', (e) => {
+      const val = (e.currentTarget as HTMLInputElement).value;
+      this.applyDocsFilter(val);
+    });
+
+    this._container.querySelector('#header-docs-open-new')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setDropdownOpen(false);
+      this._onAddTabRequested();
     });
 
     this._container.querySelector('#header-add-tab-btn')?.addEventListener('click', () => {
