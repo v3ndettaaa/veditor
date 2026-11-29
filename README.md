@@ -28,9 +28,14 @@
 ## 📸 Visual Showcase
 
 ### Private Offline Workspace & Document Library
-Organize PDFs and custom notebooks locally with category folders, instant search, and one-click paper templates.
+Organize PDFs and custom notebooks locally with category folders, starred favorites, recoverable trash, instant search, and one-click paper templates.
 
 ![veditor Landing Page & Document Library](docs/screenshots/showcase-1-library.png)
+
+### Custom Notebook Studio & Paper Templates
+Create notebooks with curated minimalist and solid covers, custom page sizes, portrait or landscape orientation, and ruled, grid, or dotted paper templates.
+
+![veditor Notebook Studio & Cover Picker](docs/screenshots/showcase-5-notebook-studio.png)
 
 ### 120Hz+ Freehand Ink & Vector Annotations
 Pressure-sensitive spline ink, customizable brush cursors (*Pen*, *Dot*, *Circle*, *Crosshair*), sticky notes, and geometric shapes.
@@ -42,8 +47,13 @@ Non-destructive alpha-blended highlighting with chisel or round tips, custom tin
 
 ![veditor Highlighter & Popover Controls](docs/screenshots/showcase-4-highlighter.png)
 
+### Distraction-Free Fullscreen & Interactive PDF Links
+Auto-hiding chrome with floating annotation and viewport bars plus clickable internal page links, citations, and external URLs.
+
+![veditor Distraction-Free Fullscreen Mode](docs/screenshots/showcase-6-fullscreen.png)
+
 ### Deep Customization & Preferences Hub
-Dark/Light themes, custom brand accents, paper patterns, fullscreen auto-hide tab bar, DPI scaling, and full English / Persian (`فارسی`) localization.
+Dark/Light themes, custom brand accents, canvas paper overlays, comfortable/compact density, fullscreen auto-hide, DPI scaling, and full English / Persian (`فارسی`) localization.
 
 ![veditor Settings & Appearance Hub](docs/screenshots/showcase-3-settings.png)
 
