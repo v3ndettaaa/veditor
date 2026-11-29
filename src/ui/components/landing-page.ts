@@ -45,6 +45,16 @@ import {
   resolveTargetFolderId,
   isTrashedDoc
 } from '../library-state';
+import {
+  CATEGORY_COLOR_PRESETS,
+  CATEGORY_ICON_GROUPS,
+  CATEGORY_ICONS,
+  CategoryIconEntry,
+  CategoryIconGroupId,
+  filterCategoryIcons,
+  getCategoryIconGroupMeta,
+  getCategoryIconMeta
+} from '../category-icons';
 
 export interface LandingPageCallbacks {
   onOpenFile: (targetFolderId?: string | null) => void;
@@ -61,15 +71,6 @@ export interface LandingPageCallbacks {
 const VIEW_MODE_STORAGE_KEY = 'veditor_library_view_mode';
 const SORT_BY_STORAGE_KEY = 'veditor_library_sort_by';
 const SIDEBAR_COLLAPSED_KEY = 'veditor_shelf_sidebar_collapsed';
-
-const FOLDER_ICON_LABELS_FA: Record<string, string> = {
-  folder: 'پوشه',
-  book: 'کتاب',
-  briefcase: 'کار و پروژه',
-  star: 'ستاره',
-  tag: 'برچسب',
-  code: 'کد و فنی'
-};
 
 type PopoverState =
   | { kind: 'doc'; docId: string; x: number; y: number }
@@ -93,8 +94,10 @@ export class LandingPageComponent {
   private _categoriesExpanded: boolean = true;
   private _editingDocId: string | null = null;
   private _showCreateFolderModal: boolean = false;
-  private _selectedFolderColor: string = '#8b5cf6';
+  private _selectedFolderColor: string = '#6366f1';
   private _selectedFolderIcon: string = 'book';
+  private _folderIconGroup: CategoryIconGroupId | 'all' = 'all';
+  private _folderIconSearch: string = '';
   private _popover: PopoverState = null;
   private _dragDepth: number = 0;
   private _quickNoteBusy: boolean = false;
@@ -1865,12 +1868,84 @@ export class LandingPageComponent {
     });
   }
 
+  private renderCategoryIconButton(entry: CategoryIconEntry): string {
+    const label = tr(entry.labelEn, entry.labelFa);
+    const active = this._selectedFolderIcon === entry.id;
+    return `
+      <button
+        type="button"
+        class="cat-icon-tile ${active ? 'is-selected' : ''}"
+        data-pick-folder-icon="${escapeHtml(entry.id)}"
+        title="${escapeHtml(label)}"
+        aria-label="${escapeHtml(label)}"
+        aria-pressed="${active ? 'true' : 'false'}"
+      >
+        ${getIconSvg(entry.id, 19, 1.75)}
+      </button>
+    `;
+  }
+
+  private renderCategoryIconGridMarkup(): string {
+    const matches = filterCategoryIcons(this._folderIconSearch, this._folderIconGroup);
+
+    if (matches.length === 0) {
+      return `
+        <div class="cat-icon-empty">
+          <span class="cat-icon-empty-glyph">${getIconSvg('search', 22, 1.6)}</span>
+          <p class="cat-icon-empty-title">${tr('No matching icons', 'آیکونی پیدا نشد')}</p>
+          <p class="cat-icon-empty-sub">${tr('Try a broader keyword or clear the search filter.', 'عبارت دیگری امتحان کنید یا جستجو را پاک کنید.')}</p>
+          <button type="button" class="cat-icon-empty-btn" id="cat-clear-icon-search-btn">
+            ${tr('Clear search', 'پاک کردن جستجو')}
+          </button>
+        </div>
+      `;
+    }
+
+    const showGrouped = this._folderIconGroup === 'all' && !this._folderIconSearch.trim();
+    if (!showGrouped) {
+      return `
+        <div class="cat-icon-grid">
+          ${matches.map(entry => this.renderCategoryIconButton(entry)).join('')}
+        </div>
+      `;
+    }
+
+    return CATEGORY_ICON_GROUPS.map(group => {
+      const items = matches.filter(entry => entry.group === group.id);
+      if (items.length === 0) return '';
+      return `
+        <section class="cat-icon-group" aria-label="${escapeHtml(tr(group.labelEn, group.labelFa))}">
+          <div class="cat-icon-group-head">
+            <span class="cat-icon-group-title">${escapeHtml(tr(group.labelEn, group.labelFa))}</span>
+            <span class="cat-icon-group-count tabular-nums">${items.length}</span>
+          </div>
+          <div class="cat-icon-grid">
+            ${items.map(entry => this.renderCategoryIconButton(entry)).join('')}
+          </div>
+        </section>
+      `;
+    }).join('');
+  }
+
+  private getSelectedIconFooterLabel(): string {
+    const meta = getCategoryIconMeta(this._selectedFolderIcon);
+    if (!meta) return escapeHtml(this._selectedFolderIcon);
+    const groupMeta = getCategoryIconGroupMeta(meta.group);
+    const iconName = tr(meta.labelEn, meta.labelFa);
+    const groupName = groupMeta ? tr(groupMeta.labelEn, groupMeta.labelFa) : '';
+    return groupName
+      ? `${escapeHtml(iconName)} <span class="cat-footer-sep" aria-hidden="true">·</span> ${escapeHtml(groupName)}`
+      : escapeHtml(iconName);
+  }
+
   private updateFolderModalDOM(): void {
     const slot = this._container.querySelector<HTMLElement>('#landing-folder-modal-slot');
     if (!slot) return;
 
     if (!this._showCreateFolderModal) {
       slot.innerHTML = '';
+      this._folderIconGroup = 'all';
+      this._folderIconSearch = '';
       return;
     }
 
@@ -1878,77 +1953,300 @@ export class LandingPageComponent {
       return;
     }
 
-    const folderColors = [
-      '#a78bfa', '#f472b6', '#38bdf8', '#34d399',
-      '#fbbf24', '#fb7185', '#6366f1', '#14b8a6'
-    ];
-    const folderIcons = ['book', 'folder', 'briefcase', 'star', 'tag', 'code'];
+    const safeColor = escapeHtml(this._selectedFolderColor);
+    const isCustomColor = !CATEGORY_COLOR_PRESETS.some(
+      c => c.hex.toLowerCase() === this._selectedFolderColor.toLowerCase()
+    );
 
     slot.innerHTML = `
-      <div class="modal-overlay" id="new-folder-modal-overlay">
-        <div class="modal-dialog form-dialog shelf-category-dialog" role="dialog" aria-modal="true" aria-label="${tr('Create category', 'ساخت دسته‌بندی')}">
-          <div class="panel-header">
-            <span class="panel-header-title">
-              ${getIconSvg('folderPlus', 16)}
-              ${tr('New Category', 'دسته‌بندی جدید')}
-            </span>
-            <button id="close-folder-modal-btn" class="icon-btn is-small" title="${tr('Close', 'بستن')}" aria-label="${tr('Close', 'بستن')}">
-              ${getIconSvg('close', 14)}
+      <div class="modal-overlay cat-modal-overlay" id="new-folder-modal-overlay">
+        <div
+          class="cat-studio-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cat-modal-heading"
+          style="--cat-color:${safeColor};"
+        >
+          <header class="cat-studio-header">
+            <div class="cat-studio-title-block">
+              <h2 class="cat-studio-title" id="cat-modal-heading">${tr('New Category', 'دسته‌بندی جدید')}</h2>
+              <span class="cat-studio-subtitle">${tr('Organize notebooks and PDFs with a custom folder', 'دفترچه‌ها و فایل‌های PDF را با پوشه اختصاصی مرتب کنید')}</span>
+            </div>
+            <button
+              type="button"
+              id="close-folder-modal-btn"
+              class="shelf-icon-btn is-sm"
+              title="${tr('Close', 'بستن')}"
+              aria-label="${tr('Close', 'بستن')}"
+            >
+              ${getIconSvg('close', 16, 1.9)}
             </button>
-          </div>
+          </header>
 
-          <div class="form-dialog-body">
-            <div class="form-field">
-              <label class="form-label" for="folder-name-input">${tr('Category Name', 'نام دسته‌بندی')}</label>
-              <input type="text" id="folder-name-input" class="field"
-                     placeholder="${tr('e.g. Books, Planners, School, Work', 'مثلاً: کتاب‌ها، برنامه‌ریزی، دانشگاه، کار')}" autofocus />
-            </div>
+          <div class="cat-studio-body">
+            <!-- Left Column: Live Tactile Folder Preview, Name & Color Palette -->
+            <aside class="cat-studio-left">
+              <div class="cat-preview-stage">
+                <div class="cat-preview-glow" aria-hidden="true"></div>
+                <div class="cat-preview-folder shelf-folder-card" id="cat-preview-folder" style="--folder-color:${safeColor};">
+                  <div class="cat-preview-visual" aria-hidden="true">
+                    <svg class="shelf-folder-svg" viewBox="0 0 220 176" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path
+                        class="shelf-folder-back"
+                        d="M12 24C12 15.1634 19.1634 8 28 8H74.5C80.5 8 86 11.2 89.2 16.3L95.8 26.7C98.2 30.5 102.4 32.8 106.9 32.8H192C200.837 32.8 208 39.9634 208 48.8V148C208 159.046 199.046 168 188 168H32C20.9543 168 12 159.046 12 148V24Z"
+                        fill="var(--folder-back-fill)"
+                      />
+                      <g class="shelf-folder-flap">
+                        <rect x="12" y="40" width="196" height="128" rx="19" fill="var(--folder-front-fill)" />
+                        <rect x="12" y="40" width="196" height="128" rx="19" fill="url(#cat-preview-sheen)" />
+                        <path
+                          d="M13 59C13 49.0589 21.0589 41 31 41H189C198.941 41 207 49.0589 207 59V60.5C207 50.5589 198.941 42.5 189 42.5H31C21.0589 42.5 13 50.5589 13 60.5V59Z"
+                          fill="#FFFFFF"
+                          fill-opacity="0.38"
+                        />
+                      </g>
+                      <defs>
+                        <linearGradient id="cat-preview-sheen" x1="110" y1="40" x2="110" y2="168" gradientUnits="userSpaceOnUse">
+                          <stop stop-color="#FFFFFF" stop-opacity="0.24"/>
+                          <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0.02"/>
+                          <stop offset="1" stop-color="#000000" stop-opacity="0.1"/>
+                        </linearGradient>
+                      </defs>
+                    </svg>
+                    <span class="cat-preview-emblem" id="cat-preview-emblem">
+                      ${getIconSvg(this._selectedFolderIcon, 34, 1.65)}
+                    </span>
+                  </div>
+                  <div class="cat-preview-caption is-placeholder" id="cat-preview-name">
+                    ${tr('Untitled Category', 'دسته‌بندی بدون نام')}
+                  </div>
+                </div>
 
-            <div class="form-field">
-              <span class="form-label">${tr('Folder Color', 'رنگ پوشه')}</span>
-              <div class="chip-row">
-                ${folderColors.map(color => `
-                  <button type="button"
-                          class="color-swatch is-square ${this._selectedFolderColor === color ? 'active' : ''}"
-                          data-pick-folder-color="${color}"
-                          style="background-color:${color};"
-                          title="${color}" aria-label="${tr(`Color ${color}`, `رنگ ${color}`)}"
-                          aria-pressed="${this._selectedFolderColor === color}"></button>
-                `).join('')}
+                <div class="cat-sidebar-mini" aria-hidden="true">
+                  <span class="cat-sidebar-mini-icon" id="cat-sidebar-mini-icon">
+                    ${getIconSvg(this._selectedFolderIcon, 14, 1.85)}
+                  </span>
+                  <span class="cat-sidebar-mini-name is-placeholder" id="cat-sidebar-mini-name">
+                    ${tr('Untitled Category', 'دسته‌بندی بدون نام')}
+                  </span>
+                  <span class="cat-sidebar-mini-count tabular-nums">0</span>
+                </div>
               </div>
-            </div>
 
-            <div class="form-field">
-              <span class="form-label">${tr('Icon', 'آیکون')}</span>
-              <div class="chip-row">
-                ${folderIcons.map(icon => `
-                  <button type="button"
-                          class="secondary-btn is-compact is-capitalized ${this._selectedFolderIcon === icon ? 'is-selected' : ''}"
-                          data-pick-folder-icon="${icon}"
-                          aria-pressed="${this._selectedFolderIcon === icon}">
-                    ${getIconSvg(icon, 15)}
-                    ${tr(icon, FOLDER_ICON_LABELS_FA[icon] || icon)}
+              <div class="cat-field">
+                <label class="cat-field-label" for="folder-name-input">${tr('Name', 'نام')}</label>
+                <input
+                  type="text"
+                  id="folder-name-input"
+                  class="cat-name-input"
+                  maxlength="48"
+                  placeholder="${tr('e.g. Calculus, Design, Finances', 'مثلاً: ریاضی، طراحی، مالی')}"
+                  autocomplete="off"
+                  autofocus
+                />
+              </div>
+
+              <div class="cat-field">
+                <div class="cat-field-label-row">
+                  <span class="cat-field-label">${tr('Folder Color', 'رنگ پوشه')}</span>
+                  <span class="cat-color-hex tabular-nums" id="cat-color-hex">${safeColor.toUpperCase()}</span>
+                </div>
+                <div class="cat-color-grid">
+                  ${CATEGORY_COLOR_PRESETS.map(preset => {
+                    const active = preset.hex.toLowerCase() === this._selectedFolderColor.toLowerCase();
+                    return `
+                      <button
+                        type="button"
+                        class="cat-color-dot ${active ? 'is-active' : ''}"
+                        data-pick-folder-color="${preset.hex}"
+                        style="--swatch:${preset.hex};"
+                        title="${escapeHtml(tr(preset.nameEn, preset.nameFa))}"
+                        aria-label="${escapeHtml(tr(preset.nameEn, preset.nameFa))}"
+                        aria-pressed="${active ? 'true' : 'false'}"
+                      >
+                        <span class="cat-color-check" aria-hidden="true">${getIconSvg('check', 12, 2.8)}</span>
+                      </button>
+                    `;
+                  }).join('')}
+                  <label
+                    class="cat-color-dot cat-color-custom ${isCustomColor ? 'is-active' : ''}"
+                    id="cat-custom-color-label"
+                    title="${tr('Custom color', 'رنگ دلخواه')}"
+                    aria-label="${tr('Custom color', 'رنگ دلخواه')}"
+                  >
+                    <input
+                      type="color"
+                      id="cat-custom-color-input"
+                      class="cat-color-native-input"
+                      value="${safeColor}"
+                    />
+                    <span class="cat-color-wheel" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+            </aside>
+
+            <!-- Right Column: Searchable, Organized 72-Icon Picker Studio -->
+            <section class="cat-studio-right" aria-label="${tr('Choose category icon', 'انتخاب آیکون دسته‌بندی')}">
+              <div class="cat-icon-toolbar">
+                <div class="cat-icon-toolbar-head">
+                  <span class="cat-field-label">${tr('Icon Library', 'کتابخانه آیکون‌ها')}</span>
+                  <span class="cat-icon-total tabular-nums" id="cat-icon-count">
+                    ${tr(`${CATEGORY_ICONS.length} icons`, `${CATEGORY_ICONS.length} آیکون`)}
+                  </span>
+                </div>
+                <div class="cat-icon-search-wrap">
+                  <span class="cat-icon-search-glyph" aria-hidden="true">${getIconSvg('search', 14, 1.9)}</span>
+                  <input
+                    type="search"
+                    id="cat-icon-search-input"
+                    class="cat-icon-search-input"
+                    placeholder="${tr('Search icons (math, travel, music, code…)', 'جستجوی آیکون (ریاضی، سفر، موسیقی، کد…)')}"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button
+                    type="button"
+                    id="cat-icon-search-clear"
+                    class="cat-icon-search-clear"
+                    title="${tr('Clear search', 'پاک کردن جستجو')}"
+                    aria-label="${tr('Clear search', 'پاک کردن جستجو')}"
+                    hidden
+                  >
+                    ${getIconSvg('close', 12, 2.2)}
+                  </button>
+                </div>
+              </div>
+
+              <div class="cat-icon-tabs" role="tablist" aria-label="${tr('Icon categories', 'دسته‌بندی آیکون‌ها')}">
+                <button
+                  type="button"
+                  role="tab"
+                  class="cat-icon-tab is-active"
+                  data-icon-group="all"
+                  aria-selected="true"
+                >
+                  ${tr('All', 'همه')}
+                </button>
+                ${CATEGORY_ICON_GROUPS.map(group => `
+                  <button
+                    type="button"
+                    role="tab"
+                    class="cat-icon-tab"
+                    data-icon-group="${group.id}"
+                    aria-selected="false"
+                  >
+                    ${escapeHtml(tr(group.shortEn, group.shortFa))}
                   </button>
                 `).join('')}
               </div>
-            </div>
 
-            <div class="form-actions">
-              <button id="cancel-folder-btn" class="secondary-btn">${tr('Cancel', 'انصراف')}</button>
-              <button id="submit-folder-btn" class="primary-btn">${tr('Create Category', 'ایجاد دسته‌بندی')}</button>
-            </div>
+              <div class="cat-icon-scroll" id="cat-icon-scroll">
+                ${this.renderCategoryIconGridMarkup()}
+              </div>
+            </section>
           </div>
+
+          <footer class="cat-studio-footer">
+            <div class="cat-footer-selection">
+              <span class="cat-footer-icon-preview" id="cat-footer-icon-preview">
+                ${getIconSvg(this._selectedFolderIcon, 15, 1.85)}
+              </span>
+              <span class="cat-footer-meta" id="cat-footer-meta">
+                ${this.getSelectedIconFooterLabel()}
+              </span>
+            </div>
+            <div class="cat-footer-actions">
+              <button type="button" id="cancel-folder-btn" class="cat-btn cat-btn-ghost">
+                ${tr('Cancel', 'انصراف')}
+              </button>
+              <button type="button" id="submit-folder-btn" class="cat-btn cat-btn-primary">
+                ${tr('Create Category', 'ایجاد دسته‌بندی')}
+              </button>
+            </div>
+          </footer>
         </div>
       </div>
     `;
 
     this.bindFolderModalEvents(slot);
+    requestAnimationFrame(() => {
+      slot.querySelector<HTMLInputElement>('#folder-name-input')?.focus();
+    });
   }
 
   private bindFolderModalEvents(slot: HTMLElement): void {
+    const dialog = slot.querySelector<HTMLElement>('.cat-studio-dialog');
+    const previewFolder = slot.querySelector<HTMLElement>('#cat-preview-folder');
+    const previewEmblem = slot.querySelector<HTMLElement>('#cat-preview-emblem');
+    const previewName = slot.querySelector<HTMLElement>('#cat-preview-name');
+    const miniIcon = slot.querySelector<HTMLElement>('#cat-sidebar-mini-icon');
+    const miniName = slot.querySelector<HTMLElement>('#cat-sidebar-mini-name');
+    const footerIconPreview = slot.querySelector<HTMLElement>('#cat-footer-icon-preview');
+    const footerMeta = slot.querySelector<HTMLElement>('#cat-footer-meta');
+    const colorHexEl = slot.querySelector<HTMLElement>('#cat-color-hex');
+    const customColorLabel = slot.querySelector<HTMLElement>('#cat-custom-color-label');
+    const customColorInput = slot.querySelector<HTMLInputElement>('#cat-custom-color-input');
+    const nameInput = slot.querySelector<HTMLInputElement>('#folder-name-input');
+    const iconSearchInput = slot.querySelector<HTMLInputElement>('#cat-icon-search-input');
+    const iconSearchClear = slot.querySelector<HTMLButtonElement>('#cat-icon-search-clear');
+    const iconScrollEl = slot.querySelector<HTMLElement>('#cat-icon-scroll');
+    const iconCountEl = slot.querySelector<HTMLElement>('#cat-icon-count');
+
     const closeModal = () => {
       this._showCreateFolderModal = false;
       this.updateFolderModalDOM();
+    };
+
+    const applyColor = (color: string, fromCustom = false) => {
+      this._selectedFolderColor = color;
+      dialog?.style.setProperty('--cat-color', color);
+      previewFolder?.style.setProperty('--folder-color', color);
+      if (colorHexEl) colorHexEl.textContent = color.toUpperCase();
+      if (customColorInput && !fromCustom) {
+        customColorInput.value = color;
+      }
+
+      const matchesPreset = CATEGORY_COLOR_PRESETS.some(
+        c => c.hex.toLowerCase() === color.toLowerCase()
+      );
+      slot.querySelectorAll<HTMLElement>('[data-pick-folder-color]').forEach(s => {
+        const active = s.getAttribute('data-pick-folder-color')?.toLowerCase() === color.toLowerCase();
+        s.classList.toggle('is-active', active);
+        s.setAttribute('aria-pressed', String(active));
+      });
+      customColorLabel?.classList.toggle('is-active', fromCustom || !matchesPreset);
+    };
+
+    const applyIcon = (icon: string) => {
+      this._selectedFolderIcon = icon;
+      if (previewEmblem) {
+        previewEmblem.innerHTML = getIconSvg(icon, 34, 1.65);
+        previewEmblem.classList.remove('is-popping');
+        void previewEmblem.offsetWidth;
+        previewEmblem.classList.add('is-popping');
+      }
+      if (miniIcon) miniIcon.innerHTML = getIconSvg(icon, 14, 1.85);
+      if (footerIconPreview) footerIconPreview.innerHTML = getIconSvg(icon, 15, 1.85);
+      if (footerMeta) footerMeta.innerHTML = this.getSelectedIconFooterLabel();
+
+      iconScrollEl?.querySelectorAll<HTMLElement>('[data-pick-folder-icon]').forEach(btn => {
+        const active = btn.getAttribute('data-pick-folder-icon') === icon;
+        btn.classList.toggle('is-selected', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    };
+
+    const rerenderIconGrid = () => {
+      if (!iconScrollEl) return;
+      const matches = filterCategoryIcons(this._folderIconSearch, this._folderIconGroup);
+      iconScrollEl.innerHTML = this.renderCategoryIconGridMarkup();
+      if (iconCountEl) {
+        iconCountEl.textContent = tr(`${matches.length} icons`, `${matches.length} آیکون`);
+      }
+      if (iconSearchClear) {
+        iconSearchClear.hidden = this._folderIconSearch.trim().length === 0;
+      }
     };
 
     slot.querySelector('#close-folder-modal-btn')?.addEventListener('click', closeModal);
@@ -1957,39 +2255,110 @@ export class LandingPageComponent {
       if (e.target === e.currentTarget) closeModal();
     });
 
-    slot.querySelectorAll('[data-pick-folder-color]').forEach(swatch => {
+    // Live name sync into both Goodnotes folder preview & sidebar mini preview
+    nameInput?.addEventListener('input', () => {
+      const raw = nameInput.value.trim();
+      const display = raw || tr('Untitled Category', 'دسته‌بندی بدون نام');
+      const isEmpty = raw.length === 0;
+      if (previewName) {
+        previewName.textContent = display;
+        previewName.classList.toggle('is-placeholder', isEmpty);
+      }
+      if (miniName) {
+        miniName.textContent = display;
+        miniName.classList.toggle('is-placeholder', isEmpty);
+      }
+      nameInput.classList.remove('is-invalid');
+    });
+
+    slot.querySelectorAll<HTMLElement>('[data-pick-folder-color]').forEach(swatch => {
       swatch.addEventListener('click', () => {
         const color = swatch.getAttribute('data-pick-folder-color');
-        if (color) {
-          this._selectedFolderColor = color;
-          slot.querySelectorAll('[data-pick-folder-color]').forEach(s => {
-            const active = s.getAttribute('data-pick-folder-color') === color;
-            s.classList.toggle('active', active);
-            s.setAttribute('aria-pressed', String(active));
-          });
-        }
+        if (color) applyColor(color, false);
       });
     });
 
-    slot.querySelectorAll('[data-pick-folder-icon]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const icon = btn.getAttribute('data-pick-folder-icon');
-        if (icon) {
-          this._selectedFolderIcon = icon;
-          slot.querySelectorAll('[data-pick-folder-icon]').forEach(b => {
-            const active = b.getAttribute('data-pick-folder-icon') === icon;
-            b.classList.toggle('is-selected', active);
-            b.setAttribute('aria-pressed', String(active));
-          });
-        }
+    customColorInput?.addEventListener('input', () => {
+      if (customColorInput.value) {
+        applyColor(customColorInput.value, true);
+      }
+    });
+
+    // Category icon group tabs
+    slot.querySelectorAll<HTMLElement>('[data-icon-group]').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const group = tab.getAttribute('data-icon-group') as CategoryIconGroupId | 'all' | null;
+        if (!group) return;
+        this._folderIconGroup = group;
+        slot.querySelectorAll<HTMLElement>('[data-icon-group]').forEach(t => {
+          const active = t.getAttribute('data-icon-group') === group;
+          t.classList.toggle('is-active', active);
+          t.setAttribute('aria-selected', String(active));
+        });
+        rerenderIconGrid();
+        if (iconScrollEl) iconScrollEl.scrollTop = 0;
       });
+    });
+
+    // Live icon search
+    iconSearchInput?.addEventListener('input', () => {
+      this._folderIconSearch = iconSearchInput.value;
+      rerenderIconGrid();
+    });
+
+    iconSearchInput?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        if (this._folderIconSearch) {
+          this._folderIconSearch = '';
+          iconSearchInput.value = '';
+          rerenderIconGrid();
+        } else {
+          closeModal();
+        }
+      }
+    });
+
+    iconSearchClear?.addEventListener('click', () => {
+      this._folderIconSearch = '';
+      if (iconSearchInput) {
+        iconSearchInput.value = '';
+        iconSearchInput.focus();
+      }
+      rerenderIconGrid();
+    });
+
+    // Delegated clicks inside icon grid (icon selection + empty-state clear button)
+    iconScrollEl?.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('#cat-clear-icon-search-btn')) {
+        this._folderIconSearch = '';
+        this._folderIconGroup = 'all';
+        if (iconSearchInput) iconSearchInput.value = '';
+        slot.querySelectorAll<HTMLElement>('[data-icon-group]').forEach(t => {
+          const active = t.getAttribute('data-icon-group') === 'all';
+          t.classList.toggle('is-active', active);
+          t.setAttribute('aria-selected', String(active));
+        });
+        rerenderIconGrid();
+        iconSearchInput?.focus();
+        return;
+      }
+      const btn = target.closest<HTMLElement>('[data-pick-folder-icon]');
+      const icon = btn?.getAttribute('data-pick-folder-icon');
+      if (icon) {
+        applyIcon(icon);
+      }
     });
 
     const submitFolder = async () => {
-      const input = slot.querySelector<HTMLInputElement>('#folder-name-input');
-      const name = input?.value.trim();
+      const name = nameInput?.value.trim();
       if (!name) {
-        input?.focus();
+        nameInput?.classList.remove('is-invalid');
+        void nameInput?.offsetWidth;
+        nameInput?.classList.add('is-invalid');
+        nameInput?.focus();
         return;
       }
 
@@ -2015,13 +2384,21 @@ export class LandingPageComponent {
       void submitFolder();
     });
 
-    slot.querySelector<HTMLInputElement>('#folder-name-input')?.addEventListener('keydown', (e) => {
+    nameInput?.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') {
         e.preventDefault();
         void submitFolder();
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        closeModal();
+      }
+    });
+
+    dialog?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         closeModal();
       }
     });
