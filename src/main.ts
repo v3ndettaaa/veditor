@@ -197,6 +197,8 @@ class VeditorApp {
   private _lastCanvasPointer: { pageIndex: number; point: Point; inside: boolean } | null = null;
   /** Timestamp of an internal Ctrl+C/Ctrl+X triggered right before the browser's copy/cut event. */
   private _pendingInternalClipboardAt: number = 0;
+  /** Optional category folderId remembered while the fallback <input type="file"> picker is open. */
+  private _pendingImportFolderId: string | null = null;
   private _annotationMenu = new AnnotationContextMenu();
 
   constructor() {
@@ -230,24 +232,45 @@ class VeditorApp {
       store.clearInternalClipboardPreference();
       this.hideFloatingToolCursor();
     });
+    window.addEventListener('focus', () => {
+      this.syncFloatingToolCursorAppearance();
+    });
     document.documentElement.addEventListener('mouseleave', () => {
       this.hideFloatingToolCursor();
     });
+    this._scrollContainer.addEventListener('scroll', () => {
+      if (store.activeDocument && !this._handPan && this._floatingCursorLastClient) {
+        this.syncFloatingToolCursorAppearance();
+      }
+    }, { passive: true });
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') {
         this.hideFloatingToolCursor();
         return;
       }
       this._floatingCursorLastClient = { x: e.clientX, y: e.clientY };
-      if (this._floatingCursorVisible && !pointerHandler.isPointerDown) {
-        const target = e.target;
-        if (
-          !(target instanceof HTMLCanvasElement) ||
-          !target.classList.contains('scratchpad-canvas') ||
-          target.style.cursor !== 'none'
-        ) {
-          this.hideFloatingToolCursor();
+      if (!store.activeDocument || this._handPan) {
+        this.hideFloatingToolCursor();
+        return;
+      }
+      if (this.isTargetInPdfWritingArea(e.target, e.clientX, e.clientY)) {
+        const scratchTarget =
+          e.target instanceof HTMLCanvasElement && e.target.classList.contains('scratchpad-canvas')
+            ? e.target
+            : undefined;
+        const isStylusEraser = pointerHandler.isStylusEraserEvent(e);
+        if (scratchTarget && !pointerHandler.isPointerDown) {
+          const effTool: ToolType = isStylusEraser ? 'eraser' : store.activeTool;
+          if (
+            buildFloatingToolCursorSpec(effTool, store.toolSettings.drawingCursor || 'pen', store.zoom || 1) &&
+            scratchTarget.style.cursor !== 'none'
+          ) {
+            scratchTarget.style.cursor = 'none';
+          }
         }
+        this.updateFloatingToolCursor(e.clientX, e.clientY, true, isStylusEraser, scratchTarget);
+      } else if (this._floatingCursorVisible && !pointerHandler.isPointerDown) {
+        this.hideFloatingToolCursor();
       }
     }, { passive: true, capture: true });
 
@@ -517,22 +540,31 @@ class VeditorApp {
 
   private renderEmptyState() {
     if (store.activeDocument) {
+      document.body.classList.remove('is-landing-unified-header');
       this._emptyStateView.classList.add('is-leaving');
       this._emptyStateView.style.display = 'none';
       this._scrollContainer.classList.add('viewport-active-enter');
       return;
     }
 
+    document.body.classList.toggle('is-landing-unified-header', store.documentTabs.length === 0);
+    document.body.classList.remove('writing-cursor-locked');
+    this.hideFloatingToolCursor();
     this._scrollContainer.classList.remove('viewport-active-enter');
     this._emptyStateView.classList.remove('is-leaving');
     this._emptyStateView.style.display = 'flex';
     if (!this._landingPage) {
       this._landingPage = new LandingPageComponent(this._emptyStateView, {
-        onOpenFile: () => {
-          void this.requestOpenFile();
+        onOpenFile: (targetFolderId?: string | null) => {
+          void this.requestOpenFile(targetFolderId);
         },
-        onOpenBytes: async (name: string, bytes: Uint8Array, notebook?: NotebookSpec) => {
-          await this.loadPDF(name, bytes, undefined, notebook);
+        onOpenBytes: async (
+          name: string,
+          bytes: Uint8Array,
+          notebook?: NotebookSpec,
+          targetFolderId?: string | null
+        ) => {
+          await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
         },
         onOpenRecent: async (docId: string) => {
           if (store.openDocuments.has(docId)) {
@@ -604,12 +636,17 @@ class VeditorApp {
 
     const host = overlay.querySelector('#add-tab-landing') as HTMLElement;
     const landing = new LandingPageComponent(host, {
-      onOpenFile: () => {
-        void this.requestOpenFile();
+      onOpenFile: (targetFolderId?: string | null) => {
+        void this.requestOpenFile(targetFolderId);
       },
-      onOpenBytes: async (name: string, bytes: Uint8Array, notebook?: NotebookSpec) => {
+      onOpenBytes: async (
+        name: string,
+        bytes: Uint8Array,
+        notebook?: NotebookSpec,
+        targetFolderId?: string | null
+      ) => {
         close();
-        await this.loadPDF(name, bytes, undefined, notebook);
+        await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
       },
       onOpenRecent: async (docId: string) => {
         close();
@@ -641,12 +678,13 @@ class VeditorApp {
     void landing.render();
   }
 
-  public async requestOpenFile(): Promise<void> {
+  public async requestOpenFile(targetFolderId?: string | null): Promise<void> {
+    const resolvedFolderId = targetFolderId ?? null;
     if (isDesktop()) {
       const picked = await nativeOpenPdfDialog();
       if (picked) {
         (document.getElementById('close-add-tab-btn') as HTMLButtonElement | null)?.click();
-        await this.openNativeFile(picked.path, picked.bytes);
+        await this.openNativeFile(picked.path, picked.bytes, resolvedFolderId);
       }
       return;
     }
@@ -665,7 +703,15 @@ class VeditorApp {
           const file = await handle.getFile();
           const bytes = new Uint8Array(await file.arrayBuffer());
           (document.getElementById('close-add-tab-btn') as HTMLButtonElement | null)?.click();
-          const docId = await this.loadPDF(file.name, bytes);
+          const docId = await this.loadPDF(
+            file.name,
+            bytes,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            resolvedFolderId
+          );
           if (docId) {
             rememberFileHandle(docId, handle);
           }
@@ -676,6 +722,7 @@ class VeditorApp {
         console.warn('showOpenFilePicker failed, falling back to file input:', err);
       }
     }
+    this._pendingImportFolderId = resolvedFolderId;
     this._fileInput.click();
   }
 
@@ -686,7 +733,11 @@ class VeditorApp {
    * already has a session resumes its last page/scroll instead of starting
    * a disconnected duplicate tab.
    */
-  private async openNativeFile(path: string, preloadedBytes?: Uint8Array): Promise<void> {
+  private async openNativeFile(
+    path: string,
+    preloadedBytes?: Uint8Array,
+    targetFolderId?: string | null
+  ): Promise<void> {
     for (const doc of store.openDocuments.values()) {
       if (doc.nativeFilePath === path) {
         store.switchDocumentTab(doc.id);
@@ -713,19 +764,30 @@ class VeditorApp {
         userBookmarks: existing.userBookmarks,
         formValues: existing.formValues
       } : undefined,
-      path
+      path,
+      targetFolderId
     );
   }
 
   private setupFileHandling() {
     this._fileInput.addEventListener('change', async () => {
+      const targetFolderId = this._pendingImportFolderId;
+      this._pendingImportFolderId = null;
       if (this._fileInput.files && this._fileInput.files[0]) {
         const file = this._fileInput.files[0];
         const bytes = new Uint8Array(await file.arrayBuffer());
         // A pick from the add-tab landing dismisses it via its own closer
         // (keeps the Escape listener cleanup intact).
         (document.getElementById('close-add-tab-btn') as HTMLButtonElement | null)?.click();
-        await this.loadPDF(file.name, bytes);
+        await this.loadPDF(
+          file.name,
+          bytes,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          targetFolderId
+        );
       }
       // Reset so picking the same file twice still fires change.
       this._fileInput.value = '';
@@ -835,7 +897,8 @@ class VeditorApp {
       userBookmarks?: DocumentSession['userBookmarks'];
       formValues?: DocumentSession['formValues'];
     },
-    nativeFilePath?: string
+    nativeFilePath?: string,
+    targetFolderId?: string | null
   ): Promise<string | null> {
     const isFa = store.appSettings.language === 'fa';
     let loadingOverlayActive = false;
@@ -969,7 +1032,10 @@ class VeditorApp {
       };
       // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
       // saveDocumentSession race that could wipe nativeFilePath, pageCount, and annotations).
-      void saveDocumentSession(session, { includeBytes: !existingDocId }).catch(() => {});
+      void saveDocumentSession(session, {
+        includeBytes: !existingDocId,
+        ...(targetFolderId ? { folderId: targetFolderId } : {})
+      }).catch(() => {});
 
       this.showPdfLoading(
         name,
@@ -3488,11 +3554,13 @@ class VeditorApp {
       pointerHandler.handlePointerMove(e, pageIndex, canvas, onRepaint);
     });
 
-    canvas.addEventListener('pointerleave', () => {
+    canvas.addEventListener('pointerleave', (e) => {
       if (isElectron()) {
         this.cancelPendingElectronHover();
       }
-      this.hideFloatingToolCursor();
+      if (!this.isTargetInPdfWritingArea(e.relatedTarget, e.clientX, e.clientY)) {
+        this.hideFloatingToolCursor();
+      }
       if (this._lastCanvasPointer?.pageIndex === pageIndex) {
         this._lastCanvasPointer.inside = false;
       }
@@ -3908,6 +3976,32 @@ class VeditorApp {
     this._floatingCursorEl = el;
   }
 
+  private isTargetInPdfWritingArea(
+    target: EventTarget | null,
+    clientX?: number,
+    clientY?: number
+  ): boolean {
+    if (!store.activeDocument || !(target instanceof Element)) return false;
+    // Never override normal cursors over toolbars, modals, menus, sidebars, or active text editors.
+    if (
+      target.closest(
+        '#app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
+      )
+    ) {
+      return false;
+    }
+    const inPages = Boolean(target.closest('.document-pages-wrapper, .pdf-page-container'));
+    if (inPages) return true;
+    if (target === this._scrollContainer && typeof clientX === 'number' && typeof clientY === 'number') {
+      const rect = this._scrollContainer.getBoundingClientRect();
+      // Exclude native scrollbars along the edges of the scroll container
+      const insideClientX = clientX >= rect.left && clientX < rect.left + this._scrollContainer.clientWidth;
+      const insideClientY = clientY >= rect.top && clientY < rect.top + this._scrollContainer.clientHeight;
+      return insideClientX && insideClientY;
+    }
+    return false;
+  }
+
   private syncFloatingToolCursorAppearance(
     forceStylusEraser: boolean = false,
     targetCanvas?: HTMLCanvasElement
@@ -3925,7 +4019,11 @@ class VeditorApp {
         )
       : null;
 
-    if (!spec || this._handPan || (targetCanvas && targetCanvas.style.cursor !== 'none')) {
+    const hasOverrideCursor = Boolean(targetCanvas && targetCanvas.style.cursor !== 'none');
+    const lockWritingCursor = Boolean(spec && !this._handPan && !hasOverrideCursor);
+    document.body.classList.toggle('writing-cursor-locked', lockWritingCursor);
+
+    if (!spec || this._handPan || hasOverrideCursor) {
       if (this._floatingCursorVisible) {
         this._floatingCursorVisible = false;
         el.style.display = 'none';
@@ -3940,21 +4038,18 @@ class VeditorApp {
       el.innerHTML = spec.svg;
     }
 
-    // When invoked from updateCanvasCursors() (e.g. right after opening a PDF,
-    // switching tools, or committing a zoom while the pointer is stationary over
-    // the canvas), verify the pointer is actually over a `cursor: none` canvas
-    // and show/reposition immediately so the OS arrow never appears.
+    // When invoked from updateCanvasCursors(), scroll, focus, or page mount while
+    // the pointer is stationary over the PDF writing area, verify the pointer is
+    // inside the writing area and show/reposition immediately so the OS arrow never appears.
     if (!targetCanvas && this._floatingCursorLastClient) {
       const { x, y } = this._floatingCursorLastClient;
       const elUnder = !pointerHandler.isPointerDown
         ? document.elementFromPoint(x, y)
         : null;
-      const overHiddenCanvas =
+      const overWritingArea =
         pointerHandler.isPointerDown ||
-        (elUnder instanceof HTMLCanvasElement &&
-          elUnder.classList.contains('scratchpad-canvas') &&
-          elUnder.style.cursor === 'none');
-      if (overHiddenCanvas) {
+        this.isTargetInPdfWritingArea(elUnder, x, y);
+      if (overWritingArea) {
         if (!this._floatingCursorVisible) {
           this._floatingCursorVisible = true;
           el.style.display = 'block';

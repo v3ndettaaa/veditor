@@ -64,7 +64,7 @@ import {
 } from '../annotations/selection';
 import { floatingPropsBar } from '../ui/components/floating-props';
 import { openInlineEditor } from '../ui/components/inline-editor';
-import { drawingCursorValue } from '../ui/cursor';
+import { drawingCursorValue, isWritingCursorTool } from '../ui/cursor';
 import { isElectron } from '../core/platform';
 import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
 
@@ -4240,6 +4240,14 @@ export class PointerHandler {
       return;
     }
 
+    // While actively writing, highlighting, or erasing, keep the writing cursor
+    // locked unconditionally over the PDF canvas (never revert to move/resize/pointer).
+    if (isWritingCursorTool(store.activeTool)) {
+      floatingPropsBar?.setHoverState(false);
+      this.setCanvasCursor(canvas, this.getCachedDrawingCursor());
+      return;
+    }
+
     const selected = pageAnns.filter(a => store.selectedAnnotationIds.has(a.id));
     if (selected.length > 0) {
       if (selected.length === 1 && selected[0].type === 'sticky-note' && !selected[0].collapsed) {
@@ -4320,9 +4328,7 @@ export class PointerHandler {
       return;
     }
 
-    if (selected.length > 0) {
-      this.setCanvasCursor(canvas, this.getCachedDrawingCursor());
-    }
+    this.setCanvasCursor(canvas, this.getCachedDrawingCursor());
   }
 
   /**

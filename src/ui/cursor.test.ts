@@ -92,9 +92,11 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
 
       expect(shouldUseFloatingToolCursor('pen', 'pen', true)).toBe(true);
       expect(shouldUseFloatingToolCursor('pen', 'circle', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('pen', 'crosshair', true)).toBe(false);
+      expect(shouldUseFloatingToolCursor('pen', 'crosshair', true)).toBe(true);
       expect(shouldUseFloatingToolCursor('highlighter', 'pen', true)).toBe(true);
       expect(shouldUseFloatingToolCursor('eraser', 'pen', true)).toBe(true);
+      expect(shouldUseFloatingToolCursor('rectangle', 'pen', true)).toBe(true);
+      expect(shouldUseFloatingToolCursor('text', 'pen', true)).toBe(true);
       expect(shouldUseFloatingToolCursor('select', 'pen', true)).toBe(false);
       expect(shouldUseFloatingToolCursor('hand', 'pen', true)).toBe(false);
 
@@ -104,14 +106,26 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
       expect(penSpec!.hotspotX).toBe(2);
       expect(penSpec!.hotspotY).toBe(22);
 
+      const penCrosshairSpec = buildFloatingToolCursorSpec('pen', 'crosshair', 1.0, true);
+      expect(penCrosshairSpec).not.toBeNull();
+      expect(penCrosshairSpec!.sig).toBe('pen|crosshair');
+      expect(penCrosshairSpec!.hotspotX).toBe(12);
+      expect(penCrosshairSpec!.hotspotY).toBe(12);
+
+      const rectSpec = buildFloatingToolCursorSpec('rectangle', 'pen', 1.0, true);
+      expect(rectSpec).not.toBeNull();
+      expect(rectSpec!.sig).toBe('rectangle|crosshair');
+
       const hlSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 1.25, true);
       expect(hlSpec).not.toBeNull();
       expect(hlSpec!.svg).toContain('<rect');
 
       withWindowElectron(true, () => {
         expect(drawingCursorValue('pen', 'pen', 1.0)).toBe('none');
+        expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe('none');
         expect(drawingCursorValue('highlighter', 'pen', 1.0)).toBe('none');
         expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe('none');
+        expect(drawingCursorValue('rectangle', 'pen', 1.0)).toBe('none');
         expect(drawingCursorValue('select', 'pen', 1.0)).toBe('default');
         expect(drawingCursorValue('hand', 'pen', 1.0)).toBe('grab');
       });

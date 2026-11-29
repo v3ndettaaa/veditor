@@ -1,1379 +1,1918 @@
-/**
- * Landing Page & Document Library Studio Styles
- * High-craft editorial studio aesthetic with 60-30-10 color discipline,
- * authentic miniature paper/PDF cover previews, gallery grid & compact list views.
- */
+/* ==========================================================================
+   Editorial Document Shelf & Library Studio — Landing Page Styles
+   Inspired by Noteshelf's tactile stationery warmth + Goodnotes' folder cards.
+   Adaptive Warm Editorial Paper (Light) & Deep Obsidian Studio (Dark).
+   ========================================================================== */
 
-.tabular-nums {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+/* Full-bleed viewport takeover when no document is active */
+.document-scroll-container:has(.empty-state-view[style*="flex"]) {
+  overflow: hidden;
+  padding: 0;
 }
 
-.landing-container {
-  width: 100%;
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: 52px 36px 88px;
+.document-pages-wrapper:has(> .empty-state-view[style*="flex"]) {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  padding: 0 !important;
   display: flex;
   flex-direction: column;
+}
+
+.empty-state-view:has(> .shelf-app) {
+  overflow: hidden;
+  height: 100%;
+  width: 100%;
+  padding: 0;
+}
+
+/* Unified single top bar on the clean Landing Page (no open document/tabs) */
+body.is-landing-unified-header #app-header {
+  display: none;
+}
+
+/* Show embedded app utilities & brand mark ONLY when #app-header is unified away */
+.shelf-header-app-utils {
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+
+body.is-landing-unified-header .shelf-app:not(.is-compact-host) .shelf-header-app-utils {
+  display: inline-flex;
+}
+
+.shelf-header-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--shelf-border-strong);
+  flex-shrink: 0;
+}
+
+.shelf-brand-row .shelf-brand-unified {
+  display: none;
+  gap: 11px;
+  padding: 4px 12px 4px 4px;
+  margin-inline-start: -4px;
+  border-radius: 13px;
+}
+
+.shelf-brand-fallback {
+  display: inline;
+}
+
+body.is-landing-unified-header .shelf-app:not(.is-compact-host) .shelf-brand-row .shelf-brand-unified {
+  display: inline-flex;
+}
+
+body.is-landing-unified-header .shelf-app:not(.is-compact-host) .shelf-brand-fallback {
+  display: none;
+}
+
+.shelf-brand-unified .header-logo-frame {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+}
+
+.shelf-brand-unified .header-logo-icon {
+  width: 23px;
+  height: 23px;
+  border-radius: 6.5px;
+}
+
+.shelf-brand-unified .header-logo-wordmark {
+  font-size: 25px;
+  letter-spacing: -0.04em;
+  line-height: 1.12;
+  padding-bottom: 2px;
+}
+
+/* ==========================================================================
+   Shelf Theme Tokens
+   ========================================================================== */
+
+body.theme-dark .shelf-app,
+:root .shelf-app {
+  --shelf-sidebar-bg: #0c0c10;
+  --shelf-stage-bg: #07070a;
+  --shelf-border: rgba(255, 255, 255, 0.07);
+  --shelf-border-strong: rgba(255, 255, 255, 0.14);
+  --shelf-ink: #f4f3ee;
+  --shelf-ink-muted: #92919c;
+  --shelf-ink-faint: #676670;
+
+  /* Quick-filter 2x2 tiles */
+  --tile-home-bg: #15151c;
+  --tile-starred-bg: rgba(217, 155, 38, 0.13);
+  --tile-unfiled-bg: rgba(56, 189, 248, 0.11);
+  --tile-trash-bg: rgba(255, 255, 255, 0.055);
+  --tile-active-bg: #f3f1ec;
+  --tile-active-fg: #0d0d11;
+  --tile-hover-ring: rgba(255, 255, 255, 0.15);
+
+  /* Templates showcase banner */
+  --templates-bg: rgba(45, 138, 120, 0.13);
+  --templates-bg-hover: rgba(45, 138, 120, 0.19);
+  --templates-title: #7dd3c0;
+  --templates-sub: rgba(164, 224, 211, 0.78);
+  --templates-sheet-bg: #191d1f;
+  --templates-sheet-border: rgba(255, 255, 255, 0.12);
+
+  /* Quick action cards */
+  --action-card-bg: #111116;
+  --action-card-hover: #17171f;
+  --action-card-border: rgba(255, 255, 255, 0.08);
+  --action-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+
+  /* Book cover elevation & popover */
+  --cover-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --cover-shadow-hover: 0 20px 38px rgba(0, 0, 0, 0.68), 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shelf-popover-bg: #15151c;
+  --shelf-hover-wash: rgba(255, 255, 255, 0.06);
+  --shelf-active-wash: rgba(255, 255, 255, 0.1);
+  --shelf-star-gold: #f5b83d;
+}
+
+body.theme-light .shelf-app {
+  --shelf-sidebar-bg: #faf9f5;
+  --shelf-stage-bg: #f3f1ea;
+  --shelf-border: rgba(24, 23, 20, 0.075);
+  --shelf-border-strong: rgba(24, 23, 20, 0.14);
+  --shelf-ink: #171614;
+  --shelf-ink-muted: #6c6a63;
+  --shelf-ink-faint: #97948b;
+
+  /* Noteshelf warm stationery pastel tiles */
+  --tile-home-bg: #eceae2;
+  --tile-starred-bg: #f6efe0;
+  --tile-unfiled-bg: #e6f0f5;
+  --tile-trash-bg: #efece6;
+  --tile-active-bg: #141416;
+  --tile-active-fg: #faf9f5;
+  --tile-hover-ring: rgba(20, 20, 22, 0.14);
+
+  /* Noteshelf sage linen Templates banner */
+  --templates-bg: #eaf2ec;
+  --templates-bg-hover: #e1ece4;
+  --templates-title: #246a61;
+  --templates-sub: #477b73;
+  --templates-sheet-bg: #ffffff;
+  --templates-sheet-border: rgba(36, 106, 97, 0.16);
+
+  /* Crisp white/alabaster quick action cards */
+  --action-card-bg: #faf9f6;
+  --action-card-hover: #ffffff;
+  --action-card-border: rgba(24, 23, 20, 0.08);
+  --action-card-shadow: 0 2px 8px rgba(24, 22, 16, 0.04);
+
+  /* Tactile paper shadows */
+  --cover-shadow: 0 10px 24px rgba(32, 28, 20, 0.11), 0 2px 5px rgba(32, 28, 20, 0.06);
+  --cover-shadow-hover: 0 18px 36px rgba(32, 28, 20, 0.16), 0 5px 12px rgba(32, 28, 20, 0.08);
+  --shelf-popover-bg: #ffffff;
+  --shelf-hover-wash: rgba(24, 23, 20, 0.045);
+  --shelf-active-wash: rgba(24, 23, 20, 0.08);
+  --shelf-star-gold: #d99b26;
+}
+
+/* ==========================================================================
+   Root Two-Pane Layout
+   ========================================================================== */
+
+.shelf-app {
+  --shelf-sidebar-offset: 268px;
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--shelf-stage-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  -webkit-font-smoothing: antialiased;
+}
+
+.shelf-app.is-sidebar-collapsed {
+  --shelf-sidebar-offset: 0px;
+}
+
+/* Add-Tab modal compact host */
+.add-tab-landing-body .shelf-app.is-compact-host {
+  height: 76vh;
+  max-height: 680px;
+  min-height: 460px;
+}
+
+.shelf-drawer-backdrop {
+  display: none;
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(3px);
+  z-index: 30;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-spring);
+}
+
+/* ==========================================================================
+   Left Sidebar Rail (Noteshelf Editorial DNA)
+   ========================================================================== */
+
+.shelf-sidebar {
+  width: 268px;
+  flex: 0 0 268px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--shelf-sidebar-bg);
+  border-inline-end: 1px solid var(--shelf-border);
+  padding: 16px 16px 20px;
+  box-sizing: border-box;
+  z-index: 35;
+  transform: translateX(0);
+  transition:
+    margin-inline-start 240ms var(--ease-spring),
+    transform 240ms var(--ease-spring),
+    opacity 200ms var(--ease-spring);
+}
+
+.shelf-app.is-sidebar-collapsed .shelf-sidebar {
+  margin-inline-start: -268px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.shelf-sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-bottom: 14px;
+}
+
+.shelf-brand-row {
+  padding: 0 2px;
+  margin-bottom: 18px;
+}
+
+.shelf-brand-wordmark {
+  font-family: var(--font-editorial);
+  font-size: 29px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.05;
+  color: var(--shelf-ink);
+  user-select: none;
+}
+
+.shelf-sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-inline-end: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--shelf-border-strong) transparent;
+}
+
+/* 2x2 Quick-Filter Tile Grid */
+.shelf-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.shelf-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   align-items: stretch;
-  color: var(--text-primary);
+  height: 76px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: var(--tile-home-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  cursor: pointer;
+  text-align: start;
+  transition:
+    transform 170ms var(--ease-spring),
+    background-color 180ms var(--ease-spring),
+    color 180ms var(--ease-spring),
+    border-color 170ms var(--ease-spring),
+    box-shadow 180ms var(--ease-spring);
+}
+
+.shelf-tile.is-tone-home {
+  background: var(--tile-home-bg);
+}
+.shelf-tile.is-tone-starred {
+  background: var(--tile-starred-bg);
+}
+.shelf-tile.is-tone-unfiled {
+  background: var(--tile-unfiled-bg);
+}
+.shelf-tile.is-tone-trash {
+  background: var(--tile-trash-bg);
+}
+
+.shelf-tile:hover:not(.is-active) {
+  transform: translateY(-1.5px);
+  border-color: var(--tile-hover-ring);
+}
+
+.shelf-tile:active {
+  transform: scale(0.975);
+}
+
+.shelf-tile.is-active {
+  background: var(--tile-active-bg);
+  color: var(--tile-active-fg);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.14);
+}
+
+.shelf-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.shelf-tile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+}
+
+.shelf-tile.is-tone-starred:not(.is-active) .shelf-tile-icon {
+  color: var(--shelf-star-gold);
+}
+
+.shelf-tile-count {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.shelf-tile.is-active .shelf-tile-count {
+  opacity: 0.92;
+}
+
+.shelf-tile-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Signature Noteshelf Templates Showcase Banner */
+.shelf-templates-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 13px 14px;
+  margin-bottom: 24px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: var(--templates-bg);
+  text-align: start;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    transform 180ms var(--ease-spring),
+    background-color 180ms var(--ease-spring),
+    border-color 180ms var(--ease-spring);
+}
+
+.shelf-templates-banner:hover {
+  background: var(--templates-bg-hover);
+  border-color: var(--templates-sheet-border);
+  transform: translateY(-1.5px);
+}
+
+.shelf-templates-banner:active {
+  transform: scale(0.985);
+}
+
+.shelf-templates-fan {
+  position: relative;
+  width: 56px;
+  height: 44px;
+  flex: 0 0 56px;
+}
+
+.shelf-fan-sheet {
+  position: absolute;
+  bottom: -2px;
+  width: 30px;
+  height: 40px;
+  border-radius: 4px;
+  background: var(--templates-sheet-bg);
+  border: 1px solid var(--templates-sheet-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+  transition: transform 220ms var(--ease-spring);
+}
+
+.shelf-fan-sheet.is-left {
+  left: 2px;
+  transform: rotate(-8deg);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0 6px,
+    rgba(36, 106, 97, 0.16) 6px 7px
+  );
+}
+
+.shelf-fan-sheet.is-mid {
+  left: 13px;
+  bottom: 1px;
+  z-index: 2;
+  background-image:
+    linear-gradient(to right, rgba(36, 106, 97, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(36, 106, 97, 0.14) 1px, transparent 1px);
+  background-size: 7px 7px;
+}
+
+.shelf-fan-sheet.is-right {
+  left: 24px;
+  transform: rotate(8deg);
+  background-image: radial-gradient(rgba(36, 106, 97, 0.28) 1px, transparent 1px);
+  background-size: 6px 6px;
+}
+
+.shelf-templates-banner:hover .shelf-fan-sheet.is-left {
+  transform: translateX(-3px) rotate(-13deg);
+}
+
+.shelf-templates-banner:hover .shelf-fan-sheet.is-mid {
+  transform: translateY(-3px);
+}
+
+.shelf-templates-banner:hover .shelf-fan-sheet.is-right {
+  transform: translateX(3px) rotate(13deg);
+}
+
+.shelf-templates-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.shelf-templates-title {
+  font-family: var(--font-editorial);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--templates-title);
+  line-height: 1.18;
+}
+
+.shelf-templates-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--templates-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Collapsible Categories List */
+.shelf-categories-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.shelf-categories-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 4px 10px;
+  background: transparent;
+  border: none;
+  color: var(--shelf-ink);
+  cursor: pointer;
+  text-align: start;
+}
+
+.shelf-categories-heading {
+  font-family: var(--font-editorial);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.shelf-categories-chevron {
+  display: inline-flex;
+  color: var(--shelf-ink-muted);
+  transition: transform 200ms var(--ease-spring);
+}
+
+.shelf-categories-header:not(.is-expanded) .shelf-categories-chevron {
+  transform: rotate(-90deg);
+}
+
+.shelf-categories-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shelf-categories-list.is-collapsed {
+  display: none;
+}
+
+.shelf-category-row,
+.shelf-new-category-btn {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-spring),
+    color 150ms var(--ease-spring),
+    transform 150ms var(--ease-spring);
+}
+
+.shelf-category-row:hover,
+.shelf-new-category-btn:hover {
+  background: var(--shelf-hover-wash);
+}
+
+.shelf-category-row.is-active {
+  background: var(--shelf-active-wash);
+  font-weight: 600;
+}
+
+.shelf-category-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cat-color, var(--shelf-ink-muted));
+  flex-shrink: 0;
+}
+
+.shelf-category-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shelf-category-count {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-new-category-btn {
+  margin-top: 6px;
+  color: var(--shelf-ink-muted);
+}
+
+.shelf-new-category-btn:hover {
+  color: var(--shelf-ink);
+}
+
+.shelf-new-category-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Right Main Document Shelf Stage
+   ========================================================================== */
+
+.shelf-stage {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--shelf-stage-bg);
+}
+
+/* Minimalist Top Stage Bar */
+.shelf-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 58px;
+  flex: 0 0 58px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--shelf-border);
   box-sizing: border-box;
 }
 
-/* --------------------------------------------------- Studio Hero & Dropzone */
-
-.landing-intro {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(420px, 0.92fr);
-  align-items: stretch;
-  gap: 56px;
-  margin-bottom: 64px;
+.shelf-header-left {
   position: relative;
-}
-
-.landing-intro::before {
-  content: "";
-  position: absolute;
-  width: 480px;
-  height: 480px;
-  right: 2%;
-  top: -160px;
-  border-radius: 50%;
-  background: radial-gradient(circle, var(--accent-glow), transparent 68%);
-  filter: blur(28px);
-  pointer-events: none;
-  opacity: 0.65;
-}
-
-.landing-hero {
+  z-index: 2;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: start;
-  max-width: 640px;
-  animation: landingFadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-  position: relative;
-  z-index: 1;
-}
-
-.landing-kicker {
-  display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  margin-bottom: 18px;
+  min-width: 0;
 }
 
-.landing-kicker svg {
-  color: var(--accent);
+.shelf-icon-btn.shelf-header-expand-btn {
+  display: none;
+}
+
+.shelf-app.is-sidebar-collapsed .shelf-icon-btn.shelf-header-expand-btn {
+  display: inline-flex;
+}
+
+.shelf-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--shelf-border);
+  background: transparent;
+  color: var(--shelf-ink-muted);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms var(--ease-spring), color 150ms var(--ease-spring);
+}
+
+.shelf-back-btn:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-ink);
+}
+
+.shelf-header-center {
+  position: absolute;
+  inset-inline-start: calc(50% - var(--shelf-sidebar-offset, 0px) / 2);
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  max-width: min(320px, calc(100% - 260px));
+  min-width: 0;
+  pointer-events: none;
+  transition: inset-inline-start 240ms var(--ease-spring), opacity 160ms ease;
+}
+
+[dir="rtl"] .shelf-header-center {
+  transform: translate(50%, -50%);
+}
+
+@media (max-width: 1180px) {
+  .shelf-header:has(.shelf-search-shell.is-open) .shelf-header-center {
+    opacity: 0;
+  }
+}
+
+.shelf-header-folder-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
   flex-shrink: 0;
 }
 
-.landing-title {
-  font-family: var(--font-display);
-  font-size: clamp(40px, 4.6vw, 62px);
-  font-weight: 800;
-  line-height: 1.08;
-  letter-spacing: -0.04em;
-  margin: 0 0 18px;
-  color: var(--text-primary);
-  text-wrap: balance;
-}
-
-.landing-title span {
-  background: var(--accent-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.landing-subtitle {
-  font-size: 15.5px;
-  line-height: 1.65;
-  color: var(--text-secondary);
-  margin: 0 0 28px;
-  max-width: 56ch;
-}
-
-.landing-metrics-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 20px;
-  padding-top: 22px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.landing-metric-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.landing-metric-val {
-  font-family: var(--font-mono);
-  font-size: 16px;
-  font-weight: 700;
+.shelf-header-title {
+  margin: 0;
+  font-family: var(--font-editorial);
+  font-size: 20px;
+  font-weight: 600;
   letter-spacing: -0.02em;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
+  color: var(--shelf-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.landing-metric-label {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
-.landing-metric-divider {
-  width: 1px;
-  height: 28px;
-  background: var(--border-subtle);
-}
-
-/* Studio Launchpad Dropzone */
-.landing-dropzone {
-  width: 100%;
-  padding: 36px 32px 28px;
-  border-radius: 20px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-medium);
-  box-shadow: var(--shadow-md);
+.shelf-header-right {
+  position: relative;
+  z-index: 2;
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shelf-icon-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  text-align: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--shelf-ink-muted);
   cursor: pointer;
-  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1),
-              background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-  position: relative;
-  z-index: 1;
-  animation: landingFadeIn 0.42s 0.05s both cubic-bezier(0.16, 1, 0.3, 1);
+  flex-shrink: 0;
+  transition:
+    background-color 150ms var(--ease-spring),
+    color 150ms var(--ease-spring),
+    transform 140ms var(--ease-spring);
 }
 
-.landing-dropzone:hover,
-.landing-dropzone.is-dragover {
-  border-color: var(--accent);
-  background: var(--bg-surface-elevated);
-  box-shadow: var(--shadow-lg), 0 0 0 3px var(--accent-glow);
-  transform: translateY(-2px);
+.shelf-icon-btn.is-sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
 }
 
-.dropzone-sheet-graphic {
-  position: relative;
-  width: 68px;
-  height: 76px;
-  margin-bottom: 18px;
-  display: flex;
+.shelf-icon-btn:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-ink);
+}
+
+.shelf-icon-btn:active {
+  transform: scale(0.93);
+}
+
+.shelf-icon-btn:focus-visible,
+.shelf-tile:focus-visible,
+.shelf-templates-banner:focus-visible,
+.shelf-action-card:focus-visible,
+.shelf-category-row:focus-visible,
+.shelf-chevron-btn:focus-visible,
+.shelf-star-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Inline Expandable Search */
+.shelf-search-shell {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  border-radius: 9px;
+  transition: background-color 180ms var(--ease-spring), border-color 180ms var(--ease-spring);
+}
+
+.shelf-search-shell.is-open {
+  gap: 7px;
+  padding: 0 8px 0 10px;
+  background: var(--action-card-bg);
+  border: 1px solid var(--shelf-border-strong);
+  width: min(230px, 34vw);
+  animation: shelfSearchReveal 190ms var(--ease-spring);
+}
+
+@keyframes shelfSearchReveal {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.shelf-search-leading {
+  display: inline-flex;
+  color: var(--shelf-ink-faint);
+  flex-shrink: 0;
+}
+
+.shelf-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 13px;
+  outline: none;
+}
+
+.shelf-search-input::placeholder {
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.shelf-search-close {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.dropzone-sheet-back {
-  position: absolute;
-  width: 52px;
-  height: 64px;
-  border-radius: 12px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-medium);
-  transform: rotate(-8deg) translate(-6px, 2px);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.landing-dropzone:hover .dropzone-sheet-back {
-  transform: rotate(-12deg) translate(-9px, 1px);
-}
-
-.dropzone-sheet-front {
-  position: relative;
-  width: 56px;
-  height: 68px;
-  border-radius: 14px;
-  background: var(--accent-gradient);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  box-shadow: 0 10px 24px var(--accent-glow);
-  transform: rotate(3deg);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.landing-dropzone:hover .dropzone-sheet-front {
-  transform: rotate(0deg) scale(1.03);
-}
-
-.dropzone-icon-plus {
-  position: absolute;
-  right: -5px;
-  bottom: -5px;
   width: 22px;
   height: 22px;
-  display: grid;
-  place-items: center;
-  background: var(--text-primary);
-  color: var(--bg-app);
-  border: 2.5px solid var(--bg-surface);
-  border-radius: 50%;
-}
-
-.dropzone-prompt {
-  font-family: var(--font-display);
-  font-size: 17.5px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: var(--text-primary);
-  margin-bottom: 6px;
-}
-
-.dropzone-hint {
-  font-size: 13px;
-  color: var(--text-secondary);
-  margin-bottom: 22px;
-}
-
-.dropzone-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-
-.dropzone-quick-templates {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 22px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-  width: 100%;
-}
-
-.dropzone-quick-label {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-weight: 500;
-  margin-inline-end: 4px;
-}
-
-.dropzone-template-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.dropzone-template-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--accent);
-  color: var(--text-primary);
-}
-
-/* --------------------------------------------------- Document Library Studio */
-
-.landing-section.library-studio {
-  width: 100%;
-  margin-bottom: 56px;
-  padding: 26px 28px 30px;
-  border-radius: 20px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.library-command-shell {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  margin-bottom: 22px;
-}
-
-.library-top-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 16px;
-}
-
-.landing-section-title {
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text-primary);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.landing-section-title > div {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.library-heading-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.library-total-summary {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.landing-section-title small {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.landing-section-icon {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  color: var(--accent);
-  background: var(--accent-subtle);
-  border: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.library-controls-cluster {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-/* Search Input Box */
-.library-search-box {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 240px;
-}
-
-.library-search-icon {
-  position: absolute;
-  inset-inline-start: 10px;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  pointer-events: none;
-}
-
-.library-search-input {
-  width: 100%;
-  height: 34px;
-  padding-inline-start: 32px;
-  padding-inline-end: 28px;
-  border-radius: 8px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 12.5px;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.library-search-input::placeholder {
-  color: var(--text-muted);
-}
-
-.library-search-input:hover {
-  border-color: var(--border-medium);
-}
-
-.library-search-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-subtle);
-}
-
-.library-search-clear {
-  position: absolute;
-  inset-inline-end: 6px;
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.library-search-clear[hidden] {
-  display: none !important;
-}
-
-.library-search-clear:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
-
-/* Sort Select */
-.library-sort-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.library-sort-icon {
-  position: absolute;
-  inset-inline-start: 10px;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  pointer-events: none;
-}
-
-.library-sort-select.field {
-  min-height: 34px;
-  height: 34px;
-  width: auto;
-  padding-inline-start: 28px;
-  padding-inline-end: 26px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  border-color: var(--border-subtle);
-}
-
-/* Segmented View Mode Toggle */
-.library-view-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 8px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-}
-
-.library-view-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--shelf-ink-muted);
   cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.library-view-btn:hover {
-  color: var(--text-primary);
+.shelf-search-close:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-ink);
 }
 
-.library-view-btn.active {
-  background: var(--bg-surface);
-  color: var(--accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
-}
+/* ==========================================================================
+   Scrollable Shelf Canvas & 3-Card Quick Action Strip
+   ========================================================================== */
 
-/* ------------------------------------------- Folder Categorization Tabs Bar */
-
-.folder-tabs-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.folder-pills-scroll {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.shelf-scroll {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 24px 36px 56px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--shelf-border-strong) transparent;
 }
 
-.folder-tab-pill {
+.shelf-stage-inner {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+/* 3-Card Noteshelf Quick Action Strip */
+.shelf-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 30px;
+}
+
+.shelf-action-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 62px;
+  padding: 0 20px;
+  border-radius: 14px;
+  border: 1px solid var(--action-card-border);
+  background: var(--action-card-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: var(--action-card-shadow);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    transform 180ms var(--ease-spring),
+    background-color 180ms var(--ease-spring),
+    border-color 180ms var(--ease-spring),
+    box-shadow 180ms var(--ease-spring);
+}
+
+.shelf-action-card:hover {
+  transform: translateY(-2px);
+  background: var(--action-card-hover);
+  border-color: var(--shelf-border-strong);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
+}
+
+.shelf-action-card:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.shelf-action-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  transition: transform 200ms var(--ease-spring);
+}
+
+.shelf-action-card:hover .shelf-action-badge {
+  transform: scale(1.07);
+}
+
+.shelf-action-badge.is-quick-note {
+  border-radius: 50%;
+  background: rgba(56, 152, 236, 0.15);
+  color: #2589df;
+}
+
+body.theme-dark .shelf-action-badge.is-quick-note {
+  background: rgba(96, 165, 250, 0.18);
+  color: #60a5fa;
+}
+
+.shelf-action-badge.is-notebook {
+  background: rgba(217, 155, 38, 0.14);
+  color: #c88616;
+}
+
+body.theme-dark .shelf-action-badge.is-notebook {
+  background: rgba(251, 191, 36, 0.15);
+  color: #fbbf24;
+}
+
+.shelf-action-badge.is-import {
+  background: rgba(100, 116, 139, 0.13);
+  color: var(--shelf-ink-muted);
+}
+
+.shelf-action-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Trash Action Bar */
+.shelf-trash-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 18px;
+  margin-bottom: 26px;
+  border-radius: 14px;
+  border: 1px solid var(--action-card-border);
+  background: var(--action-card-bg);
+}
+
+.shelf-trash-note {
+  font-size: 13px;
+  color: var(--shelf-ink-muted);
+}
+
+.shelf-trash-empty-btn {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.folder-tab-pill:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-medium);
-  color: var(--text-primary);
-}
-
-.folder-tab-pill.active {
-  background: var(--bg-surface-hover);
-  border-color: var(--accent);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.folder-pill-icon {
-  display: inline-flex;
-  align-items: center;
-}
-
-.folder-tab-pill .folder-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-
-.folder-tab-pill.active .folder-count {
-  background: var(--accent);
-  color: #fff;
-}
-
-.folder-new-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  background: transparent;
-  border: 1px dashed var(--border-medium);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
-}
-
-.folder-new-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-subtle);
-}
-
-.folder-action-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 14px;
-  margin-bottom: 16px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  font-size: 12.5px;
-}
-
-.folder-action-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-}
-
-.folder-action-info strong {
-  color: var(--text-primary);
-}
-
-.folder-action-swatch {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  display: grid;
-  place-items: center;
-}
-
-.folder-danger-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: transparent;
-  border: 1px solid transparent;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: var(--danger-subtle);
   color: var(--danger);
-  font-family: inherit;
-  font-size: 12px;
+  font-family: var(--font-display);
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  padding: 5px 10px;
-  border-radius: 6px;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+  transition: transform 150ms var(--ease-spring), opacity 150ms;
 }
 
-.folder-danger-btn:hover {
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(239, 68, 68, 0.25);
+.shelf-trash-empty-btn:hover {
+  opacity: 0.88;
+  transform: translateY(-1px);
 }
 
-/* ------------------------------------------- Gallery Cards & Cover Previews */
+/* ==========================================================================
+   Unified Tactile Shelf Grid (Goodnotes Folders + Noteshelf Book Covers)
+   ========================================================================== */
 
-.recent-grid.is-gallery {
+.shelf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 32px 26px;
+  align-items: start;
 }
 
-.recent-card.is-gallery-card {
+.shelf-item-card {
   display: flex;
   flex-direction: column;
-  padding: 0;
-  border-radius: 14px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
-  overflow: hidden;
+  align-items: center;
   cursor: pointer;
-  transition: transform 200ms var(--ease-spring),
-              border-color 180ms ease,
-              box-shadow 200ms var(--ease-spring);
+  user-select: none;
+  min-width: 0;
 }
 
-.recent-card.is-gallery-card:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-3px);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+.shelf-item-card.is-entering {
+  animation: shelfCardRise 260ms var(--ease-spring) backwards;
+  animation-delay: var(--stagger, 0ms);
 }
 
-.recent-card-cover {
+@keyframes shelfCardRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Goodnotes-Inspired Tactile Folder Card */
+.shelf-folder-card {
+  --folder-front-fill: color-mix(in srgb, var(--folder-color, #8b5cf6) 66%, #1c1c26);
+  --folder-back-fill: color-mix(in srgb, var(--folder-color, #8b5cf6) 46%, #14141c);
+}
+
+body.theme-light .shelf-folder-card {
+  --folder-front-fill: color-mix(in srgb, var(--folder-color, #8b5cf6) 68%, #ffffff);
+  --folder-back-fill: color-mix(in srgb, var(--folder-color, #8b5cf6) 54%, #e5e2d8);
+}
+
+.shelf-folder-visual {
   position: relative;
   width: 100%;
-  height: 148px;
-  background: color-mix(in srgb, var(--bg-app) 65%, var(--bg-surface));
-  border-bottom: 1px solid var(--border-subtle);
+  aspect-ratio: 3 / 4;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px 24px 0;
+  padding: 12px 4px;
   box-sizing: border-box;
-  overflow: hidden;
+  transition: transform 210ms var(--ease-spring);
 }
 
-/* Miniature Document Sheet inside Cover Stage */
-.doc-cover-sheet {
+.shelf-folder-svg {
+  width: 100%;
+  height: auto;
+  filter: drop-shadow(0 10px 18px rgba(32, 28, 20, 0.1));
+  transition: filter 210ms var(--ease-spring);
+}
+
+body.theme-dark .shelf-folder-svg {
+  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.52));
+}
+
+.shelf-folder-flap {
+  transform-origin: center bottom;
+  transition: transform 210ms var(--ease-spring);
+}
+
+.shelf-folder-emblem {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 22px;
+  color: rgba(15, 23, 42, 0.36);
+  pointer-events: none;
+  transition: transform 210ms var(--ease-spring);
+}
+
+body.theme-dark .shelf-folder-emblem {
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.shelf-folder-card:hover .shelf-folder-visual {
+  transform: translateY(-5px);
+}
+
+.shelf-folder-card:hover .shelf-folder-flap {
+  transform: translateY(-2.5px);
+}
+
+.shelf-folder-card:hover .shelf-folder-emblem {
+  transform: translateY(-2.5px) scale(1.04);
+}
+
+/* Noteshelf Portrait Book / Document Cover Card */
+.shelf-cover-frame {
   position: relative;
-  width: 108px;
-  height: 132px;
-  border-radius: 6px 6px 0 0;
-  background: #ffffff;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 5px 12px 12px 5px;
   overflow: hidden;
-  transition: transform 220ms var(--ease-spring-pop);
-  flex-shrink: 0;
+  background: var(--action-card-bg);
+  box-shadow: var(--cover-shadow);
+  transform: translateY(0) scale(1);
+  transition:
+    transform 220ms var(--ease-spring),
+    box-shadow 220ms var(--ease-spring);
 }
 
-.recent-card.is-gallery-card:hover .doc-cover-sheet {
-  transform: translateY(-4px) scale(1.025);
+.shelf-doc-card.is-trashed .shelf-cover-frame {
+  opacity: 0.72;
+  filter: saturate(0.65);
 }
 
-.doc-cover-img {
+.shelf-doc-card:hover .shelf-cover-frame {
+  transform: translateY(-5px) scale(1.012);
+  box-shadow: var(--cover-shadow-hover);
+}
+
+.shelf-doc-card:active .shelf-cover-frame {
+  transform: translateY(-2px) scale(0.995);
+}
+
+/* Realistic book spine crease on left edge */
+.shelf-book-spine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: 0;
+  width: 14px;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.16) 0%,
+    rgba(255, 255, 255, 0.24) 24%,
+    rgba(0, 0, 0, 0.1) 52%,
+    rgba(255, 255, 255, 0.08) 76%,
+    transparent 100%
+  );
+}
+
+/* Subtle diagonal paper sheen sweep on hover */
+.shelf-cover-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(
+    118deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.16) 46%,
+    transparent 70%
+  );
+  opacity: 0;
+  transform: translateX(-35%);
+  transition: opacity 220ms var(--ease-spring), transform 460ms var(--ease-spring);
+}
+
+.shelf-doc-card:hover .shelf-cover-sheen {
+  opacity: 1;
+  transform: translateX(35%);
+}
+
+/* Cover Art Variants */
+.shelf-cover-art {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.shelf-cover-art.is-book-cover svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.shelf-cover-img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: top center;
-  display: block;
 }
 
-/* Hardcover Notebook Cover Presentation in Library (Gallery & List) */
-.doc-cover-sheet.is-book-cover {
-  width: 102px;
-  height: 134px;
-  border-radius: 5px;
-  background: transparent;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.34);
-  overflow: visible;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.shelf-cover-art.is-paper-sheet {
+  background-color: var(--sheet-bg, #fbfaf6);
 }
 
-.doc-cover-sheet.is-book-cover.is-landscape {
-  width: 136px;
-  height: 102px;
-  align-self: center;
-  margin-bottom: 12px;
-}
-
-.doc-cover-sheet.is-book-cover .nb-cover-svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.recent-list-thumb .doc-cover-sheet.is-book-cover {
-  width: 36px;
-  height: 46px;
-  border-radius: 3px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-}
-
-.recent-list-thumb .doc-cover-sheet.is-book-cover.is-landscape {
-  width: 44px;
-  height: 34px;
-  margin-bottom: 0;
-}
-
-/* Notebook Paper Miniature Styles */
-.doc-cover-sheet.is-notebook-sheet {
-  background-color: var(--sheet-bg, #fbfaf7);
-}
-
-.doc-cover-sheet.is-notebook-sheet[data-pattern="lined"] {
+.shelf-cover-art.is-paper-sheet[data-pattern="lined"] {
   background-image: repeating-linear-gradient(
     to bottom,
-    transparent 0px,
-    transparent 11px,
-    var(--sheet-rule, #cbd5e1) 11px,
-    var(--sheet-rule, #cbd5e1) 12px
+    transparent 0 18px,
+    var(--sheet-rule, #d4d0c5) 18px 19px
   );
-  background-position: 0 18px;
+  background-position: 0 24px;
 }
 
-.doc-cover-sheet.is-notebook-sheet[data-pattern="grid"] {
+.shelf-cover-art.is-paper-sheet[data-pattern="grid"] {
   background-image:
-    linear-gradient(to right, var(--sheet-rule, #cbd5e1) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--sheet-rule, #cbd5e1) 1px, transparent 1px);
-  background-size: 11px 11px;
+    linear-gradient(to right, var(--sheet-rule, #d4d0c5) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--sheet-rule, #d4d0c5) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
-.doc-cover-sheet.is-notebook-sheet[data-pattern="dots"] {
-  background-image: radial-gradient(var(--sheet-rule, #94a3b8) 1px, transparent 1px);
-  background-size: 10px 10px;
+.shelf-cover-art.is-paper-sheet[data-pattern="dotted"] {
+  background-image: radial-gradient(var(--sheet-rule, #b8b3a8) 1.25px, transparent 1.25px);
+  background-size: 14px 14px;
 }
 
-.doc-cover-sheet.is-notebook-sheet[data-pattern="isometric"] {
-  background-image:
-    linear-gradient(30deg, var(--sheet-rule, #cbd5e1) 1px, transparent 1px),
-    linear-gradient(150deg, var(--sheet-rule, #cbd5e1) 1px, transparent 1px);
-  background-size: 12px 12px;
-}
-
-.sheet-margin-line {
+.shelf-paper-margin {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 16px;
+  inset-inline-start: 28px;
   width: 1px;
-  background: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.35);
 }
 
-.sheet-notebook-badge {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  background: rgba(15, 23, 42, 0.08);
-  color: #334155;
-  display: grid;
-  place-items: center;
-}
-
-/* Typographic PDF Sheet Fallback */
-.doc-cover-sheet.is-pdf-sheet {
-  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-  padding: 16px 14px;
-  box-sizing: border-box;
+.shelf-cover-art.is-pdf-sheet {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  padding: 24px 20px 18px 26px;
+  box-sizing: border-box;
+  background: linear-gradient(180deg, #fcfbf8 0%, #f1efe7 100%);
+  color: #3f3d37;
 }
 
-.sheet-spine {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 4px;
-  background: var(--sheet-accent, var(--accent));
+body.theme-dark .shelf-cover-art.is-pdf-sheet {
+  background: linear-gradient(180deg, #1b1b24 0%, #13131a 100%);
+  color: #c5c4ce;
 }
 
-.sheet-lines {
+.shelf-pdf-lines {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding-left: 4px;
+  gap: 10px;
 }
 
-.sheet-line {
-  height: 4px;
-  border-radius: 2px;
-  background: #e2e8f0;
+.shelf-pdf-line {
+  display: block;
+  height: 5px;
   width: 100%;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: 0.14;
 }
 
-.sheet-line.is-title {
-  height: 6px;
+.shelf-pdf-line.is-head {
+  height: 9px;
   width: 68%;
-  background: #cbd5e1;
-  margin-bottom: 3px;
+  background: var(--sheet-accent, var(--accent));
+  opacity: 0.65;
+  margin-bottom: 6px;
 }
 
-.sheet-line.is-short {
-  width: 52%;
+.shelf-pdf-line.is-short {
+  width: 58%;
 }
 
-.sheet-type-mark {
-  align-self: flex-start;
-  margin-left: 4px;
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  color: var(--sheet-accent, #6366f1);
-  opacity: 0.85;
-}
-
-.cover-page-count {
-  position: absolute;
-  bottom: 6px;
-  right: 6px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(15, 23, 42, 0.76);
-  color: #f8fafc;
+.shelf-pdf-mark {
+  align-self: flex-end;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  backdrop-filter: blur(4px);
+  letter-spacing: 0.08em;
+  opacity: 0.45;
 }
 
-/* Hover Floating Quick Actions (Rename & Delete) */
-.recent-card-floating-actions {
+/* Inline Cover Favorite Star (Goodnotes Signature) */
+.shelf-star-btn {
   position: absolute;
-  top: 8px;
-  inset-inline-end: 8px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  opacity: 0;
-  transform: translateY(-2px);
-  transition: opacity 0.15s ease, transform 0.15s ease;
-}
-
-.recent-card.is-gallery-card:hover .recent-card-floating-actions,
-.recent-card.is-gallery-card:focus-within .recent-card-floating-actions {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.recent-floating-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-medium);
-  color: var(--text-secondary);
-  display: flex;
+  top: 10px;
+  inset-inline-end: 10px;
+  z-index: 6;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(18, 18, 22, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.9);
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  opacity: 0;
+  transform: scale(0.88);
+  transition:
+    opacity 160ms var(--ease-spring),
+    transform 180ms var(--ease-spring-pop),
+    background-color 150ms var(--ease-spring),
+    color 150ms var(--ease-spring);
 }
 
-.recent-floating-btn:hover {
-  background: var(--bg-surface-elevated);
-  color: var(--text-primary);
-  border-color: var(--border-strong);
+.shelf-doc-card:hover .shelf-star-btn,
+.shelf-star-btn:focus-visible,
+.shelf-star-btn.is-starred {
+  opacity: 1;
+  transform: scale(1);
 }
 
-.recent-floating-btn.is-danger:hover {
-  background: var(--danger-subtle);
-  color: var(--danger);
-  border-color: var(--danger);
+.shelf-star-btn.is-starred {
+  background: rgba(20, 20, 24, 0.56);
+  color: var(--shelf-star-gold);
 }
 
-/* Card Body & Footer */
-.recent-card-body {
-  padding: 14px 15px 12px;
+.shelf-star-btn:hover {
+  transform: scale(1.12);
+}
+
+.shelf-star-btn.is-popping {
+  animation: shelfStarPop 280ms var(--ease-spring-pop);
+}
+
+@keyframes shelfStarPop {
+  0% { transform: scale(0.82); }
+  55% { transform: scale(1.26); }
+  100% { transform: scale(1); }
+}
+
+/* Clean Centered Editorial Caption Below Cover (Noteshelf Signature) */
+.shelf-caption {
+  width: 100%;
+  margin-top: 12px;
+  text-align: center;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  flex: 1;
-  justify-content: space-between;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+  box-sizing: border-box;
 }
 
-.recent-card-info {
-  min-width: 0;
+.shelf-caption-title-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  max-width: 100%;
 }
 
-.recent-card-name {
+.shelf-caption-title {
+  font-family: var(--font-family);
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--text-primary);
+  letter-spacing: 0;
+  color: var(--shelf-ink);
+  line-height: 1.32;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-bottom: 4px;
 }
 
-.recent-rename-input.field {
-  min-height: 28px;
-  height: 28px;
-  padding: 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.recent-card-meta {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.recent-meta-folder {
+.shelf-chevron-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-weight: 600;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--shelf-ink-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms var(--ease-spring), color 140ms var(--ease-spring);
 }
 
-.recent-card-footer {
+.shelf-chevron-btn:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-ink);
+}
+
+.shelf-caption-date {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--shelf-ink-muted);
+  line-height: 1.35;
+}
+
+.shelf-caption-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shelf-ink-faint);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.shelf-rename-input {
+  width: 92%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1.5px solid var(--accent);
+  background: var(--action-card-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+}
+
+.shelf-rename-input.is-list {
+  width: min(320px, 100%);
+  text-align: start;
+}
+
+/* ==========================================================================
+   Compact Editorial List View
+   ========================================================================== */
+
+.shelf-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--shelf-border);
+}
+
+.shelf-list-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-subtle);
+  gap: 14px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--shelf-border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-spring);
 }
 
-.recent-folder-select-wrap {
+.shelf-list-row:hover {
+  background: var(--shelf-hover-wash);
+}
+
+.shelf-list-row.is-trashed {
+  opacity: 0.72;
+}
+
+.shelf-list-thumb {
+  width: 36px;
+  height: 48px;
+  border-radius: 3px 6px 6px 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+
+.shelf-list-folder-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--folder-color, #8b5cf6) 16%, transparent);
+  color: var(--folder-color, #8b5cf6);
+  flex-shrink: 0;
+}
+
+.shelf-list-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shelf-list-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--shelf-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shelf-list-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--shelf-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shelf-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.shelf-list-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--shelf-ink-faint);
+  cursor: pointer;
+  transition: color 150ms, background-color 150ms, transform 150ms var(--ease-spring-pop);
+}
+
+.shelf-list-star-btn:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-star-gold);
+}
+
+.shelf-list-star-btn.is-starred {
+  color: var(--shelf-star-gold);
+}
+
+.shelf-inline-pill-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  flex: 1;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--shelf-border-strong);
+  background: var(--action-card-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.recent-folder-dot {
-  width: 7px;
-  height: 7px;
+.shelf-inline-pill-btn:hover {
+  background: var(--action-card-hover);
+}
+
+/* ==========================================================================
+   Calm Empty States & Subtle Hints
+   ========================================================================== */
+
+.shelf-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 64px 20px 48px;
+  max-width: 420px;
+  margin: 0 auto;
+}
+
+.shelf-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--action-card-bg);
+  border: 1px solid var(--shelf-border);
+  color: var(--shelf-ink-muted);
+  margin-bottom: 16px;
+}
+
+.shelf-empty-title {
+  margin: 0 0 8px;
+  font-family: var(--font-editorial);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
+  color: var(--shelf-ink);
+}
+
+.shelf-empty-desc {
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--shelf-ink-muted);
+}
+
+.shelf-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.shelf-empty-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid var(--shelf-border-strong);
+  background: var(--action-card-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-spring), background-color 160ms;
+}
+
+.shelf-empty-btn:hover {
+  transform: translateY(-1px);
+  background: var(--action-card-hover);
+}
+
+.shelf-empty-btn.is-primary {
+  background: var(--tile-active-bg);
+  color: var(--tile-active-fg);
+  border-color: transparent;
+}
+
+.shelf-subtle-footer-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 44px;
+  font-size: 12.5px;
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-text-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--shelf-ink-muted);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.shelf-text-link-btn:hover {
+  color: var(--shelf-ink);
+}
+
+/* ==========================================================================
+   Delegated Context Popover Menu
+   ========================================================================== */
+
+.shelf-popover {
+  position: fixed;
+  z-index: 160;
+  min-width: 212px;
+  max-width: 260px;
+  padding: 6px;
+  border-radius: 13px;
+  border: 1px solid var(--shelf-border-strong);
+  background: var(--shelf-popover-bg);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.24), 0 4px 12px rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  transform-origin: top right;
+  animation: shelfPopIn 150ms var(--ease-spring-pop);
+}
+
+@keyframes shelfPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.shelf-pop-section-label {
+  padding: 5px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 33px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+
+.shelf-pop-item:hover {
+  background: var(--shelf-hover-wash);
+}
+
+.shelf-pop-item.is-selected {
+  font-weight: 600;
+}
+
+.shelf-pop-item.is-danger {
+  color: var(--danger);
+}
+
+.shelf-pop-item.is-danger:hover {
+  background: var(--danger-subtle);
+}
+
+.shelf-pop-check {
+  width: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.shelf-pop-dot {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
-.recent-folder-select {
-  padding: 3px 6px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  outline: none;
-  max-width: 150px;
-  text-overflow: ellipsis;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.recent-folder-select:hover,
-.recent-folder-select:focus {
-  background: var(--bg-surface);
-  border-color: var(--border-medium);
-  color: var(--text-primary);
-}
-
-.recent-open-hint {
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  transition: transform 0.15s ease, color 0.15s ease;
-}
-
-.recent-card.is-gallery-card:hover .recent-open-hint {
-  color: var(--accent);
-  transform: translateX(2px);
-}
-
-[dir="rtl"] .recent-card.is-gallery-card:hover .recent-open-hint {
-  transform: translateX(-2px) scaleX(-1);
-}
-
-/* -------------------------------------------------------- Compact List View */
-
-.recent-list {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--bg-surface-elevated);
-  overflow: hidden;
-}
-
-.recent-list-row {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 64px;
-  gap: 14px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  cursor: pointer;
-  transition: background-color 0.14s ease;
-  box-sizing: border-box;
-}
-
-.recent-list-row:last-child {
-  border-bottom: none;
-}
-
-.recent-list-row:hover {
-  background: var(--bg-surface-hover);
-}
-
-.recent-list-thumb {
-  width: 36px;
-  height: 46px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 4px;
-}
-
-.recent-list-thumb .doc-cover-sheet {
-  width: 36px;
-  height: 46px;
-  border-radius: 4px;
-  padding: 6px 5px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.1);
-}
-
-.recent-list-thumb .cover-page-count,
-.recent-list-thumb .sheet-notebook-badge,
-.recent-list-thumb .sheet-type-mark {
-  display: none;
-}
-
-.recent-list-main {
+.shelf-pop-truncate {
   flex: 1;
   min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.recent-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.shelf-pop-trailing {
   margin-inline-start: auto;
+  display: inline-flex;
+  color: var(--accent);
 }
 
-.recent-action-btn,
-.recent-remove-btn {
+.shelf-pop-divider {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--shelf-border);
+}
+
+/* ==========================================================================
+   Full-Stage Drag & Drop Veil
+   ========================================================================== */
+
+.shelf-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  background: color-mix(in srgb, var(--shelf-stage-bg) 82%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-spring);
 }
 
-.recent-action-btn:hover {
-  background: var(--bg-surface);
-  border-color: var(--border-subtle);
-  color: var(--text-primary);
+.shelf-drop-overlay.is-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.recent-remove-btn:hover {
-  background: rgba(239, 68, 68, 0.14);
-  color: var(--danger);
-}
-
-/* -------------------------------------------------------------- Empty State */
-
-.folder-empty-state {
-  padding: 44px 24px;
-  text-align: center;
-  background: var(--bg-surface-elevated);
-  border: 1px dashed var(--border-medium);
-  border-radius: 14px;
+.shelf-drop-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-}
-
-.folder-empty-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  background: var(--accent-subtle);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  margin-bottom: 14px;
-}
-
-.folder-empty-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin-bottom: 6px;
-}
-
-.folder-empty-desc {
-  font-size: 13px;
-  color: var(--text-secondary);
-  max-width: 44ch;
-  margin: 0 0 18px;
-  line-height: 1.55;
-}
-
-.folder-empty-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-
-/* ---------------------------------------------------- Feature Showcase Grid */
-
-.features-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 16px;
-  width: 100%;
-  margin-bottom: 48px;
-}
-
-.feature-box {
-  padding: 22px 24px;
-  border-radius: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  transition: border-color 180ms ease, background-color 180ms ease, transform 200ms var(--ease-spring), box-shadow 200ms var(--ease-spring);
-}
-
-.feature-box:hover {
-  border-color: var(--border-medium);
-  background: var(--bg-surface-elevated);
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.24);
-}
-
-.feature-icon-badge {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 14px;
-}
-
-.feature-box-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin-bottom: 6px;
-}
-
-.feature-box-desc {
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-  margin: 0;
-}
-
-/* ------------------------------------------- Keyboard Shortcuts Cheat Sheet */
-
-.shortcuts-sheet {
-  width: 100%;
-  padding: 22px 26px;
-  border-radius: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.shortcuts-sheet-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
-  font-weight: 700;
-  font-size: 14px;
-  color: var(--text-primary);
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 36px 48px;
+  border-radius: 20px;
+  border: 2px dashed var(--accent);
+  background: var(--action-card-bg);
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
 }
 
-.shortcuts-sheet-sub {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-muted);
+.shelf-drop-icon {
+  color: var(--accent);
+  margin-bottom: 4px;
 }
 
-.shortcuts-sheet-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 12px 24px;
-  margin-top: 16px;
-}
-
-.shortcut-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.shortcut-kbd {
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-medium);
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
+.shelf-drop-title {
+  font-family: var(--font-editorial);
+  font-size: 20px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--shelf-ink);
 }
 
-@keyframes landingFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
+.shelf-drop-sub {
+  font-size: 13px;
+  color: var(--shelf-ink-muted);
+}
+
+/* ==========================================================================
+   Responsive Reflow (Narrow Desktop, Add-Tab Modal, Mobile)
+   ========================================================================== */
+
+@media (max-width: 860px) {
+  .shelf-sidebar {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    margin-inline-start: 0 !important;
+    transform: translateX(-104%);
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.25);
   }
-  to {
+
+  [dir="rtl"] .shelf-sidebar {
+    transform: translateX(104%);
+  }
+
+  .shelf-app.is-drawer-open .shelf-sidebar {
+    transform: translateX(0);
+  }
+
+  .shelf-drawer-backdrop {
+    display: block;
+  }
+
+  .shelf-app.is-drawer-open .shelf-drawer-backdrop {
     opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* --------------------------------------------------- Responsive Breakpoints */
-
-@media (max-width: 960px) {
-  .landing-container {
-    padding: 36px 24px 64px;
+    pointer-events: auto;
   }
 
-  .landing-intro {
+  .shelf-header-expand-btn {
+    display: inline-flex !important;
+  }
+
+  .shelf-app {
+    --shelf-sidebar-offset: 0px;
+  }
+
+  .shelf-header {
+    padding: 0 16px;
+  }
+
+  .shelf-scroll {
+    padding: 18px 18px 40px;
+  }
+
+  .shelf-quick-actions {
     grid-template-columns: 1fr;
-    gap: 32px;
-    margin-bottom: 48px;
+    gap: 10px;
+    margin-bottom: 24px;
   }
 
-  .landing-hero {
-    text-align: center;
-    align-items: center;
-    margin: 0 auto;
+  .shelf-action-card {
+    height: 54px;
   }
 
-  .landing-metrics-strip {
-    justify-content: center;
-  }
-
-  .landing-dropzone {
-    max-width: 640px;
-    margin: 0 auto;
+  .shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+    gap: 24px 16px;
   }
 }
 
-@media (max-width: 640px) {
-  .landing-container {
-    padding: 24px 16px 56px;
-  }
+/* Compact host inside the "+" Add-Tab dialog */
+.shelf-app.is-compact-host {
+  --shelf-sidebar-offset: 244px;
+}
 
-  .landing-section.library-studio {
-    padding: 18px 16px 22px;
-  }
+.shelf-app.is-compact-host.is-sidebar-collapsed {
+  --shelf-sidebar-offset: 0px;
+}
 
-  .library-controls-cluster {
-    width: 100%;
-  }
+.shelf-app.is-compact-host .shelf-sidebar {
+  width: 244px;
+  flex-basis: 244px;
+}
 
-  .library-search-box {
-    flex: 1;
-    width: 100%;
-  }
+.shelf-app.is-compact-host.is-sidebar-collapsed .shelf-sidebar {
+  margin-inline-start: -244px;
+}
 
-  .dropzone-actions {
-    width: 100%;
-  }
+.shelf-app.is-compact-host .shelf-scroll {
+  padding: 20px 24px 36px;
+}
 
-  .dropzone-actions .primary-btn {
-    width: 100%;
-  }
+.shelf-app.is-compact-host .shelf-grid {
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 24px 18px;
+}
 
-  .recent-grid.is-gallery {
-    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
-    gap: 12px;
-  }
-
-  .recent-card-floating-actions {
-    opacity: 1;
-    transform: none;
-  }
+/* RTL Book Spine Mirror */
+[dir="rtl"] .shelf-book-spine {
+  background: linear-gradient(
+    to left,
+    rgba(0, 0, 0, 0.16) 0%,
+    rgba(255, 255, 255, 0.24) 24%,
+    rgba(0, 0, 0, 0.1) 52%,
+    rgba(255, 255, 255, 0.08) 76%,
+    transparent 100%
+  );
 }

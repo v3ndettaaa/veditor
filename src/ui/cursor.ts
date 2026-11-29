@@ -139,6 +139,21 @@ function buildEraserIconSvg(): { svg: string; hotspotX: number; hotspotY: number
   return { svg, hotspotX: 4, hotspotY: 19 };
 }
 
+function buildCrosshairSvg(): { svg: string; hotspotX: number; hotspotY: number } {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">` +
+    `<path d="M12 2v7M12 15v7M2 12h7M15 12h7" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" opacity="0.9"/>` +
+    `<path d="M12 2v7M12 15v7M2 12h7M15 12h7" stroke="#0f172a" stroke-width="1.4" stroke-linecap="round"/>` +
+    `<circle cx="12" cy="12" r="1.35" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>` +
+    `</svg>`;
+  return { svg, hotspotX: 12, hotspotY: 12 };
+}
+
+/** Tools whose active interaction is freehand writing/highlighting/erasing on the PDF canvas. */
+export function isWritingCursorTool(tool: ToolType): boolean {
+  return tool === 'pen' || tool === 'highlighter' || tool === 'eraser';
+}
+
 /**
  * A ring at the brush's true diameter. Stroked twice -- dark over a light halo
  * -- so it stays visible on white paper and on dark or inverted pages alike.
@@ -218,17 +233,15 @@ export function shouldUseFloatingToolCursor(
   style: DrawingCursorType,
   electron: boolean = isElectron()
 ): boolean {
+  if (electron) {
+    // On Electron (especially Linux Wayland/X11), render ALL drawing/writing tool
+    // cursors via the 0ms GPU floating overlay with `cursor: none` so Ozone/Xcursor
+    // can never revert any writing, erasing, highlighting, or shape cursor to the OS arrow.
+    return tool !== 'select' && tool !== 'hand';
+  }
   if (tool === 'eraser') {
     const eraserCursor = store.toolSettings.eraserCursor || 'circle';
     return eraserCursor !== 'crosshair';
-  }
-  if (!electron) return false;
-  if (tool === 'pen') {
-    return style !== 'crosshair';
-  }
-  if (tool === 'highlighter') {
-    const hlCursor = store.toolSettings.highlighterCursor || 'rectangle';
-    return hlCursor !== 'crosshair';
   }
   return false;
 }
@@ -252,6 +265,10 @@ export function buildFloatingToolCursorSpec(
     const eraserCursor = s.eraserCursor || 'circle';
     const onScreen = Math.min(MAX_FLOATING_CURSOR_PX, Math.max(1, (s.eraserWidth || 24) * safeZoom));
     const sizeKey = Math.round(onScreen * 2);
+    if (eraserCursor === 'crosshair') {
+      const { svg, hotspotX, hotspotY } = buildCrosshairSvg();
+      return { svg, hotspotX, hotspotY, sig: 'eraser|crosshair' };
+    }
     if (eraserCursor === 'dot') {
       const { svg, hotspot } = buildDotSvg(Math.min(24, Math.max(6, onScreen * 0.35)), 'rgba(239,68,68,0.85)');
       return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `eraser|dot|${sizeKey}` };
@@ -270,6 +287,10 @@ export function buildFloatingToolCursorSpec(
     const color = s.highlighterColor || '#facc15';
     const onScreen = Math.min(MAX_FLOATING_CURSOR_PX, Math.max(1, (s.highlighterWidth || 20) * safeZoom));
     const sizeKey = Math.round(onScreen * 2);
+    if (hlCursor === 'crosshair') {
+      const { svg, hotspotX, hotspotY } = buildCrosshairSvg();
+      return { svg, hotspotX, hotspotY, sig: 'hl|crosshair' };
+    }
     if (hlCursor === 'chisel') {
       const { svg, hotspotX, hotspotY } = buildChiselSvg(onScreen, color, opacity, MAX_FLOATING_CURSOR_PX);
       return { svg, hotspotX, hotspotY, sig: `hl|chisel|${sizeKey}|${color}|${opacity}` };
@@ -289,6 +310,10 @@ export function buildFloatingToolCursorSpec(
   if (tool === 'pen') {
     const onScreen = Math.min(MAX_FLOATING_CURSOR_PX, Math.max(1, (s.penWidth || 3) * safeZoom));
     const sizeKey = Math.round(onScreen * 2);
+    if (style === 'crosshair') {
+      const { svg, hotspotX, hotspotY } = buildCrosshairSvg();
+      return { svg, hotspotX, hotspotY, sig: 'pen|crosshair' };
+    }
     if (style === 'circle') {
       const { svg, hotspot } = buildRingSvg(onScreen);
       return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `pen|circle|${sizeKey}` };
@@ -302,7 +327,9 @@ export function buildFloatingToolCursorSpec(
     return { svg, hotspotX, hotspotY, sig: 'pen|nib' };
   }
 
-  return null;
+  // Shapes, text, stamp, signature, measure, and lasso tools use a crisp vector crosshair on Electron.
+  const { svg, hotspotX, hotspotY } = buildCrosshairSvg();
+  return { svg, hotspotX, hotspotY, sig: `${tool}|crosshair` };
 }
 
 /**
@@ -319,12 +346,12 @@ export function drawingCursorValue(
   // Hand pans the page instead of drawing.
   if (tool === 'hand') return 'grab';
 
-  const width = brushWidth(tool);
-  if (width === null) return 'crosshair';
-
   if (shouldUseFloatingToolCursor(tool, style)) {
     return 'none';
   }
+
+  const width = brushWidth(tool);
+  if (width === null) return 'crosshair';
 
   const onScreen = width * zoom;
 

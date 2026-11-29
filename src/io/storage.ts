@@ -22,6 +22,8 @@ interface VeditorDB extends DBSchema {
       folderId?: string | null;
       thumbnailDataUrl?: string;
       notebook?: NotebookSpec;
+      starred?: boolean;
+      trashedAt?: number | null;
     };
   };
   signatures: {
@@ -195,7 +197,10 @@ export async function getDocumentSession(id: string): Promise<DocumentSession | 
   }
 }
 
-export async function saveDocumentSession(session: DocumentSession, opts?: { includeBytes?: boolean }): Promise<void> {
+export async function saveDocumentSession(
+  session: DocumentSession,
+  opts?: { includeBytes?: boolean; folderId?: string | null }
+): Promise<void> {
   return enqueueIdbWrite(async () => {
     try {
       const db = await getDB();
@@ -218,14 +223,22 @@ export async function saveDocumentSession(session: DocumentSession, opts?: { inc
       await db.put('documents', cleanSession);
 
       const existingRecent = await db.get('recent', session.id);
+      const resolvedFolderId =
+        opts?.folderId !== undefined
+          ? opts.folderId
+          : (existingRecent?.folderId || null);
+      const resolvedTrashedAt =
+        opts?.folderId ? null : (existingRecent?.trashedAt ?? null);
       await db.put('recent', {
         id: session.id,
         name: session.name,
         pageCount: session.pageCount,
         lastOpenedAt: Date.now(),
-        folderId: existingRecent?.folderId || null,
+        folderId: resolvedFolderId,
         thumbnailDataUrl: existingRecent?.thumbnailDataUrl,
-        notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook)
+        notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook),
+        starred: existingRecent?.starred ?? false,
+        trashedAt: resolvedTrashedAt
       });
     } catch (err) {
       console.warn('Could not auto-save document to IndexedDB:', err);
@@ -347,6 +360,64 @@ export async function deleteRecentDocument(docId: string): Promise<void> {
     await db.delete('documents', docId);
   } catch (err) {
     console.warn('Could not delete recent document:', err);
+  }
+}
+
+export async function toggleStarRecentDocument(docId: string, starred: boolean): Promise<void> {
+  try {
+    const db = await getDB();
+    const recent = await db.get('recent', docId);
+    if (recent) {
+      recent.starred = starred;
+      await db.put('recent', recent);
+    }
+  } catch (err) {
+    console.warn('Could not update document star state:', err);
+  }
+}
+
+export async function trashRecentDocument(docId: string): Promise<void> {
+  try {
+    const db = await getDB();
+    const recent = await db.get('recent', docId);
+    if (recent) {
+      recent.trashedAt = Date.now();
+      await db.put('recent', recent);
+    }
+  } catch (err) {
+    console.warn('Could not move document to trash:', err);
+  }
+}
+
+export async function restoreRecentDocument(docId: string): Promise<void> {
+  try {
+    const db = await getDB();
+    const recent = await db.get('recent', docId);
+    if (recent) {
+      recent.trashedAt = null;
+      await db.put('recent', recent);
+    }
+  } catch (err) {
+    console.warn('Could not restore document from trash:', err);
+  }
+}
+
+export async function emptyTrashDocuments(): Promise<void> {
+  try {
+    const db = await getDB();
+    const all = await db.getAll('recent');
+    const storage = getStorageSafe();
+    for (const item of all) {
+      if (item.trashedAt) {
+        if (storage) {
+          try { storage.removeItem(DOC_POS_PREFIX + item.id); } catch (_) {}
+        }
+        await db.delete('recent', item.id);
+        await db.delete('documents', item.id);
+      }
+    }
+  } catch (err) {
+    console.warn('Could not empty trash:', err);
   }
 }
 

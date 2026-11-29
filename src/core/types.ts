@@ -643,5 +643,7 @@ export interface RecentDocItem {
   folderId?: string | null;
   thumbnailDataUrl?: string;
   notebook?: NotebookSpec;
+  starred?: boolean;
+  trashedAt?: number | null;
 }
 

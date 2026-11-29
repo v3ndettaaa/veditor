@@ -197,6 +197,9 @@ export class HeaderComponent {
     const isNotebook = notebookController.isNotebook(activeDoc);
     const fullscreen = isFullscreen();
 
+    const isUnifiedLanding = !activeDoc && tabs.length === 0;
+    document.body.classList.toggle('is-landing-unified-header', isUnifiedLanding);
+
     if (tabs.length === 0 && this._dropdownOpen) {
       this._dropdownOpen = false;
     }

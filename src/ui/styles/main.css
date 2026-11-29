@@ -2982,6 +2982,25 @@ body.invert-pdf-document .pdf-ph-num {
   cursor: crosshair;
 }
 
+/* Guarantee the OS laptop arrow NEVER surfaces inside the PDF writing area
+   on Linux (Wayland/X11/Electron) while the 0ms GPU floating writing cursor is active. */
+body.writing-cursor-locked .document-scroll-container,
+body.writing-cursor-locked .document-pages-wrapper,
+body.writing-cursor-locked .pdf-page-container,
+body.writing-cursor-locked .pdf-page-container canvas,
+body.writing-cursor-locked .pdf-page-placeholder,
+body.writing-cursor-locked .pdf-link-layer,
+body.writing-cursor-locked .pdf-link-hotspot {
+  cursor: none !important;
+}
+
+body.writing-cursor-locked .inline-text-editor,
+body.writing-cursor-locked .inline-text-editor *,
+body.writing-cursor-locked .sticky-note-editor,
+body.writing-cursor-locked .sticky-note-editor * {
+  cursor: text !important;
+}
+
 .scratch-chunk-canvas {
   position: absolute;
   top: 0;
@@ -3563,12 +3582,13 @@ input.prop-hex-input:focus {
 }
 
 .add-tab-landing-body {
-  overflow-y: auto;
+  overflow: hidden;
   min-height: 0;
+  padding: 0;
 }
 
 .add-tab-landing-body .landing-container {
-  padding: 40px 28px 48px;
+  padding: 0;
 }
 
 @keyframes fadeIn {

@@ -1,10 +1,7 @@
 /**
- * World-Class Landing Page & Document Library Studio Component for veditor
- * Features:
- * - Editorial Studio Hero & Interactive Drag-and-Drop Launchpad
- * - Visual Cover Previews (First-page PDF thumbnails, live Notebook paper miniatures, or typographic sheets)
- * - Live Search, Multi-Criteria Sorting (Recent, Name, Page Count), and Gallery Grid / Compact List View Toggle
- * - Inline Document Renaming, Custom Color/Icon Folder Categorization, and Instant Optimistic Updates
+ * Editorial Document Shelf & Library Workspace Component for veditor
+ * Inspired by Noteshelf's calm two-pane stationery library fused with
+ * Goodnotes' tactile folder cards, cover starring, and clean inline menus.
  */
 
 import {
@@ -14,7 +11,11 @@ import {
   deleteFolder,
   assignDocToFolder,
   deleteRecentDocument,
-  renameRecentDocument
+  renameRecentDocument,
+  toggleStarRecentDocument,
+  trashRecentDocument,
+  restoreRecentDocument,
+  emptyTrashDocuments
 } from '../../io/storage';
 import { generateSamplePDF } from '../../io/sample-pdf';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
@@ -26,25 +27,40 @@ import {
 } from '../../io/notebook-covers';
 import { notebookController } from '../../core/notebook';
 import { getIconSvg } from '../../utils/icons';
+import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { escapeHtml } from '../../utils/html';
-import { PDFFolder, RecentDocItem, NotebookSpec } from '../../core/types';
+import { PDFFolder, RecentDocItem, NotebookSpec, ThemeMode } from '../../core/types';
 import { NotebookDialogComponent } from './notebook-dialog';
 import { store } from '../../core/store';
-import { tr } from '../i18n';
+import { t, tr } from '../i18n';
+import { isFullscreen, toggleFullscreen } from '../fullscreen';
 import { showToast } from './toast';
+import {
+  ShelfView,
+  LibraryViewMode,
+  LibrarySortBy,
+  computeShelfCounts,
+  filterAndSortShelfDocs,
+  filterVisibleFolders,
+  resolveTargetFolderId,
+  isTrashedDoc
+} from '../library-state';
 
 export interface LandingPageCallbacks {
-  onOpenFile: () => void;
+  onOpenFile: (targetFolderId?: string | null) => void;
   /** `notebook` marks the bytes as a generated notebook that can be restyled. */
-  onOpenBytes: (name: string, bytes: Uint8Array, notebook?: NotebookSpec) => Promise<void>;
+  onOpenBytes: (
+    name: string,
+    bytes: Uint8Array,
+    notebook?: NotebookSpec,
+    targetFolderId?: string | null
+  ) => Promise<void>;
   onOpenRecent: (docId: string) => Promise<void>;
 }
 
-type LibraryViewMode = 'grid' | 'list';
-type LibrarySortBy = 'recent' | 'name' | 'pages';
-
 const VIEW_MODE_STORAGE_KEY = 'veditor_library_view_mode';
 const SORT_BY_STORAGE_KEY = 'veditor_library_sort_by';
+const SIDEBAR_COLLAPSED_KEY = 'veditor_shelf_sidebar_collapsed';
 
 const FOLDER_ICON_LABELS_FA: Record<string, string> = {
   folder: 'پوشه',
@@ -55,35 +71,102 @@ const FOLDER_ICON_LABELS_FA: Record<string, string> = {
   code: 'کد و فنی'
 };
 
+type PopoverState =
+  | { kind: 'doc'; docId: string; x: number; y: number }
+  | { kind: 'folder'; folderId: string; x: number; y: number }
+  | { kind: 'create'; x: number; y: number }
+  | { kind: 'sort'; x: number; y: number }
+  | null;
+
 export class LandingPageComponent {
   private _container: HTMLElement;
   private _callbacks: LandingPageCallbacks;
-  private _activeFolderId: string = 'all'; // 'all', 'uncategorized', or folder.id
+  private _activeView: ShelfView = 'home';
   private _folders: PDFFolder[] = [];
   private _recentDocs: RecentDocItem[] = [];
   private _searchQuery: string = '';
+  private _searchOpen: boolean = false;
   private _viewMode: LibraryViewMode = 'grid';
   private _sortBy: LibrarySortBy = 'recent';
+  private _sidebarCollapsed: boolean = false;
+  private _mobileDrawerOpen: boolean = false;
+  private _categoriesExpanded: boolean = true;
   private _editingDocId: string | null = null;
   private _showCreateFolderModal: boolean = false;
-  private _selectedFolderColor: string = '#6366f1';
-  private _selectedFolderIcon: string = 'folder';
+  private _selectedFolderColor: string = '#8b5cf6';
+  private _selectedFolderIcon: string = 'book';
+  private _popover: PopoverState = null;
+  private _dragDepth: number = 0;
+  private _quickNoteBusy: boolean = false;
   private _lastLang: 'en' | 'fa' = store.appSettings.language;
+  private _lastTheme: ThemeMode = store.appSettings.theme;
+  private _hasAnimatedShelf: boolean = false;
+  private _onDocKeyDownBound: (e: KeyboardEvent) => void;
+  private _onDocPointerDownBound: (e: PointerEvent) => void;
 
   constructor(container: HTMLElement, callbacks: LandingPageCallbacks) {
     this._container = container;
     this._callbacks = callbacks;
     this.loadPreferences();
+
+    this._onDocKeyDownBound = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (this._popover) {
+          e.stopPropagation();
+          this._popover = null;
+          this.renderPopoverDOM();
+        } else if (this._mobileDrawerOpen) {
+          this._mobileDrawerOpen = false;
+          this.syncSidebarClasses();
+        }
+      }
+    };
+
+    this._onDocPointerDownBound = (e: PointerEvent) => {
+      if (!this._popover) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest('.shelf-popover') ||
+        target?.closest('[data-doc-menu]') ||
+        target?.closest('[data-folder-menu]') ||
+        target?.closest('#shelf-header-add-btn') ||
+        target?.closest('#shelf-header-sort-btn')
+      ) {
+        return;
+      }
+      this._popover = null;
+      this.renderPopoverDOM();
+    };
+
+    document.addEventListener('keydown', this._onDocKeyDownBound);
+    document.addEventListener('pointerdown', this._onDocPointerDownBound);
+
     store.subscribe(() => {
       if (store.appSettings.language !== this._lastLang) {
         this._lastLang = store.appSettings.language;
+        this._lastTheme = store.appSettings.theme;
         const host = this._container as HTMLElement & { __landingInstance?: LandingPageComponent };
         host.__landingInstance = undefined;
         if (this._container.isConnected && this._container.style.display !== 'none') {
           void this.render();
         }
+        return;
+      }
+      if (store.appSettings.theme !== this._lastTheme) {
+        this._lastTheme = store.appSettings.theme;
+        if (this._container.isConnected && this._container.querySelector('#shelf-header')) {
+          this.renderStageHeader();
+        }
       }
     });
+
+    const onFullscreenSync = () => {
+      if (this._container.isConnected && this._container.querySelector('#shelf-header')) {
+        this.renderStageHeader();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenSync);
+    window.addEventListener('veditor:fullscreenchange', onFullscreenSync);
   }
 
   private loadPreferences(): void {
@@ -96,6 +179,10 @@ export class LandingPageComponent {
       if (savedSort === 'recent' || savedSort === 'name' || savedSort === 'pages') {
         this._sortBy = savedSort;
       }
+      const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+      if (savedCollapsed === '1') {
+        this._sidebarCollapsed = true;
+      }
     } catch (_) {}
   }
 
@@ -103,6 +190,7 @@ export class LandingPageComponent {
     try {
       localStorage.setItem(VIEW_MODE_STORAGE_KEY, this._viewMode);
       localStorage.setItem(SORT_BY_STORAGE_KEY, this._sortBy);
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, this._sidebarCollapsed ? '1' : '0');
     } catch (_) {}
   }
 
@@ -112,855 +200,1612 @@ export class LandingPageComponent {
       this._recentDocs = await getRecentDocuments();
     } catch (_) {}
 
+    // If active category was deleted externally, step back to Home
+    if (
+      this._activeView !== 'home' &&
+      this._activeView !== 'starred' &&
+      this._activeView !== 'unfiled' &&
+      this._activeView !== 'trash' &&
+      !this._folders.some(f => f.id === this._activeView)
+    ) {
+      this._activeView = 'home';
+    }
+
     this._lastLang = store.appSettings.language;
     this.ensureShellMounted();
-    this.updateLibraryDOM();
+    this.syncSidebarClasses();
+    this.renderSidebarContent();
+    this.renderStageHeader();
+    this.renderStageBody();
+    this.renderPopoverDOM();
     this.updateFolderModalDOM();
   }
 
-  /**
-   * Mounts the static landing page shell (.landing-intro, #landing-library-body,
-   * .features-grid, .shortcuts-sheet) ONCE so entry animations never replay
-   * when folders, search queries, or recent files are updated.
-   */
+  private isCompactHost(): boolean {
+    return Boolean(this._container.closest('.add-tab-landing-body'));
+  }
+
   private ensureShellMounted(): void {
     const host = this._container as HTMLElement & { __landingInstance?: LandingPageComponent };
-    if (host.__landingInstance === this && this._container.querySelector('.landing-container')) {
+    if (host.__landingInstance === this && this._container.querySelector('.shelf-app')) {
       return;
     }
     host.__landingInstance = this;
+    this._hasAnimatedShelf = false;
+
+    const compactClass = this.isCompactHost() ? ' is-compact-host' : '';
 
     this._container.innerHTML = `
-      <div class="landing-container">
-        <!-- Studio Hero & Launchpad -->
-        <div class="landing-intro">
-          <div class="landing-hero">
-            <div class="landing-kicker">
-              ${getIconSvg('shieldCheck', 14)}
-              <span>${tr('Private Offline Workspace', 'میزکار خصوصی و کاملاً آفلاین')}</span>
-              <span aria-hidden="true">&middot;</span>
-              <span>${tr('Zero Cloud Uploads', 'بدون هیچ آپلود ابری')}</span>
-            </div>
-            <h1 class="landing-title">${tr('Your PDFs.<br><span>Engineered for ink.</span>', 'اسناد PDF شما.<br><span>مهندسی‌شده برای نوشتن روان.</span>')}</h1>
-            <p class="landing-subtitle">
-              ${tr(
-                'Read, annotate, sign, and organize documents and custom notebooks in a high-frame-rate workspace built for stylus, mouse, and touch.',
-                'مطالعه، حاشیه‌نویسی، امضا و سازمان‌دهی کتاب‌ها و دفترهای یادداشت سفارشی در محیطی فوق‌سریع و بهینه‌شده برای قلم نوری، ماوس و لمس.'
-              )}
-            </p>
+      <div class="shelf-app${compactClass}" id="shelf-app">
+        <div class="shelf-drawer-backdrop" id="shelf-drawer-backdrop" aria-hidden="true"></div>
 
-            <div class="landing-metrics-strip" aria-label="${tr('Workspace capabilities', 'قابلیت‌های میزکار')}">
-              <div class="landing-metric-item">
-                <span class="landing-metric-val">120 Hz</span>
-                <span class="landing-metric-label">${tr('Coalesced spline ink', 'رسم برداری فوق‌نرم')}</span>
-              </div>
-              <div class="landing-metric-divider" aria-hidden="true"></div>
-              <div class="landing-metric-item">
-                <span class="landing-metric-val">${tr('500+ pg', '+۵۰۰ صفحه')}</span>
-                <span class="landing-metric-label">${tr('Virtualized rendering', 'رندر مجازی بدون لگ')}</span>
-              </div>
-              <div class="landing-metric-divider" aria-hidden="true"></div>
-              <div class="landing-metric-item">
-                <span class="landing-metric-val">100%</span>
-                <span class="landing-metric-label">${tr('Local IndexedDB vault', 'ذخیره‌سازی امن محلی')}</span>
-              </div>
-            </div>
+        <!-- Left Editorial Navigation Sidebar -->
+        <aside class="shelf-sidebar" id="shelf-sidebar" aria-label="${tr('Library navigation', 'ناوبری کتابخانه')}">
+          <div class="shelf-sidebar-top">
+            <button
+              type="button"
+              class="shelf-icon-btn"
+              id="shelf-sidebar-collapse-btn"
+              title="${tr('Toggle sidebar', 'بستن یا باز کردن نوار کناری')}"
+              aria-label="${tr('Toggle sidebar', 'بستن یا باز کردن نوار کناری')}"
+            >
+              ${getIconSvg('sidebar', 18, 1.75)}
+            </button>
           </div>
 
-          <!-- Interactive Dropzone & Studio Launchpad -->
-          <div class="landing-dropzone" id="landing-dropzone">
-            <div class="dropzone-sheet-graphic" aria-hidden="true">
-              <div class="dropzone-sheet-back"></div>
-              <div class="dropzone-sheet-front">
-                ${getIconSvg('fileText', 26)}
-                <span class="dropzone-icon-plus">${getIconSvg('plus', 11, 2.5)}</span>
-              </div>
+          <div class="shelf-brand-row">
+            <div
+              class="header-logo shelf-brand-unified"
+              id="shelf-brand-home-btn"
+              role="button"
+              tabindex="0"
+              aria-label="${escapeHtml(t('appName'))}"
+            >
+              <span class="header-logo-frame" aria-hidden="true">
+                <span class="header-logo-ring"></span>
+                <span class="header-logo-sheen"></span>
+                <img src="${APP_LOGO_DATA_URL}" alt="" class="header-logo-icon" decoding="sync">
+              </span>
+              <span class="header-logo-wordmark">${escapeHtml(t('appName'))}</span>
             </div>
-            <div class="dropzone-prompt">${tr('Open a PDF or start a notebook', 'یک فایل PDF باز کنید یا دفتر یادداشت بسازید')}</div>
-            <div class="dropzone-hint">${tr('Drag and drop any PDF file here, or choose an action below', 'فایل PDF را اینجا بکشید و رها کنید، یا یکی از گزینه‌های زیر را انتخاب کنید')}</div>
-
-            <div class="dropzone-actions" id="dropzone-actions-group">
-              <button class="primary-btn is-lg" id="landing-open-btn">
-                ${getIconSvg('folder', 16)}
-                <span>${tr('Choose PDF', 'انتخاب فایل PDF')}</span>
-              </button>
-
-              <button class="secondary-btn is-lg" id="landing-notebook-btn" title="${tr('Create a customizable ruled, grid, or dotted notebook', 'ساخت دفتر یادداشت سفارشی خط‌دار، شطرنجی یا نقطه‌ای')}">
-                ${getIconSvg('notebook', 16)}
-                <span>${tr('New notebook', 'دفتر یادداشت جدید')}</span>
-              </button>
-
-              <button class="secondary-btn is-lg" id="landing-sample-btn" title="${tr('Explore veditor with an interactive sample PDF', 'آشنایی با امکانات برنامه از طریق فایل PDF نمونه')}">
-                ${getIconSvg('sparkles', 16)}
-                <span>${tr('Try sample', 'امتحان فایل نمونه')}</span>
-              </button>
-            </div>
-
-            <div class="dropzone-quick-templates" id="dropzone-quick-templates">
-              <span class="dropzone-quick-label">${tr('Quick paper:', 'کاغذ سریع:')}</span>
-              <button type="button" class="dropzone-template-btn" data-quick-preset="ruled" title="${tr('Create Ruled Notebook', 'ساخت دفتر خط‌دار')}">
-                ${getIconSvg('linedPage', 12)}
-                <span>${tr('Ruled', 'خط‌دار')}</span>
-              </button>
-              <button type="button" class="dropzone-template-btn" data-quick-preset="graph" title="${tr('Create Graph Grid Notebook', 'ساخت دفتر شطرنجی')}">
-                ${getIconSvg('gridPage', 12)}
-                <span>${tr('Grid', 'شطرنجی')}</span>
-              </button>
-              <button type="button" class="dropzone-template-btn" data-quick-preset="bullet" title="${tr('Create Dot Grid Journal', 'ساخت دفتر نقطه‌ای')}">
-                ${getIconSvg('dotsPage', 12)}
-                <span>${tr('Dots', 'نقطه‌ای')}</span>
-              </button>
-              <button type="button" class="dropzone-template-btn" data-quick-preset="dark" title="${tr('Create Night Dark Notebook', 'ساخت دفتر کاغذ تیره شب')}">
-                ${getIconSvg('moon', 12)}
-                <span>${tr('Night', 'تیره (شب)')}</span>
-              </button>
-            </div>
+            <span class="shelf-brand-wordmark shelf-brand-fallback">${tr('Library', 'کتابخانه')}</span>
           </div>
-        </div>
 
-        <!-- Document Library Studio -->
-        <section class="landing-section library-studio" aria-label="${tr('Document Library', 'کتابخانه اسناد')}">
-          <div id="landing-library-body"></div>
+          <div class="shelf-sidebar-scroll" id="shelf-sidebar-dynamic"></div>
+        </aside>
+
+        <!-- Right Main Document Shelf Stage -->
+        <section class="shelf-stage" aria-label="${tr('Document shelf', 'قفسه اسناد')}">
+          <header class="shelf-header" id="shelf-header"></header>
+
+          <div class="shelf-scroll" id="shelf-scroll">
+            <div class="shelf-stage-inner" id="shelf-stage-body"></div>
+          </div>
         </section>
 
-        <!-- Create Folder Modal Slot -->
+        <!-- Full-Stage Drag & Drop Overlay -->
+        <div class="shelf-drop-overlay" id="shelf-drop-overlay" aria-hidden="true">
+          <div class="shelf-drop-card">
+            <div class="shelf-drop-icon">${getIconSvg('fileUp', 28, 1.75)}</div>
+            <div class="shelf-drop-title">${tr('Drop PDF to open', 'فایل PDF را اینجا رها کنید')}</div>
+            <div class="shelf-drop-sub">${tr('Opens instantly in your private local workspace', 'بلافاصله در فضای محلی و خصوصی باز می‌شود')}</div>
+          </div>
+        </div>
+
+        <!-- Delegated Context Popover Slot -->
+        <div id="shelf-popover-slot"></div>
+
+        <!-- Create Category Folder Modal Slot -->
         <div id="landing-folder-modal-slot"></div>
-
-        <!-- Feature Showcase -->
-        <div class="features-grid">
-          <div class="feature-box">
-            <div class="feature-icon-badge" style="background:rgba(99,102,241,0.12); color:#818cf8;">
-              ${getIconSvg('pen', 20)}
-            </div>
-            <div class="feature-box-title">${tr('Stylus & Pressure Dynamics', 'پشتیبانی کامل از قلم نوری و فشار')}</div>
-            <p class="feature-box-desc">${tr(
-              'Sub-pixel coalesced pointer events, natural tilt & speed sensitivity, Catmull-Rom spline smoothing, and configurable response curves.',
-              'دریافت دقیق نقاط زیرپیکسلی، حساسیت واقعی فشار قلم نوری، نرم‌سازی منحنی‌های Catmull-Rom و منحنی‌های پاسخ‌دهی قابل تنظیم.'
-            )}</p>
-          </div>
-
-          <div class="feature-box">
-            <div class="feature-icon-badge" style="background:rgba(16,185,129,0.12); color:#34d399;">
-              ${getIconSvg('zap', 20)}
-            </div>
-            <div class="feature-box-title">${tr('Zero-Flicker Double Buffering', 'رندر دوگانه بدون پرش تصویر')}</div>
-            <p class="feature-box-desc">${tr(
-              'Offscreen canvas rendering pipeline delivers continuous scrolling and instant page switching across 500+ page technical books.',
-              'خط لوله رندر بوم خارج از صفحه، اسکرول پیوسته و جابه‌جایی آنی صفحات را در کتاب‌های سنگین بالای ۵۰۰ صفحه تضمین می‌کند.'
-            )}</p>
-          </div>
-
-          <div class="feature-box">
-            <div class="feature-icon-badge" style="background:rgba(244,114,182,0.12); color:#f472b6;">
-              ${getIconSvg('eraser', 20)}
-            </div>
-            <div class="feature-box-title">${tr('Precision Segment Eraser', 'پاک‌کن دقیق نقطه‌ای و بخشی')}</div>
-            <p class="feature-box-desc">${tr(
-              'Switch seamlessly between whole Stroke Erasing, Object Erasing, or surgical Pixel Slicing that divides ink strokes at exact contact points.',
-              'امکان جابه‌جایی سریع بین پاک کردن کل خط، پاک کردن شکل یا برش دقیق پیکسلی که خطوط جوهر را دقیقاً در محل تماس تقسیم می‌کند.'
-            )}</p>
-          </div>
-
-          <div class="feature-box">
-            <div class="feature-icon-badge" style="background:rgba(59,130,246,0.12); color:#60a5fa;">
-              ${getIconSvg('shieldCheck', 20)}
-            </div>
-            <div class="feature-box-title">${tr('100% Private & Offline', '۱۰۰٪ خصوصی و بدون نیاز به اینترنت')}</div>
-            <p class="feature-box-desc">${tr(
-              'Runs entirely inside your local sandbox. Zero server uploads, zero analytics, zero external requests. Your documents stay on your machine.',
-              'تمام پردازش‌ها درون دستگاه شما انجام می‌شود؛ بدون ارسال به سرور، بدون ردیابی و بدون درخواست خارجی. اسناد شما فقط روی سیستم خودتان می‌ماند.'
-            )}</p>
-          </div>
-
-          <div class="feature-box">
-            <div class="feature-icon-badge" style="background:rgba(245,158,11,0.12); color:#fbbf24;">
-              ${getIconSvg('stamp', 20)}
-            </div>
-            <div class="feature-box-title">${tr('Vector-Perfect PDF Export', 'خروجی PDF با کیفیت کاملاً برداری')}</div>
-            <p class="feature-box-desc">${tr(
-              'Save annotations directly into native PDF streams so your ink, shapes, and sticky notes stay razor-sharp at any magnification.',
-              'ذخیره مستقیم دست‌خط‌ها، اشکال و یادداشت‌ها درون ساختار استاندارد PDF تا در هر بزرگ‌نمایی کاملاً شفاف و باکیفیت باقی بمانند.'
-            )}</p>
-          </div>
-
-          <div class="feature-box">
-            <div class="feature-icon-badge" style="background:rgba(139,92,246,0.12); color:#a78bfa;">
-              ${getIconSvg('command', 20)}
-            </div>
-            <div class="feature-box-title">${tr('Keyboard-First Workflow', 'جریان کاری سریع با میانبرهای صفحه‌کلید')}</div>
-            <p class="feature-box-desc">${tr(
-              'Single-key tool shortcuts, customizable keybindings, instant zoom presets, per-tab Undo/Redo stacks, and Command Palette.',
-              'میانبرهای تک‌کلیدی برای تمام ابزارها، قابلیت شخصی‌سازی کلیدها، تاریخچه مستقل واگرد/ازنو برای هر تب و پالت فرمان سریع.'
-            )}</p>
-          </div>
-        </div>
-
-        <!-- Shortcuts Quick Cheat Sheet -->
-        <div class="shortcuts-sheet">
-          <div class="shortcuts-sheet-header">
-            <span>${tr('Keyboard Shortcuts Reference', 'راهنمای سریع میانبرهای صفحه‌کلید')}</span>
-            <span class="shortcuts-sheet-sub">${tr('All tool keys can be customized in Settings', 'تمام کلیدهای میانبر در بخش تنظیمات قابل تغییر هستند')}</span>
-          </div>
-          <div class="shortcuts-sheet-grid">
-            <div class="shortcut-item"><span>${tr('Select & Transform', 'انتخاب و تغییر شکل')}</span> <kbd class="shortcut-kbd">V</kbd></div>
-            <div class="shortcut-item"><span>${tr('Freehand Pen', 'قلم آزاد')}</span> <kbd class="shortcut-kbd">P</kbd></div>
-            <div class="shortcut-item"><span>${tr('Highlighter', 'ماژیک هایلایت')}</span> <kbd class="shortcut-kbd">H</kbd></div>
-            <div class="shortcut-item"><span>${tr('Eraser', 'پاک‌کن')}</span> <kbd class="shortcut-kbd">E</kbd></div>
-            <div class="shortcut-item"><span>${tr('Rectangle', 'مستطیل')}</span> <kbd class="shortcut-kbd">R</kbd></div>
-            <div class="shortcut-item"><span>${tr('Polygon', 'چندضلعی')}</span> <kbd class="shortcut-kbd">G</kbd></div>
-            <div class="shortcut-item"><span>${tr('Text Box', 'کادر متن')}</span> <kbd class="shortcut-kbd">T</kbd></div>
-            <div class="shortcut-item"><span>${tr('Scratchpad', 'چرک‌نویس')}</span> <kbd class="shortcut-kbd">N</kbd></div>
-            <div class="shortcut-item"><span>${tr('Undo / Redo', 'واگرد / ازنو')}</span> <kbd class="shortcut-kbd">Ctrl+Z / Y</kbd></div>
-            <div class="shortcut-item"><span>${tr('Open File', 'باز کردن فایل')}</span> <kbd class="shortcut-kbd">Ctrl+O</kbd></div>
-            <div class="shortcut-item"><span>${tr('Save PDF', 'ذخیره PDF')}</span> <kbd class="shortcut-kbd">Ctrl+S</kbd></div>
-            <div class="shortcut-item"><span>${tr('Command Palette', 'پالت فرمان')}</span> <kbd class="shortcut-kbd">Ctrl+K</kbd></div>
-          </div>
-        </div>
       </div>
     `;
 
     this.bindShellEvents();
   }
 
-  /**
-   * Builds or updates the Library Studio chrome (header, search/sort/view bar,
-   * folder filter strip, and document results container). When the chrome is
-   * already mounted, updates the folder strip and results in place so typing
-   * in the search box never loses focus.
-   */
-  private updateLibraryDOM(): void {
-    const libraryBody = this._container.querySelector<HTMLElement>('#landing-library-body');
-    if (!libraryBody) return;
-
-    if (!libraryBody.querySelector('.library-command-shell')) {
-      libraryBody.innerHTML = `
-        <div class="library-command-shell">
-          <div class="library-top-bar">
-            <div class="landing-section-title">
-              <span class="landing-section-icon">${getIconSvg('bookOpen', 17)}</span>
-              <div>
-                <div class="library-heading-row">
-                  <span>${tr('Document Library', 'کتابخانه اسناد')}</span>
-                  <span class="library-total-summary" id="library-total-summary"></span>
-                </div>
-                <small>${tr('Pick up right where you left off — organized locally on your device', 'ادامه مطالعه دقیقاً از آخرین صفحه — سازمان‌دهی‌شده روی دستگاه شما')}</small>
-              </div>
-            </div>
-
-            <div class="library-controls-cluster">
-              <!-- Live Search Input -->
-              <div class="library-search-box">
-                <span class="library-search-icon">${getIconSvg('search', 14)}</span>
-                <input
-                  type="search"
-                  id="library-search-input"
-                  class="library-search-input"
-                  placeholder="${tr('Search documents or folders…', 'جستجوی نام سند یا پوشه…')}"
-                  value="${escapeHtml(this._searchQuery)}"
-                  aria-label="${tr('Search documents in library', 'جستجوی اسناد در کتابخانه')}"
-                  autocomplete="off"
-                  spellcheck="false"
-                />
-                <button
-                  type="button"
-                  id="library-search-clear"
-                  class="library-search-clear"
-                  title="${tr('Clear search', 'پاک کردن جستجو')}"
-                  aria-label="${tr('Clear search', 'پاک کردن جستجو')}"
-                  ${this._searchQuery ? '' : 'hidden'}
-                >
-                  ${getIconSvg('close', 12)}
-                </button>
-              </div>
-
-              <!-- Sort Selector -->
-              <div class="library-sort-wrap" title="${tr('Sort documents', 'مرتب‌سازی اسناد')}">
-                <span class="library-sort-icon">${getIconSvg('sort', 13)}</span>
-                <select id="library-sort-select" class="field library-sort-select" aria-label="${tr('Sort documents', 'مرتب‌سازی اسناد')}">
-                  <option value="recent" ${this._sortBy === 'recent' ? 'selected' : ''}>${tr('Sort: Recent', 'مرتب‌سازی: اخیر')}</option>
-                  <option value="name" ${this._sortBy === 'name' ? 'selected' : ''}>${tr('Sort: Name (A–Z)', 'مرتب‌سازی: نام (الفبایی)')}</option>
-                  <option value="pages" ${this._sortBy === 'pages' ? 'selected' : ''}>${tr('Sort: Page count', 'مرتب‌سازی: تعداد صفحات')}</option>
-                </select>
-              </div>
-
-              <!-- View Mode Toggle (Gallery Cards vs Compact List) -->
-              <div class="library-view-toggle" role="group" aria-label="${tr('Library view mode', 'حالت نمایش کتابخانه')}">
-                <button
-                  type="button"
-                  class="library-view-btn ${this._viewMode === 'grid' ? 'active' : ''}"
-                  data-library-view="grid"
-                  title="${tr('Gallery Card View', 'نمای شبکه‌ای (کارت‌ها)')}"
-                  aria-label="${tr('Gallery Card View', 'نمای شبکه‌ای (کارت‌ها)')}"
-                  aria-pressed="${this._viewMode === 'grid'}"
-                >
-                  ${getIconSvg('gridView', 14)}
-                  <span>${tr('Cards', 'کارت‌ها')}</span>
-                </button>
-                <button
-                  type="button"
-                  class="library-view-btn ${this._viewMode === 'list' ? 'active' : ''}"
-                  data-library-view="list"
-                  title="${tr('Compact List View', 'نمای فهرستی فشرده')}"
-                  aria-label="${tr('Compact List View', 'نمای فهرستی فشرده')}"
-                  aria-pressed="${this._viewMode === 'list'}"
-                >
-                  ${getIconSvg('listView', 14)}
-                  <span>${tr('List', 'فهرست')}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Folder Filter Strip -->
-          <div class="folder-tabs-bar" id="library-folder-tabs"></div>
-        </div>
-
-        <!-- Dynamic Results Container -->
-        <div id="landing-library-results"></div>
-      `;
-
-      this.bindLibraryChromeEvents(libraryBody);
-    } else {
-      // Keep view toggle buttons and sort dropdown synced with current state
-      libraryBody.querySelectorAll<HTMLButtonElement>('[data-library-view]').forEach(b => {
-        const active = b.getAttribute('data-library-view') === this._viewMode;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', String(active));
-      });
-      const sortSelect = libraryBody.querySelector<HTMLSelectElement>('#library-sort-select');
-      if (sortSelect && sortSelect.value !== this._sortBy) {
-        sortSelect.value = this._sortBy;
-      }
-    }
-
-    this.renderFolderTabs(libraryBody);
-    this.renderLibraryResults(libraryBody);
+  private syncSidebarClasses(): void {
+    const appEl = this._container.querySelector<HTMLElement>('#shelf-app');
+    if (!appEl) return;
+    appEl.classList.toggle('is-sidebar-collapsed', this._sidebarCollapsed);
+    appEl.classList.toggle('is-drawer-open', this._mobileDrawerOpen);
   }
 
-  private renderFolderTabs(libraryBody: HTMLElement): void {
-    const folderBar = libraryBody.querySelector<HTMLElement>('#library-folder-tabs');
-    const summaryEl = libraryBody.querySelector<HTMLElement>('#library-total-summary');
-    if (!folderBar) return;
+  private renderSidebarContent(): void {
+    const dynamicEl = this._container.querySelector<HTMLElement>('#shelf-sidebar-dynamic');
+    if (!dynamicEl) return;
 
-    const allCount = this._recentDocs.length;
-    const uncategorizedCount = this._recentDocs.filter(d => !d.folderId).length;
+    const counts = computeShelfCounts(this._recentDocs, this._folders);
 
-    if (summaryEl) {
-      summaryEl.textContent = tr(
-        `${allCount} ${allCount === 1 ? 'document' : 'documents'} · ${this._folders.length} ${this._folders.length === 1 ? 'folder' : 'folders'}`,
-        `${allCount} سند · ${this._folders.length} پوشه`
-      );
-    }
+    const tiles: Array<{ id: ShelfView; label: string; icon: string; count: number; tone: string }> = [
+      { id: 'home', label: tr('Home', 'خانه'), icon: 'home', count: counts.home, tone: 'home' },
+      { id: 'starred', label: tr('Starred', 'ستاره‌دار'), icon: 'star', count: counts.starred, tone: 'starred' },
+      { id: 'unfiled', label: tr('Unfiled', 'دسته‌بندی‌نشده'), icon: 'inbox', count: counts.unfiled, tone: 'unfiled' },
+      { id: 'trash', label: tr('Trash', 'سطل زباله'), icon: 'trash', count: counts.trash, tone: 'trash' }
+    ];
 
-    folderBar.innerHTML = `
-      <div class="folder-pills-scroll">
-        <button type="button" class="folder-tab-pill ${this._activeFolderId === 'all' ? 'active' : ''}" data-folder-pill="all">
-          <span>${tr('All Files', 'همه فایل‌ها')}</span>
-          <span class="folder-count">${allCount}</span>
-        </button>
-
-        <button type="button" class="folder-tab-pill ${this._activeFolderId === 'uncategorized' ? 'active' : ''}" data-folder-pill="uncategorized">
-          <span>${tr('Uncategorized', 'بدون دسته‌بندی')}</span>
-          <span class="folder-count">${uncategorizedCount}</span>
-        </button>
-
-        ${this._folders.map(folder => {
-          const count = this._recentDocs.filter(d => d.folderId === folder.id).length;
-          const isActive = this._activeFolderId === folder.id;
+    dynamicEl.innerHTML = `
+      <!-- 2x2 Noteshelf Quick-Filter Tiles -->
+      <nav class="shelf-tiles" aria-label="${tr('Library views', 'نماهای کتابخانه')}">
+        ${tiles.map(t => {
+          const active = this._activeView === t.id;
           return `
-            <button type="button" class="folder-tab-pill ${isActive ? 'active' : ''}" data-folder-pill="${escapeHtml(folder.id)}"
-                    style="${isActive ? `border-color:${folder.color}; box-shadow:0 0 0 1px ${folder.color}35;` : ''}">
-              <span class="folder-pill-icon" style="color:${folder.color};">${getIconSvg(folder.icon, 13)}</span>
-              <span>${escapeHtml(folder.name)}</span>
-              <span class="folder-count" style="${isActive ? `background:${folder.color}; color:#fff;` : ''}">${count}</span>
+            <button
+              type="button"
+              class="shelf-tile is-tone-${t.tone} ${active ? 'is-active' : ''}"
+              data-shelf-view="${t.id}"
+              aria-current="${active ? 'page' : 'false'}"
+            >
+              <span class="shelf-tile-top">
+                <span class="shelf-tile-icon">${getIconSvg(t.icon, 17, 1.75)}</span>
+                <span class="shelf-tile-count tabular-nums">${t.count > 0 || t.id === 'home' ? t.count : ''}</span>
+              </span>
+              <span class="shelf-tile-label">${t.label}</span>
             </button>
           `;
         }).join('')}
-      </div>
+      </nav>
 
-      <button type="button" class="folder-new-btn" id="open-new-folder-modal-btn" title="${tr('Create a new folder category', 'ساخت پوشه دسته‌بندی جدید')}">
-        ${getIconSvg('folderPlus', 14)}
-        <span>${tr('New Folder', 'پوشه جدید')}</span>
+      <!-- Signature Noteshelf Templates Showcase Banner -->
+      <button
+        type="button"
+        class="shelf-templates-banner"
+        id="shelf-templates-btn"
+        aria-label="${tr('Open Templates: Papers and Journals', 'باز کردن قالب‌ها: کاغذها و دفترها')}"
+      >
+        <span class="shelf-templates-fan" aria-hidden="true">
+          <span class="shelf-fan-sheet is-left"></span>
+          <span class="shelf-fan-sheet is-mid"></span>
+          <span class="shelf-fan-sheet is-right"></span>
+        </span>
+        <span class="shelf-templates-copy">
+          <span class="shelf-templates-title">${tr('Templates', 'قالب‌ها')}</span>
+          <span class="shelf-templates-sub">${tr('Papers & Journals', 'کاغذها و دفترچه‌ها')}</span>
+        </span>
       </button>
+
+      <!-- Collapsible Categories Section -->
+      <div class="shelf-categories-block">
+        <button
+          type="button"
+          class="shelf-categories-header ${this._categoriesExpanded ? 'is-expanded' : ''}"
+          id="shelf-categories-toggle"
+          aria-expanded="${this._categoriesExpanded}"
+        >
+          <span class="shelf-categories-heading">${tr('Categories', 'دسته‌بندی‌ها')}</span>
+          <span class="shelf-categories-chevron">${getIconSvg('chevronDown', 15, 2)}</span>
+        </button>
+
+        <div class="shelf-categories-list ${this._categoriesExpanded ? '' : 'is-collapsed'}" role="list">
+          ${this._folders.map(folder => {
+            const active = this._activeView === folder.id;
+            const count = counts.byFolder[folder.id] || 0;
+            return `
+              <button
+                type="button"
+                class="shelf-category-row ${active ? 'is-active' : ''}"
+                data-shelf-view="${escapeHtml(folder.id)}"
+                aria-current="${active ? 'page' : 'false'}"
+                role="listitem"
+              >
+                <span class="shelf-category-icon" style="--cat-color:${escapeHtml(folder.color)};">
+                  ${getIconSvg(folder.icon || 'folder', 15, 1.85)}
+                </span>
+                <span class="shelf-category-name">${escapeHtml(folder.name)}</span>
+                <span class="shelf-category-count tabular-nums">${count > 0 ? count : ''}</span>
+              </button>
+            `;
+          }).join('')}
+
+          <button
+            type="button"
+            class="shelf-new-category-btn"
+            id="open-new-folder-modal-btn"
+          >
+            <span class="shelf-new-category-icon">${getIconSvg('plusCircle', 16, 1.8)}</span>
+            <span>${tr('New Category', 'دسته‌بندی جدید')}</span>
+          </button>
+        </div>
+      </div>
     `;
 
-    // Folder tab switching
-    folderBar.querySelectorAll('[data-folder-pill]').forEach(pill => {
-      pill.addEventListener('click', () => {
-        const folderId = pill.getAttribute('data-folder-pill');
-        if (folderId && folderId !== this._activeFolderId) {
-          this._activeFolderId = folderId;
-          this.renderFolderTabs(libraryBody);
-          this.renderLibraryResults(libraryBody);
+    dynamicEl.querySelectorAll<HTMLButtonElement>('[data-shelf-view]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextView = btn.getAttribute('data-shelf-view');
+        if (nextView) {
+          this.setActiveView(nextView);
         }
       });
     });
 
-    // Open New Folder Modal
-    folderBar.querySelector('#open-new-folder-modal-btn')?.addEventListener('click', () => {
+    dynamicEl.querySelector('#shelf-templates-btn')?.addEventListener('click', () => {
+      this._mobileDrawerOpen = false;
+      this.syncSidebarClasses();
+      this.openNotebookDialog();
+    });
+
+    dynamicEl.querySelector('#shelf-categories-toggle')?.addEventListener('click', () => {
+      this._categoriesExpanded = !this._categoriesExpanded;
+      this.renderSidebarContent();
+    });
+
+    dynamicEl.querySelector('#open-new-folder-modal-btn')?.addEventListener('click', () => {
+      this._mobileDrawerOpen = false;
+      this.syncSidebarClasses();
       this._showCreateFolderModal = true;
       this.updateFolderModalDOM();
     });
   }
 
-  private getFilteredAndSortedDocs(): RecentDocItem[] {
-    let list = [...this._recentDocs];
+  private getActiveViewTitle(): string {
+    if (this._activeView === 'home') return tr('Home', 'خانه');
+    if (this._activeView === 'starred') return tr('Starred', 'ستاره‌دار');
+    if (this._activeView === 'unfiled') return tr('Unfiled', 'دسته‌بندی‌نشده');
+    if (this._activeView === 'trash') return tr('Trash', 'سطل زباله');
+    const folder = this._folders.find(f => f.id === this._activeView);
+    return folder ? folder.name : tr('Home', 'خانه');
+  }
 
-    // 1. Folder filter
-    if (this._activeFolderId === 'uncategorized') {
-      list = list.filter(d => !d.folderId);
-    } else if (this._activeFolderId !== 'all') {
-      list = list.filter(d => d.folderId === this._activeFolderId);
-    }
+  private renderStageHeader(): void {
+    const headerEl = this._container.querySelector<HTMLElement>('#shelf-header');
+    if (!headerEl) return;
 
-    // 2. Search filter (matches document name or folder name)
-    const q = this._searchQuery.trim().toLowerCase();
-    if (q) {
-      list = list.filter(doc => {
-        const nameMatch = doc.name.toLowerCase().includes(q);
-        const folder = this._folders.find(f => f.id === doc.folderId);
-        const folderMatch = folder ? folder.name.toLowerCase().includes(q) : false;
-        return nameMatch || folderMatch;
+    const isCategoryView =
+      this._activeView !== 'home' &&
+      this._activeView !== 'starred' &&
+      this._activeView !== 'unfiled' &&
+      this._activeView !== 'trash';
+    const activeFolder = isCategoryView ? this._folders.find(f => f.id === this._activeView) : undefined;
+    const viewTitle = this.getActiveViewTitle();
+    const searchActive = this._searchOpen || this._searchQuery.length > 0;
+
+    // Preserve focus if user is actively typing inside the search input
+    const existingSearch = headerEl.querySelector<HTMLInputElement>('#library-search-input');
+    const wasSearchFocused = Boolean(existingSearch && document.activeElement === existingSearch);
+    const selectionStart = existingSearch?.selectionStart ?? null;
+    const selectionEnd = existingSearch?.selectionEnd ?? null;
+
+    headerEl.innerHTML = `
+      <div class="shelf-header-left">
+        <button
+          type="button"
+          class="shelf-icon-btn shelf-header-expand-btn"
+          id="shelf-sidebar-expand-btn"
+          title="${tr('Show sidebar', 'نمایش نوار کناری')}"
+          aria-label="${tr('Show sidebar', 'نمایش نوار کناری')}"
+        >
+          ${getIconSvg('sidebar', 18, 1.75)}
+        </button>
+
+        ${isCategoryView ? `
+          <button
+            type="button"
+            class="shelf-back-btn"
+            id="shelf-back-home-btn"
+            aria-label="${tr('Back to Home', 'بازگشت به خانه')}"
+          >
+            ${getIconSvg('arrowLeft', 14, 2)}
+            <span>${tr('Home', 'خانه')}</span>
+          </button>
+        ` : ''}
+      </div>
+
+      <div class="shelf-header-center">
+        ${activeFolder ? `
+          <span class="shelf-header-folder-dot" style="background:${escapeHtml(activeFolder.color)};" aria-hidden="true"></span>
+        ` : ''}
+        <h1 class="shelf-header-title">${escapeHtml(viewTitle)}</h1>
+      </div>
+
+      <div class="shelf-header-right">
+        <div class="shelf-search-shell ${searchActive ? 'is-open' : ''}">
+          ${searchActive ? `
+            <span class="shelf-search-leading">${getIconSvg('search', 14, 1.85)}</span>
+            <input
+              type="search"
+              id="library-search-input"
+              class="shelf-search-input"
+              placeholder="${tr('Search shelf…', 'جستجو در کتابخانه…')}"
+              value="${escapeHtml(this._searchQuery)}"
+              aria-label="${tr('Search documents in library', 'جستجوی اسناد در کتابخانه')}"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              type="button"
+              id="library-search-close"
+              class="shelf-search-close"
+              title="${tr('Close search', 'بستن جستجو')}"
+              aria-label="${tr('Close search', 'بستن جستجو')}"
+            >
+              ${getIconSvg('close', 13, 2)}
+            </button>
+          ` : `
+            <button
+              type="button"
+              class="shelf-icon-btn"
+              id="shelf-search-toggle-btn"
+              title="${tr('Search documents', 'جستجوی اسناد')}"
+              aria-label="${tr('Search documents', 'جستجوی اسناد')}"
+            >
+              ${getIconSvg('search', 17, 1.85)}
+            </button>
+          `}
+        </div>
+
+        <button
+          type="button"
+          class="shelf-icon-btn"
+          id="shelf-header-add-btn"
+          title="${tr('Create or import', 'ساخت یا وارد کردن')}"
+          aria-label="${tr('Create or import', 'ساخت یا وارد کردن')}"
+          aria-haspopup="menu"
+          aria-expanded="${this._popover?.kind === 'create'}"
+        >
+          ${getIconSvg('plus', 18, 2)}
+        </button>
+
+        <button
+          type="button"
+          class="shelf-icon-btn"
+          id="shelf-view-toggle-btn"
+          title="${this._viewMode === 'grid' ? tr('Switch to list view', 'تغییر به نمای فهرست') : tr('Switch to shelf view', 'تغییر به نمای قفسه')}"
+          aria-label="${this._viewMode === 'grid' ? tr('Switch to list view', 'تغییر به نمای فهرست') : tr('Switch to shelf view', 'تغییر به نمای قفسه')}"
+        >
+          ${getIconSvg(this._viewMode === 'grid' ? 'listView' : 'gridView', 17, 1.8)}
+        </button>
+
+        <button
+          type="button"
+          class="shelf-icon-btn"
+          id="shelf-header-sort-btn"
+          title="${tr('Sort options', 'مرتب‌سازی')}"
+          aria-label="${tr('Sort options', 'مرتب‌سازی')}"
+          aria-haspopup="menu"
+          aria-expanded="${this._popover?.kind === 'sort'}"
+        >
+          ${getIconSvg('sort', 16, 1.85)}
+        </button>
+
+        <div class="shelf-header-app-utils">
+          <span class="shelf-header-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="shelf-icon-btn"
+            id="shelf-palette-btn"
+            title="${t('header.commandPaletteTooltip')}"
+            aria-label="${t('header.commandPaletteTooltip')}"
+          >
+            ${getIconSvg('command', 16, 1.85)}
+          </button>
+          <button
+            type="button"
+            class="shelf-icon-btn"
+            id="shelf-fullscreen-btn"
+            title="${t('view.fullscreen')}"
+            aria-label="${t('view.fullscreen')}"
+            aria-pressed="${isFullscreen() ? 'true' : 'false'}"
+          >
+            ${getIconSvg(isFullscreen() ? 'compress' : 'expand', 16, 1.85)}
+          </button>
+          <button
+            type="button"
+            class="shelf-icon-btn"
+            id="shelf-theme-btn"
+            title="${t('header.toggleTheme')}"
+            aria-label="${t('header.toggleTheme')}"
+          >
+            ${getIconSvg(store.appSettings.theme === 'dark' ? 'sun' : 'moon', 16, 1.85)}
+          </button>
+          <button
+            type="button"
+            class="shelf-icon-btn"
+            id="shelf-settings-btn"
+            title="${t('settings.title')}"
+            aria-label="${t('settings.title')}"
+          >
+            ${getIconSvg('settings', 16, 1.85)}
+          </button>
+        </div>
+      </div>
+    `;
+
+    headerEl.querySelector('#shelf-sidebar-expand-btn')?.addEventListener('click', () => {
+      if (this.isNarrowViewport()) {
+        this._mobileDrawerOpen = !this._mobileDrawerOpen;
+      } else {
+        this._sidebarCollapsed = false;
+        this.savePreferences();
+      }
+      this.syncSidebarClasses();
+    });
+
+    headerEl.querySelector('#shelf-back-home-btn')?.addEventListener('click', () => {
+      this.setActiveView('home');
+    });
+
+    headerEl.querySelector('#shelf-search-toggle-btn')?.addEventListener('click', () => {
+      this._searchOpen = true;
+      this.renderStageHeader();
+      const input = this._container.querySelector<HTMLInputElement>('#library-search-input');
+      input?.focus();
+    });
+
+    const searchInput = headerEl.querySelector<HTMLInputElement>('#library-search-input');
+    if (searchInput) {
+      if (wasSearchFocused) {
+        searchInput.focus();
+        if (selectionStart !== null && selectionEnd !== null) {
+          try { searchInput.setSelectionRange(selectionStart, selectionEnd); } catch (_) {}
+        }
+      }
+      searchInput.addEventListener('input', () => {
+        this._searchQuery = searchInput.value;
+        this.renderStageBody();
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this._searchQuery = '';
+          this._searchOpen = false;
+          this.renderStageHeader();
+          this.renderStageBody();
+        }
       });
     }
 
-    // 3. Sort
-    if (this._sortBy === 'name') {
-      list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-    } else if (this._sortBy === 'pages') {
-      list.sort((a, b) => (b.pageCount || 0) - (a.pageCount || 0) || (b.lastOpenedAt - a.lastOpenedAt));
-    } else {
-      list.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
-    }
+    headerEl.querySelector('#library-search-close')?.addEventListener('click', () => {
+      this._searchQuery = '';
+      this._searchOpen = false;
+      this.renderStageHeader();
+      this.renderStageBody();
+    });
 
-    return list;
+    headerEl.querySelector('#shelf-header-add-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      this._popover = this._popover?.kind === 'create'
+        ? null
+        : { kind: 'create', x: rect.right, y: rect.bottom + 6 };
+      this.renderPopoverDOM();
+    });
+
+    headerEl.querySelector('#shelf-view-toggle-btn')?.addEventListener('click', () => {
+      this._viewMode = this._viewMode === 'grid' ? 'list' : 'grid';
+      this.savePreferences();
+      this.renderStageHeader();
+      this.renderStageBody();
+    });
+
+    headerEl.querySelector('#shelf-header-sort-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      this._popover = this._popover?.kind === 'sort'
+        ? null
+        : { kind: 'sort', x: rect.right, y: rect.bottom + 6 };
+      this.renderPopoverDOM();
+    });
+
+    headerEl.querySelector('#shelf-palette-btn')?.addEventListener('click', () => {
+      store.setCommandPaletteOpen(true);
+    });
+
+    headerEl.querySelector('#shelf-fullscreen-btn')?.addEventListener('click', async (e) => {
+      (e.currentTarget as HTMLElement | null)?.blur?.();
+      try {
+        await toggleFullscreen();
+      } catch (err) {
+        console.error('Fullscreen unavailable:', err);
+        showToast(tr('Fullscreen is unavailable in this browser context', 'حالت تمام‌صفحه در این محیط در دسترس نیست'), 'error');
+      }
+    });
+
+    headerEl.querySelector('#shelf-theme-btn')?.addEventListener('click', () => {
+      const isDarkNow =
+        store.appSettings.theme === 'dark' ||
+        (store.appSettings.theme === 'system' && document.body.classList.contains('theme-dark'));
+      store.updateAppSettings({
+        theme: isDarkNow ? 'light' : 'dark'
+      });
+    });
+
+    headerEl.querySelector('#shelf-settings-btn')?.addEventListener('click', () => {
+      store.setSettingsModalOpen(true);
+    });
   }
 
-  /**
-   * Renders the visual cover miniature for a document card or list item:
-   * - Real first-page PDF thumbnail if available
-   * - Authentic ruled/grid/dotted/dark paper miniature if it's a notebook
-   * - Clean editorial PDF page sheet otherwise
-   */
+  private renderQuickActionsStrip(): string {
+    return `
+      <div class="shelf-quick-actions" role="group" aria-label="${tr('Quick actions', 'عملیات سریع')}">
+        <button type="button" class="shelf-action-card" id="shelf-quick-note-btn">
+          <span class="shelf-action-badge is-quick-note" aria-hidden="true">
+            ${getIconSvg('plus', 16, 2.4)}
+          </span>
+          <span class="shelf-action-label">${tr('Quick Note', 'یادداشت سریع')}</span>
+        </button>
+
+        <button type="button" class="shelf-action-card" id="shelf-new-notebook-btn">
+          <span class="shelf-action-badge is-notebook" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect x="4" y="3" width="16" height="18" rx="3" fill="currentColor" fill-opacity="0.18"/>
+              <rect x="4.5" y="3.5" width="15" height="17" rx="2.5" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M8.5 3.5V20.5" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M2.75 7.5H5.5M2.75 11.5H5.5M2.75 15.5H5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              <path d="M11.5 9H16.5M11.5 12.5H15" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="shelf-action-label">${tr('New Notebook', 'دفترچه جدید')}</span>
+        </button>
+
+        <button type="button" class="shelf-action-card" id="shelf-import-file-btn">
+          <span class="shelf-action-badge is-import" aria-hidden="true">
+            ${getIconSvg('download', 19, 1.9)}
+          </span>
+          <span class="shelf-action-label">${tr('Import File', 'وارد کردن فایل')}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private renderFolderCard(folder: PDFFolder, count: number, index: number): string {
+    const safeColor = escapeHtml(folder.color || '#8b5cf6');
+    const stagger = Math.min(index, 10) * 28;
+    const animClass = this._hasAnimatedShelf ? '' : ' is-entering';
+
+    return `
+      <div
+        class="shelf-item-card shelf-folder-card${animClass}"
+        data-open-folder="${escapeHtml(folder.id)}"
+        style="--folder-color:${safeColor}; --stagger:${stagger}ms;"
+        tabindex="0"
+        role="button"
+        aria-label="${escapeHtml(tr(`Open folder ${folder.name}`, `باز کردن پوشه ${folder.name}`))}"
+      >
+        <div class="shelf-folder-visual" aria-hidden="true">
+          <svg class="shelf-folder-svg" viewBox="0 0 220 176" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <!-- Back Tab Layer -->
+            <path
+              class="shelf-folder-back"
+              d="M12 24C12 15.1634 19.1634 8 28 8H74.5C80.5 8 86 11.2 89.2 16.3L95.8 26.7C98.2 30.5 102.4 32.8 106.9 32.8H192C200.837 32.8 208 39.9634 208 48.8V148C208 159.046 199.046 168 188 168H32C20.9543 168 12 159.046 12 148V24Z"
+              fill="var(--folder-back-fill)"
+            />
+            <!-- Front Flap Layer -->
+            <g class="shelf-folder-flap">
+              <rect
+                x="12"
+                y="40"
+                width="196"
+                height="128"
+                rx="19"
+                fill="var(--folder-front-fill)"
+              />
+              <rect
+                x="12"
+                y="40"
+                width="196"
+                height="128"
+                rx="19"
+                fill="url(#folder-sheen-${escapeHtml(folder.id)})"
+              />
+              <path
+                d="M13 59C13 49.0589 21.0589 41 31 41H189C198.941 41 207 49.0589 207 59V60.5C207 50.5589 198.941 42.5 189 42.5H31C21.0589 42.5 13 50.5589 13 60.5V59Z"
+                fill="#FFFFFF"
+                fill-opacity="0.38"
+              />
+            </g>
+            <defs>
+              <linearGradient id="folder-sheen-${escapeHtml(folder.id)}" x1="110" y1="40" x2="110" y2="168" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#FFFFFF" stop-opacity="0.24"/>
+                <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0.02"/>
+                <stop offset="1" stop-color="#000000" stop-opacity="0.1"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <span class="shelf-folder-emblem">
+            ${getIconSvg(folder.icon || 'folder', 28, 1.65)}
+          </span>
+        </div>
+
+        <div class="shelf-caption">
+          <div class="shelf-caption-title-row">
+            <span class="shelf-caption-title">${escapeHtml(folder.name)}</span>
+            <button
+              type="button"
+              class="shelf-chevron-btn"
+              data-folder-menu="${escapeHtml(folder.id)}"
+              title="${tr('Category options', 'گزینه‌های دسته‌بندی')}"
+              aria-label="${escapeHtml(tr(`Options for ${folder.name}`, `گزینه‌های ${folder.name}`))}"
+            >
+              ${getIconSvg('chevronDown', 13, 2.2)}
+            </button>
+          </div>
+          <div class="shelf-caption-sub tabular-nums">
+            ${count === 0
+              ? tr('Empty folder', 'پوشه خالی')
+              : tr(`${count} ${count === 1 ? 'item' : 'items'}`, `${count} مورد`)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderDocumentCover(doc: RecentDocItem, folder?: PDFFolder): string {
     const accentColor = folder?.color || '#6366f1';
-    const pageBadge = doc.pageCount && doc.pageCount > 0
-      ? `<span class="cover-page-count">${tr(`${doc.pageCount} ${doc.pageCount === 1 ? 'p' : 'pp'}`, `${doc.pageCount} ص`)}</span>`
-      : '';
 
-    // 1. Notebook with an active hardcover: render razor-sharp proportional book cover SVG
+    // 1. Notebook with an active hardcover: razor-sharp proportional book cover SVG
     if (doc.notebook && hasNotebookCover(doc.notebook.cover) && doc.notebook.cover) {
       const isLand = doc.notebook.orientation === 'landscape';
       return `
-        <div class="doc-cover-sheet is-book-cover ${isLand ? 'is-landscape' : ''}">
+        <div class="shelf-cover-art is-book-cover ${isLand ? 'is-landscape' : ''}">
           ${renderNotebookCoverSvg(doc.notebook.cover, {
             landscape: isLand,
             compact: true
           })}
-          ${pageBadge}
         </div>
       `;
     }
 
-    // 2. Real first-page PDF thumbnail (non-cover PDFs or notebooks without a cover)
+    // 2. Real first-page PDF thumbnail
     if (doc.thumbnailDataUrl) {
       return `
-        <div class="doc-cover-sheet has-thumb">
-          <img src="${doc.thumbnailDataUrl}" alt="${escapeHtml(doc.name)} cover" class="doc-cover-img" loading="lazy" decoding="async" />
-          ${pageBadge}
+        <div class="shelf-cover-art has-thumb">
+          <img
+            src="${doc.thumbnailDataUrl}"
+            alt="${escapeHtml(doc.name)}"
+            class="shelf-cover-img"
+            loading="lazy"
+            decoding="async"
+          />
         </div>
       `;
     }
 
-    // 3. Notebook without cover (or before thumbnail): authentic paper miniature
+    // 3. Notebook without hardcover: authentic ruled / grid / dotted / dark paper preview
     const nbPaper = doc.notebook?.paper;
-    const isNotebookByName = /notebook/i.test(doc.name);
+    const isNotebookByName = /notebook|quick note/i.test(doc.name);
     if (nbPaper || isNotebookByName) {
-      const bg = nbPaper?.paperColor || '#fbfaf7';
-      const rule = nbPaper?.lineColor || '#cbd5e1';
+      const bg = nbPaper?.paperColor || '#fbfaf6';
+      const rule = nbPaper?.lineColor || '#d4d0c5';
       const pat = nbPaper?.pattern || 'lined';
       const hasMargin = nbPaper ? Boolean(nbPaper.margin) : true;
       return `
-        <div class="doc-cover-sheet is-notebook-sheet" data-pattern="${pat}"
+        <div class="shelf-cover-art is-paper-sheet" data-pattern="${pat}"
              style="--sheet-bg:${bg}; --sheet-rule:${rule};">
-          ${hasMargin && pat === 'lined' ? '<span class="sheet-margin-line"></span>' : ''}
-          <span class="sheet-notebook-badge">${getIconSvg('notebook', 13)}</span>
-          ${pageBadge}
+          ${hasMargin && pat === 'lined' ? '<span class="shelf-paper-margin" aria-hidden="true"></span>' : ''}
+        </div>
+      `;
+    }
+
+    // 4. Clean minimalist editorial PDF sheet before thumbnail generation
+    return `
+      <div class="shelf-cover-art is-pdf-sheet" style="--sheet-accent:${escapeHtml(accentColor)};">
+        <div class="shelf-pdf-lines" aria-hidden="true">
+          <span class="shelf-pdf-line is-head"></span>
+          <span class="shelf-pdf-line"></span>
+          <span class="shelf-pdf-line"></span>
+          <span class="shelf-pdf-line is-short"></span>
+        </div>
+        <span class="shelf-pdf-mark">PDF</span>
+      </div>
+    `;
+  }
+
+  private renderDocumentCard(doc: RecentDocItem, index: number): string {
+    const docFolder = this._folders.find(f => f.id === doc.folderId);
+    const isEditing = this._editingDocId === doc.id;
+    const trashed = isTrashedDoc(doc);
+    const cleanName = doc.name.replace(/\.pdf$/i, '');
+    const stagger = Math.min(index, 12) * 26;
+    const animClass = this._hasAnimatedShelf ? '' : ' is-entering';
+
+    const secondaryParts: string[] = [];
+    if (docFolder) {
+      secondaryParts.push(escapeHtml(docFolder.name));
+    } else if (!trashed) {
+      secondaryParts.push(tr('Unfiled', 'دسته‌بندی‌نشده'));
+    }
+    if (doc.pageCount && doc.pageCount > 0) {
+      secondaryParts.push(tr(`${doc.pageCount} ${doc.pageCount === 1 ? 'pg' : 'pgs'}`, `${doc.pageCount} صفحه`));
+    }
+
+    return `
+      <div
+        class="shelf-item-card shelf-doc-card ${trashed ? 'is-trashed' : ''}${animClass}"
+        data-recent-id="${escapeHtml(doc.id)}"
+        style="--stagger:${stagger}ms;"
+      >
+        <div class="shelf-cover-frame">
+          <span class="shelf-book-spine" aria-hidden="true"></span>
+          ${this.renderDocumentCover(doc, docFolder)}
+          <span class="shelf-cover-sheen" aria-hidden="true"></span>
+
+          ${!trashed ? `
+            <button
+              type="button"
+              class="shelf-star-btn ${doc.starred ? 'is-starred' : ''}"
+              data-toggle-star="${escapeHtml(doc.id)}"
+              title="${doc.starred ? tr('Remove star', 'حذف ستاره') : tr('Star document', 'ستاره‌دار کردن')}"
+              aria-label="${escapeHtml(doc.starred ? tr(`Unstar ${cleanName}`, `حذف ستاره ${cleanName}`) : tr(`Star ${cleanName}`, `ستاره‌دار کردن ${cleanName}`))}"
+              aria-pressed="${Boolean(doc.starred)}"
+            >
+              ${getIconSvg(doc.starred ? 'starFilled' : 'star', 15, 1.85)}
+            </button>
+          ` : ''}
+        </div>
+
+        <div class="shelf-caption">
+          ${isEditing ? `
+            <input
+              type="text"
+              class="shelf-rename-input"
+              data-rename-input="${escapeHtml(doc.id)}"
+              value="${escapeHtml(cleanName)}"
+              aria-label="${tr('Rename document', 'تغییر نام سند')}"
+            />
+          ` : `
+            <div class="shelf-caption-title-row">
+              <span class="shelf-caption-title" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(cleanName)}</span>
+              <button
+                type="button"
+                class="shelf-chevron-btn"
+                data-doc-menu="${escapeHtml(doc.id)}"
+                title="${tr('Document options', 'گزینه‌های سند')}"
+                aria-label="${escapeHtml(tr(`Options for ${cleanName}`, `گزینه‌های ${cleanName}`))}"
+              >
+                ${getIconSvg('chevronDown', 13, 2.2)}
+              </button>
+            </div>
+          `}
+          <div class="shelf-caption-date tabular-nums">${this.formatShelfDate(trashed && doc.trashedAt ? doc.trashedAt : doc.lastOpenedAt)}</div>
+          <div class="shelf-caption-sub">${secondaryParts.join(' &middot; ')}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderDocumentListRow(doc: RecentDocItem): string {
+    const docFolder = this._folders.find(f => f.id === doc.folderId);
+    const isEditing = this._editingDocId === doc.id;
+    const trashed = isTrashedDoc(doc);
+    const cleanName = doc.name.replace(/\.pdf$/i, '');
+
+    return `
+      <div class="shelf-list-row ${trashed ? 'is-trashed' : ''}" data-recent-id="${escapeHtml(doc.id)}" role="listitem">
+        <div class="shelf-list-thumb">
+          ${this.renderDocumentCover(doc, docFolder)}
+        </div>
+
+        <div class="shelf-list-main">
+          ${isEditing ? `
+            <input
+              type="text"
+              class="shelf-rename-input is-list"
+              data-rename-input="${escapeHtml(doc.id)}"
+              value="${escapeHtml(cleanName)}"
+              aria-label="${tr('Rename document', 'تغییر نام سند')}"
+            />
+          ` : `
+            <div class="shelf-list-title" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(cleanName)}</div>
+          `}
+          <div class="shelf-list-meta">
+            <span class="tabular-nums">${this.formatShelfDate(trashed && doc.trashedAt ? doc.trashedAt : doc.lastOpenedAt)}</span>
+            <span aria-hidden="true">&middot;</span>
+            <span>${docFolder ? escapeHtml(docFolder.name) : tr('Unfiled', 'دسته‌بندی‌نشده')}</span>
+            ${doc.pageCount ? `
+              <span aria-hidden="true">&middot;</span>
+              <span class="tabular-nums">${tr(`${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}`, `${doc.pageCount} صفحه`)}</span>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="shelf-list-actions">
+          ${trashed ? `
+            <button
+              type="button"
+              class="shelf-inline-pill-btn"
+              data-restore-doc="${escapeHtml(doc.id)}"
+              aria-label="${escapeHtml(tr(`Restore ${cleanName}`, `بازیابی ${cleanName}`))}"
+            >
+              ${getIconSvg('restore', 14, 1.9)}
+              <span>${tr('Restore', 'بازیابی')}</span>
+            </button>
+          ` : `
+            <button
+              type="button"
+              class="shelf-list-star-btn ${doc.starred ? 'is-starred' : ''}"
+              data-toggle-star="${escapeHtml(doc.id)}"
+              title="${doc.starred ? tr('Remove star', 'حذف ستاره') : tr('Star document', 'ستاره‌دار کردن')}"
+              aria-label="${escapeHtml(doc.starred ? tr(`Unstar ${cleanName}`, `حذف ستاره ${cleanName}`) : tr(`Star ${cleanName}`, `ستاره‌دار کردن ${cleanName}`))}"
+              aria-pressed="${Boolean(doc.starred)}"
+            >
+              ${getIconSvg(doc.starred ? 'starFilled' : 'star', 15, 1.85)}
+            </button>
+          `}
+
+          <button
+            type="button"
+            class="shelf-icon-btn is-sm"
+            data-doc-menu="${escapeHtml(doc.id)}"
+            title="${tr('Document options', 'گزینه‌های سند')}"
+            aria-label="${escapeHtml(tr(`Options for ${cleanName}`, `گزینه‌های ${cleanName}`))}"
+          >
+            ${getIconSvg('moreHorizontal', 16)}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderEmptyState(): string {
+    const hasSearch = this._searchQuery.trim().length > 0;
+
+    if (hasSearch) {
+      return `
+        <div class="shelf-empty">
+          <div class="shelf-empty-icon">${getIconSvg('search', 24, 1.65)}</div>
+          <h2 class="shelf-empty-title">${tr(`No matches for “${escapeHtml(this._searchQuery.trim())}”`, `نتیجه‌ای برای «${escapeHtml(this._searchQuery.trim())}» پیدا نشد`)}</h2>
+          <p class="shelf-empty-desc">${tr('Try another keyword or clear your search.', 'عبارت دیگری جستجو کنید یا جستجو را پاک کنید.')}</p>
+          <button type="button" class="shelf-empty-btn" id="empty-clear-search-btn">
+            ${tr('Clear search', 'پاک کردن جستجو')}
+          </button>
+        </div>
+      `;
+    }
+
+    if (this._activeView === 'trash') {
+      return `
+        <div class="shelf-empty">
+          <div class="shelf-empty-icon">${getIconSvg('trash', 24, 1.65)}</div>
+          <h2 class="shelf-empty-title">${tr('Trash is empty', 'سطل زباله خالی است')}</h2>
+          <p class="shelf-empty-desc">${tr('Documents moved to Trash stay here until you restore or permanently delete them.', 'اسناد حذف‌شده تا زمان بازیابی یا حذف دائمی در اینجا نگهداری می‌شوند.')}</p>
+        </div>
+      `;
+    }
+
+    if (this._activeView === 'starred') {
+      return `
+        <div class="shelf-empty">
+          <div class="shelf-empty-icon">${getIconSvg('star', 24, 1.65)}</div>
+          <h2 class="shelf-empty-title">${tr('No starred documents yet', 'هنوز سند ستاره‌داری ندارید')}</h2>
+          <p class="shelf-empty-desc">${tr('Tap the star on any cover to pin your favorite notebooks and PDFs here.', 'برای دسترسی سریع، روی ستاره بالای جلد هر سند یا دفترچه کلیک کنید.')}</p>
+        </div>
+      `;
+    }
+
+    if (this._activeView === 'unfiled') {
+      return `
+        <div class="shelf-empty">
+          <div class="shelf-empty-icon">${getIconSvg('inbox', 24, 1.65)}</div>
+          <h2 class="shelf-empty-title">${tr('Everything is organized', 'همه اسناد دسته‌بندی شده‌اند')}</h2>
+          <p class="shelf-empty-desc">${tr('New documents without a category will appear here.', 'اسناد جدید بدون دسته‌بندی اینجا نمایش داده می‌شوند.')}</p>
+        </div>
+      `;
+    }
+
+    const activeFolder = this._folders.find(f => f.id === this._activeView);
+    if (activeFolder) {
+      return `
+        <div class="shelf-empty">
+          <div class="shelf-empty-icon" style="color:${escapeHtml(activeFolder.color)};">${getIconSvg(activeFolder.icon || 'folder', 26, 1.65)}</div>
+          <h2 class="shelf-empty-title">${tr(`No documents in ${escapeHtml(activeFolder.name)}`, `سندی در پوشه ${escapeHtml(activeFolder.name)} نیست`)}</h2>
+          <p class="shelf-empty-desc">${tr('Create a notebook above or move existing documents into this category.', 'از بالا یک دفترچه بسازید یا اسناد موجود را به این دسته منتقل کنید.')}</p>
         </div>
       `;
     }
 
     return `
-      <div class="doc-cover-sheet is-pdf-sheet" style="--sheet-accent:${accentColor};">
-        <span class="sheet-spine"></span>
-        <div class="sheet-lines" aria-hidden="true">
-          <span class="sheet-line is-title"></span>
-          <span class="sheet-line"></span>
-          <span class="sheet-line"></span>
-          <span class="sheet-line is-short"></span>
+      <div class="shelf-empty">
+        <div class="shelf-empty-icon">${getIconSvg('bookOpen', 26, 1.6)}</div>
+        <h2 class="shelf-empty-title">${tr('Your shelf is ready', 'قفسه اسناد شما آماده است')}</h2>
+        <p class="shelf-empty-desc">${tr('Start a quick note, open a PDF from your device, or drop any file right onto the shelf.', 'یک یادداشت سریع شروع کنید، فایل PDF باز کنید یا فایل را همین‌جا بکشید و رها کنید.')}</p>
+        <div class="shelf-empty-actions">
+          <button type="button" class="shelf-empty-btn is-primary" id="empty-sample-pdf-btn">
+            ${getIconSvg('sparkles', 14, 1.9)}
+            <span>${tr('Try sample PDF', 'امتحان فایل نمونه')}</span>
+          </button>
         </div>
-        <span class="sheet-type-mark">PDF</span>
-        ${pageBadge}
       </div>
     `;
   }
 
-  private renderLibraryResults(libraryBody: HTMLElement): void {
-    const resultsEl = libraryBody.querySelector<HTMLElement>('#landing-library-results');
-    if (!resultsEl) return;
+  private renderStageBody(): void {
+    const bodyEl = this._container.querySelector<HTMLElement>('#shelf-stage-body');
+    if (!bodyEl) return;
 
-    const filteredDocs = this.getFilteredAndSortedDocs();
-    const activeFolder = this._folders.find(f => f.id === this._activeFolderId);
+    const counts = computeShelfCounts(this._recentDocs, this._folders);
+    const docs = filterAndSortShelfDocs(
+      this._recentDocs,
+      this._folders,
+      this._activeView,
+      this._searchQuery,
+      this._sortBy
+    );
+    const visibleFolders = filterVisibleFolders(this._folders, this._activeView, this._searchQuery);
 
-    const activeFolderBarHtml = activeFolder ? `
-      <div class="folder-action-bar">
-        <div class="folder-action-info">
-          <span class="folder-action-swatch" style="background:${activeFolder.color}20; color:${activeFolder.color};">
-            ${getIconSvg(activeFolder.icon, 14)}
+    const topStripHtml = this._activeView === 'trash'
+      ? `
+        <div class="shelf-trash-bar">
+          <span class="shelf-trash-note">
+            ${tr('Deleted documents can be restored anytime or permanently cleared.', 'اسناد موجود در سطل زباله قابل بازیابی یا حذف دائمی هستند.')}
           </span>
-          <span><strong>${escapeHtml(activeFolder.name)}</strong></span>
-          <span aria-hidden="true">&middot;</span>
-          <span class="tabular-nums">${tr(`${filteredDocs.length} ${filteredDocs.length === 1 ? 'document' : 'documents'}`, `${filteredDocs.length} سند`)}</span>
+          ${counts.trash > 0 ? `
+            <button type="button" class="shelf-trash-empty-btn" id="shelf-empty-trash-btn">
+              ${getIconSvg('trash', 13, 1.9)}
+              <span>${tr('Empty Trash', 'خالی کردن سطل زباله')}</span>
+            </button>
+          ` : ''}
         </div>
-        <button type="button" class="folder-danger-btn" id="delete-current-folder-btn" data-del-folder="${escapeHtml(activeFolder.id)}" title="${tr('Delete this folder category', 'حذف این پوشه دسته‌بندی')}">
-          ${getIconSvg('trash', 13)}
-          <span>${tr('Delete Folder', 'حذف پوشه')}</span>
-        </button>
-      </div>
-    ` : '';
+      `
+      : this.renderQuickActionsStrip();
 
-    if (filteredDocs.length === 0) {
-      const hasSearch = this._searchQuery.trim().length > 0;
-      resultsEl.innerHTML = `
-        ${activeFolderBarHtml}
-        <div class="folder-empty-state">
-          <div class="folder-empty-icon">
-            ${getIconSvg(hasSearch ? 'search' : (activeFolder ? activeFolder.icon : 'folder'), 24)}
-          </div>
-          <div class="folder-empty-title">
-            ${hasSearch
-              ? tr(`No documents match “${escapeHtml(this._searchQuery.trim())}”`, `هیچ سندی با «${escapeHtml(this._searchQuery.trim())}» مطابقت ندارد`)
-              : activeFolder
-                ? tr(`No documents in “${escapeHtml(activeFolder.name)}” yet`, `هنوز سندی در پوشه «${escapeHtml(activeFolder.name)}» وجود ندارد`)
-                : tr('Your document library is ready', 'کتابخانه اسناد شما آماده است')}
-          </div>
-          <p class="folder-empty-desc">
-            ${hasSearch
-              ? tr('Try a different keyword or clear the search filter to see all files.', 'عبارت دیگری را جستجو کنید یا فیلتر جستجو را پاک کنید تا همه فایل‌ها نمایش داده شوند.')
-              : tr('Open a PDF from your device, start a fresh notebook, or assign existing files to this folder.', 'یک فایل PDF از دستگاه خود باز کنید، یک دفتر یادداشت جدید بسازید یا فایل‌های موجود را به این پوشه منتقل کنید.')}
-          </p>
-          <div class="folder-empty-actions">
-            ${hasSearch ? `
-              <button type="button" class="secondary-btn" id="empty-clear-search-btn">
-                ${getIconSvg('close', 13)}
-                <span>${tr('Clear Search', 'پاک کردن جستجو')}</span>
-              </button>
-            ` : `
-              <button type="button" class="primary-btn" id="empty-open-pdf-btn">
-                ${getIconSvg('folder', 14)}
-                <span>${tr('Choose PDF', 'انتخاب فایل PDF')}</span>
-              </button>
-              <button type="button" class="secondary-btn" id="empty-new-notebook-btn">
-                ${getIconSvg('notebook', 14)}
-                <span>${tr('New Notebook', 'دفتر یادداشت جدید')}</span>
-              </button>
-            `}
-          </div>
-        </div>
-      `;
-      this.bindResultsEvents(resultsEl, libraryBody);
-      return;
-    }
+    let contentHtml = '';
+    const hasFolders = this._viewMode === 'grid' && visibleFolders.length > 0;
+    const hasDocs = docs.length > 0;
 
-    if (this._viewMode === 'list') {
-      resultsEl.innerHTML = `
-        ${activeFolderBarHtml}
-        <div class="recent-list" role="list">
-          ${filteredDocs.map(doc => {
-            const docFolder = this._folders.find(f => f.id === doc.folderId);
-            const isEditing = this._editingDocId === doc.id;
-            const cleanDisplayName = doc.name.replace(/\.pdf$/i, '');
-            return `
-              <div class="recent-list-row" data-recent-id="${escapeHtml(doc.id)}" role="listitem">
-                <div class="recent-list-thumb">
-                  ${this.renderDocumentCover(doc, docFolder)}
-                </div>
-
-                <div class="recent-list-main">
-                  ${isEditing ? `
-                    <input
-                      type="text"
-                      class="field recent-rename-input"
-                      data-rename-input="${escapeHtml(doc.id)}"
-                      value="${escapeHtml(cleanDisplayName)}"
-                      aria-label="${tr('Rename document', 'تغییر نام سند')}"
-                    />
-                  ` : `
-                    <div class="recent-card-name" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</div>
-                  `}
-                  <div class="recent-card-meta">
-                    <span class="tabular-nums">${doc.pageCount ? tr(`${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}`, `${doc.pageCount} صفحه`) : tr('PDF document', 'سند PDF')}</span>
-                    <span aria-hidden="true">&middot;</span>
-                    <span class="tabular-nums">${this.formatRelativeTime(doc.lastOpenedAt)}</span>
-                    ${docFolder ? `
-                      <span aria-hidden="true">&middot;</span>
-                      <span class="recent-meta-folder" style="color:${docFolder.color};">
-                        ${getIconSvg(docFolder.icon, 11)}
-                        <span>${escapeHtml(docFolder.name)}</span>
-                      </span>
-                    ` : ''}
-                  </div>
-                </div>
-
-                <div class="recent-card-actions">
-                  <select class="recent-folder-select" data-doc-assign="${escapeHtml(doc.id)}" title="${tr('Assign folder category', 'تخصیص به پوشه')}" aria-label="${tr('Assign folder category', 'تخصیص به پوشه')}">
-                    <option value="none" ${!doc.folderId ? 'selected' : ''}>${tr('Uncategorized', 'بدون دسته‌بندی')}</option>
-                    ${this._folders.map(f => `
-                      <option value="${escapeHtml(f.id)}" ${doc.folderId === f.id ? 'selected' : ''}>${escapeHtml(f.name)}</option>
-                    `).join('')}
-                  </select>
-                  ${doc.notebook ? `
-                    <button type="button" class="recent-action-btn" data-edit-notebook="${escapeHtml(doc.id)}" title="${tr('Edit cover & paper', 'ویرایش جلد و کاغذ')}" aria-label="${tr(`Edit cover for ${cleanDisplayName}`, `ویرایش جلد ${cleanDisplayName}`)}">
-                      ${getIconSvg('notebook', 13)}
-                    </button>
-                  ` : ''}
-                  <button type="button" class="recent-action-btn" data-rename-doc="${escapeHtml(doc.id)}" title="${tr('Rename document', 'تغییر نام سند')}" aria-label="${tr('Rename document', 'تغییر نام سند')}">
-                    ${getIconSvg('edit', 13)}
-                  </button>
-                  <button type="button" class="recent-remove-btn" data-remove-recent="${escapeHtml(doc.id)}" title="${tr('Remove from library', 'حذف از کتابخانه')}" aria-label="${tr('Remove from library', 'حذف از کتابخانه')}">
-                    ${getIconSvg('trash', 13)}
-                  </button>
-                </div>
+    if (!hasFolders && !hasDocs) {
+      contentHtml = this.renderEmptyState();
+    } else if (this._viewMode === 'list') {
+      const folderRows = visibleFolders.map(folder => {
+        const count = counts.byFolder[folder.id] || 0;
+        return `
+          <div class="shelf-list-row is-folder-row" data-open-folder="${escapeHtml(folder.id)}" role="listitem">
+            <div class="shelf-list-folder-badge" style="--folder-color:${escapeHtml(folder.color)};">
+              ${getIconSvg(folder.icon || 'folder', 18, 1.75)}
+            </div>
+            <div class="shelf-list-main">
+              <div class="shelf-list-title">${escapeHtml(folder.name)}</div>
+              <div class="shelf-list-meta tabular-nums">
+                ${tr('Category', 'دسته‌بندی')} &middot; ${count === 0 ? tr('Empty', 'خالی') : tr(`${count} ${count === 1 ? 'item' : 'items'}`, `${count} مورد`)}
               </div>
-            `;
-          }).join('')}
+            </div>
+            <div class="shelf-list-actions">
+              <button
+                type="button"
+                class="shelf-icon-btn is-sm"
+                data-folder-menu="${escapeHtml(folder.id)}"
+                aria-label="${escapeHtml(tr(`Options for ${folder.name}`, `گزینه‌های ${folder.name}`))}"
+              >
+                ${getIconSvg('moreHorizontal', 16)}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      contentHtml = `
+        <div class="shelf-list" role="list">
+          ${folderRows}
+          ${docs.map(doc => this.renderDocumentListRow(doc)).join('')}
         </div>
       `;
     } else {
-      resultsEl.innerHTML = `
-        ${activeFolderBarHtml}
-        <div class="recent-grid is-gallery">
-          ${filteredDocs.map(doc => {
-            const docFolder = this._folders.find(f => f.id === doc.folderId);
-            const isEditing = this._editingDocId === doc.id;
-            const cleanDisplayName = doc.name.replace(/\.pdf$/i, '');
-            return `
-              <div class="recent-card is-gallery-card" data-recent-id="${escapeHtml(doc.id)}">
-                <div class="recent-card-cover">
-                  ${this.renderDocumentCover(doc, docFolder)}
-                  <div class="recent-card-floating-actions">
-                    ${doc.notebook ? `
-                      <button type="button" class="recent-floating-btn" data-edit-notebook="${escapeHtml(doc.id)}" title="${tr('Edit cover & paper', 'ویرایش جلد و کاغذ')}" aria-label="${tr(`Edit cover for ${cleanDisplayName}`, `ویرایش جلد ${cleanDisplayName}`)}">
-                        ${getIconSvg('notebook', 13)}
-                      </button>
-                    ` : ''}
-                    <button type="button" class="recent-floating-btn" data-rename-doc="${escapeHtml(doc.id)}" title="${tr('Rename document', 'تغییر نام سند')}" aria-label="${tr('Rename document', 'تغییر نام سند')}">
-                      ${getIconSvg('edit', 13)}
-                    </button>
-                    <button type="button" class="recent-floating-btn is-danger" data-remove-recent="${escapeHtml(doc.id)}" title="${tr('Remove from library', 'حذف از کتابخانه')}" aria-label="${tr('Remove from library', 'حذف از کتابخانه')}">
-                      ${getIconSvg('trash', 13)}
-                    </button>
-                  </div>
-                </div>
+      const folderCards = visibleFolders.map((folder, idx) =>
+        this.renderFolderCard(folder, counts.byFolder[folder.id] || 0, idx)
+      ).join('');
+      const docCards = docs.map((doc, idx) =>
+        this.renderDocumentCard(doc, visibleFolders.length + idx)
+      ).join('');
 
-                <div class="recent-card-body">
-                  <div class="recent-card-info">
-                    ${isEditing ? `
-                      <input
-                        type="text"
-                        class="field recent-rename-input"
-                        data-rename-input="${escapeHtml(doc.id)}"
-                        value="${escapeHtml(cleanDisplayName)}"
-                        aria-label="${tr('Rename document', 'تغییر نام سند')}"
-                      />
-                    ` : `
-                      <div class="recent-card-name" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</div>
-                    `}
-                    <div class="recent-card-meta">
-                      <span class="tabular-nums">${doc.pageCount ? tr(`${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}`, `${doc.pageCount} صفحه`) : 'PDF'}</span>
-                      <span aria-hidden="true">&middot;</span>
-                      <span class="tabular-nums">${this.formatRelativeTime(doc.lastOpenedAt)}</span>
-                    </div>
-                  </div>
-
-                  <div class="recent-card-footer recent-card-actions">
-                    <div class="recent-folder-select-wrap">
-                      <span class="recent-folder-dot" style="background:${docFolder ? docFolder.color : 'var(--text-muted)'};"></span>
-                      <select class="recent-folder-select" data-doc-assign="${escapeHtml(doc.id)}" title="${tr('Change Folder Category', 'تغییر پوشه دسته‌بندی')}" aria-label="${tr('Change Folder Category', 'تغییر پوشه دسته‌بندی')}">
-                        <option value="none" ${!doc.folderId ? 'selected' : ''}>${tr('Uncategorized', 'بدون دسته‌بندی')}</option>
-                        ${this._folders.map(f => `
-                          <option value="${escapeHtml(f.id)}" ${doc.folderId === f.id ? 'selected' : ''}>${escapeHtml(f.name)}</option>
-                        `).join('')}
-                      </select>
-                    </div>
-
-                    <span class="recent-open-hint" aria-hidden="true">
-                      ${getIconSvg('arrowRight', 13)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            `;
-          }).join('')}
+      contentHtml = `
+        <div class="shelf-grid">
+          ${folderCards}
+          ${docCards}
         </div>
+        ${!hasDocs && hasFolders && !this._searchQuery.trim() ? `
+          <div class="shelf-subtle-footer-hint">
+            <span>${tr('Drop a PDF anywhere on the shelf, or', 'فایل PDF را اینجا رها کنید، یا')}</span>
+            <button type="button" class="shelf-text-link-btn" id="empty-sample-pdf-btn">
+              ${tr('try the interactive sample PDF', 'فایل نمونه تعاملی را امتحان کنید')}
+            </button>
+          </div>
+        ` : ''}
       `;
     }
 
-    this.bindResultsEvents(resultsEl, libraryBody);
+    bodyEl.innerHTML = `
+      ${topStripHtml}
+      ${contentHtml}
+    `;
+
+    this._hasAnimatedShelf = true;
+    this.bindStageBodyEvents(bodyEl);
   }
 
-  private bindLibraryChromeEvents(libraryBody: HTMLElement): void {
-    const searchInput = libraryBody.querySelector<HTMLInputElement>('#library-search-input');
-    const searchClear = libraryBody.querySelector<HTMLButtonElement>('#library-search-clear');
-    const sortSelect = libraryBody.querySelector<HTMLSelectElement>('#library-sort-select');
+  private renderPopoverDOM(): void {
+    const slot = this._container.querySelector<HTMLElement>('#shelf-popover-slot');
+    if (!slot) return;
 
-    searchInput?.addEventListener('input', () => {
-      this._searchQuery = searchInput.value;
-      if (searchClear) searchClear.hidden = !this._searchQuery;
-      this.renderLibraryResults(libraryBody);
-    });
+    if (!this._popover) {
+      slot.innerHTML = '';
+      return;
+    }
 
-    searchInput?.addEventListener('keydown', (e) => {
-      e.stopPropagation();
-      if (e.key === 'Escape' && this._searchQuery) {
-        e.preventDefault();
-        this._searchQuery = '';
-        searchInput.value = '';
-        if (searchClear) searchClear.hidden = true;
-        this.renderLibraryResults(libraryBody);
+    let menuHtml = '';
+
+    if (this._popover.kind === 'create') {
+      menuHtml = `
+        <button type="button" class="shelf-pop-item" data-pop-action="quick-note">
+          ${getIconSvg('plus', 15, 2)}
+          <span>${tr('Quick Note', 'یادداشت سریع')}</span>
+        </button>
+        <button type="button" class="shelf-pop-item" data-pop-action="new-notebook">
+          ${getIconSvg('notebook', 15, 1.85)}
+          <span>${tr('New Notebook & Templates', 'دفترچه جدید و قالب‌ها')}</span>
+        </button>
+        <button type="button" class="shelf-pop-item" data-pop-action="import-file">
+          ${getIconSvg('download', 15, 1.85)}
+          <span>${tr('Import PDF File', 'وارد کردن فایل PDF')}</span>
+        </button>
+        <div class="shelf-pop-divider"></div>
+        <button type="button" class="shelf-pop-item" data-pop-action="new-category">
+          ${getIconSvg('folderPlus', 15, 1.85)}
+          <span>${tr('New Category', 'دسته‌بندی جدید')}</span>
+        </button>
+        <button type="button" class="shelf-pop-item" data-pop-action="sample-pdf">
+          ${getIconSvg('sparkles', 15, 1.85)}
+          <span>${tr('Try Sample PDF', 'امتحان فایل نمونه')}</span>
+        </button>
+      `;
+    } else if (this._popover.kind === 'sort') {
+      const options: Array<{ id: LibrarySortBy; label: string }> = [
+        { id: 'recent', label: tr('Recently Opened', 'آخرین بازدید') },
+        { id: 'name', label: tr('Name (A–Z)', 'نام (الفبایی)') },
+        { id: 'pages', label: tr('Page Count', 'تعداد صفحات') }
+      ];
+      menuHtml = `
+        <div class="shelf-pop-section-label">${tr('Sort by', 'مرتب‌سازی بر اساس')}</div>
+        ${options.map(opt => `
+          <button type="button" class="shelf-pop-item ${this._sortBy === opt.id ? 'is-selected' : ''}" data-pop-sort="${opt.id}">
+            <span class="shelf-pop-check">${this._sortBy === opt.id ? getIconSvg('check', 14, 2.2) : ''}</span>
+            <span>${opt.label}</span>
+          </button>
+        `).join('')}
+      `;
+    } else if (this._popover.kind === 'folder') {
+      const targetFolderId = this._popover.folderId;
+      const folder = this._folders.find(f => f.id === targetFolderId);
+      if (!folder) {
+        slot.innerHTML = '';
+        return;
       }
-    });
-
-    searchClear?.addEventListener('click', () => {
-      this._searchQuery = '';
-      if (searchInput) {
-        searchInput.value = '';
-        searchInput.focus();
+      menuHtml = `
+        <button type="button" class="shelf-pop-item" data-pop-open-folder="${escapeHtml(folder.id)}">
+          ${getIconSvg('folder', 15, 1.85)}
+          <span>${tr('Open Category', 'باز کردن دسته‌بندی')}</span>
+        </button>
+        <div class="shelf-pop-divider"></div>
+        <button type="button" class="shelf-pop-item is-danger" data-pop-delete-folder="${escapeHtml(folder.id)}">
+          ${getIconSvg('trash', 15, 1.85)}
+          <span>${tr('Delete Category', 'حذف دسته‌بندی')}</span>
+        </button>
+      `;
+    } else if (this._popover.kind === 'doc') {
+      const doc = this._recentDocs.find(d => this._popover?.kind === 'doc' && d.id === this._popover.docId);
+      if (!doc) {
+        slot.innerHTML = '';
+        return;
       }
-      searchClear.hidden = true;
-      this.renderLibraryResults(libraryBody);
-    });
-
-    sortSelect?.addEventListener('change', () => {
-      const val = sortSelect.value as LibrarySortBy;
-      if (val === 'recent' || val === 'name' || val === 'pages') {
-        this._sortBy = val;
-        this.savePreferences();
-        this.renderLibraryResults(libraryBody);
+      const trashed = isTrashedDoc(doc);
+      if (trashed) {
+        menuHtml = `
+          <button type="button" class="shelf-pop-item" data-pop-restore="${escapeHtml(doc.id)}">
+            ${getIconSvg('restore', 15, 1.9)}
+            <span>${tr('Restore to Library', 'بازیابی به کتابخانه')}</span>
+          </button>
+          <div class="shelf-pop-divider"></div>
+          <button type="button" class="shelf-pop-item is-danger" data-pop-delete-forever="${escapeHtml(doc.id)}">
+            ${getIconSvg('trash', 15, 1.85)}
+            <span>${tr('Delete Permanently', 'حذف دائمی')}</span>
+          </button>
+        `;
+      } else {
+        menuHtml = `
+          <button type="button" class="shelf-pop-item" data-pop-open-doc="${escapeHtml(doc.id)}">
+            ${getIconSvg('bookOpen', 15, 1.85)}
+            <span>${tr('Open', 'باز کردن')}</span>
+          </button>
+          <button type="button" class="shelf-pop-item" data-pop-star-doc="${escapeHtml(doc.id)}">
+            ${getIconSvg(doc.starred ? 'starFilled' : 'star', 15, 1.85)}
+            <span>${doc.starred ? tr('Remove Star', 'حذف ستاره') : tr('Add to Starred', 'افزودن به ستاره‌دارها')}</span>
+          </button>
+          <button type="button" class="shelf-pop-item" data-pop-rename-doc="${escapeHtml(doc.id)}">
+            ${getIconSvg('edit', 15, 1.85)}
+            <span>${tr('Rename', 'تغییر نام')}</span>
+          </button>
+          ${doc.notebook ? `
+            <button type="button" class="shelf-pop-item" data-pop-edit-notebook="${escapeHtml(doc.id)}">
+              ${getIconSvg('notebook', 15, 1.85)}
+              <span>${tr('Edit Cover & Paper', 'ویرایش جلد و کاغذ')}</span>
+            </button>
+          ` : ''}
+          <div class="shelf-pop-divider"></div>
+          <div class="shelf-pop-section-label">${tr('Move to Category', 'انتقال به دسته‌بندی')}</div>
+          <button type="button" class="shelf-pop-item ${!doc.folderId ? 'is-selected' : ''}" data-pop-move-doc="${escapeHtml(doc.id)}" data-pop-folder-id="">
+            <span class="shelf-pop-dot" style="background:var(--text-muted);"></span>
+            <span>${tr('Unfiled', 'دسته‌بندی‌نشده')}</span>
+            <span class="shelf-pop-trailing">${!doc.folderId ? getIconSvg('check', 13, 2.2) : ''}</span>
+          </button>
+          ${this._folders.map(f => {
+            const assigned = doc.folderId === f.id;
+            return `
+              <button type="button" class="shelf-pop-item ${assigned ? 'is-selected' : ''}" data-pop-move-doc="${escapeHtml(doc.id)}" data-pop-folder-id="${escapeHtml(f.id)}">
+                <span class="shelf-pop-dot" style="background:${escapeHtml(f.color)};"></span>
+                <span class="shelf-pop-truncate">${escapeHtml(f.name)}</span>
+                <span class="shelf-pop-trailing">${assigned ? getIconSvg('check', 13, 2.2) : ''}</span>
+              </button>
+            `;
+          }).join('')}
+          <div class="shelf-pop-divider"></div>
+          <button type="button" class="shelf-pop-item is-danger" data-pop-trash-doc="${escapeHtml(doc.id)}">
+            ${getIconSvg('trash', 15, 1.85)}
+            <span>${tr('Move to Trash', 'انتقال به سطل زباله')}</span>
+          </button>
+        `;
       }
-    });
+    }
 
-    libraryBody.querySelectorAll<HTMLButtonElement>('[data-library-view]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const mode = btn.getAttribute('data-library-view') as LibraryViewMode;
-        if (mode === 'grid' || mode === 'list') {
-          this._viewMode = mode;
-          this.savePreferences();
-          libraryBody.querySelectorAll<HTMLButtonElement>('[data-library-view]').forEach(b => {
-            const active = b.getAttribute('data-library-view') === mode;
-            b.classList.toggle('active', active);
-            b.setAttribute('aria-pressed', String(active));
-          });
-          this.renderLibraryResults(libraryBody);
+    slot.innerHTML = `
+      <div class="shelf-popover" role="menu" id="shelf-active-popover">
+        ${menuHtml}
+      </div>
+    `;
+
+    const pop = slot.querySelector<HTMLElement>('#shelf-active-popover');
+    if (pop) {
+      // Position inside viewport with safe margin clamping
+      const pad = 12;
+      const popRect = pop.getBoundingClientRect();
+      let left = this._popover.x - popRect.width + 20;
+      if (left < pad) left = Math.max(pad, this._popover.x - 16);
+      if (left + popRect.width > window.innerWidth - pad) {
+        left = Math.max(pad, window.innerWidth - popRect.width - pad);
+      }
+      let top = this._popover.y;
+      if (top + popRect.height > window.innerHeight - pad) {
+        top = Math.max(pad, this._popover.y - popRect.height - 32);
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+      this.bindPopoverEvents(pop);
+    }
+  }
+
+  private bindPopoverEvents(pop: HTMLElement): void {
+    const close = () => {
+      this._popover = null;
+      this.renderPopoverDOM();
+    };
+
+    pop.querySelectorAll<HTMLButtonElement>('[data-pop-action]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const action = btn.getAttribute('data-pop-action');
+        close();
+        if (action === 'quick-note') void this.createQuickNote();
+        else if (action === 'new-notebook') this.openNotebookDialog();
+        else if (action === 'import-file') this._callbacks.onOpenFile(this.getTargetFolderId());
+        else if (action === 'new-category') {
+          this._showCreateFolderModal = true;
+          this.updateFolderModalDOM();
+        } else if (action === 'sample-pdf') {
+          void this.openSamplePdf();
         }
       });
     });
+
+    pop.querySelectorAll<HTMLButtonElement>('[data-pop-sort]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sort = btn.getAttribute('data-pop-sort') as LibrarySortBy;
+        if (sort === 'recent' || sort === 'name' || sort === 'pages') {
+          this._sortBy = sort;
+          this.savePreferences();
+          close();
+          this.renderStageBody();
+        }
+      });
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-open-folder]')?.addEventListener('click', (e) => {
+      const id = (e.currentTarget as HTMLElement).getAttribute('data-pop-open-folder');
+      close();
+      if (id) this.setActiveView(id);
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-delete-folder]')?.addEventListener('click', async (e) => {
+      const delId = (e.currentTarget as HTMLElement).getAttribute('data-pop-delete-folder');
+      close();
+      if (!delId) return;
+      this._folders = this._folders.filter(f => f.id !== delId);
+      this._recentDocs = this._recentDocs.map(d => d.folderId === delId ? { ...d, folderId: null } : d);
+      if (this._activeView === delId) this._activeView = 'home';
+      this.renderSidebarContent();
+      this.renderStageHeader();
+      this.renderStageBody();
+      await deleteFolder(delId);
+      showToast(tr('Category deleted', 'دسته‌بندی حذف شد'), 'info');
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-open-doc]')?.addEventListener('click', async (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-open-doc');
+      close();
+      if (docId) await this._callbacks.onOpenRecent(docId);
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-star-doc]')?.addEventListener('click', (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-star-doc');
+      close();
+      if (docId) this.handleToggleStar(docId);
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-rename-doc]')?.addEventListener('click', (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-rename-doc');
+      close();
+      if (docId) this.startInlineRename(docId);
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-edit-notebook]')?.addEventListener('click', (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-edit-notebook');
+      close();
+      const target = docId ? this._recentDocs.find(d => d.id === docId) : undefined;
+      if (target?.notebook) {
+        this.openEditNotebookDialog(target);
+      }
+    });
+
+    pop.querySelectorAll<HTMLButtonElement>('[data-pop-move-doc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const docId = btn.getAttribute('data-pop-move-doc');
+        const folderIdRaw = btn.getAttribute('data-pop-folder-id');
+        const targetFolderId = folderIdRaw ? folderIdRaw : null;
+        close();
+        if (!docId) return;
+        this._recentDocs = this._recentDocs.map(d =>
+          d.id === docId ? { ...d, folderId: targetFolderId } : d
+        );
+        this.renderSidebarContent();
+        this.renderStageBody();
+        void assignDocToFolder(docId, targetFolderId);
+      });
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-trash-doc]')?.addEventListener('click', (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-trash-doc');
+      close();
+      if (docId) this.handleMoveToTrash(docId);
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-restore]')?.addEventListener('click', (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-restore');
+      close();
+      if (docId) this.handleRestoreFromTrash(docId);
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-delete-forever]')?.addEventListener('click', (e) => {
+      const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-delete-forever');
+      close();
+      if (docId) this.handleDeletePermanently(docId);
+    });
   }
 
-  private bindResultsEvents(resultsEl: HTMLElement, libraryBody: HTMLElement): void {
-    // Empty state actions
-    resultsEl.querySelector('#empty-clear-search-btn')?.addEventListener('click', () => {
-      this._searchQuery = '';
-      const searchInput = libraryBody.querySelector<HTMLInputElement>('#library-search-input');
-      const searchClear = libraryBody.querySelector<HTMLButtonElement>('#library-search-clear');
-      if (searchInput) searchInput.value = '';
-      if (searchClear) searchClear.hidden = true;
-      this.renderLibraryResults(libraryBody);
+  private setActiveView(view: ShelfView): void {
+    if (this._activeView === view && !this._mobileDrawerOpen) return;
+    this._activeView = view;
+    this._popover = null;
+    this._mobileDrawerOpen = false;
+    this._hasAnimatedShelf = false;
+    this.syncSidebarClasses();
+    this.renderSidebarContent();
+    this.renderStageHeader();
+    this.renderStageBody();
+    this.renderPopoverDOM();
+  }
+
+  private handleToggleStar(docId: string): void {
+    const target = this._recentDocs.find(d => d.id === docId);
+    if (!target) return;
+    const nextStar = !target.starred;
+    this._recentDocs = this._recentDocs.map(d =>
+      d.id === docId ? { ...d, starred: nextStar } : d
+    );
+    this.renderSidebarContent();
+    this.renderStageBody();
+    void toggleStarRecentDocument(docId, nextStar);
+  }
+
+  private handleMoveToTrash(docId: string): void {
+    const now = Date.now();
+    this._recentDocs = this._recentDocs.map(d =>
+      d.id === docId ? { ...d, trashedAt: now } : d
+    );
+    this.renderSidebarContent();
+    this.renderStageBody();
+    void trashRecentDocument(docId);
+    showToast(tr('Moved to Trash', 'به سطل زباله منتقل شد'), 'info');
+  }
+
+  private handleRestoreFromTrash(docId: string): void {
+    this._recentDocs = this._recentDocs.map(d =>
+      d.id === docId ? { ...d, trashedAt: null } : d
+    );
+    this.renderSidebarContent();
+    this.renderStageBody();
+    void restoreRecentDocument(docId);
+    showToast(tr('Restored to Library', 'به کتابخانه بازیابی شد'), 'success');
+  }
+
+  private handleDeletePermanently(docId: string): void {
+    this._recentDocs = this._recentDocs.filter(d => d.id !== docId);
+    this.renderSidebarContent();
+    this.renderStageBody();
+    void deleteRecentDocument(docId);
+    showToast(tr('Deleted permanently', 'به‌صورت دائمی حذف شد'), 'info');
+  }
+
+  private startInlineRename(docId: string): void {
+    this._editingDocId = docId;
+    this.renderStageBody();
+    const input = this._container.querySelector<HTMLInputElement>(`[data-rename-input="${docId}"]`);
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  private getTargetFolderId(): string | null {
+    return resolveTargetFolderId(this._activeView, this._folders);
+  }
+
+  private async createQuickNote(): Promise<void> {
+    if (this._quickNoteBusy) return;
+    this._quickNoteBusy = true;
+    const targetFolderId = this.getTargetFolderId();
+    try {
+      const ruledPreset = PAPER_PRESETS.find(p => p.id === 'ruled') || PAPER_PRESETS[0];
+      const paper = { ...ruledPreset.paper };
+      const cover = getDefaultNotebookCover();
+      const now = new Date();
+      const label = now.toLocaleDateString(store.appSettings.language === 'fa' ? 'fa-IR' : 'en-US', {
+        month: 'short',
+        day: 'numeric'
+      });
+      const fileName = `${tr('Quick Note', 'یادداشت سریع')} ${label}.pdf`;
+      const bytes = await buildNotebookPdf(paper, 'a4', 4, {
+        cover,
+        orientation: 'portrait'
+      });
+      await this._callbacks.onOpenBytes(
+        fileName,
+        bytes,
+        {
+          paper,
+          pageSize: 'a4',
+          orientation: 'portrait',
+          cover
+        },
+        targetFolderId
+      );
+    } catch (err) {
+      console.error('Error creating quick note:', err);
+      showToast(tr('Could not create quick note', 'خطا در ایجاد یادداشت سریع'), 'error');
+    } finally {
+      this._quickNoteBusy = false;
+    }
+  }
+
+  private async openSamplePdf(): Promise<void> {
+    const targetFolderId = this.getTargetFolderId();
+    try {
+      const bytes = await generateSamplePDF();
+      await this._callbacks.onOpenBytes('Welcome to veditor.pdf', bytes, undefined, targetFolderId);
+    } catch (err) {
+      console.error('Error generating sample PDF:', err);
+    }
+  }
+
+  private isNarrowViewport(): boolean {
+    const appEl = this._container.querySelector<HTMLElement>('#shelf-app');
+    if (appEl) {
+      return appEl.clientWidth < 860;
+    }
+    return window.innerWidth < 860;
+  }
+
+  private bindShellEvents(): void {
+    const appEl = this._container.querySelector<HTMLElement>('#shelf-app');
+    const collapseBtn = this._container.querySelector<HTMLButtonElement>('#shelf-sidebar-collapse-btn');
+    const backdrop = this._container.querySelector<HTMLElement>('#shelf-drawer-backdrop');
+    const dropOverlay = this._container.querySelector<HTMLElement>('#shelf-drop-overlay');
+
+    const brandHomeBtn = this._container.querySelector<HTMLElement>('#shelf-brand-home-btn');
+
+    brandHomeBtn?.addEventListener('click', () => {
+      if (this._activeView !== 'home') {
+        this.setActiveView('home');
+      }
+      if (this.isNarrowViewport() && this._mobileDrawerOpen) {
+        this._mobileDrawerOpen = false;
+        this.syncSidebarClasses();
+      }
     });
 
-    resultsEl.querySelector('#empty-open-pdf-btn')?.addEventListener('click', () => {
-      this._callbacks.onOpenFile();
+    brandHomeBtn?.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (this._activeView !== 'home') {
+          this.setActiveView('home');
+        }
+      }
     });
 
-    resultsEl.querySelector('#empty-new-notebook-btn')?.addEventListener('click', () => {
+    collapseBtn?.addEventListener('click', () => {
+      if (this.isNarrowViewport()) {
+        this._mobileDrawerOpen = false;
+      } else {
+        this._sidebarCollapsed = !this._sidebarCollapsed;
+        this.savePreferences();
+      }
+      this.syncSidebarClasses();
+    });
+
+    backdrop?.addEventListener('click', () => {
+      this._mobileDrawerOpen = false;
+      this.syncSidebarClasses();
+    });
+
+    // Full-stage PDF drag and drop
+    appEl?.addEventListener('dragenter', (e: Event) => {
+      const de = e as DragEvent;
+      if (!de.dataTransfer?.types.includes('Files')) return;
+      de.preventDefault();
+      this._dragDepth++;
+      dropOverlay?.classList.add('is-visible');
+    });
+
+    appEl?.addEventListener('dragover', (e: Event) => {
+      const de = e as DragEvent;
+      if (!de.dataTransfer?.types.includes('Files')) return;
+      de.preventDefault();
+      if (de.dataTransfer) de.dataTransfer.dropEffect = 'copy';
+    });
+
+    appEl?.addEventListener('dragleave', (e: Event) => {
+      const de = e as DragEvent;
+      if (!de.dataTransfer?.types.includes('Files')) return;
+      this._dragDepth = Math.max(0, this._dragDepth - 1);
+      if (this._dragDepth === 0) {
+        dropOverlay?.classList.remove('is-visible');
+      }
+    });
+
+    appEl?.addEventListener('drop', async (e: Event) => {
+      const de = e as DragEvent;
+      de.preventDefault();
+      de.stopPropagation();
+      this._dragDepth = 0;
+      dropOverlay?.classList.remove('is-visible');
+      const file = de.dataTransfer?.files?.[0];
+      if (file) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await this._callbacks.onOpenBytes(file.name, bytes, undefined, this.getTargetFolderId());
+      }
+    });
+  }
+
+  private bindStageBodyEvents(bodyEl: HTMLElement): void {
+    bodyEl.querySelector('#shelf-quick-note-btn')?.addEventListener('click', () => {
+      void this.createQuickNote();
+    });
+
+    bodyEl.querySelector('#shelf-new-notebook-btn')?.addEventListener('click', () => {
       this.openNotebookDialog();
     });
 
-    // Delete Current Folder
-    resultsEl.querySelector('#delete-current-folder-btn')?.addEventListener('click', async () => {
-      if (this._activeFolderId !== 'all' && this._activeFolderId !== 'uncategorized') {
-        const delId = this._activeFolderId;
-        this._folders = this._folders.filter(f => f.id !== delId);
-        this._recentDocs = this._recentDocs.map(d => d.folderId === delId ? { ...d, folderId: undefined } : d);
-        this._activeFolderId = 'all';
-        this.renderFolderTabs(libraryBody);
-        this.renderLibraryResults(libraryBody);
-        await deleteFolder(delId);
-      }
+    bodyEl.querySelector('#shelf-import-file-btn')?.addEventListener('click', () => {
+      this._callbacks.onOpenFile(this.getTargetFolderId());
     });
 
-    // Assign Document to Folder (optimistic instant update)
-    resultsEl.querySelectorAll<HTMLSelectElement>('[data-doc-assign]').forEach(sel => {
-      sel.addEventListener('click', (e) => e.stopPropagation());
-      sel.addEventListener('change', (e) => {
+    bodyEl.querySelector('#empty-clear-search-btn')?.addEventListener('click', () => {
+      this._searchQuery = '';
+      this._searchOpen = false;
+      this.renderStageHeader();
+      this.renderStageBody();
+    });
+
+    bodyEl.querySelector('#empty-sample-pdf-btn')?.addEventListener('click', () => {
+      void this.openSamplePdf();
+    });
+
+    bodyEl.querySelector('#shelf-empty-trash-btn')?.addEventListener('click', async () => {
+      const trashedCount = this._recentDocs.filter(isTrashedDoc).length;
+      if (trashedCount === 0) return;
+      this._recentDocs = this._recentDocs.filter(d => !isTrashedDoc(d));
+      this.renderSidebarContent();
+      this.renderStageBody();
+      await emptyTrashDocuments();
+      showToast(tr('Trash emptied', 'سطل زباله خالی شد'), 'info');
+    });
+
+    // Goodnotes folder card open
+    bodyEl.querySelectorAll<HTMLElement>('[data-open-folder]').forEach(el => {
+      const openIt = (e: Event) => {
+        const target = e.target as HTMLElement;
+        if (target.closest('[data-folder-menu]')) return;
+        const folderId = el.getAttribute('data-open-folder');
+        if (folderId) this.setActiveView(folderId);
+      };
+      el.addEventListener('click', openIt);
+      el.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openIt(e);
+        }
+      });
+    });
+
+    // Folder chevron popover
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-folder-menu]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const docId = sel.getAttribute('data-doc-assign');
-        const val = sel.value;
+        const folderId = btn.getAttribute('data-folder-menu');
+        if (!folderId) return;
+        const rect = btn.getBoundingClientRect();
+        this._popover =
+          this._popover?.kind === 'folder' && this._popover.folderId === folderId
+            ? null
+            : { kind: 'folder', folderId, x: rect.right, y: rect.bottom + 6 };
+        this.renderPopoverDOM();
+      });
+    });
+
+    // Inline cover star toggle
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-toggle-star]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const docId = btn.getAttribute('data-toggle-star');
         if (docId) {
-          const targetFolderId = val === 'none' || !val ? null : val;
-          this._recentDocs = this._recentDocs.map(d =>
-            d.id === docId ? { ...d, folderId: targetFolderId || undefined } : d
-          );
-          this.renderFolderTabs(libraryBody);
-          this.renderLibraryResults(libraryBody);
-          void assignDocToFolder(docId, targetFolderId);
+          btn.classList.add('is-popping');
+          this.handleToggleStar(docId);
         }
       });
     });
 
-    // Start Inline Rename via Rename button or double-clicking title
-    const startRename = (docId: string) => {
-      this._editingDocId = docId;
-      this.renderLibraryResults(libraryBody);
-      const input = resultsEl.querySelector<HTMLInputElement>(`[data-rename-input="${docId}"]`);
-      if (input) {
-        input.focus();
-        input.select();
-      }
-    };
-
-    // Edit Notebook Cover & Paper right from the Library card
-    resultsEl.querySelectorAll<HTMLElement>('[data-edit-notebook]').forEach(btn => {
+    // Quick restore button in Trash list mode
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-restore-doc]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const docId = btn.getAttribute('data-edit-notebook');
-        const target = docId ? this._recentDocs.find(d => d.id === docId) : undefined;
-        if (target?.notebook) {
-          this.openEditNotebookDialog(target, libraryBody);
+        const docId = btn.getAttribute('data-restore-doc');
+        if (docId) this.handleRestoreFromTrash(docId);
+      });
+    });
+
+    // Document chevron popover
+    bodyEl.querySelectorAll<HTMLButtonElement>('[data-doc-menu]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const docId = btn.getAttribute('data-doc-menu');
+        if (!docId) return;
+        const rect = btn.getBoundingClientRect();
+        this._popover =
+          this._popover?.kind === 'doc' && this._popover.docId === docId
+            ? null
+            : { kind: 'doc', docId, x: rect.right, y: rect.bottom + 6 };
+        this.renderPopoverDOM();
+      });
+    });
+
+    // Double-click title to rename
+    bodyEl.querySelectorAll<HTMLElement>('[data-title-dbl]').forEach(el => {
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        const docId = el.getAttribute('data-title-dbl');
+        const doc = docId ? this._recentDocs.find(d => d.id === docId) : undefined;
+        if (doc && !isTrashedDoc(doc)) {
+          this.startInlineRename(doc.id);
         }
       });
     });
 
-    resultsEl.querySelectorAll<HTMLElement>('[data-rename-doc]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const docId = btn.getAttribute('data-rename-doc');
-        if (docId) startRename(docId);
-      });
-    });
-
-    resultsEl.querySelectorAll<HTMLElement>('[data-title-dbl]').forEach(titleEl => {
-      titleEl.addEventListener('dblclick', (e) => {
-        e.stopPropagation();
-        const docId = titleEl.getAttribute('data-title-dbl');
-        if (docId) startRename(docId);
-      });
-    });
-
-    // Commit or Cancel Inline Rename
-    resultsEl.querySelectorAll<HTMLInputElement>('[data-rename-input]').forEach(input => {
+    // Commit or cancel inline rename
+    bodyEl.querySelectorAll<HTMLInputElement>('[data-rename-input]').forEach(input => {
       let committed = false;
       const docId = input.getAttribute('data-rename-input');
       if (!docId) return;
@@ -977,7 +1822,7 @@ export class LandingPageComponent {
           );
           void renameRecentDocument(docId, finalName);
         }
-        this.renderLibraryResults(libraryBody);
+        this.renderStageBody();
       };
 
       input.addEventListener('click', (e) => e.stopPropagation());
@@ -990,41 +1835,32 @@ export class LandingPageComponent {
           e.preventDefault();
           committed = true;
           this._editingDocId = null;
-          this.renderLibraryResults(libraryBody);
+          this.renderStageBody();
         }
       });
       input.addEventListener('blur', () => commit());
     });
 
-    // Remove Document from Recents (optimistic instant removal with zero flash)
-    resultsEl.querySelectorAll('[data-remove-recent]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const docId = btn.getAttribute('data-remove-recent');
-        if (docId) {
-          this._recentDocs = this._recentDocs.filter(d => d.id !== docId);
-          this.renderFolderTabs(libraryBody);
-          this.renderLibraryResults(libraryBody);
-          void deleteRecentDocument(docId);
-        }
-      });
-    });
-
-    // Card / Row click to open PDF
-    resultsEl.querySelectorAll('[data-recent-id]').forEach(el => {
+    // Document card / row click to open
+    bodyEl.querySelectorAll<HTMLElement>('[data-recent-id]').forEach(el => {
       el.addEventListener('click', async (e) => {
         const target = e.target as HTMLElement;
         if (
-          target.closest('.recent-card-actions') ||
-          target.closest('.recent-card-floating-actions') ||
-          target.closest('.recent-rename-input')
+          target.closest('[data-toggle-star]') ||
+          target.closest('[data-doc-menu]') ||
+          target.closest('[data-restore-doc]') ||
+          target.closest('[data-rename-input]')
         ) {
           return;
         }
         const id = el.getAttribute('data-recent-id');
-        if (id) {
-          await this._callbacks.onOpenRecent(id);
+        if (!id) return;
+        const doc = this._recentDocs.find(d => d.id === id);
+        if (doc && isTrashedDoc(doc)) {
+          showToast(tr('Restore this document from Trash to open it', 'برای باز کردن، ابتدا سند را از سطل زباله بازیابی کنید'), 'info');
+          return;
         }
+        await this._callbacks.onOpenRecent(id);
       });
     });
   }
@@ -1043,18 +1879,18 @@ export class LandingPageComponent {
     }
 
     const folderColors = [
-      '#6366f1', '#10b981', '#f43f5e', '#f59e0b',
-      '#8b5cf6', '#06b6d4', '#2563eb', '#dc2626'
+      '#a78bfa', '#f472b6', '#38bdf8', '#34d399',
+      '#fbbf24', '#fb7185', '#6366f1', '#14b8a6'
     ];
-    const folderIcons = ['folder', 'book', 'briefcase', 'star', 'tag', 'code'];
+    const folderIcons = ['book', 'folder', 'briefcase', 'star', 'tag', 'code'];
 
     slot.innerHTML = `
       <div class="modal-overlay" id="new-folder-modal-overlay">
-        <div class="modal-dialog form-dialog" role="dialog" aria-modal="true" aria-label="${tr('Create category folder', 'ساخت پوشه دسته‌بندی')}">
+        <div class="modal-dialog form-dialog shelf-category-dialog" role="dialog" aria-modal="true" aria-label="${tr('Create category', 'ساخت دسته‌بندی')}">
           <div class="panel-header">
             <span class="panel-header-title">
               ${getIconSvg('folderPlus', 16)}
-              ${tr('Create Category Folder', 'ساخت پوشه دسته‌بندی')}
+              ${tr('New Category', 'دسته‌بندی جدید')}
             </span>
             <button id="close-folder-modal-btn" class="icon-btn is-small" title="${tr('Close', 'بستن')}" aria-label="${tr('Close', 'بستن')}">
               ${getIconSvg('close', 14)}
@@ -1063,9 +1899,9 @@ export class LandingPageComponent {
 
           <div class="form-dialog-body">
             <div class="form-field">
-              <label class="form-label" for="folder-name-input">${tr('Folder Name', 'نام پوشه')}</label>
+              <label class="form-label" for="folder-name-input">${tr('Category Name', 'نام دسته‌بندی')}</label>
               <input type="text" id="folder-name-input" class="field"
-                     placeholder="${tr('e.g. Mathematics, Contracts, Research', 'مثلاً: ریاضیات، قراردادها، پژوهش')}" autofocus />
+                     placeholder="${tr('e.g. Books, Planners, School, Work', 'مثلاً: کتاب‌ها، برنامه‌ریزی، دانشگاه، کار')}" autofocus />
             </div>
 
             <div class="form-field">
@@ -1076,14 +1912,14 @@ export class LandingPageComponent {
                           class="color-swatch is-square ${this._selectedFolderColor === color ? 'active' : ''}"
                           data-pick-folder-color="${color}"
                           style="background-color:${color};"
-                          title="${color}" aria-label="${tr(`Colour ${color}`, `رنگ ${color}`)}"
+                          title="${color}" aria-label="${tr(`Color ${color}`, `رنگ ${color}`)}"
                           aria-pressed="${this._selectedFolderColor === color}"></button>
                 `).join('')}
               </div>
             </div>
 
             <div class="form-field">
-              <span class="form-label">${tr('Folder Icon', 'آیکون پوشه')}</span>
+              <span class="form-label">${tr('Icon', 'آیکون')}</span>
               <div class="chip-row">
                 ${folderIcons.map(icon => `
                   <button type="button"
@@ -1099,7 +1935,7 @@ export class LandingPageComponent {
 
             <div class="form-actions">
               <button id="cancel-folder-btn" class="secondary-btn">${tr('Cancel', 'انصراف')}</button>
-              <button id="submit-folder-btn" class="primary-btn">${tr('Create Folder', 'ایجاد پوشه')}</button>
+              <button id="submit-folder-btn" class="primary-btn">${tr('Create Category', 'ایجاد دسته‌بندی')}</button>
             </div>
           </div>
         </div>
@@ -1107,161 +1943,6 @@ export class LandingPageComponent {
     `;
 
     this.bindFolderModalEvents(slot);
-  }
-
-  /**
-   * The paper chooser lives in its own overlay host appended to the body, so it
-   * survives the landing page re-rendering underneath it.
-   */
-  private openNotebookDialog(initialPresetId?: string): void {
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-
-    const preset = initialPresetId ? PAPER_PRESETS.find(p => p.id === initialPresetId) : undefined;
-
-    const dialog = new NotebookDialogComponent(host, {
-      mode: 'create',
-      cover: getDefaultNotebookCover(),
-      paper: preset ? { ...preset.paper } : undefined,
-      initialTab: 'cover',
-      onClose: () => host.remove(),
-      onSubmit: async ({ title, cover, paper, pageSize, orientation, pageCount, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
-        try {
-          const baseName = title || tr('Untitled Notebook', 'دفتر بدون عنوان');
-          const fileName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
-          const activeCover = cover.category === 'none' ? NO_COVER_SPEC : cover;
-          const bytes = await buildNotebookPdf(paper, pageSize, pageCount, {
-            cover: activeCover,
-            orientation,
-            pdfTemplateBytes: pdfTemplateBytes ?? null
-          });
-          await this._callbacks.onOpenBytes(fileName, bytes, {
-            paper,
-            pageSize,
-            orientation,
-            cover: activeCover,
-            ...(pdfTemplateId ? {
-              pdfTemplateId,
-              pdfTemplateName,
-              pdfTemplateBytes: pdfTemplateBytes ?? undefined
-            } : {})
-          });
-        } catch (err) {
-          console.error('Error generating notebook:', err);
-        } finally {
-          host.remove();
-        }
-      }
-    });
-    dialog.render();
-  }
-
-  private openEditNotebookDialog(doc: RecentDocItem, libraryBody: HTMLElement): void {
-    if (!doc.notebook) return;
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-
-    const dialog = new NotebookDialogComponent(host, {
-      mode: 'edit',
-      title: doc.name,
-      cover: doc.notebook.cover ?? NO_COVER_SPEC,
-      paper: doc.notebook.paper,
-      pageSize: doc.notebook.pageSize,
-      orientation: doc.notebook.orientation ?? 'portrait',
-      pdfTemplateId: doc.notebook.pdfTemplateId ?? null,
-      pdfTemplateName: doc.notebook.pdfTemplateName,
-      pdfTemplateBytes: doc.notebook.pdfTemplateBytes ?? null,
-      initialTab: 'cover',
-      onClose: () => host.remove(),
-      onSubmit: async ({ title, cover, paper, pageSize, orientation, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
-        try {
-          const activeCover = cover.category === 'none' ? NO_COVER_SPEC : cover;
-          const ok = await notebookController.restyleStoredNotebook(doc.id, {
-            title,
-            cover: activeCover,
-            paper,
-            pageSize,
-            orientation,
-            pdfTemplateId,
-            pdfTemplateName,
-            pdfTemplateBytes
-          });
-          if (ok) {
-            this._recentDocs = await getRecentDocuments();
-            this.renderFolderTabs(libraryBody);
-            this.renderLibraryResults(libraryBody);
-            showToast(tr('Notebook cover & style updated', 'جلد و تنظیمات دفترچه به‌روزرسانی شد'), 'success');
-          }
-        } catch (err: any) {
-          showToast(tr(`Could not update notebook: ${err.message}`, `خطا در ویرایش دفترچه: ${err.message}`), 'error');
-        } finally {
-          host.remove();
-        }
-      }
-    });
-    dialog.render();
-  }
-
-  private bindShellEvents(): void {
-    const dropzone = this._container.querySelector('#landing-dropzone');
-    const openBtn = this._container.querySelector('#landing-open-btn');
-    const sampleBtn = this._container.querySelector('#landing-sample-btn');
-    const notebookBtn = this._container.querySelector('#landing-notebook-btn');
-
-    openBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this._callbacks.onOpenFile();
-    });
-
-    dropzone?.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement;
-      if (target.closest('#dropzone-actions-group') || target.closest('#dropzone-quick-templates')) return;
-      this._callbacks.onOpenFile();
-    });
-
-    sampleBtn?.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      try {
-        const bytes = await generateSamplePDF();
-        await this._callbacks.onOpenBytes('Welcome to veditor.pdf', bytes);
-      } catch (err: any) {
-        console.error('Error generating sample PDF:', err);
-      }
-    });
-
-    notebookBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.openNotebookDialog();
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-quick-preset]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const presetId = btn.dataset.quickPreset;
-        this.openNotebookDialog(presetId);
-      });
-    });
-
-    dropzone?.addEventListener('dragover', (e: Event) => {
-      const dragEvt = e as DragEvent;
-      dragEvt.preventDefault();
-      dropzone.classList.add('is-dragover');
-    });
-
-    dropzone?.addEventListener('dragleave', () => {
-      dropzone.classList.remove('is-dragover');
-    });
-
-    dropzone?.addEventListener('drop', async (e: Event) => {
-      const dragEvt = e as DragEvent;
-      dragEvt.preventDefault();
-      dropzone.classList.remove('is-dragover');
-      if (dragEvt.dataTransfer?.files && dragEvt.dataTransfer.files[0]) {
-        const file = dragEvt.dataTransfer.files[0];
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        await this._callbacks.onOpenBytes(file.name, bytes);
-      }
-    });
   }
 
   private bindFolderModalEvents(slot: HTMLElement): void {
@@ -1322,14 +2003,12 @@ export class LandingPageComponent {
 
       this._folders.push(newFolder);
       this._showCreateFolderModal = false;
-      this._activeFolderId = newFolder.id;
       this.updateFolderModalDOM();
-      const libraryBody = this._container.querySelector<HTMLElement>('#landing-library-body');
-      if (libraryBody) {
-        this.renderFolderTabs(libraryBody);
-        this.renderLibraryResults(libraryBody);
-      }
+      this.renderSidebarContent();
+      this.renderStageHeader();
+      this.renderStageBody();
       await saveFolder(newFolder);
+      showToast(tr(`Created category “${name}”`, `دسته‌بندی «${name}» ایجاد شد`), 'success');
     };
 
     slot.querySelector('#submit-folder-btn')?.addEventListener('click', () => {
@@ -1337,6 +2016,7 @@ export class LandingPageComponent {
     });
 
     slot.querySelector<HTMLInputElement>('#folder-name-input')?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
       if (e.key === 'Enter') {
         e.preventDefault();
         void submitFolder();
@@ -1347,11 +2027,117 @@ export class LandingPageComponent {
     });
   }
 
-  private formatRelativeTime(timestamp: number): string {
-    const diffSec = Math.floor((Date.now() - timestamp) / 1000);
-    if (diffSec < 60) return tr('Just now', 'همین الان');
-    if (diffSec < 3600) return tr(`${Math.floor(diffSec / 60)}m ago`, `${Math.floor(diffSec / 60)} دقیقه پیش`);
-    if (diffSec < 86400) return tr(`${Math.floor(diffSec / 3600)}h ago`, `${Math.floor(diffSec / 3600)} ساعت پیش`);
-    return tr(`${Math.floor(diffSec / 86400)}d ago`, `${Math.floor(diffSec / 86400)} روز پیش`);
+  /**
+   * Opens the Notebook, Cover & Custom PDF Template studio overlay.
+   */
+  private openNotebookDialog(initialPresetId?: string): void {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const targetFolderId = this.getTargetFolderId();
+
+    const preset = initialPresetId ? PAPER_PRESETS.find(p => p.id === initialPresetId) : undefined;
+
+    const dialog = new NotebookDialogComponent(host, {
+      mode: 'create',
+      cover: getDefaultNotebookCover(),
+      paper: preset ? { ...preset.paper } : undefined,
+      initialTab: 'cover',
+      onClose: () => host.remove(),
+      onSubmit: async ({ title, cover, paper, pageSize, orientation, pageCount, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
+        try {
+          const baseName = title || tr('Untitled Notebook', 'دفتر بدون عنوان');
+          const fileName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
+          const activeCover = cover.category === 'none' ? NO_COVER_SPEC : cover;
+          const bytes = await buildNotebookPdf(paper, pageSize, pageCount, {
+            cover: activeCover,
+            orientation,
+            pdfTemplateBytes: pdfTemplateBytes ?? null
+          });
+          await this._callbacks.onOpenBytes(
+            fileName,
+            bytes,
+            {
+              paper,
+              pageSize,
+              orientation,
+              cover: activeCover,
+              ...(pdfTemplateId ? {
+                pdfTemplateId,
+                pdfTemplateName,
+                pdfTemplateBytes: pdfTemplateBytes ?? undefined
+              } : {})
+            },
+            targetFolderId
+          );
+        } catch (err) {
+          console.error('Error generating notebook:', err);
+        } finally {
+          host.remove();
+        }
+      }
+    });
+    dialog.render();
+  }
+
+  private openEditNotebookDialog(doc: RecentDocItem): void {
+    if (!doc.notebook) return;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const dialog = new NotebookDialogComponent(host, {
+      mode: 'edit',
+      title: doc.name,
+      cover: doc.notebook.cover ?? NO_COVER_SPEC,
+      paper: doc.notebook.paper,
+      pageSize: doc.notebook.pageSize,
+      orientation: doc.notebook.orientation ?? 'portrait',
+      pdfTemplateId: doc.notebook.pdfTemplateId ?? null,
+      pdfTemplateName: doc.notebook.pdfTemplateName,
+      pdfTemplateBytes: doc.notebook.pdfTemplateBytes ?? null,
+      initialTab: 'cover',
+      onClose: () => host.remove(),
+      onSubmit: async ({ title, cover, paper, pageSize, orientation, pdfTemplateId, pdfTemplateName, pdfTemplateBytes }) => {
+        try {
+          const activeCover = cover.category === 'none' ? NO_COVER_SPEC : cover;
+          const ok = await notebookController.restyleStoredNotebook(doc.id, {
+            title,
+            cover: activeCover,
+            paper,
+            pageSize,
+            orientation,
+            pdfTemplateId,
+            pdfTemplateName,
+            pdfTemplateBytes
+          });
+          if (ok) {
+            this._recentDocs = await getRecentDocuments();
+            this.renderSidebarContent();
+            this.renderStageBody();
+            showToast(tr('Notebook cover & style updated', 'جلد و تنظیمات دفترچه به‌روزرسانی شد'), 'success');
+          }
+        } catch (err: any) {
+          showToast(tr(`Could not update notebook: ${err.message}`, `خطا در ویرایش دفترچه: ${err.message}`), 'error');
+        } finally {
+          host.remove();
+        }
+      }
+    });
+    dialog.render();
+  }
+
+  private formatShelfDate(timestamp: number): string {
+    try {
+      const locale = store.appSettings.language === 'fa' ? 'fa-IR' : 'en-US';
+      const date = new Date(timestamp);
+      return date.toLocaleString(locale, {
+        month: 'numeric',
+        day: 'numeric',
+        year: '2-digit',
+        hour: 'numeric',
+        minute: '2-digit'
+      });
+    } catch (_) {
+      return '';
+    }
   }
 }

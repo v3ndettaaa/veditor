@@ -16,6 +16,9 @@
 @import "@fontsource/vazirmatn/500.css";
 @import "@fontsource/vazirmatn/600.css";
 @import "@fontsource/vazirmatn/700.css";
+@import "@fontsource/fraunces/500.css";
+@import "@fontsource/fraunces/600.css";
+@import "@fontsource/fraunces/700.css";
 
 /**
  * Design tokens - the single source of truth for veditor's visual language.
@@ -39,6 +42,8 @@
   --font-display-fa: "Vazirmatn", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, Tahoma, sans-serif;
   --font-family: var(--font-en);
   --font-display: var(--font-display-en);
+  --font-editorial-en: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-editorial: var(--font-editorial-en);
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
   /* Spacing */
@@ -177,6 +182,7 @@ body.density-compact {
 [dir="rtl"] {
   --font-family: var(--font-fa);
   --font-display: var(--font-display-fa);
+  --font-editorial: var(--font-display-fa);
 }
 
 /* Respect the OS "reduce motion" preference across the whole UI */
