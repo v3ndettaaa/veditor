@@ -847,27 +847,27 @@ function renderInputTab(tools: ToolSettings): string {
             <div class="sg-row-top-split">
               <div class="sg-row-body">
                 <div class="sg-row-title">${tr('Spacebar Quick Action', 'عملکرد سریع کلید Space')}</div>
-                <div class="sg-row-desc">${tr('Choose whether pressing Space toggles Pen ↔ previous tool or holds Hand pan.', 'انتخاب کنید زدن کلید Space ابزار قلم را با ابزار قبلی جابه‌جا کند یا حالت موقت دست را فعال نماید.')}</div>
+                <div class="sg-row-desc">${tr('Choose whether pressing Space toggles Hand (Pan) ↔ previous tool or holds Hand pan.', 'انتخاب کنید زدن کلید Space ابزار دست (Pan) را با ابزار قبلی جابه‌جا کند یا فقط هنگام نگه‌داشتن فعال شود.')}</div>
               </div>
               <div class="sg-segmented" role="group" aria-label="${tr('Spacebar Quick Action', 'عملکرد سریع کلید Space')}">
                 <button
                   type="button"
-                  class="sg-seg-btn ${(tools.spacebarBehavior || 'toggle-pen') === 'toggle-pen' ? 'is-active' : ''}"
-                  data-set-spacebar="toggle-pen"
-                  aria-pressed="${(tools.spacebarBehavior || 'toggle-pen') === 'toggle-pen'}"
-                >${tr('Toggle Pen', 'تاگل قلم')}</button>
+                  class="sg-seg-btn ${tools.spacebarBehavior !== 'hold-hand' ? 'is-active' : ''}"
+                  data-set-spacebar="toggle-pan"
+                  aria-pressed="${tools.spacebarBehavior !== 'hold-hand'}"
+                >${tr('Toggle Pan', 'تاگل Pan')}</button>
                 <button
                   type="button"
                   class="sg-seg-btn ${tools.spacebarBehavior === 'hold-hand' ? 'is-active' : ''}"
                   data-set-spacebar="hold-hand"
                   aria-pressed="${tools.spacebarBehavior === 'hold-hand'}"
-                >${tr('Hold to Pan', 'نگه‌داشتن برای جابه‌جایی')}</button>
+                >${tr('Hold to Pan', 'نگه‌داشتن (موقت)')}</button>
               </div>
             </div>
             ${renderNote(
               tr(
-                'In Toggle Pen mode, tap Space once to jump straight to the Pen tool and tap Space again to jump back to whatever tool you were using before.',
-                'در حالت «تاگل قلم»، با یک بار زدن Space به قلم می‌روید و با زدن دوباره Space دقیقاً به ابزار قبلی خود برمی‌گردید.'
+                'In Toggle Pan mode, tap Space once to switch to the Hand (Pan) tool and tap Space again to return to whatever tool you were using before.',
+                'در حالت «تاگل Pan»، با یک بار زدن Space به ابزار دست (جابه‌جایی صفحه) می‌روید و با زدن دوباره Space دقیقاً به ابزار قبلی خود برمی‌گردید.'
               )
             )}
           </div>
@@ -949,7 +949,7 @@ function renderShortcutsTab(bindings: Record<ShortcutAction, string>, tools?: To
     { labelEn: 'Lock Aspect Ratio', labelFa: 'حفظ تناسب اندازه', keys: ['Shift + Drag'] },
     isHoldHand
       ? { labelEn: 'Temporary Hand Pan', labelFa: 'جابه‌جایی موقت صفحه', keys: ['Space (Hold)'] }
-      : { labelEn: 'Toggle Pen ↔ Previous Tool', labelFa: 'جابه‌جایی قلم ↔ ابزار قبلی', keys: ['Space'] },
+      : { labelEn: 'Toggle Pan ↔ Previous Tool', labelFa: 'جابه‌جایی دست (Pan) ↔ ابزار قبلی', keys: ['Space'] },
   ];
 
   return `

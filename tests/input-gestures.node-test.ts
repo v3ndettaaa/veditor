@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resolveSpacebarTogglePen,
+  resolveSpacebarTogglePan,
   isStylusEraserPointerEvent,
   shouldKeepStylusEraserCursorOnUp,
   classifyTouchPointerDown
@@ -26,30 +26,30 @@ function makeTouchPointer(
   } as PointerEvent;
 }
 
-test('resolveSpacebarTogglePen toggles between pen and the previous non-pen tool', () => {
-  // Select -> Pen -> Select
-  const r1 = resolveSpacebarTogglePen('select', null);
-  assert.deepEqual(r1, { nextTool: 'pen', nextPrevTool: 'select' });
-  const r2 = resolveSpacebarTogglePen(r1.nextTool, r1.nextPrevTool);
-  assert.deepEqual(r2, { nextTool: 'select', nextPrevTool: 'select' });
+test('resolveSpacebarTogglePan toggles between hand (pan) and the previous non-hand tool', () => {
+  // Pen -> Hand (Pan) -> Pen
+  const r1 = resolveSpacebarTogglePan('pen', null);
+  assert.deepEqual(r1, { nextTool: 'hand', nextPrevTool: 'pen' });
+  const r2 = resolveSpacebarTogglePan(r1.nextTool, r1.nextPrevTool);
+  assert.deepEqual(r2, { nextTool: 'pen', nextPrevTool: 'pen' });
 
-  // Eraser -> Pen -> Eraser
-  const r3 = resolveSpacebarTogglePen('eraser', 'select');
-  assert.deepEqual(r3, { nextTool: 'pen', nextPrevTool: 'eraser' });
-  const r4 = resolveSpacebarTogglePen(r3.nextTool, r3.nextPrevTool);
+  // Eraser -> Hand (Pan) -> Eraser
+  const r3 = resolveSpacebarTogglePan('eraser', 'pen');
+  assert.deepEqual(r3, { nextTool: 'hand', nextPrevTool: 'eraser' });
+  const r4 = resolveSpacebarTogglePan(r3.nextTool, r3.nextPrevTool);
   assert.deepEqual(r4, { nextTool: 'eraser', nextPrevTool: 'eraser' });
 
-  // Rectangle -> Pen -> Rectangle
-  const r5 = resolveSpacebarTogglePen('rectangle', 'eraser');
-  assert.deepEqual(r5, { nextTool: 'pen', nextPrevTool: 'rectangle' });
-  const r6 = resolveSpacebarTogglePen(r5.nextTool, r5.nextPrevTool);
+  // Rectangle -> Hand (Pan) -> Rectangle
+  const r5 = resolveSpacebarTogglePan('rectangle', 'eraser');
+  assert.deepEqual(r5, { nextTool: 'hand', nextPrevTool: 'rectangle' });
+  const r6 = resolveSpacebarTogglePan(r5.nextTool, r5.nextPrevTool);
   assert.deepEqual(r6, { nextTool: 'rectangle', nextPrevTool: 'rectangle' });
 
-  // Starting on Pen with no prior tool falls back to Select, then back to Pen
-  const r7 = resolveSpacebarTogglePen('pen', null);
+  // Starting on Hand with no prior tool falls back to Select, then back to Hand
+  const r7 = resolveSpacebarTogglePan('hand', null);
   assert.deepEqual(r7, { nextTool: 'select', nextPrevTool: 'select' });
-  const r8 = resolveSpacebarTogglePen(r7.nextTool, r7.nextPrevTool);
-  assert.deepEqual(r8, { nextTool: 'pen', nextPrevTool: 'select' });
+  const r8 = resolveSpacebarTogglePan(r7.nextTool, r7.nextPrevTool);
+  assert.deepEqual(r8, { nextTool: 'hand', nextPrevTool: 'select' });
 });
 
 test('isStylusEraserPointerEvent detects Surface Pen tail, barrel button, and Wayland/Linux eraser pointerType', () => {

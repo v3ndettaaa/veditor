@@ -3,10 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
+import { ensureLinuxHicolorIcons, HICOLOR_SIZES, readPngHeader } from './generate-linux-icons.mjs';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootPkgPath = path.resolve(__dirname, '..', 'package.json');
+const repoRoot = path.resolve(__dirname, '..');
+const rootPkgPath = path.resolve(repoRoot, 'package.json');
 const electronPkgPath = path.resolve(__dirname, 'package.json');
-const desktopDistDir = path.resolve(__dirname, '..', 'dist', 'desktop');
+const desktopDistDir = path.resolve(repoRoot, 'dist', 'desktop');
 
 if (!fs.existsSync(path.join(desktopDistDir, 'index.html'))) {
   console.error('Missing dist/desktop/index.html. Run `npm run build:desktop` before packaging Electron.');
@@ -14,10 +17,13 @@ if (!fs.existsSync(path.join(desktopDistDir, 'index.html'))) {
 }
 
 const iconsDir = path.resolve(__dirname, 'build', 'icons');
-for (const size of [16, 24, 32, 48, 64, 96, 128, 256, 512]) {
+ensureLinuxHicolorIcons({ iconsDir, repoRoot });
+
+for (const size of HICOLOR_SIZES) {
   const iconFile = path.join(iconsDir, `${size}x${size}.png`);
-  if (!fs.existsSync(iconFile)) {
-    console.error(`Missing Linux hicolor icon: ${iconFile}`);
+  const header = fs.existsSync(iconFile) ? readPngHeader(fs.readFileSync(iconFile)) : null;
+  if (!header || header.width !== size || header.height !== size) {
+    console.error(`Missing or invalid Linux hicolor icon: ${iconFile}`);
     process.exit(1);
   }
 }

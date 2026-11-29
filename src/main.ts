@@ -69,7 +69,7 @@ import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
 import { palmRejection } from './input/palm-rejection';
-import { classifyTouchPointerDown, resolveSpacebarTogglePen } from './input/input-helpers';
+import { classifyTouchPointerDown, resolveSpacebarTogglePan } from './input/input-helpers';
 import { shortcutManager } from './input/shortcuts';
 import { isDesktop, isElectron } from './core/platform';
 import {
@@ -189,7 +189,7 @@ class VeditorApp {
     pageIndex?: number;
     moved?: boolean;
   } | null = null;
-  /** Remembered non-pen tool for Spacebar Toggle Pen (or held Space temporary hand). */
+  /** Remembered non-hand tool for Spacebar Toggle Pan (or held Space temporary hand). */
   private _spacePrevTool: ToolType | null = null;
   /** Last hand-tool press, for manual double-press quick-select detection. */
   private _lastHandTap: { time: number; x: number; y: number } | null = null;
@@ -4684,7 +4684,7 @@ class VeditorApp {
       }
 
       // Spacebar quick action:
-      // - Default ('toggle-pen'): tap Space to switch to Pen and tap again to return to previous tool.
+      // - Default ('toggle-pan'): tap Space to switch to Hand (Pan) and tap again to return to previous tool.
       // - Optional ('hold-hand'): hold Space for temporary Hand pan, release to restore.
       if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -4695,7 +4695,7 @@ class VeditorApp {
             store.setActiveTool('hand');
           }
         } else {
-          const { nextTool, nextPrevTool } = resolveSpacebarTogglePen(
+          const { nextTool, nextPrevTool } = resolveSpacebarTogglePan(
             store.activeTool,
             this._spacePrevTool
           );

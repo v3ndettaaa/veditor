@@ -6,7 +6,7 @@
 
 import type { ToolType } from '../core/types';
 
-export type SpacebarBehavior = 'toggle-pen' | 'hold-hand';
+export type SpacebarBehavior = 'toggle-pan' | 'hold-hand';
 
 export interface SpacebarToggleResult {
   nextTool: ToolType;
@@ -14,23 +14,23 @@ export interface SpacebarToggleResult {
 }
 
 /**
- * Pure state transition for Spacebar "Toggle Pen" mode:
- * - When on any non-pen tool, switches to `'pen'` and remembers that tool.
- * - When already on `'pen'`, switches back to the remembered previous tool
- *   (or `'select'` if the user started on `'pen'` with no prior tool yet).
+ * Pure state transition for Spacebar "Toggle Pan" mode:
+ * - When on any non-hand tool, switches to `'hand'` (Pan) and remembers that tool.
+ * - When already on `'hand'`, switches back to the remembered previous tool
+ *   (or `'select'` if the user started on `'hand'` with no prior tool yet).
  */
-export function resolveSpacebarTogglePen(
+export function resolveSpacebarTogglePan(
   activeTool: ToolType,
-  prevNonPenTool: ToolType | null
+  prevNonHandTool: ToolType | null
 ): SpacebarToggleResult {
-  if (activeTool !== 'pen') {
+  if (activeTool !== 'hand') {
     return {
-      nextTool: 'pen',
+      nextTool: 'hand',
       nextPrevTool: activeTool
     };
   }
   const restoreTool: ToolType =
-    prevNonPenTool && prevNonPenTool !== 'pen' ? prevNonPenTool : 'select';
+    prevNonHandTool && prevNonHandTool !== 'hand' ? prevNonHandTool : 'select';
   return {
     nextTool: restoreTool,
     nextPrevTool: restoreTool

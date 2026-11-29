@@ -65,7 +65,7 @@ export class SettingsModalComponent {
       palmRejectionEnabled: tools.palmRejectionEnabled,
       stylusInvertedEraserEnabled: tools.stylusInvertedEraserEnabled,
       touchPanEnabled: tools.touchPanEnabled !== false,
-      spacebarBehavior: tools.spacebarBehavior || 'toggle-pen',
+      spacebarBehavior: tools.spacebarBehavior === 'hold-hand' ? 'hold-hand' : 'toggle-pan',
       drawingCursor: tools.drawingCursor,
     });
   }
@@ -431,8 +431,8 @@ export class SettingsModalComponent {
 
     this._container.querySelectorAll<HTMLElement>('[data-set-spacebar]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-set-spacebar') as 'toggle-pen' | 'hold-hand' | null;
-        if (mode === 'toggle-pen' || mode === 'hold-hand') {
+        const mode = btn.getAttribute('data-set-spacebar') as 'toggle-pan' | 'hold-hand' | null;
+        if (mode === 'toggle-pan' || mode === 'hold-hand') {
           store.updateToolSettings({ spacebarBehavior: mode });
         }
       });

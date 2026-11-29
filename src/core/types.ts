@@ -569,7 +569,7 @@ export interface ToolSettings {
   /** Single-finger touch drags pan/scroll the page instead of drawing (stylus & mouse still draw). */
   touchPanEnabled?: boolean;
   /** Spacebar shortcut behavior: toggle between Pen and previous tool, or hold to temporarily pan. */
-  spacebarBehavior?: 'toggle-pen' | 'hold-hand';
+  spacebarBehavior?: 'toggle-pan' | 'hold-hand';
   drawingCursor: DrawingCursorType;
   stampPreset: string;
   noteColor: string;

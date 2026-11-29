@@ -390,23 +390,45 @@ test('preload does not launch phantom JS coast after decelerating Wayland fling 
   assert.ok(h.scroller.dispatched.some((e) => e.type === 'veditor:kinetic-scroll-end'));
 });
 
-test('Electron Linux packaging uses a full NxN.png hicolor icon set and matching desktop Icon entry', () => {
+test('Electron Linux packaging generates a full NxN.png hicolor icon set and matching desktop Icon entry', async () => {
   const builderCfg = fs.readFileSync(path.resolve(process.cwd(), 'electron/electron-builder.yml'), 'utf8');
   assert.match(builderCfg, /executableName:\s*veditor-electron/);
   assert.match(builderCfg, /icon:\s*build\/icons\b/);
   assert.match(builderCfg, /Icon:\s*veditor-electron\b/);
   assert.doesNotMatch(builderCfg, /icon:\s*\.\.\/src-tauri\/icons\/icon\.png/);
 
-  const iconsDir = path.resolve(process.cwd(), 'electron/build/icons');
-  for (const size of [16, 24, 32, 48, 64, 96, 128, 256, 512]) {
-    const filePath = path.join(iconsDir, `${size}x${size}.png`);
-    assert.equal(fs.existsSync(filePath), true, `Missing ${size}x${size}.png`);
-    const buf = fs.readFileSync(filePath);
-    // Verify PNG signature and IHDR width/height bytes match exact NxN filename
-    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    assert.equal(buf.readUInt32BE(16), size, `Width mismatch for ${size}x${size}.png`);
-    assert.equal(buf.readUInt32BE(20), size, `Height mismatch for ${size}x${size}.png`);
+  const buildScript = fs.readFileSync(path.resolve(process.cwd(), 'electron/build-linux.mjs'), 'utf8');
+  assert.match(buildScript, /ensureLinuxHicolorIcons/);
+
+  const { ensureLinuxHicolorIcons, HICOLOR_SIZES, decodePngRgba } = await import('./generate-linux-icons.mjs');
+  const tmpIconsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-icons-'));
+  try {
+    ensureLinuxHicolorIcons({ iconsDir: tmpIconsDir, repoRoot: process.cwd() });
+
+    for (const size of HICOLOR_SIZES) {
+      const filePath = path.join(tmpIconsDir, `${size}x${size}.png`);
+      assert.equal(fs.existsSync(filePath), true, `Missing ${size}x${size}.png`);
+      const buf = fs.readFileSync(filePath);
+      // Verify PNG signature, exact IHDR dimensions, and decodable non-empty RGBA pixels
+      assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      assert.equal(buf.readUInt32BE(16), size, `Width mismatch for ${size}x${size}.png`);
+      assert.equal(buf.readUInt32BE(20), size, `Height mismatch for ${size}x${size}.png`);
+      assert.equal(buf[24], 8, `Bit depth mismatch for ${size}x${size}.png`);
+      assert.equal(buf[25], 6, `Color type mismatch for ${size}x${size}.png`);
+
+      const decoded = decodePngRgba(buf);
+      assert.equal(decoded.width, size);
+      assert.equal(decoded.height, size);
+      let opaquePixels = 0;
+      for (let i = 3; i < decoded.data.length; i += 4) {
+        if (decoded.data[i] > 0) opaquePixels++;
+      }
+      assert.ok(opaquePixels > 0, `Generated ${size}x${size}.png should contain visible pixels`);
+    }
+  } finally {
+    fs.rmSync(tmpIconsDir, { recursive: true, force: true });
   }
 });
+
 
 
