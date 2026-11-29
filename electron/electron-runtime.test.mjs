@@ -430,5 +430,138 @@ test('Electron Linux packaging generates a full NxN.png hicolor icon set and mat
   }
 });
 
+/**
+ * Builds a minimal valid 64-bit little-endian ELF binary with a 1024-byte
+ * `.upd_info` section and a trailing synthetic SquashFS payload so we can
+ * verify in-place `.upd_info` embedding without external tools.
+ */
+function buildSyntheticAppImageElf(payloadBytes) {
+  const shstrtab = Buffer.from('\0.shstrtab\0.upd_info\0', 'utf8');
+  const shstrNameOff = 1;
+  const updNameOff = '\0.shstrtab\0'.length;
+
+  const shstrOffset = 64; // right after 64-byte ELF64 header
+  const updOffset = Math.ceil((shstrOffset + shstrtab.length) / 16) * 16;
+  const updSize = 1024;
+  const shTableOffset = updOffset + updSize;
+  const shentsize = 64;
+  const shnum = 3; // [0] NULL, [1] .shstrtab, [2] .upd_info
+  const elfSize = shTableOffset + shnum * shentsize;
+
+  const buf = Buffer.alloc(elfSize + payloadBytes.length, 0);
+  // ELF64 header
+  buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0); // Magic, ELFCLASS64, ELFDATA2LSB, EV_CURRENT
+  buf.writeUInt16LE(2, 16); // ET_EXEC
+  buf.writeUInt16LE(62, 18); // EM_X86_64
+  buf.writeUInt32LE(1, 20); // EV_CURRENT
+  buf.writeBigUInt64LE(BigInt(shTableOffset), 40); // e_shoff
+  buf.writeUInt16LE(64, 52); // e_ehsize
+  buf.writeUInt16LE(shentsize, 58); // e_shentsize
+  buf.writeUInt16LE(shnum, 60); // e_shnum
+  buf.writeUInt16LE(1, 62); // e_shstrndx = 1 (.shstrtab)
+
+  // .shstrtab bytes
+  shstrtab.copy(buf, shstrOffset);
+
+  // Section header 1: .shstrtab
+  const sh1 = shTableOffset + shentsize;
+  buf.writeUInt32LE(shstrNameOff, sh1);
+  buf.writeUInt32LE(3, sh1 + 4); // SHT_STRTAB
+  buf.writeBigUInt64LE(BigInt(shstrOffset), sh1 + 24);
+  buf.writeBigUInt64LE(BigInt(shstrtab.length), sh1 + 32);
+
+  // Section header 2: .upd_info
+  const sh2 = shTableOffset + 2 * shentsize;
+  buf.writeUInt32LE(updNameOff, sh2);
+  buf.writeUInt32LE(1, sh2 + 4); // SHT_PROGBITS
+  buf.writeBigUInt64LE(BigInt(updOffset), sh2 + 24);
+  buf.writeBigUInt64LE(BigInt(updSize), sh2 + 32);
+
+  // Trailing SquashFS payload
+  payloadBytes.copy(buf, elfSize);
+  return { buf, elfSize, updOffset, updSize };
+}
+
+test('AppImage build injects dynamic X-AppImage-* desktop metadata, embeds ELF .upd_info cleanly, and wires .zsync in release workflow', async () => {
+  const {
+    APPIMAGE_VERSION_PLACEHOLDER,
+    buildAppImageUpdateInfo,
+    buildRuntimeBuilderConfigYaml,
+    embedAppImageUpdateInfo,
+    parseGitHubRepo,
+    readAppImageUpdateInfo
+  } = await import('./appimage-metadata.mjs');
+
+  // 1. electron-builder.yml includes X-AppImage-* entries without hardcoding a version
+  const templateYaml = fs.readFileSync(path.resolve(process.cwd(), 'electron/electron-builder.yml'), 'utf8');
+  assert.match(templateYaml, /X-AppImage-Homepage:\s*https:\/\/github\.com\/v3ndettaaa\/veditor/);
+  assert.match(templateYaml, /X-AppImage-Name:\s*veditor\b/);
+  assert.match(templateYaml, /X-AppImage-Arch:\s*x86_64\b/);
+  assert.match(templateYaml, /X-AppImage-UpdateURL:\s*https:\/\/github\.com\/v3ndettaaa\/veditor/);
+  assert.ok(templateYaml.includes(APPIMAGE_VERSION_PLACEHOLDER));
+
+  const runtimeYaml = buildRuntimeBuilderConfigYaml(templateYaml, '6.2.1');
+  assert.doesNotMatch(runtimeYaml, new RegExp(APPIMAGE_VERSION_PLACEHOLDER));
+  assert.match(runtimeYaml, /X-AppImage-Version:\s*"6\.2\.1"/);
+
+  // 2. GitHub repo parsing & gh-releases-zsync pattern generation
+  assert.deepEqual(
+    parseGitHubRepo({ githubRepository: '', homepage: 'https://github.com/v3ndettaaa/veditor' }),
+    { owner: 'v3ndettaaa', repo: 'veditor' }
+  );
+  assert.equal(
+    buildAppImageUpdateInfo({
+      owner: 'v3ndettaaa',
+      repo: 'veditor',
+      appImageFilename: 'veditor-electron-6.0.0-linux-x86_64.AppImage',
+      version: '6.0.0'
+    }),
+    'gh-releases-zsync|v3ndettaaa|veditor|latest|veditor-electron-*-linux-x86_64.AppImage.zsync'
+  );
+  assert.equal(
+    buildAppImageUpdateInfo({
+      owner: 'v3ndettaaa',
+      repo: 'veditor',
+      appImageFilename: 'veditor-electron-6.0.0-linux-x64.AppImage',
+      version: '6.0.0'
+    }),
+    'gh-releases-zsync|v3ndettaaa|veditor|latest|veditor-electron-*-linux-x64.AppImage.zsync'
+  );
+
+  // 3. In-place ELF64 .upd_info embedding preserves file size and SquashFS payload byte-for-byte
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-appimage-elf-'));
+  try {
+    const fakeSquashFs = Buffer.from('hsqs-FAKE-SQUASHFS-PAYLOAD-0123456789ABCDEF', 'utf8');
+    const { buf, elfSize, updOffset, updSize } = buildSyntheticAppImageElf(fakeSquashFs);
+    const appImagePath = path.join(tmpDir, 'veditor-electron-6.0.0-linux-x86_64.AppImage');
+    fs.writeFileSync(appImagePath, buf);
+
+    const upinfo = 'gh-releases-zsync|v3ndettaaa|veditor|latest|veditor-electron-*-linux-x86_64.AppImage.zsync';
+    const embedded = embedAppImageUpdateInfo(appImagePath, upinfo);
+    assert.equal(embedded, upinfo);
+    assert.equal(readAppImageUpdateInfo(appImagePath), upinfo);
+
+    const after = fs.readFileSync(appImagePath);
+    assert.equal(after.length, buf.length, 'AppImage size must stay identical');
+    assert.ok(after.subarray(elfSize).equals(fakeSquashFs), 'SquashFS payload must remain untouched');
+    // Remainder of .upd_info section must be zero-padded
+    const nulByte = after[updOffset + Buffer.byteLength(upinfo, 'utf8')];
+    assert.equal(nulByte, 0);
+    assert.equal(after[updOffset + updSize - 1], 0);
+
+    // Oversized update info string must throw cleanly instead of corrupting adjacent sections
+    assert.throws(() => embedAppImageUpdateInfo(appImagePath, 'x'.repeat(updSize)), /exceeds \.upd_info/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 4. Release workflow installs zsync, verifies metadata, and uploads .AppImage.zsync
+  const releaseYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
+  assert.match(releaseYml, /apt-get install -y zsync/);
+  assert.match(releaseYml, /REQUIRE_ZSYNC:\s*"1"/);
+  assert.match(releaseYml, /readelf -p \.upd_info/);
+  assert.match(releaseYml, /dist\/electron\/\*electron\*\.AppImage\.zsync/);
+});
+
 
 

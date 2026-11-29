@@ -42,6 +42,19 @@ linux:
 
 appImage:
   artifactName: veditor-electron-${version}-linux-${arch}.${ext}
+  desktop:
+    entry:
+      Name: veditor (Electron)
+      Comment: PDF reader and annotation studio
+      Icon: veditor-electron
+      Categories: Office;Utility;Viewer;
+      MimeType: application/pdf;
+      StartupWMClass: veditor-electron
+      X-AppImage-Homepage: https://github.com/v3ndettaaa/veditor
+      X-AppImage-Name: veditor
+      X-AppImage-Version: __APPIMAGE_VERSION__
+      X-AppImage-Arch: x86_64
+      X-AppImage-UpdateURL: https://github.com/v3ndettaaa/veditor
 
 deb:
   artifactName: veditor-electron-${version}-linux-${arch}.${ext}

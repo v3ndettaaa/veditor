@@ -75,8 +75,44 @@ jobs:
       - name: Install Electron packaging dependencies
         run: npm --prefix electron install
 
-      - name: Build Electron Linux packages (AppImage & deb)
+      - name: Install zsync for AppImage delta updates
+        run: sudo apt-get update && sudo apt-get install -y zsync
+
+      - name: Build Electron Linux packages (AppImage, zsync & deb)
+        env:
+          REQUIRE_ZSYNC: "1"
         run: npm --prefix electron run build:linux
+
+      - name: Verify AppImage update metadata & .zsync artifact
+        run: |
+          shopt -s nullglob
+          VERSION="${{ needs.prepare-release.outputs.version }}"
+          APPIMAGES=(dist/electron/*electron*.AppImage)
+          if [ ${#APPIMAGES[@]} -eq 0 ]; then
+            echo "Missing built AppImage!"
+            exit 1
+          fi
+          APPIMAGE="${APPIMAGES[0]}"
+          ZSYNC="${APPIMAGE}.zsync"
+          test -f "$ZSYNC" || { echo "Missing .zsync artifact: $ZSYNC"; exit 1; }
+
+          UPD_INFO="$(readelf -p .upd_info "$APPIMAGE" | grep -o 'gh-releases-zsync|.*' || true)"
+          echo "Verified .upd_info: $UPD_INFO"
+          test -n "$UPD_INFO" || { echo "Missing gh-releases-zsync in .upd_info!"; exit 1; }
+
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          chmod +x "$APPIMAGE"
+          APPIMAGE_ABS="$(realpath "$APPIMAGE")"
+          (cd "$TMPDIR" && APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_ABS" --appimage-extract "*.desktop" >/dev/null)
+          DESKTOP_FILE="$(find "$TMPDIR/squashfs-root" -maxdepth 1 -name '*.desktop' | head -n 1)"
+          echo "Verified AppImage desktop entry ($DESKTOP_FILE):"
+          cat "$DESKTOP_FILE"
+          grep -q '^X-AppImage-Homepage=https://github.com/v3ndettaaa/veditor$' "$DESKTOP_FILE"
+          grep -q '^X-AppImage-Name=veditor$' "$DESKTOP_FILE"
+          grep -q "^X-AppImage-Version=${VERSION}$" "$DESKTOP_FILE"
+          grep -q '^X-AppImage-Arch=x86_64$' "$DESKTOP_FILE"
+          grep -q '^X-AppImage-UpdateURL=https://github.com/v3ndettaaa/veditor$' "$DESKTOP_FILE"
 
       - name: Upload Linux Electron packages to GitHub Release
         env:
@@ -85,7 +121,7 @@ jobs:
         run: |
           shopt -s nullglob
           TAG="${{ needs.prepare-release.outputs.tag }}"
-          ASSETS=(dist/electron/*electron*.AppImage dist/electron/*electron*.deb)
+          ASSETS=(dist/electron/*electron*.AppImage dist/electron/*electron*.AppImage.zsync dist/electron/*electron*.deb)
           if [ ${#ASSETS[@]} -eq 0 ]; then
             echo "No Electron Linux artifacts found in dist/electron!"
             ls -la dist/electron || true
