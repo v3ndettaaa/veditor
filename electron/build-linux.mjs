@@ -13,6 +13,15 @@ if (!fs.existsSync(path.join(desktopDistDir, 'index.html'))) {
   process.exit(1);
 }
 
+const iconsDir = path.resolve(__dirname, 'build', 'icons');
+for (const size of [16, 24, 32, 48, 64, 96, 128, 256, 512]) {
+  const iconFile = path.join(iconsDir, `${size}x${size}.png`);
+  if (!fs.existsSync(iconFile)) {
+    console.error(`Missing Linux hicolor icon: ${iconFile}`);
+    process.exit(1);
+  }
+}
+
 const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'));
 const electronPkg = JSON.parse(fs.readFileSync(electronPkgPath, 'utf8'));
 const version = rootPkg.version;

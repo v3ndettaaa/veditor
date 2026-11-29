@@ -390,3 +390,23 @@ test('preload does not launch phantom JS coast after decelerating Wayland fling 
   assert.ok(h.scroller.dispatched.some((e) => e.type === 'veditor:kinetic-scroll-end'));
 });
 
+test('Electron Linux packaging uses a full NxN.png hicolor icon set and matching desktop Icon entry', () => {
+  const builderCfg = fs.readFileSync(path.resolve(process.cwd(), 'electron/electron-builder.yml'), 'utf8');
+  assert.match(builderCfg, /executableName:\s*veditor-electron/);
+  assert.match(builderCfg, /icon:\s*build\/icons\b/);
+  assert.match(builderCfg, /Icon:\s*veditor-electron\b/);
+  assert.doesNotMatch(builderCfg, /icon:\s*\.\.\/src-tauri\/icons\/icon\.png/);
+
+  const iconsDir = path.resolve(process.cwd(), 'electron/build/icons');
+  for (const size of [16, 24, 32, 48, 64, 96, 128, 256, 512]) {
+    const filePath = path.join(iconsDir, `${size}x${size}.png`);
+    assert.equal(fs.existsSync(filePath), true, `Missing ${size}x${size}.png`);
+    const buf = fs.readFileSync(filePath);
+    // Verify PNG signature and IHDR width/height bytes match exact NxN filename
+    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(buf.readUInt32BE(16), size, `Width mismatch for ${size}x${size}.png`);
+    assert.equal(buf.readUInt32BE(20), size, `Height mismatch for ${size}x${size}.png`);
+  }
+});
+
+

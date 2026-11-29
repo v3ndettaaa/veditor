@@ -5,6 +5,7 @@ asar: true
 afterPack: ./after-pack.cjs
 
 directories:
+  buildResources: build
   output: ../dist/electron
 
 files:
@@ -24,7 +25,7 @@ linux:
     - target: deb
       arch:
         - x64
-  icon: ../src-tauri/icons/icon.png
+  icon: build/icons
   category: Office
   maintainer: v3ndettaaa <v3ndettaaa@users.noreply.github.com>
   artifactName: veditor-electron-${version}-linux-${arch}.${ext}
@@ -34,6 +35,7 @@ linux:
     entry:
       Name: veditor (Electron)
       Comment: PDF reader and annotation studio
+      Icon: veditor-electron
       Categories: Office;Utility;Viewer;
       MimeType: application/pdf;
       StartupWMClass: veditor-electron
