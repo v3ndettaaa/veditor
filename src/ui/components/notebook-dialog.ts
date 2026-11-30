@@ -20,6 +20,7 @@ import {
   PageSizeName,
   NotebookOrientation,
   NotebookCoverSpec,
+  CustomNotebookCover,
   CustomPdfTemplate,
   PAGE_SIZES,
   resolveNotebookPageDimensions
@@ -44,9 +45,15 @@ import {
   getDefaultNotebookCover,
   getNotebookCoverById,
   getCoverDisplayName,
+  customCoverToSpec,
+  createCustomCoverFromImageFile,
   renderNotebookCoverSvg
 } from '../../io/notebook-covers';
 import {
+  getCustomCovers,
+  saveCustomCover,
+  renameCustomCover,
+  deleteCustomCover,
   getPdfTemplates,
   savePdfTemplate,
   renamePdfTemplate,
@@ -117,6 +124,9 @@ export class NotebookDialogComponent {
   private _paper: PaperStyle;
   private _paperTone: PaperToneId;
   private _activeTemplateId: string | null;
+  private _customCovers: CustomNotebookCover[] = [];
+  private _renamingCoverId: string | null = null;
+  private _importingCover = false;
   private _pdfTemplates: CustomPdfTemplate[] = [];
   private _activePdfTemplateId: string | null;
   private _activePdfTemplateName: string | undefined;
@@ -136,9 +146,21 @@ export class NotebookDialogComponent {
     this._container = container;
     this._opts = opts;
     this._title = (opts.title ?? '').replace(/\.pdf$/i, '');
-    this._cover = opts.cover !== undefined
-      ? (opts.cover ? getNotebookCoverById(opts.cover.id) : NO_COVER_SPEC)
-      : (opts.mode === 'create' ? getDefaultNotebookCover() : NO_COVER_SPEC);
+    if (opts.cover !== undefined) {
+      if (!opts.cover) {
+        this._cover = NO_COVER_SPEC;
+      } else if (
+        opts.cover.category === 'custom' ||
+        opts.cover.pattern === 'custom-image' ||
+        Boolean(opts.cover.customImageDataUrl)
+      ) {
+        this._cover = { ...opts.cover };
+      } else {
+        this._cover = getNotebookCoverById(opts.cover.id);
+      }
+    } else {
+      this._cover = opts.mode === 'create' ? getDefaultNotebookCover() : NO_COVER_SPEC;
+    }
     this._paper = { ...DEFAULT_PAPER, ...(opts.paper ?? {}) };
     this._paperTone = inferPaperToneId(this._paper.paperColor);
     this._activePdfTemplateId = opts.pdfTemplateId ?? null;
@@ -345,6 +367,24 @@ export class NotebookDialogComponent {
               <div class="nb-studio-scroll">
                 <!-- Cover Gallery Pane -->
                 <div class="nb-pane nb-pane-cover" id="nb-pane-cover" ${this._activeTab === 'cover' ? '' : 'hidden'}>
+                  <!-- Custom Image Covers Section -->
+                  <section class="nb-cover-section nb-pdf-section nb-custom-cover-section" id="nb-custom-cover-section" data-nb-section="cover-custom">
+                    <div class="nb-pdf-section-header">
+                      <button type="button" class="nb-section-toggle" data-nb-toggle-section="cover-custom" aria-expanded="true">
+                        <span class="nb-section-chevron" aria-hidden="true">▾</span>
+                        <span>${fa ? 'کاورهای سفارشی' : 'Custom Covers'}</span>
+                        <span class="nb-pdf-count" id="nb-custom-cover-count" hidden></span>
+                      </button>
+                      <span class="nb-pdf-drop-hint" id="nb-custom-cover-drop-hint" hidden>
+                        ${fa ? 'تصویر را اینجا رها کنید' : 'Drop an image anywhere here'}
+                      </span>
+                      <input type="file" id="nb-custom-cover-input" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/*" hidden />
+                    </div>
+                    <div class="nb-pdf-section-body" id="nb-custom-covers-body" data-nb-section-body="cover-custom">
+                      ${this.renderCustomCoversMarkup()}
+                    </div>
+                  </section>
+
                   ${renderCoverSection('common', t('notebook.commonCovers'), commonCovers)}
                   ${renderCoverSection('simple', t('notebook.simpleCovers'), simpleCovers)}
                   ${renderCoverSection('solid', t('notebook.solidCovers'), solidCovers)}
@@ -481,6 +521,7 @@ export class NotebookDialogComponent {
     enhanceRangeSliders(this._container);
     this.syncControls();
     this.paint();
+    void this.loadCustomCovers();
     void this.loadPdfTemplates();
   }
 
@@ -495,6 +536,280 @@ export class NotebookDialogComponent {
       this._onResize = null;
     }
     this._container.innerHTML = '';
+  }
+
+  private resolveCoverSpec(id: string): NotebookCoverSpec {
+    const custom = this._customCovers.find(item => item.id === id);
+    if (custom) return customCoverToSpec(custom);
+    if (this._cover.id === id) return this._cover;
+    return getNotebookCoverById(id);
+  }
+
+  private async loadCustomCovers(): Promise<void> {
+    const list = await getCustomCovers();
+    if (this._destroyed) return;
+    const merged = new Map<string, CustomNotebookCover>();
+    for (const item of this._customCovers) merged.set(item.id, item);
+    for (const item of list) {
+      if (!merged.has(item.id)) merged.set(item.id, item);
+    }
+    this._customCovers = Array.from(merged.values()).sort((a, b) => b.createdAt - a.createdAt);
+    const matched = this._customCovers.find(item => item.id === this._cover.id);
+    if (matched) {
+      this._cover = customCoverToSpec(matched);
+    }
+    this.refreshCustomCoversSection();
+    this.syncControls();
+  }
+
+  private renderCustomCoversMarkup(): string {
+    const fa = isFa();
+    const isLand = this._orientation === 'landscape';
+
+    if (this._customCovers.length === 0) {
+      return `
+        <button type="button"
+                class="nb-pdf-empty-card nb-custom-cover-empty ${this._importingCover ? 'is-busy' : ''}"
+                id="nb-custom-cover-dropzone"
+                data-nb-custom-cover-add
+                ${this._importingCover ? 'disabled' : ''}>
+          <span class="nb-custom-cover-emblem" aria-hidden="true">
+            ${getIconSvg('imagePlus', 22, 1.85)}
+          </span>
+          <span class="nb-pdf-empty-copy">
+            <span class="nb-pdf-empty-title">${fa ? 'افزودن تصویر دلخواه به‌عنوان کاور دفترچه' : 'Add your own image as a notebook cover'}</span>
+            <span class="nb-pdf-empty-sub">${fa ? 'تصویر را اینجا رها کنید یا کلیک کنید (PNG، JPG، WebP)' : 'Drop an image here or click to browse (PNG, JPG, WebP).'}</span>
+          </span>
+          <span class="nb-pdf-empty-cta">
+            ${getIconSvg('plus', 13, 2.2)}
+            <span>${this._importingCover
+              ? (fa ? 'در حال افزودن…' : 'Uploading…')
+              : (fa ? 'انتخاب تصویر' : 'Choose Image')}</span>
+          </span>
+        </button>
+      `;
+    }
+
+    return `
+      <div class="nb-cover-grid nb-pdf-template-grid" id="nb-custom-cover-dropzone">
+        ${this._customCovers.map(cov => {
+          const spec = customCoverToSpec(cov);
+          const selected = this._cover.id === cov.id;
+          const isRenaming = this._renamingCoverId === cov.id;
+          return `
+            <div class="nb-pdf-tpl-item ${selected ? 'is-selected' : ''} ${isRenaming ? 'is-renaming' : ''}" data-nb-custom-cover-item="${escapeAttr(cov.id)}">
+              <div class="nb-pdf-tpl-actions">
+                <button type="button"
+                        class="nb-pdf-tpl-action"
+                        data-nb-custom-cover-rename="${escapeAttr(cov.id)}"
+                        title="${fa ? 'تغییر نام' : 'Rename'}"
+                        aria-label="${fa ? `تغییر نام ${escapeAttr(cov.name)}` : `Rename ${escapeAttr(cov.name)}`}">
+                  ${getIconSvg('edit', 11, 2)}
+                </button>
+                <button type="button"
+                        class="nb-pdf-tpl-action is-danger"
+                        data-nb-custom-cover-delete="${escapeAttr(cov.id)}"
+                        title="${fa ? 'حذف کاور' : 'Delete cover'}"
+                        aria-label="${fa ? `حذف ${escapeAttr(cov.name)}` : `Delete ${escapeAttr(cov.name)}`}">
+                  ${getIconSvg('trash', 11, 2)}
+                </button>
+              </div>
+              <button type="button"
+                      class="nb-cover-tile nb-pdf-tpl-btn ${selected ? 'is-selected' : ''}"
+                      data-nb-cover="${escapeAttr(cov.id)}"
+                      data-nb-custom-cover="${escapeAttr(cov.id)}"
+                      aria-pressed="${selected}"
+                      title="${escapeAttr(cov.name)}"
+                      aria-label="${escapeAttr(cov.name)}">
+                <span class="nb-cover-frame">
+                  ${renderNotebookCoverSvg(spec, { landscape: isLand, compact: true })}
+                </span>
+                ${isRenaming ? '' : `<span class="nb-cover-label nb-pdf-label" title="${escapeAttr(cov.name)}">${escapeAttr(cov.name)}</span>`}
+              </button>
+              ${isRenaming ? `
+                <input type="text"
+                       class="nb-pdf-rename-input"
+                       data-nb-custom-cover-rename-input="${escapeAttr(cov.id)}"
+                       value="${escapeAttr(cov.name)}"
+                       maxlength="48"
+                       aria-label="${fa ? 'نام جدید کاور' : 'New cover name'}" />
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
+
+        <button type="button"
+                class="nb-cover-tile nb-pdf-add-tile ${this._importingCover ? 'is-busy' : ''}"
+                data-nb-custom-cover-add
+                ${this._importingCover ? 'disabled' : ''}
+                aria-label="${fa ? 'افزودن کاور سفارشی' : 'Add custom cover'}">
+          <span class="nb-cover-frame nb-pdf-add-frame">
+            <span class="nb-pdf-add-sheet" aria-hidden="true">
+              <span class="nb-pdf-add-plus">${getIconSvg('imagePlus', 17, 2)}</span>
+            </span>
+          </span>
+          <span class="nb-cover-label">${this._importingCover ? (fa ? 'در حال افزودن…' : 'Uploading…') : (fa ? 'افزودن تصویر' : 'Add Image')}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private refreshCustomCoversSection(): void {
+    const body = this._container.querySelector<HTMLElement>('#nb-custom-covers-body');
+    if (body) {
+      body.innerHTML = this.renderCustomCoversMarkup();
+      this.bindCustomCoverEvents();
+    }
+    const countEl = this._container.querySelector<HTMLElement>('#nb-custom-cover-count');
+    if (countEl) {
+      if (this._customCovers.length > 0) {
+        countEl.textContent = `· ${this._customCovers.length}`;
+        countEl.hidden = false;
+      } else {
+        countEl.hidden = true;
+      }
+    }
+    const dropHint = this._container.querySelector<HTMLElement>('#nb-custom-cover-drop-hint');
+    if (dropHint) {
+      dropHint.hidden = this._customCovers.length === 0;
+    }
+  }
+
+  private async importCustomCoverFile(file: File): Promise<void> {
+    if (this._importingCover) return;
+    const fa = isFa();
+    this._importingCover = true;
+    this.refreshCustomCoversSection();
+    try {
+      const custom = await createCustomCoverFromImageFile(file);
+      await saveCustomCover(custom);
+      if (this._destroyed) return;
+      this._customCovers = [custom, ...this._customCovers.filter(item => item.id !== custom.id)];
+      this._cover = customCoverToSpec(custom);
+      this._renamingCoverId = null;
+      this.refreshCustomCoversSection();
+      this.syncControls();
+      showToast(
+        fa ? `کاور «${custom.name}» اضافه شد` : `Added custom cover "${custom.name}"`,
+        'success'
+      );
+    } catch (err: any) {
+      const msg = err?.message || (fa ? 'خطا در خواندن فایل تصویر' : 'Could not import cover image');
+      showToast(msg, 'error');
+    } finally {
+      this._importingCover = false;
+      if (!this._destroyed) {
+        this.refreshCustomCoversSection();
+      }
+    }
+  }
+
+  private bindCustomCoverEvents(): void {
+    const body = this._container.querySelector<HTMLElement>('#nb-custom-covers-body');
+    if (!body) return;
+
+    body.querySelectorAll<HTMLElement>('[data-nb-custom-cover-add]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (this._importingCover) return;
+        const input = this._container.querySelector<HTMLInputElement>('#nb-custom-cover-input');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    });
+
+    body.querySelectorAll<HTMLElement>('[data-nb-custom-cover]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.nbCustomCover;
+        if (!id) return;
+        this._cover = this.resolveCoverSpec(id);
+        this.syncControls();
+      });
+    });
+
+    body.querySelectorAll<HTMLElement>('[data-nb-custom-cover-rename]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.nbCustomCoverRename;
+        if (!id) return;
+        this._renamingCoverId = id;
+        this.refreshCustomCoversSection();
+        const input = this._container.querySelector<HTMLInputElement>(`[data-nb-custom-cover-rename-input="${CSS.escape(id)}"]`);
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      });
+    });
+
+    body.querySelectorAll<HTMLInputElement>('[data-nb-custom-cover-rename-input]').forEach(input => {
+      const id = input.dataset.nbCustomCoverRenameInput;
+      if (!id) return;
+      let committed = false;
+
+      const commit = async () => {
+        if (committed) return;
+        committed = true;
+        const trimmed = input.value.trim();
+        this._renamingCoverId = null;
+        if (trimmed) {
+          const updated = await renameCustomCover(id, trimmed);
+          if (updated && !this._destroyed) {
+            this._customCovers = this._customCovers.map(c => (c.id === id ? updated : c));
+            if (this._cover.id === id) {
+              this._cover = customCoverToSpec(updated);
+            }
+          }
+        }
+        if (!this._destroyed) {
+          this.refreshCustomCoversSection();
+          this.syncControls();
+        }
+      };
+
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void commit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          committed = true;
+          this._renamingCoverId = null;
+          this.refreshCustomCoversSection();
+        }
+      });
+      input.addEventListener('blur', () => {
+        void commit();
+      });
+    });
+
+    body.querySelectorAll<HTMLElement>('[data-nb-custom-cover-delete]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.nbCustomCoverDelete;
+        if (!id) return;
+        const target = this._customCovers.find(item => item.id === id);
+        await deleteCustomCover(id);
+        if (this._destroyed) return;
+        this._customCovers = this._customCovers.filter(item => item.id !== id);
+        if (this._renamingCoverId === id) {
+          this._renamingCoverId = null;
+        }
+        if (this._cover.id === id) {
+          this._cover = getDefaultNotebookCover();
+        }
+        this.refreshCustomCoversSection();
+        this.syncControls();
+        if (target) {
+          showToast(
+            isFa() ? `کاور «${target.name}» حذف شد` : `Removed cover "${target.name}"`,
+            'info'
+          );
+        }
+      });
+    });
   }
 
   private getActivePdfTemplate(): CustomPdfTemplate | null {
@@ -897,7 +1212,7 @@ export class NotebookDialogComponent {
       btn.setAttribute('aria-pressed', String(active));
       const frame = btn.querySelector<HTMLElement>('.nb-cover-frame');
       if (frame) {
-        const cov = getNotebookCoverById(id);
+        const cov = this.resolveCoverSpec(id);
         frame.innerHTML = renderNotebookCoverSvg(cov, { landscape: isLand, compact: true });
       }
     });
@@ -960,6 +1275,9 @@ export class NotebookDialogComponent {
       const active = btn.dataset.nbCover === this._cover.id;
       btn.classList.toggle('is-selected', active);
       btn.setAttribute('aria-pressed', String(active));
+    });
+    this._container.querySelectorAll<HTMLElement>('[data-nb-custom-cover-item]').forEach(item => {
+      item.classList.toggle('is-selected', item.dataset.nbCustomCoverItem === this._cover.id);
     });
     const railArt = q('#nb-rail-cover-art');
     if (railArt) {
@@ -1104,6 +1422,12 @@ export class NotebookDialogComponent {
 
     this._onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (this._renamingCoverId) {
+          e.preventDefault();
+          this._renamingCoverId = null;
+          this.refreshCustomCoversSection();
+          return;
+        }
         if (this._renamingTemplateId) {
           e.preventDefault();
           this._renamingTemplateId = null;
@@ -1115,6 +1439,40 @@ export class NotebookDialogComponent {
       }
     };
     window.addEventListener('keydown', this._onKeyDown);
+
+    // Custom Cover Image upload + drag-and-drop
+    const coverInput = q<HTMLInputElement>('#nb-custom-cover-input');
+    coverInput?.addEventListener('change', async () => {
+      const file = coverInput.files?.[0];
+      coverInput.value = '';
+      if (!file) return;
+      await this.importCustomCoverFile(file);
+    });
+    const customCoverSection = q('#nb-custom-cover-section');
+    if (customCoverSection) {
+      customCoverSection.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        customCoverSection.classList.add('is-drag-over');
+      });
+      customCoverSection.addEventListener('dragleave', (e) => {
+        if (!customCoverSection.contains(e.relatedTarget as Node | null)) {
+          customCoverSection.classList.remove('is-drag-over');
+        }
+      });
+      customCoverSection.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        customCoverSection.classList.remove('is-drag-over');
+        const file = Array.from(e.dataTransfer?.files ?? []).find(
+          f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(f.name)
+        );
+        if (!file) {
+          showToast(isFa() ? 'لطفاً یک فایل تصویر انتخاب کنید' : 'Please drop an image file', 'error');
+          return;
+        }
+        await this.importCustomCoverFile(file);
+      });
+    }
+    this.bindCustomCoverEvents();
 
     // Custom PDF Templates drag-and-drop + clear
     q('#nb-pdf-clear-btn')?.addEventListener('click', () => {
@@ -1194,11 +1552,11 @@ export class NotebookDialogComponent {
       });
     });
 
-    // Cover tile selection
-    this._container.querySelectorAll<HTMLElement>('[data-nb-cover]').forEach(btn => {
+    // Built-in cover tile selection
+    this._container.querySelectorAll<HTMLElement>('[data-nb-cover]:not([data-nb-custom-cover])').forEach(btn => {
       btn.addEventListener('click', () => {
-        const id = btn.dataset.nbCover;
-        this._cover = getNotebookCoverById(id);
+        const id = btn.dataset.nbCover || 'none';
+        this._cover = this.resolveCoverSpec(id);
         this.syncControls();
       });
     });

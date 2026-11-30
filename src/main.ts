@@ -31,6 +31,7 @@ import { SignatureDialogComponent } from './ui/components/signature-dialog';
 import { FloatingPropsBarComponent, floatingPropsBar } from './ui/components/floating-props';
 import { AnnotationContextMenu } from './ui/components/context-menu';
 import { showToast } from './ui/components/toast';
+import { updateNotificationController } from './ui/components/update-banner';
 import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter } from './io/storage';
 import { saveActiveDocument, saveActiveDocumentAs, autoSaveDocumentToDisk, forgetFileHandle, rememberFileHandle, isDocumentDirty, flushPendingSessionSave } from './io/save';
 import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
@@ -55,6 +56,7 @@ import { resolveAdaptiveCanvasDpr } from './utils/dpi';
 import { getIconSvg } from './utils/icons';
 import { t, tr } from './ui/i18n';
 import { LandingPageComponent } from './ui/components/landing-page';
+import { isExternalFileDragTypes } from './ui/library-state';
 import { initAppearanceSync } from './ui/theme';
 import { drawingCursorValue, buildFloatingToolCursorSpec } from './ui/cursor';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
@@ -430,6 +432,9 @@ class VeditorApp {
       });
     }
 
+    // 7c. Non-blocking startup update check (can be disabled in Settings → About for 100% offline use).
+    updateNotificationController.start();
+
     // 8. Clean up cached PDF documents and history when a tab is closed
     store.onTabClosed((tabId, closedDoc) => {
       pdfEngine.unloadDoc(tabId);
@@ -562,9 +567,13 @@ class VeditorApp {
           name: string,
           bytes: Uint8Array,
           notebook?: NotebookSpec,
-          targetFolderId?: string | null
+          targetFolderId?: string | null,
+          fileHandle?: FileSystemFileHandle | null
         ) => {
-          await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
+          const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
+          if (docId && fileHandle) {
+            rememberFileHandle(docId, fileHandle);
+          }
         },
         onOpenRecent: async (docId: string) => {
           if (store.openDocuments.has(docId)) {
@@ -643,10 +652,14 @@ class VeditorApp {
         name: string,
         bytes: Uint8Array,
         notebook?: NotebookSpec,
-        targetFolderId?: string | null
+        targetFolderId?: string | null,
+        fileHandle?: FileSystemFileHandle | null
       ) => {
         close();
-        await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
+        const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
+        if (docId && fileHandle) {
+          rememberFileHandle(docId, fileHandle);
+        }
       },
       onOpenRecent: async (docId: string) => {
         close();
@@ -793,18 +806,23 @@ class VeditorApp {
       this._fileInput.value = '';
     });
 
-    // Window Drag & Drop
+    // Window Drag & Drop (only handle external OS file drags outside shelf/sidebar)
     window.addEventListener('dragover', (e) => {
+      // Never overwrite dropEffect set by internal shelf/sidebar drop targets;
+      // clobbering 'move' with 'copy' causes browsers to reject internal drops.
+      if (e.defaultPrevented) return;
+      if (!isExternalFileDragTypes(e.dataTransfer?.types, false)) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     });
 
     window.addEventListener('drop', async (e) => {
-      // Drops inside the sidebar thumbnails list are handled by SidePanelsComponent
-      // to merge external PDF files into the active document.
-      if ((e.target as HTMLElement | null)?.closest('#app-sidebar')) {
+      // Drops inside the editor sidebar or landing library shelf are handled locally.
+      if (e.defaultPrevented) return;
+      if ((e.target as HTMLElement | null)?.closest('#app-sidebar, #shelf-app')) {
         return;
       }
+      if (!isExternalFileDragTypes(e.dataTransfer?.types, false)) return;
       e.preventDefault();
       let fileHandle: FileSystemFileHandle | null = null;
       if (e.dataTransfer?.items && e.dataTransfer.items.length > 0) {

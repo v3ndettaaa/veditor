@@ -135,7 +135,8 @@ class StateStore {
     targetDPI: 150,
     toolbarDock: 'top',
     customPalette: [],
-    removedDefaultColors: []
+    removedDefaultColors: [],
+    checkUpdatesOnStartup: true
   };
 
   // Selection & Clipboard State
@@ -715,7 +716,8 @@ class StateStore {
       toolbarDock: 'top',
       toolbarFloatPos: undefined,
       customPalette: [],
-      removedDefaultColors: []
+      removedDefaultColors: [],
+      checkUpdatesOnStartup: true
     };
     this.notify();
   }

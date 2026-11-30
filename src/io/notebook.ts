@@ -19,7 +19,7 @@ import {
   NotebookOrientation,
   resolveNotebookPageDimensions
 } from '../core/types';
-import { drawNotebookCoverPage, hasNotebookCover } from './notebook-covers';
+import { drawNotebookCoverPageAsync, hasNotebookCover } from './notebook-covers';
 
 export const DEFAULT_PAPER: PaperStyle = {
   pattern: 'lined',
@@ -447,7 +447,13 @@ export async function buildNotebookPdf(
         const swapped = firstTpl.rotation === 90 || firstTpl.rotation === 270;
         const coverW = swapped ? firstTpl.height : firstTpl.width;
         const coverH = swapped ? firstTpl.width : firstTpl.height;
-        drawNotebookCoverPage(pdfDoc.addPage([coverW, coverH]), options.cover, coverW, coverH);
+        await drawNotebookCoverPageAsync(
+          pdfDoc,
+          pdfDoc.addPage([coverW, coverH]),
+          options.cover,
+          coverW,
+          coverH
+        );
       }
 
       for (let i = 0; i < sheetCount; i++) {
@@ -470,7 +476,13 @@ export async function buildNotebookPdf(
   }
 
   if (wantsCover && options?.cover) {
-    drawNotebookCoverPage(pdfDoc.addPage([width, height]), options.cover, width, height);
+    await drawNotebookCoverPageAsync(
+      pdfDoc,
+      pdfDoc.addPage([width, height]),
+      options.cover,
+      width,
+      height
+    );
   }
 
   for (let i = 0; i < sheetCount; i++) {

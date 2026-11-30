@@ -3590,6 +3590,26 @@ body.theme-light .sg-seg-btn.is-active {
   transform: scale(1.08);
 }
 
+.nb-custom-cover-emblem {
+  width: 46px;
+  height: 54px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--accent, #2596f3) 48%, var(--border-medium));
+  background: color-mix(in srgb, var(--accent, #2596f3) 9%, var(--bg-surface-elevated));
+  color: var(--accent, #2596f3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 180ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease;
+}
+
+.nb-custom-cover-empty:hover:not(:disabled) .nb-custom-cover-emblem {
+  transform: translateY(-1.5px) scale(1.04);
+  border-color: var(--accent, #2596f3);
+  background: color-mix(in srgb, var(--accent, #2596f3) 15%, var(--bg-surface-elevated));
+}
+
 .nb-pdf-empty-copy {
   display: flex;
   flex-direction: column;
@@ -4442,6 +4462,12 @@ body.theme-light .about-emblem {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+}
+
+.about-update-divider {
+  height: 1px;
+  width: 100%;
+  background: var(--border-subtle);
 }
 
 .about-update-info {
@@ -7427,5 +7453,253 @@ body.theme-dark .saveas-seg-btn.active {
 .annot-card:focus-within .annot-card-delete {
   opacity: 1;
 }
+
+/* ==========================================================================
+   In-App Floating Update Notification Banner
+   ========================================================================== */
+
+.update-banner {
+  position: fixed;
+  bottom: 22px;
+  inset-inline-end: 22px;
+  z-index: 9400;
+  width: min(356px, calc(100vw - 32px));
+  padding: 15px 16px 12px;
+  border-radius: 15px;
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 28%, var(--border-medium));
+  background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--text-primary);
+  box-shadow:
+    0 20px 44px rgba(0, 0, 0, 0.34),
+    0 4px 12px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(16px) scale(0.97);
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.theme-light .update-banner {
+  background: color-mix(in srgb, #ffffff 95%, transparent);
+  box-shadow:
+    0 18px 40px rgba(24, 21, 16, 0.14),
+    0 3px 10px rgba(24, 21, 16, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.update-banner.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.update-banner.is-leaving {
+  opacity: 0;
+  transform: translateY(10px) scale(0.98);
+}
+
+.update-banner-accent {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  height: 2.5px;
+  background: linear-gradient(
+    90deg,
+    var(--accent, #3b82f6) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 62%, #a78bfa) 55%,
+    color-mix(in srgb, var(--accent, #3b82f6) 70%, #34d399) 100%
+  );
+}
+
+.update-banner-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.update-banner-emblem {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--accent, #3b82f6) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 30%, transparent);
+  color: var(--accent, #3b82f6);
+}
+
+.update-banner-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.update-banner-title {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.update-banner-ver {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.update-ver-old {
+  color: var(--text-tertiary);
+}
+
+.update-ver-arrow {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.update-ver-new {
+  color: var(--accent, #3b82f6);
+}
+
+.update-banner-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.update-banner-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.update-banner-desc {
+  margin: 10px 0 13px;
+  font-size: 12.25px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-banner-primary {
+  flex: 1;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 72%, #ffffff 28%);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent, #3b82f6) 86%, #ffffff 14%) 0%,
+    var(--accent, #3b82f6) 55%,
+    color-mix(in srgb, var(--accent, #3b82f6) 84%, #000000 16%) 100%
+  );
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 5px 14px color-mix(in srgb, var(--accent, #3b82f6) 36%, transparent);
+  transition: transform 150ms var(--ease-spring), filter 150ms ease;
+}
+
+.update-banner-primary:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+
+.update-banner-secondary {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-medium);
+  background: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.update-banner-secondary:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.update-banner-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: flex-start;
+}
+
+.update-banner-settings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: var(--font-family);
+  font-size: 11.25px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.update-banner-settings-link:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.update-banner-close:focus-visible,
+.update-banner-primary:focus-visible,
+.update-banner-secondary:focus-visible,
+.update-banner-settings-link:focus-visible {
+  outline: 2px solid var(--accent, #3b82f6);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-banner {
+    transition: opacity 120ms ease;
+    transform: none !important;
+  }
+}
+
 
 

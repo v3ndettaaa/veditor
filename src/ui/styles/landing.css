@@ -245,10 +245,18 @@ body.theme-light .shelf-app {
   pointer-events: none;
 }
 
+/* Stationary Sidebar Toggle Button — stays anchored while sidebar glides open/closed */
+.shelf-sidebar-toggle-btn {
+  position: absolute;
+  top: 12px;
+  inset-inline-start: 16px;
+  z-index: 45;
+  background: transparent;
+}
+
 .shelf-sidebar-top {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
+  height: 34px;
+  flex-shrink: 0;
   margin-bottom: 14px;
 }
 
@@ -533,14 +541,74 @@ body.theme-light .shelf-app {
   display: none;
 }
 
+.shelf-category-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding-inline-start: calc(var(--tree-depth, 0) * 16px);
+  border-radius: 10px;
+  transition: background-color 150ms var(--ease-spring), opacity 140ms ease;
+}
+
+.shelf-category-item:hover {
+  background: var(--shelf-hover-wash);
+}
+
+.shelf-category-item.is-active {
+  background: var(--shelf-active-wash);
+}
+
+.shelf-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 26px;
+  margin-inline-start: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--shelf-ink-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease, transform 180ms var(--ease-spring);
+}
+
+.shelf-tree-toggle:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-ink);
+}
+
+.shelf-tree-toggle.is-collapsed svg {
+  transform: rotate(-90deg);
+}
+
+[dir="rtl"] .shelf-tree-toggle.is-collapsed svg {
+  transform: rotate(90deg);
+}
+
+.shelf-tree-toggle svg {
+  transition: transform 180ms var(--ease-spring);
+}
+
+.shelf-tree-spacer {
+  width: 20px;
+  margin-inline-start: 4px;
+  flex-shrink: 0;
+}
+
 .shelf-category-row,
 .shelf-new-category-btn {
   display: flex;
   align-items: center;
   gap: 11px;
-  width: 100%;
-  min-height: 38px;
-  padding: 7px 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
   border-radius: 10px;
   border: none;
   background: transparent;
@@ -556,13 +624,23 @@ body.theme-light .shelf-app {
     transform 150ms var(--ease-spring);
 }
 
-.shelf-category-row:hover,
+.shelf-category-item .shelf-category-row {
+  padding-inline-start: 6px;
+}
+
+.shelf-category-item:not(:has(.shelf-tree-toggle)):not(:has(.shelf-tree-spacer)) .shelf-category-row {
+  padding-inline-start: 10px;
+}
+
+.shelf-new-category-btn {
+  width: 100%;
+}
+
 .shelf-new-category-btn:hover {
   background: var(--shelf-hover-wash);
 }
 
 .shelf-category-row.is-active {
-  background: var(--shelf-active-wash);
   font-weight: 600;
 }
 
@@ -638,14 +716,66 @@ body.theme-light .shelf-app {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  padding-inline-start: 0;
+  transition: padding-inline-start 240ms var(--ease-spring);
 }
 
-.shelf-icon-btn.shelf-header-expand-btn {
-  display: none;
+/* Reserve exact clearance for the stationary sidebar toggle button when sidebar is collapsed */
+.shelf-app.is-sidebar-collapsed .shelf-header-left {
+  padding-inline-start: 34px;
 }
 
-.shelf-app.is-sidebar-collapsed .shelf-icon-btn.shelf-header-expand-btn {
+.shelf-breadcrumbs {
   display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(360px, 38vw);
+  overflow: hidden;
+}
+
+.shelf-crumb-sep {
+  color: var(--shelf-ink-faint);
+  font-size: 12px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.shelf-crumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 140px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--shelf-ink-muted);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color 150ms var(--ease-spring), color 150ms var(--ease-spring), border-color 150ms ease;
+}
+
+.shelf-crumb-btn:hover {
+  background: var(--shelf-hover-wash);
+  color: var(--shelf-ink);
+}
+
+.shelf-crumb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.shelf-crumb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .shelf-back-btn {
@@ -663,7 +793,8 @@ body.theme-light .shelf-app {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 150ms var(--ease-spring), color 150ms var(--ease-spring);
+  flex-shrink: 0;
+  transition: background-color 150ms var(--ease-spring), color 150ms var(--ease-spring), border-color 150ms ease;
 }
 
 .shelf-back-btn:hover {
@@ -861,12 +992,16 @@ body.theme-light .shelf-app {
   margin: 0 auto;
 }
 
-/* 3-Card Noteshelf Quick Action Strip */
+/* 3-Card (or 4-Card inside a category) Noteshelf Quick Action Strip */
 .shelf-quick-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 30px;
+}
+
+.shelf-quick-actions.has-four-actions {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .shelf-action-card {
@@ -945,6 +1080,16 @@ body.theme-dark .shelf-action-badge.is-notebook {
   color: var(--shelf-ink-muted);
 }
 
+.shelf-action-badge.is-subfolder {
+  background: rgba(139, 92, 246, 0.14);
+  color: #7c3aed;
+}
+
+body.theme-dark .shelf-action-badge.is-subfolder {
+  background: rgba(167, 139, 250, 0.17);
+  color: #c4b5fd;
+}
+
 .shelf-action-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1003,6 +1148,7 @@ body.theme-dark .shelf-action-badge.is-notebook {
 }
 
 .shelf-item-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1185,6 +1331,21 @@ body.theme-dark .shelf-folder-emblem {
   height: 100%;
   object-fit: cover;
   object-position: top center;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.shelf-doc-card,
+.shelf-folder-card,
+.shelf-category-item,
+.shelf-list-row {
+  user-select: none;
+}
+
+.shelf-folder-svg,
+.shelf-cover-art svg {
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .shelf-cover-art.is-paper-sheet {
@@ -1427,6 +1588,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-list-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1434,7 +1596,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   border-bottom: 1px solid var(--shelf-border);
   border-radius: 10px;
   cursor: pointer;
-  transition: background-color 150ms var(--ease-spring);
+  transition: background-color 150ms var(--ease-spring), opacity 140ms ease;
 }
 
 .shelf-list-row:hover {
@@ -1768,49 +1930,79 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   inset: 0;
   z-index: 80;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  background: color-mix(in srgb, var(--shelf-stage-bg) 82%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  padding: 72px 24px 24px;
+  background: transparent;
+  box-shadow: inset 0 0 0 2.5px color-mix(in srgb, var(--accent) 55%, transparent);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 180ms var(--ease-spring);
+  transition: opacity 160ms var(--ease-spring);
 }
 
 .shelf-drop-overlay.is-visible {
   opacity: 1;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .shelf-drop-card {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 36px 48px;
-  border-radius: 20px;
-  border: 2px dashed var(--accent);
-  background: var(--action-card-bg);
-  text-align: center;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
+  gap: 12px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--shelf-border));
+  background: color-mix(in srgb, var(--action-card-bg) 94%, transparent);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  text-align: start;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  transform: translateY(-8px) scale(0.97);
+  transition: transform 180ms var(--ease-spring), border-color 150ms ease;
+  pointer-events: none;
+}
+
+.shelf-drop-overlay.is-visible .shelf-drop-card {
+  transform: translateY(0) scale(1);
+}
+
+.shelf-drop-overlay.has-folder-target .shelf-drop-card {
+  border-color: var(--drop-target-color, var(--accent));
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.28),
+    0 0 0 3px color-mix(in srgb, var(--drop-target-color, var(--accent)) 22%, transparent);
 }
 
 .shelf-drop-icon {
-  color: var(--accent);
-  margin-bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  color: var(--drop-target-color, var(--accent));
+  background: color-mix(in srgb, var(--drop-target-color, var(--accent)) 14%, transparent);
+}
+
+.shelf-drop-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .shelf-drop-title {
   font-family: var(--font-editorial);
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--shelf-ink);
+  line-height: 1.25;
 }
 
 .shelf-drop-sub {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--shelf-ink-muted);
+  line-height: 1.3;
 }
 
 /* ==========================================================================
@@ -1846,8 +2038,8 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
     pointer-events: auto;
   }
 
-  .shelf-header-expand-btn {
-    display: inline-flex !important;
+  .shelf-header-left {
+    padding-inline-start: 42px;
   }
 
   .shelf-app {
@@ -1862,7 +2054,8 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
     padding: 18px 18px 40px;
   }
 
-  .shelf-quick-actions {
+  .shelf-quick-actions,
+  .shelf-quick-actions.has-four-actions {
     grid-template-columns: 1fr;
     gap: 10px;
     margin-bottom: 24px;
@@ -1996,11 +2189,29 @@ body.theme-light .cat-studio-dialog {
 }
 
 .cat-studio-subtitle {
-  display: block;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 3px;
   font-size: 12.5px;
   color: var(--shelf-ink-muted);
   line-height: 1.35;
+}
+
+.cat-parent-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--shelf-ink);
+}
+
+.cat-parent-ref-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .cat-studio-body {
@@ -2775,20 +2986,166 @@ body.theme-light .cat-icon-tile.is-selected {
 }
 
 .cat-btn-primary {
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--cat-color, var(--accent)) 88%, #0c0c14);
+  position: relative;
+  overflow: hidden;
+  gap: 8px;
+  height: 38px;
+  padding: 0 20px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--cat-color, var(--accent)) 68%, #ffffff 32%);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--cat-color, var(--accent)) 84%, #ffffff 16%) 0%,
+    var(--cat-color, var(--accent)) 48%,
+    color-mix(in srgb, var(--cat-color, var(--accent)) 82%, #070710 18%) 100%
+  );
   color: #ffffff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--cat-color, var(--accent)) 34%, transparent);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    0 6px 18px -2px color-mix(in srgb, var(--cat-color, var(--accent)) 44%, transparent),
+    0 2px 5px rgba(0, 0, 0, 0.22);
+  transition:
+    transform 170ms var(--ease-spring),
+    box-shadow 180ms ease,
+    filter 160ms ease,
+    border-color 160ms ease;
+}
+
+.cat-btn-primary::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.28) 48%,
+    transparent 76%
+  );
+  transform: translateX(-115%);
+  transition: transform 520ms var(--ease-spring);
+  pointer-events: none;
+}
+
+.cat-btn-primary-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 180ms var(--ease-spring);
 }
 
 .cat-btn-primary:hover {
-  filter: brightness(1.09);
-  transform: translateY(-1px);
+  filter: brightness(1.06);
+  transform: translateY(-1.5px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    0 10px 24px -3px color-mix(in srgb, var(--cat-color, var(--accent)) 54%, transparent),
+    0 3px 8px rgba(0, 0, 0, 0.24);
+}
+
+.cat-btn-primary:hover::before {
+  transform: translateX(115%);
+}
+
+.cat-btn-primary:hover .cat-btn-primary-icon {
+  transform: scale(1.08);
 }
 
 .cat-btn-primary:active {
-  transform: translateY(0);
+  transform: translateY(0) scale(0.985);
+  filter: brightness(0.98);
+}
+
+/* ==========================================================================
+   Internal Drag & Drop Feedback (Documents & Folders across Shelf & Sidebar)
+   ========================================================================== */
+
+.is-dragging {
+  opacity: 0.42 !important;
+  transform: scale(0.97);
+}
+
+.shelf-category-item.is-drop-inside {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.shelf-category-item.is-drop-before::before,
+.shelf-category-item.is-drop-after::after,
+.shelf-list-row.is-drop-before::before,
+.shelf-list-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  inset-inline: 6px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.shelf-category-item.is-drop-before::before,
+.shelf-list-row.is-drop-before::before {
+  top: -1px;
+}
+
+.shelf-category-item.is-drop-after::after,
+.shelf-list-row.is-drop-after::after {
+  bottom: -1px;
+}
+
+.shelf-folder-card.is-drop-inside .shelf-folder-visual {
+  transform: translateY(-6px) scale(1.04);
+}
+
+.shelf-folder-card.is-drop-inside .shelf-folder-svg {
+  filter: drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 14px 24px color-mix(in srgb, var(--accent) 36%, transparent));
+}
+
+.shelf-folder-card.is-drop-inside .shelf-caption-title {
+  color: var(--accent);
+}
+
+.shelf-folder-card.is-drop-before::before,
+.shelf-folder-card.is-drop-after::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 48px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 60%, transparent);
+  pointer-events: none;
+  z-index: 8;
+}
+
+.shelf-folder-card.is-drop-before::before {
+  inset-inline-start: -14px;
+}
+
+.shelf-folder-card.is-drop-after::after {
+  inset-inline-end: -14px;
+}
+
+.shelf-list-row.is-drop-inside {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.shelf-tile.is-drop-inside,
+.shelf-categories-header.is-drop-inside,
+.shelf-back-btn.is-drop-inside,
+.shelf-crumb-btn.is-drop-inside {
+  border-color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 /* Responsive Stacking for Narrow Viewports / Compact Host */

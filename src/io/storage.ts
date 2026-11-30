@@ -4,7 +4,14 @@
  */
 
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import { DocumentSession, PDFFolder, RecentDocItem, NotebookSpec, CustomPdfTemplate } from '../core/types';
+import {
+  DocumentSession,
+  PDFFolder,
+  RecentDocItem,
+  NotebookSpec,
+  CustomPdfTemplate,
+  CustomNotebookCover
+} from '../core/types';
 import { store } from '../core/store';
 
 interface VeditorDB extends DBSchema {
@@ -49,13 +56,17 @@ interface VeditorDB extends DBSchema {
     key: string;
     value: CustomPdfTemplate;
   };
+  customCovers: {
+    key: string;
+    value: CustomNotebookCover;
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<VeditorDB>> | null = null;
 
 function getDB() {
   if (!dbPromise) {
-    dbPromise = openDB<VeditorDB>('veditor-db', 2, {
+    dbPromise = openDB<VeditorDB>('veditor-db', 3, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('documents')) {
           db.createObjectStore('documents', { keyPath: 'id' });
@@ -71,6 +82,9 @@ function getDB() {
         }
         if (!db.objectStoreNames.contains('pdfTemplates')) {
           db.createObjectStore('pdfTemplates', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('customCovers')) {
+          db.createObjectStore('customCovers', { keyPath: 'id' });
         }
       }
     });
@@ -301,6 +315,51 @@ export async function deletePdfTemplate(id: string): Promise<void> {
   }
 }
 
+/* --------------------------------------------------------------------------
+ * Custom Notebook Covers (IndexedDB `customCovers` store)
+ * -------------------------------------------------------------------------- */
+
+export async function getCustomCovers(): Promise<CustomNotebookCover[]> {
+  try {
+    const db = await getDB();
+    const all = await db.getAll('customCovers');
+    return all.sort((a, b) => b.createdAt - a.createdAt);
+  } catch (err) {
+    console.warn('Could not load custom notebook covers from IndexedDB:', err);
+    return [];
+  }
+}
+
+export async function saveCustomCover(cover: CustomNotebookCover): Promise<void> {
+  const db = await getDB();
+  await db.put('customCovers', cover);
+}
+
+export async function renameCustomCover(id: string, newName: string): Promise<CustomNotebookCover | null> {
+  const trimmed = newName.trim().slice(0, 64);
+  if (!trimmed) return null;
+  try {
+    const db = await getDB();
+    const existing = await db.get('customCovers', id);
+    if (!existing) return null;
+    const updated: CustomNotebookCover = { ...existing, name: trimmed };
+    await db.put('customCovers', updated);
+    return updated;
+  } catch (err) {
+    console.warn('Could not rename custom cover:', err);
+    return null;
+  }
+}
+
+export async function deleteCustomCover(id: string): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.delete('customCovers', id);
+  } catch (err) {
+    console.warn('Could not delete custom cover:', err);
+  }
+}
+
 export async function updateRecentThumbnail(docId: string, thumbnailDataUrl: string): Promise<void> {
   try {
     const db = await getDB();
@@ -495,10 +554,26 @@ export async function saveFolder(folder: PDFFolder): Promise<void> {
   }
 }
 
+export async function saveFolders(folders: PDFFolder[]): Promise<void> {
+  try {
+    _memoryFolders = folders.map(f => ({ ...f }));
+    const storage = getStorageSafe();
+    if (storage) {
+      storage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(_memoryFolders));
+    }
+  } catch (e) {
+    console.warn('Could not save folders:', e);
+  }
+}
+
 export async function deleteFolder(folderId: string): Promise<void> {
   try {
-    let folders = await getFolders();
-    folders = folders.filter(f => f.id !== folderId);
+    const current = await getFolders();
+    const removed = current.find(f => f.id === folderId);
+    const fallbackParentId = removed?.parentId ?? null;
+    const folders = current
+      .filter(f => f.id !== folderId)
+      .map(f => (f.parentId === folderId ? { ...f, parentId: fallbackParentId } : f));
     _memoryFolders = [...folders];
     const storage = getStorageSafe();
     if (storage) {
@@ -740,6 +815,7 @@ export async function clearAllStorage(): Promise<void> {
     await db.clear('signatures');
     await db.clear('versions');
     await db.clear('pdfTemplates');
+    await db.clear('customCovers');
     const storage = getStorageSafe();
     if (storage) {
       storage.removeItem(FOLDERS_STORAGE_KEY);

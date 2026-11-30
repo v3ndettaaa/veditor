@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { getFolders, saveFolder, deleteFolder, resetFoldersCache, DEFAULT_FOLDERS } from '../src/io/storage';
+import { getFolders, saveFolder, saveFolders, deleteFolder, resetFoldersCache } from '../src/io/storage';
 import { PDFFolder } from '../src/core/types';
 
 describe('PDF Folder Categorization System', () => {
@@ -53,21 +53,46 @@ describe('PDF Folder Categorization System', () => {
     expect(updated?.color).toBe('#ef4444');
   });
 
-  it('deletes a folder properly', async () => {
-    const folder: PDFFolder = {
-      id: 'folder-to-delete',
-      name: 'Temporary',
+  it('deletes a folder properly and reparents nested child folders to grandparent', async () => {
+    const parent: PDFFolder = {
+      id: 'folder-parent-del',
+      name: 'Parent',
       color: '#f59e0b',
-      icon: 'star',
+      icon: 'folder',
+      parentId: null,
       createdAt: Date.now()
     };
+    const child: PDFFolder = {
+      id: 'folder-child-kept',
+      name: 'Child',
+      color: '#8b5cf6',
+      icon: 'book',
+      parentId: 'folder-parent-del',
+      createdAt: Date.now() + 1
+    };
 
-    await saveFolder(folder);
+    await saveFolder(parent);
+    await saveFolder(child);
     let folders = await getFolders();
-    expect(folders.some(f => f.id === 'folder-to-delete')).toBe(true);
+    expect(folders.some(f => f.id === 'folder-parent-del')).toBe(true);
+    expect(folders.find(f => f.id === 'folder-child-kept')?.parentId).toBe('folder-parent-del');
 
-    await deleteFolder('folder-to-delete');
+    await deleteFolder('folder-parent-del');
     folders = await getFolders();
-    expect(folders.some(f => f.id === 'folder-to-delete')).toBe(false);
+    expect(folders.some(f => f.id === 'folder-parent-del')).toBe(false);
+    const keptChild = folders.find(f => f.id === 'folder-child-kept');
+    expect(keptChild).toBeDefined();
+    expect(keptChild?.parentId ?? null).toBeNull();
+  });
+
+  it('persists batch folder order and parentId updates via saveFolders', async () => {
+    const folders = await getFolders();
+    const reordered = folders.map((f, idx) => ({ ...f, order: folders.length - idx }));
+    await saveFolders(reordered);
+
+    const reloaded = await getFolders();
+    for (const expected of reordered) {
+      expect(reloaded.find(f => f.id === expected.id)?.order).toBe(expected.order);
+    }
   });
 });

@@ -363,7 +363,7 @@ export type PageSizeName = keyof typeof PAGE_SIZES;
 
 export type NotebookOrientation = 'portrait' | 'landscape';
 
-export type NotebookCoverCategory = 'none' | 'simple' | 'solid' | 'textured';
+export type NotebookCoverCategory = 'none' | 'simple' | 'solid' | 'textured' | 'custom';
 
 export type NotebookCoverPattern =
   | 'none'
@@ -372,7 +372,8 @@ export type NotebookCoverPattern =
   | 'linen'
   | 'blueprint'
   | 'dot-foil'
-  | 'terrazzo';
+  | 'terrazzo'
+  | 'custom-image';
 
 export interface NotebookCoverSpec {
   id: string;
@@ -384,6 +385,19 @@ export interface NotebookCoverSpec {
   spineColor?: string;
   inkColor?: string;
   pattern: NotebookCoverPattern;
+  /** Embedded PNG/JPEG data URL when `pattern === 'custom-image'`. */
+  customImageDataUrl?: string;
+  customImageMime?: 'image/png' | 'image/jpeg';
+}
+
+export interface CustomNotebookCover {
+  id: string;
+  name: string;
+  dataUrl: string;
+  mimeType: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+  createdAt: number;
 }
 
 /**
@@ -625,6 +639,8 @@ export interface AppSettings {
    * also appear as a default.
    */
   removedDefaultColors: string[];
+  /** Check GitHub Releases automatically on startup and show a sleek in-app update banner. Set false for 100% offline usage. */
+  checkUpdatesOnStartup?: boolean;
 }
 
 export interface PDFFolder {
@@ -633,6 +649,10 @@ export interface PDFFolder {
   color: string;
   icon: string;
   createdAt: number;
+  /** Optional parent folder ID for nested categories (null/undefined = root level). */
+  parentId?: string | null;
+  /** Persistent manual sort order within sibling folders. */
+  order?: number;
 }
 
 export interface RecentDocItem {

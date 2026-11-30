@@ -257,7 +257,7 @@ export function renderTabPane(
     case 'language':
       return renderLanguageTab(app);
     case 'about':
-      return renderAboutTab();
+      return renderAboutTab(app);
   }
 }
 
@@ -1480,7 +1480,7 @@ function renderLanguageTab(app: AppSettings): string {
 /* --------------------------------------------------------------------------
  * 9. ABOUT (Swiss Editorial Studio Colophon)
  * -------------------------------------------------------------------------- */
-function renderAboutTab(): string {
+function renderAboutTab(app: AppSettings): string {
   const platformLabel = isElectron()
     ? tr('Desktop App (Electron)', 'نسخه دسکتاپ (الکترون)')
     : isDesktop()
@@ -1564,6 +1564,20 @@ function renderAboutTab(): string {
           </button>
         </div>
         <div id="update-status-box" class="about-update-status" aria-live="polite"></div>
+        <div class="about-update-divider" aria-hidden="true"></div>
+        ${renderSwitchRow({
+          id: 'auto-update-check-toggle',
+          checked: app.checkUpdatesOnStartup !== false,
+          title: tr('Check for updates automatically on startup', 'بررسی خودکار بروزرسانی هنگام اجرای برنامه'),
+          desc: tr(
+            'Show a subtle in-app notification when a newer release is published on GitHub.',
+            'در صورت انتشار نسخه جدیدتر در گیت‌هاب، یک اعلان ظریف درون برنامه نمایش داده می‌شود.'
+          ),
+          note: tr(
+            'Turn this off if you prefer veditor to stay 100% offline with zero automatic network requests.',
+            'اگر می‌خواهید veditor کاملاً آفلاین بماند و هیچ درخواست شبکه‌ای ارسال نکند، این گزینه را خاموش کنید.'
+          ),
+        })}
       </section>
 
       <!-- Action Index -->

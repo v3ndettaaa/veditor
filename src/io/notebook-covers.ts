@@ -8,9 +8,20 @@
  * - Post-creation notebook cover restyling (with safe annotation/layer page-index shifting)
  */
 
-import { PDFDocument, rgb } from 'pdf-lib';
+import {
+  PDFDocument,
+  rgb,
+  pushGraphicsState,
+  popGraphicsState,
+  moveTo,
+  lineTo,
+  closePath,
+  clip,
+  endPath
+} from 'pdf-lib';
 import {
   Annotation,
+  CustomNotebookCover,
   Layer,
   NotebookCoverCategory,
   NotebookCoverSpec,
@@ -252,6 +263,139 @@ export function getCoverDisplayName(cover: NotebookCoverSpec | null | undefined,
   return lang === 'fa' ? c.labelFa : c.label;
 }
 
+/** Converts a persisted user-uploaded CustomNotebookCover into a renderable NotebookCoverSpec. */
+export function customCoverToSpec(custom: CustomNotebookCover): NotebookCoverSpec {
+  return {
+    id: custom.id,
+    category: 'custom',
+    label: custom.name,
+    labelFa: custom.name,
+    bgColor: '#1f232b',
+    accentColor: '#3b82f6',
+    spineColor: '#14171c',
+    inkColor: '#ffffff',
+    pattern: 'custom-image',
+    customImageDataUrl: custom.dataUrl,
+    customImageMime: custom.mimeType
+  };
+}
+
+/**
+ * Pure aspect-fill (cover crop) placement math so an image fills `[0..pageW, 0..pageH]`
+ * centered without stretching or leaving white bars.
+ */
+export function computeCoverAspectFillRect(
+  imgW: number,
+  imgH: number,
+  pageW: number,
+  pageH: number
+): { x: number; y: number; width: number; height: number } {
+  const safeImgW = Math.max(1, imgW);
+  const safeImgH = Math.max(1, imgH);
+  const scale = Math.max(pageW / safeImgW, pageH / safeImgH);
+  const drawW = safeImgW * scale;
+  const drawH = safeImgH * scale;
+  return {
+    x: (pageW - drawW) / 2,
+    y: (pageH - drawH) / 2,
+    width: drawW,
+    height: drawH
+  };
+}
+
+/** Decodes a base64 image data URL into raw bytes in both browser and Node environments. */
+export function decodeBase64DataUrl(
+  dataUrl: string
+): { mime: string; bytes: Uint8Array } | null {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mime = match[1].toLowerCase();
+  const base64 = match[2].replace(/\s+/g, '');
+  try {
+    if (typeof Buffer !== 'undefined') {
+      return { mime, bytes: new Uint8Array(Buffer.from(base64, 'base64')) };
+    }
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return { mime, bytes };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalizes any browser-decodable image file (PNG, JPEG, WebP, GIF, AVIF) into a
+ * compact `CustomNotebookCover` ready for IndexedDB storage and `pdf-lib` embedding.
+ */
+export async function createCustomCoverFromImageFile(file: File): Promise<CustomNotebookCover> {
+  const isImage =
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(file.name);
+  if (!isImage) {
+    throw new Error('Please choose a valid image file (PNG, JPEG, WebP, or GIF).');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode this image file.'));
+      el.src = objectUrl;
+    });
+
+    const srcW = Math.max(1, img.naturalWidth || img.width);
+    const srcH = Math.max(1, img.naturalHeight || img.height);
+    const MAX_DIM = 1200;
+    const scale = Math.min(1, MAX_DIM / Math.max(srcW, srcH));
+    const width = Math.max(1, Math.round(srcW * scale));
+    const height = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable.');
+    }
+
+    const usePng = file.type === 'image/png';
+    if (!usePng) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const mimeType: 'image/png' | 'image/jpeg' = usePng ? 'image/png' : 'image/jpeg';
+    const dataUrl = usePng
+      ? canvas.toDataURL('image/png')
+      : canvas.toDataURL('image/jpeg', 0.88);
+
+    const cleanName = file.name
+      .replace(/\.[^.]+$/, '')
+      .replace(/[_-]+/g, ' ')
+      .trim()
+      .slice(0, 48) || 'Custom Cover';
+
+    return {
+      id: `custom-cover-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: cleanName,
+      dataUrl,
+      mimeType,
+      width,
+      height,
+      createdAt: Date.now()
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 function escapeXml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -437,24 +581,33 @@ export function renderNotebookCoverSvg(
       <rect x="0" y="0" width="${spineW}" height="${vh}" fill="${spine}" />
       <rect x="${spineW}" y="0" width="1.2" height="${vh}" fill="#000000" fill-opacity="0.2" />
     `;
+  } else if (cover.pattern === 'custom-image' && cover.customImageDataUrl) {
+    const creaseX = Math.max(4, Math.round(vw * 0.045));
+    detailSvg = `
+      <image href="${escapeXml(cover.customImageDataUrl)}" x="0" y="0" width="${bodyW}" height="${vh}" preserveAspectRatio="xMidYMid slice" />
+      <rect x="0" y="0" width="${creaseX}" height="${vh}" fill="#000000" fill-opacity="0.22" />
+      <rect x="${creaseX}" y="0" width="1" height="${vh}" fill="#ffffff" fill-opacity="0.18" />
+    `;
   }
 
   const cleanTitle = opts?.title?.trim();
-  const titleMarkup = cleanTitle && !opts?.compact
+  const titleMarkup = cleanTitle && !opts?.compact && cover.pattern !== 'custom-image'
     ? `<text x="${spineW + (bodyW - spineW) * 0.5}" y="${Math.round(vh * 0.21)}"
              text-anchor="middle" fill="${ink}" fill-opacity="0.92"
              font-size="${Math.max(8, Math.round(vw * 0.075))}" font-weight="600"
              font-family="system-ui, -apple-system, sans-serif">${escapeXml(cleanTitle.slice(0, 18))}</text>`
     : '';
 
+  const safeClipId = `nb-clip-${cover.id.replace(/[^a-zA-Z0-9_-]/g, '_')}-${vw}x${vh}`;
+
   return `
     <svg class="nb-cover-svg" viewBox="0 0 ${vw} ${vh}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
-        <clipPath id="nb-clip-${cover.id}-${vw}x${vh}">
+        <clipPath id="${safeClipId}">
           <rect x="0" y="0" width="${vw}" height="${vh}" rx="4" />
         </clipPath>
       </defs>
-      <g clip-path="url(#nb-clip-${cover.id}-${vw}x${vh})">
+      <g clip-path="url(#${safeClipId})">
         <!-- Page block edge peeking on the right -->
         <rect x="${bodyW - 2}" y="2" width="${pageEdgeW + 2}" height="${vh - 4}" rx="1.5" fill="#e6e6e8" />
         <line x1="${bodyW + pageEdgeW * 0.4}" y1="3" x2="${bodyW + pageEdgeW * 0.4}" y2="${vh - 3}" stroke="#c9cbd0" stroke-width="0.7" />
@@ -653,6 +806,54 @@ export function drawNotebookCoverPage(
     page.drawRectangle({ x: 0, y: 0, width: spineW, height, color: spine });
     page.drawRectangle({ x: spineW, y: 0, width: 2, height, color: rgb(0, 0, 0), opacity: 0.2 });
   }
+}
+
+/**
+ * Async Page-1 cover drawer supporting both built-in vector covers and custom uploaded
+ * image covers (`pattern === 'custom-image'`), aspect-filled and clipped cleanly to the page.
+ */
+export async function drawNotebookCoverPageAsync(
+  pdfDoc: PDFDocument,
+  page: ReturnType<PDFDocument['addPage']>,
+  cover: NotebookCoverSpec,
+  width: number,
+  height: number
+): Promise<void> {
+  if (cover.category === 'none' || cover.id === 'none') return;
+
+  if (cover.pattern === 'custom-image' && cover.customImageDataUrl) {
+    page.drawRectangle({ x: 0, y: 0, width, height, color: toPdfRgb(cover.bgColor || '#1f232b') });
+    const decoded = decodeBase64DataUrl(cover.customImageDataUrl);
+    if (decoded) {
+      try {
+        const isPng = decoded.mime === 'image/png' || cover.customImageMime === 'image/png';
+        const embedded = isPng
+          ? await pdfDoc.embedPng(decoded.bytes)
+          : await pdfDoc.embedJpg(decoded.bytes);
+        const rect = computeCoverAspectFillRect(embedded.width, embedded.height, width, height);
+        page.pushOperators(
+          pushGraphicsState(),
+          moveTo(0, 0),
+          lineTo(width, 0),
+          lineTo(width, height),
+          lineTo(0, height),
+          closePath(),
+          clip(),
+          endPath()
+        );
+        page.drawImage(embedded, rect);
+        page.pushOperators(popGraphicsState());
+      } catch {
+        // Fallback solid board already painted above
+      }
+    }
+    const spineW = Math.max(12, Math.round(width * 0.032));
+    page.drawRectangle({ x: 0, y: 0, width: spineW, height, color: rgb(0, 0, 0), opacity: 0.16 });
+    page.drawRectangle({ x: spineW, y: 0, width: 1.2, height, color: rgb(1, 1, 1), opacity: 0.16 });
+    return;
+  }
+
+  drawNotebookCoverPage(page, cover, width, height);
 }
 
 export interface PageRemapInput {

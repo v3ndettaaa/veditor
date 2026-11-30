@@ -15,6 +15,7 @@ import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
 import { getToolShortLabel } from './toolbar';
 import { shortcutManager, type ShortcutAction } from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
+import { checkLatestGitHubRelease } from '../../core/update-checker';
 import { isDesktop, isElectron } from '../../core/platform';
 import { showToast } from './toast';
 import { nativeConfirm } from '../../io/native-fs';
@@ -635,6 +636,12 @@ export class SettingsModalComponent {
       }, 1600);
     });
 
+    // About startup auto-update check switch (offline mode toggle)
+    const autoUpdateToggle = this._container.querySelector<HTMLInputElement>('#auto-update-check-toggle');
+    autoUpdateToggle?.addEventListener('change', () => {
+      store.updateAppSettings({ checkUpdatesOnStartup: autoUpdateToggle.checked });
+    });
+
     // About manual update checker
     const checkUpdatesBtn = this._container.querySelector<HTMLButtonElement>('#check-updates-btn');
     const updateStatusBox = this._container.querySelector<HTMLElement>('#update-status-box');
@@ -646,27 +653,13 @@ export class SettingsModalComponent {
       updateStatusBox.textContent = tr('Checking GitHub releases…', 'در حال بررسی آخرین نسخه در گیت‌هاب…');
 
       try {
-        const currentVer = (await getAppVersion()).replace(/^v/i, '').trim();
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 6500);
-        const res = await fetch('https://api.github.com/repos/v3ndettaaa/veditor/releases/latest', {
-          headers: { Accept: 'application/vnd.github+json' },
-          signal: controller.signal,
-        });
-        window.clearTimeout(timer);
+        const result = await checkLatestGitHubRelease({ timeoutMs: 6500 });
 
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const latestTag = String(data?.tag_name || '').replace(/^v/i, '').trim();
-        const releaseUrl = String(data?.html_url || 'https://github.com/v3ndettaaa/veditor/releases/latest');
-        if (!latestTag) throw new Error('No release tag');
-
-        const isNewer = this.compareSemver(latestTag, currentVer) > 0;
-        if (isNewer) {
+        if (result.isUpdateAvailable) {
           updateStatusBox.className = 'about-update-status is-visible is-update-available';
           updateStatusBox.innerHTML = `
-            <span>${tr(`New version available: v${latestTag}`, `نسخه جدید منتشر شده است: v${latestTag}`)}</span>
-            <a href="${releaseUrl}" target="_blank" rel="noopener noreferrer" class="about-update-download-link">
+            <span>${tr(`New version available: v${result.latestVersion}`, `نسخه جدید منتشر شده است: v${result.latestVersion}`)}</span>
+            <a href="${result.releaseUrl}" target="_blank" rel="noopener noreferrer" class="about-update-download-link">
               <span>${tr('Download Release', 'دریافت نسخه جدید')}</span>
               ${getIconSvg('externalLink', 12)}
             </a>
@@ -674,8 +667,8 @@ export class SettingsModalComponent {
         } else {
           updateStatusBox.className = 'about-update-status is-visible is-up-to-date';
           updateStatusBox.textContent = tr(
-            `You are running the latest version (v${currentVer}).`,
-            `شما از آخرین نسخه برنامه (v${currentVer}) استفاده می‌کنید.`
+            `You are running the latest version (v${result.currentVersion}).`,
+            `شما از آخرین نسخه برنامه (v${result.currentVersion}) استفاده می‌کنید.`
           );
         }
       } catch (_) {
@@ -786,15 +779,5 @@ export class SettingsModalComponent {
       refreshShortcutsPane();
       showToast(tr('Keyboard shortcuts reset to defaults', 'کلیدهای میانبر بازنشانی شدند'), 'success');
     });
-  }
-
-  private compareSemver(a: string, b: string): number {
-    const pa = a.split(/[.-]/).map((n) => parseInt(n, 10) || 0);
-    const pb = b.split(/[.-]/).map((n) => parseInt(n, 10) || 0);
-    for (let i = 0; i < 3; i++) {
-      const diff = (pa[i] || 0) - (pb[i] || 0);
-      if (diff !== 0) return diff;
-    }
-    return 0;
   }
 }
