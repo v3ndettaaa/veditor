@@ -2621,6 +2621,57 @@ body.theme-light .tool-hover-card.gn-popover {
   line-height: 1.35;
 }
 
+/* Inline Tool Name input shown inside toolbar popovers for custom tool slots */
+.gn-slot-name-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.gn-slot-name-bar[hidden] {
+  display: none;
+}
+
+.gn-slot-name-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gn-slot-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-app) 45%, var(--bg-surface));
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
+}
+
+body.theme-light .gn-slot-name-input {
+  background: #f5f7fb;
+}
+
+.gn-slot-name-input::placeholder {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.gn-slot-name-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
 /* Studio Live Stroke / Shape Drafting Stage */
 .gn-preview-stage {
   position: relative;

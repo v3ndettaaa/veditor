@@ -199,3 +199,63 @@ test('store isolates settings across multiple custom slots and built-in tools, a
   store.resetToolbarLayout();
   assert.equal(store.customToolbarSlots.length, 0);
 });
+
+test('reorderToolbarIds moves items up, down, to boundaries, and handles invalid/no-op moves', async () => {
+  const { reorderToolbarIds } = await import('../src/core/toolbar-slots');
+  const ids = ['select', 'pen', 'slot_pen_1', 'highlighter', 'eraser'];
+
+  // Move down
+  assert.deepEqual(reorderToolbarIds(ids, 'pen', 3), ['select', 'slot_pen_1', 'highlighter', 'pen', 'eraser']);
+  // Move up to top
+  assert.deepEqual(reorderToolbarIds(ids, 'eraser', 0), ['eraser', 'select', 'pen', 'slot_pen_1', 'highlighter']);
+  // Clamp beyond bounds
+  assert.deepEqual(reorderToolbarIds(ids, 'select', 99), ['pen', 'slot_pen_1', 'highlighter', 'eraser', 'select']);
+  // No-op & unknown id
+  assert.deepEqual(reorderToolbarIds(ids, 'pen', 1), ids);
+  assert.deepEqual(reorderToolbarIds(ids, 'missing', 2), ids);
+});
+
+test('live edits while writing persist for sticky-note fontFamily, segment options, and measure mode without leaking', () => {
+  store.resetToolbarLayout();
+  store.setActiveTool('sticky-note');
+  store.updateToolSettings({ fontFamily: 'Vazirmatn', noteColor: '#ebd09e' });
+
+  const customNote = store.addCustomToolbarSlot('sticky-note', {
+    label: 'Lecture Note',
+    settings: { noteColor: '#bbf7d0', fontFamily: 'Vazirmatn' },
+  });
+  store.activateToolbarSlot(customNote.id);
+  store.updateToolSettings({ fontFamily: 'JetBrains Mono', noteFontSize: 18 });
+
+  assert.equal(store.getCustomToolbarSlot(customNote.id)?.settings.fontFamily, 'JetBrains Mono');
+  assert.equal(store.getCustomToolbarSlot(customNote.id)?.settings.noteFontSize, 18);
+  assert.equal(store.getBuiltinToolSettings().fontFamily, 'Vazirmatn');
+
+  // Segment options on custom line slot
+  const customLine = store.addCustomToolbarSlot('line', {
+    label: 'Snapped Line',
+    settings: { shapeColor: '#3b82f6', shapeWidth: 4 },
+  });
+  store.activateToolbarSlot(customLine.id);
+  store.setToolOption('line', 'snapAngle15', true);
+  store.setToolOption('line', 'connectLines', true);
+  assert.equal(store.getCustomToolbarSlot(customLine.id)?.options?.snapAngle15, true);
+  assert.equal(store.getCustomToolbarSlot(customLine.id)?.options?.connectLines, true);
+
+  // Switch back to built-in line — options must stay isolated
+  store.setActiveTool('line');
+  assert.equal(store.toolOption('line', 'snapAngle15'), false);
+
+  // Measure mode live edit persists on custom measure slot
+  const customMeasure = store.addCustomToolbarSlot('measure-distance', {
+    label: 'Area Tool',
+    settings: { measureMode: 'measure-distance', measureUnit: 'cm' },
+  });
+  store.activateToolbarSlot(customMeasure.id);
+  store.updateToolSettings({ measureMode: 'measure-area', measureUnit: 'm' });
+  assert.equal(store.getCustomToolbarSlot(customMeasure.id)?.settings.measureMode, 'measure-area');
+  assert.equal(store.getCustomToolbarSlot(customMeasure.id)?.settings.measureUnit, 'm');
+
+  store.resetToolbarLayout();
+});
+

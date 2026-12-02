@@ -21,8 +21,14 @@ import { showToast } from './toast';
 import { nativeConfirm, nativeSetDefaultPdfOpener } from '../../io/native-fs';
 import {
   getSlotPrimaryColor,
+  reorderToolbarIds,
   suggestNextColorForTool,
 } from '../../core/toolbar-slots';
+import {
+  closeCustomToolConfigModal,
+  isCustomToolConfigModalOpen,
+  openCustomToolConfigModal,
+} from './tool-config-popover';
 import {
   type SettingsTab,
   type ToolbarComposerState,
@@ -51,102 +57,18 @@ export class SettingsModalComponent {
   private _activeRebindCleanup: (() => void) | null = null;
   private _escHandler: ((e: KeyboardEvent) => void) | null = null;
   private _toolbarComposer: ToolbarComposerState = {
-    tool: 'pen',
-    label: '',
-    color: '#ef4444',
-    size: 3,
-    eraserMode: 'stroke',
-    stampPreset: 'APPROVED',
-    measureMode: 'measure-distance',
-    measureUnit: 'mm',
     renamingSlotId: null,
   };
+  private _dragCleanup: (() => void) | null = null;
 
   constructor(container: HTMLElement) {
     this._container = container;
     store.subscribe(() => this.render());
   }
 
-  private seedComposerDefaultsForTool(tool: ToolType): void {
-    const base = store.getBuiltinToolSettings();
-    const baseColor =
-      tool === 'pen'
-        ? base.penColor
-        : tool === 'highlighter'
-          ? base.highlighterColor
-          : tool === 'text'
-            ? base.textColor
-            : tool === 'sticky-note'
-              ? base.noteColor
-              : base.shapeColor;
-    const suggested = suggestNextColorForTool(tool, store.customToolbarSlots, baseColor);
-    this._toolbarComposer.tool = tool;
-    if (suggested) this._toolbarComposer.color = suggested;
-    switch (tool) {
-      case 'pen':
-        this._toolbarComposer.size = base.penWidth || 3;
-        break;
-      case 'highlighter':
-        this._toolbarComposer.size = base.highlighterWidth || 20;
-        break;
-      case 'eraser':
-        this._toolbarComposer.size = base.eraserWidth || 24;
-        this._toolbarComposer.eraserMode = base.eraserMode || 'stroke';
-        break;
-      case 'rectangle':
-      case 'ellipse':
-      case 'line':
-      case 'arrow':
-      case 'polygon':
-        this._toolbarComposer.size = base.shapeWidth || 2;
-        break;
-      case 'text':
-        this._toolbarComposer.size = base.fontSize || 16;
-        break;
-      case 'sticky-note':
-        this._toolbarComposer.size = base.noteFontSize || 24;
-        break;
-      case 'stamp':
-        this._toolbarComposer.stampPreset = base.stampPreset || 'APPROVED';
-        break;
-      case 'measure-distance':
-        this._toolbarComposer.measureMode = base.measureMode || 'measure-distance';
-        this._toolbarComposer.measureUnit = base.measureUnit || 'mm';
-        break;
-      default:
-        break;
-    }
-  }
-
-  private buildComposerSettings(): Partial<ToolSettings> {
-    const c = this._toolbarComposer;
-    switch (c.tool) {
-      case 'pen':
-        return { penColor: c.color, penWidth: Math.max(1, Math.min(50, Math.round(c.size))) };
-      case 'highlighter':
-        return { highlighterColor: c.color, highlighterWidth: Math.max(2, Math.min(100, Math.round(c.size))) };
-      case 'eraser':
-        return { eraserMode: c.eraserMode, eraserWidth: Math.max(4, Math.min(120, Math.round(c.size))) };
-      case 'rectangle':
-      case 'ellipse':
-      case 'line':
-      case 'arrow':
-      case 'polygon':
-        return { shapeColor: c.color, shapeWidth: Math.max(0.5, Math.min(40, c.size)) };
-      case 'text':
-        return { textColor: c.color, fontSize: Math.max(6, Math.min(144, Math.round(c.size))) };
-      case 'sticky-note':
-        return { noteColor: c.color, noteFontSize: Math.max(10, Math.min(72, Math.round(c.size))) };
-      case 'stamp':
-        return { stampPreset: c.stampPreset };
-      case 'measure-distance':
-        return { measureMode: c.measureMode, measureUnit: c.measureUnit };
-      default:
-        return {};
-    }
-  }
-
   private refreshToolbarTabInPlace(): void {
+    this._dragCleanup?.();
+    this._dragCleanup = null;
     const content = this._container.querySelector<HTMLElement>('.settings-content');
     if (!content) return;
     const prevScroll = content.scrollTop;
@@ -189,8 +111,8 @@ export class SettingsModalComponent {
     this._escHandler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (!store.settingsModalOpen) return;
-      // Do not close the modal if the user is cancelling a shortcut rebind.
-      if (this._activeRebindCleanup) return;
+      // Do not close Settings if a nested tool config modal or shortcut rebind is open.
+      if (this._activeRebindCleanup || isCustomToolConfigModalOpen()) return;
       e.preventDefault();
       store.setSettingsModalOpen(false);
     };
@@ -215,6 +137,8 @@ export class SettingsModalComponent {
     if (tab === this._activeTab) return;
     this._activeRebindCleanup?.();
     this._activeRebindCleanup = null;
+    this._dragCleanup?.();
+    this._dragCleanup = null;
     try {
       (document.activeElement as HTMLElement | null)?.blur?.();
     } catch (_) {}
@@ -255,6 +179,9 @@ export class SettingsModalComponent {
     if (!store.settingsModalOpen) {
       this._activeRebindCleanup?.();
       this._activeRebindCleanup = null;
+      this._dragCleanup?.();
+      this._dragCleanup = null;
+      closeCustomToolConfigModal();
       this.detachEscHandler();
       const overlay = this._container.querySelector<HTMLElement>('#settings-overlay');
       if (overlay && !overlay.classList.contains('is-closing')) {
@@ -444,118 +371,31 @@ export class SettingsModalComponent {
       });
     });
 
-    // Custom Toolbar Tool Composer
+    // Custom Toolbar Tool Picker — opens the exact Goodnotes-style tool popover modal
     this._container.querySelectorAll<HTMLElement>('[data-composer-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tool = btn.getAttribute('data-composer-tool') as ToolType | null;
         if (!tool) return;
-        this.seedComposerDefaultsForTool(tool);
-        this.refreshToolbarTabInPlace();
+        openCustomToolConfigModal(tool, {
+          onConfirm: ({ label, settings, options }) => {
+            const created = store.addCustomToolbarSlot(tool, {
+              label,
+              settings,
+              options,
+            });
+            const shownName = getCustomSlotDisplayName(created);
+            showToast(
+              tr(`Added “${shownName}” to toolbar`, `ابزار «${shownName}» به نوار ابزار اضافه شد`),
+              'success'
+            );
+            this.refreshToolbarTabInPlace();
+          },
+        });
       });
     });
 
-    const composerNameInput = this._container.querySelector<HTMLInputElement>('#sg-add-tool-name');
-    composerNameInput?.addEventListener('input', () => {
-      this._toolbarComposer.label = composerNameInput.value;
-    });
-    composerNameInput?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        this._container.querySelector<HTMLButtonElement>('#sg-add-tool-submit-btn')?.click();
-      }
-    });
-
-    const composerSizeInput = this._container.querySelector<HTMLInputElement>('#sg-add-tool-size');
-    composerSizeInput?.addEventListener('input', () => {
-      const parsed = parseFloat(composerSizeInput.value);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        this._toolbarComposer.size = parsed;
-      }
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-composer-color]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const c = btn.getAttribute('data-composer-color');
-        if (!c) return;
-        this._toolbarComposer.color = c;
-        this.refreshToolbarTabInPlace();
-      });
-    });
-
-    const composerColorPicker = this._container.querySelector<HTMLInputElement>('#sg-add-tool-color');
-    composerColorPicker?.addEventListener('input', () => {
-      this._toolbarComposer.color = composerColorPicker.value;
-      const swatch = composerColorPicker.parentElement;
-      if (swatch) swatch.style.background = composerColorPicker.value;
-      this._container.querySelectorAll<HTMLElement>('[data-composer-color]').forEach((el) => {
-        const match = el.getAttribute('data-composer-color')?.toLowerCase() === composerColorPicker.value.toLowerCase();
-        el.classList.toggle('is-selected', match);
-        el.setAttribute('aria-pressed', String(match));
-      });
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-composer-eraser-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-composer-eraser-mode') as 'stroke' | 'object' | 'pixel' | null;
-        if (!mode) return;
-        this._toolbarComposer.eraserMode = mode;
-        this.refreshToolbarTabInPlace();
-      });
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-composer-stamp]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const preset = btn.getAttribute('data-composer-stamp');
-        if (!preset) return;
-        this._toolbarComposer.stampPreset = preset;
-        this.refreshToolbarTabInPlace();
-      });
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-composer-measure-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-composer-measure-mode') as 'measure-distance' | 'measure-area' | 'measure-angle' | null;
-        if (!mode) return;
-        this._toolbarComposer.measureMode = mode;
-        this.refreshToolbarTabInPlace();
-      });
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-composer-measure-unit]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const unit = btn.getAttribute('data-composer-measure-unit') as ToolbarComposerState['measureUnit'] | null;
-        if (!unit) return;
-        this._toolbarComposer.measureUnit = unit;
-        this.refreshToolbarTabInPlace();
-      });
-    });
-
-    this._container.querySelector<HTMLButtonElement>('#sg-add-tool-submit-btn')?.addEventListener('click', () => {
-      // Blur composer inputs so Settings modal re-renders the updated toolbar list immediately
-      try {
-        (document.activeElement as HTMLElement | null)?.blur?.();
-      } catch (_) {}
-      const label = this._toolbarComposer.label.trim();
-      const settings = this.buildComposerSettings();
-      const created = store.addCustomToolbarSlot(this._toolbarComposer.tool, {
-        label,
-        settings,
-      });
-      this._toolbarComposer.label = '';
-      // Advance suggested color for the next quick addition
-      const nextColor = suggestNextColorForTool(
-        this._toolbarComposer.tool,
-        store.customToolbarSlots,
-        this._toolbarComposer.color
-      );
-      if (nextColor) this._toolbarComposer.color = nextColor;
-      const shownName = getCustomSlotDisplayName(created);
-      showToast(
-        tr(`Added “${shownName}” to toolbar`, `ابزار «${shownName}» به نوار ابزار اضافه شد`),
-        'success'
-      );
-      this.refreshToolbarTabInPlace();
-    });
+    // Drag-and-drop reordering in Visible Tools & Order
+    this.bindToolbarListDragReorder();
 
     // Quick-duplicate any configurable built-in or custom tool row
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-duplicate]').forEach((btn) => {
@@ -1187,5 +1027,214 @@ export class SettingsModalComponent {
       refreshShortcutsPane();
       showToast(tr('Keyboard shortcuts reset to defaults', 'کلیدهای میانبر بازنشانی شدند'), 'success');
     });
+  }
+
+  /**
+   * Smooth pointer-based drag-and-drop reordering for Settings → Toolbar → Visible Tools & Order.
+   * Supports dragging any row up or down to any slot with a live drop indicator and edge auto-scroll.
+   */
+  private bindToolbarListDragReorder(): void {
+    this._dragCleanup?.();
+    this._dragCleanup = null;
+
+    const listEl = this._container.querySelector<HTMLElement>('#toolbar-list');
+    if (!listEl) return;
+
+    const scrollContainer = this._container.querySelector<HTMLElement>('.settings-content');
+    let activeAbort: (() => void) | null = null;
+
+    const onPointerDown = (downEvent: PointerEvent) => {
+      if (downEvent.button !== 0) return;
+      const rawTarget = downEvent.target as HTMLElement | null;
+      if (!rawTarget) return;
+
+      // Ignore clicks on interactive controls inside the row (buttons, switches, inline rename input).
+      if (rawTarget.closest('button, input, label, select, textarea, a, .sg-tool-actions, .setting-switch')) {
+        return;
+      }
+
+      const sourceRow = rawTarget.closest<HTMLElement>('.sg-tool-row[data-toolbar-row]');
+      if (!sourceRow || !listEl.contains(sourceRow)) return;
+      if (sourceRow.querySelector('[data-rename-input]')) return;
+
+      const draggedId = sourceRow.getAttribute('data-toolbar-row');
+      if (!draggedId) return;
+
+      const pointerId = downEvent.pointerId;
+      const startX = downEvent.clientX;
+      const startY = downEvent.clientY;
+      const sourceRect = sourceRow.getBoundingClientRect();
+      const offsetY = startY - sourceRect.top;
+
+      let dragging = false;
+      let ghost: HTMLElement | null = null;
+      let indicator: HTMLElement | null = null;
+      let targetIndex = -1;
+      let lastClientY = startY;
+      let autoScrollRaf = 0;
+
+      const otherRows = Array.from(
+        listEl.querySelectorAll<HTMLElement>('.sg-tool-row[data-toolbar-row]')
+      ).filter((r) => r !== sourceRow);
+
+      const updateDropPosition = (clientY: number) => {
+        if (!indicator || otherRows.length === 0) return;
+
+        let nextIdx = otherRows.length;
+        let indicatorTop = 0;
+
+        for (let i = 0; i < otherRows.length; i++) {
+          const row = otherRows[i];
+          const rect = row.getBoundingClientRect();
+          const midY = rect.top + rect.height / 2;
+          if (clientY < midY) {
+            nextIdx = i;
+            indicatorTop = row.offsetTop;
+            break;
+          }
+        }
+
+        if (nextIdx === otherRows.length) {
+          const last = otherRows[otherRows.length - 1];
+          indicatorTop = last.offsetTop + last.offsetHeight;
+        }
+
+        targetIndex = nextIdx;
+        indicator.style.transform = `translate3d(0, ${Math.max(0, indicatorTop - 1)}px, 0)`;
+      };
+
+      const updateGhostPosition = (clientY: number) => {
+        if (!ghost) return;
+        const clampedY = Math.max(8, Math.min(window.innerHeight - sourceRect.height - 8, clientY - offsetY));
+        ghost.style.transform = `translate3d(${Math.round(sourceRect.left)}px, ${Math.round(clampedY)}px, 0)`;
+      };
+
+      const tickAutoScroll = () => {
+        autoScrollRaf = 0;
+        if (!dragging || !scrollContainer) return;
+        const box = scrollContainer.getBoundingClientRect();
+        const edgeZone = 52;
+        let delta = 0;
+        if (lastClientY < box.top + edgeZone) {
+          const ratio = Math.max(0, (box.top + edgeZone - lastClientY) / edgeZone);
+          delta = -Math.ceil(4 + ratio * 12);
+        } else if (lastClientY > box.bottom - edgeZone) {
+          const ratio = Math.max(0, (lastClientY - (box.bottom - edgeZone)) / edgeZone);
+          delta = Math.ceil(4 + ratio * 12);
+        }
+        if (delta !== 0) {
+          const prevTop = scrollContainer.scrollTop;
+          scrollContainer.scrollTop += delta;
+          if (scrollContainer.scrollTop !== prevTop) {
+            updateDropPosition(lastClientY);
+          }
+          autoScrollRaf = window.requestAnimationFrame(tickAutoScroll);
+        }
+      };
+
+      const startDrag = (clientY: number) => {
+        dragging = true;
+        document.body.classList.add('is-toolbar-reordering');
+        listEl.classList.add('is-dragging');
+        sourceRow.classList.add('is-drag-source');
+
+        ghost = sourceRow.cloneNode(true) as HTMLElement;
+        ghost.classList.remove('is-drag-source');
+        ghost.classList.add('sg-tool-row-ghost');
+        ghost.style.width = `${Math.round(sourceRect.width)}px`;
+        ghost.style.height = `${Math.round(sourceRect.height)}px`;
+        ghost.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(ghost);
+
+        indicator = document.createElement('div');
+        indicator.className = 'sg-drop-indicator';
+        indicator.setAttribute('aria-hidden', 'true');
+        listEl.appendChild(indicator);
+
+        updateGhostPosition(clientY);
+        updateDropPosition(clientY);
+      };
+
+      const finish = (commit: boolean) => {
+        if (autoScrollRaf) {
+          window.cancelAnimationFrame(autoScrollRaf);
+          autoScrollRaf = 0;
+        }
+        window.removeEventListener('pointermove', onPointerMove, true);
+        window.removeEventListener('pointerup', onPointerUp, true);
+        window.removeEventListener('pointercancel', onPointerCancel, true);
+        window.removeEventListener('keydown', onDragEsc, true);
+        activeAbort = null;
+
+        document.body.classList.remove('is-toolbar-reordering');
+        listEl.classList.remove('is-dragging');
+        sourceRow.classList.remove('is-drag-source');
+        ghost?.remove();
+        ghost = null;
+        indicator?.remove();
+        indicator = null;
+
+        if (commit && dragging && targetIndex >= 0) {
+          const currentOrder = store.toolbarLayout.map((l) => l.id);
+          const nextOrder = reorderToolbarIds(currentOrder, draggedId, targetIndex);
+          const changed = nextOrder.some((id, idx) => id !== currentOrder[idx]);
+          if (changed) {
+            store.setToolbarOrder(nextOrder);
+          }
+        }
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        lastClientY = moveEvent.clientY;
+
+        if (!dragging) {
+          const dist = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
+          if (dist < 4) return;
+          startDrag(moveEvent.clientY);
+        }
+
+        moveEvent.preventDefault();
+        updateGhostPosition(moveEvent.clientY);
+        updateDropPosition(moveEvent.clientY);
+
+        if (!autoScrollRaf && scrollContainer) {
+          const box = scrollContainer.getBoundingClientRect();
+          if (lastClientY < box.top + 52 || lastClientY > box.bottom - 52) {
+            autoScrollRaf = window.requestAnimationFrame(tickAutoScroll);
+          }
+        }
+      };
+
+      const onPointerUp = (upEvent: PointerEvent) => {
+        if (upEvent.pointerId !== pointerId) return;
+        finish(true);
+      };
+
+      const onPointerCancel = (cancelEvent: PointerEvent) => {
+        if (cancelEvent.pointerId !== pointerId) return;
+        finish(false);
+      };
+
+      const onDragEsc = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === 'Escape' && dragging) {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          finish(false);
+        }
+      };
+
+      activeAbort = () => finish(false);
+      window.addEventListener('pointermove', onPointerMove, true);
+      window.addEventListener('pointerup', onPointerUp, true);
+      window.addEventListener('pointercancel', onPointerCancel, true);
+      window.addEventListener('keydown', onDragEsc, true);
+    };
+
+    listEl.addEventListener('pointerdown', onPointerDown);
+    this._dragCleanup = () => {
+      activeAbort?.();
+      listEl.removeEventListener('pointerdown', onPointerDown);
+    };
   }
 }

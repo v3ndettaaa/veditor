@@ -40,14 +40,6 @@ export interface ToolbarLayoutEntry {
 }
 
 export interface ToolbarComposerState {
-  tool: ToolType;
-  label: string;
-  color: string;
-  size: number;
-  eraserMode: 'stroke' | 'object' | 'pixel';
-  stampPreset: string;
-  measureMode: 'measure-distance' | 'measure-area' | 'measure-angle';
-  measureUnit: 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'pt' | 'px';
   renamingSlotId: string | null;
 }
 
@@ -511,50 +503,6 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function getComposerSwatches(tool: ToolType): string[] | null {
-  if (tool === 'highlighter') {
-    return ['#fef08a', '#86efac', '#f472b6', '#7dd3fc', '#fdba74', '#d8b4fe'];
-  }
-  if (tool === 'sticky-note') {
-    return ['#ebd09e', '#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#e9d5ff'];
-  }
-  if (
-    tool === 'pen' ||
-    tool === 'rectangle' ||
-    tool === 'ellipse' ||
-    tool === 'line' ||
-    tool === 'arrow' ||
-    tool === 'polygon' ||
-    tool === 'text'
-  ) {
-    return ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#000000', '#ec4899'];
-  }
-  return null;
-}
-
-function getComposerSizeBounds(tool: ToolType): { min: number; max: number; step: number; label: string } | null {
-  switch (tool) {
-    case 'pen':
-      return { min: 1, max: 50, step: 1, label: tr('Width', 'ضخامت') };
-    case 'highlighter':
-      return { min: 2, max: 100, step: 1, label: tr('Width', 'ضخامت') };
-    case 'eraser':
-      return { min: 4, max: 120, step: 1, label: tr('Size', 'اندازه') };
-    case 'rectangle':
-    case 'ellipse':
-    case 'line':
-    case 'arrow':
-    case 'polygon':
-      return { min: 0.5, max: 40, step: 0.5, label: tr('Stroke', 'ضخامت خط') };
-    case 'text':
-      return { min: 6, max: 144, step: 1, label: tr('Font Size', 'اندازه فونت') };
-    case 'sticky-note':
-      return { min: 10, max: 72, step: 1, label: tr('Font Size', 'اندازه فونت') };
-    default:
-      return null;
-  }
-}
-
 function renderToolbarTab(
   app: AppSettings,
   layout: ToolbarLayoutEntry[],
@@ -565,22 +513,7 @@ function renderToolbarTab(
   const customCount = customSlots.length;
   const lang = app.language === 'fa' ? 'fa' : 'en';
   const configurableSet = new Set<ToolType>(CONFIGURABLE_CUSTOM_TOOLS);
-
-  const comp: ToolbarComposerState = composer ?? {
-    tool: 'pen',
-    label: '',
-    color: '#ef4444',
-    size: 3,
-    eraserMode: 'stroke',
-    stampPreset: 'APPROVED',
-    measureMode: 'measure-distance',
-    measureUnit: 'mm',
-    renamingSlotId: null,
-  };
-
-  const swatches = getComposerSwatches(comp.tool);
-  const sizeBounds = getComposerSizeBounds(comp.tool);
-  const safeHex = /^#[0-9a-fA-F]{6}$/.test(comp.color) ? comp.color : '#ef4444';
+  const comp: ToolbarComposerState = composer ?? { renamingSlotId: null };
 
   const dockOptions: { edge: 'top' | 'bottom' | 'left' | 'right'; label: string }[] = [
     { edge: 'top', label: tr('Top', 'بالا') },
@@ -650,212 +583,35 @@ function renderToolbarTab(
         }
       </section>
 
-      <!-- Unlimited Custom Tool Slots Studio Composer -->
+      <!-- Unlimited Custom Tool Slots Picker (opens exact toolbar popover modal) -->
       <section class="sg-section">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Add Custom Tool', 'افزودن ابزار دلخواه به نوار ابزار')}</h3>
-          <span class="sg-meta-quiet">${tr('Add as many presets as you need · Each remembers its own settings', 'هر تعداد ابزار اضافه کنید · تنظیمات هرکدام جداگانه ذخیره می‌شود')}</span>
+          <span class="sg-meta-quiet">${tr('Click any tool to configure and add to toolbar', 'روی هر ابزار کلیک کنید تا تنظیمات آن باز شود و به نوار ابزار اضافه شود')}</span>
         </div>
 
         <div class="sg-group sg-add-tool-panel">
-          <div class="sg-tool-picker-grid" role="radiogroup" aria-label="${tr('Choose tool type to add', 'انتخاب نوع ابزار')}">
+          <div class="sg-tool-picker-grid" role="group" aria-label="${tr('Choose tool type to add', 'انتخاب نوع ابزار')}">
             ${CONFIGURABLE_CUSTOM_TOOLS.map((tool) => {
-              const selected = comp.tool === tool;
+              const label = getToolShortLabel(tool);
               return `
                 <button
                   type="button"
-                  class="sg-tool-picker-btn ${selected ? 'is-selected' : ''}"
+                  class="sg-tool-picker-btn"
                   data-composer-tool="${tool}"
-                  role="radio"
-                  aria-checked="${selected}"
+                  title="${escapeHtml(tr(`Configure and add ${label}`, `تنظیم و افزودن ${label}`))}"
                 >
                   <span class="sg-tool-picker-icon">${getIconSvg(TOOLBAR_ICONS[tool] ?? 'pen', 15)}</span>
-                  <span class="sg-tool-picker-label">${getToolShortLabel(tool)}</span>
+                  <span class="sg-tool-picker-label">${label}</span>
+                  <span class="sg-tool-picker-plus" aria-hidden="true">${getIconSvg('plus', 12)}</span>
                 </button>
               `;
             }).join('')}
           </div>
-
-          <div class="sg-add-tool-config">
-            <div class="sg-add-tool-row">
-              <div class="sg-add-field sg-add-field-grow">
-                <label class="sg-add-field-label" for="sg-add-tool-name">${tr('Name (Optional)', 'نام دلخواه (اختیاری)')}</label>
-                <input
-                  type="text"
-                  id="sg-add-tool-name"
-                  class="sg-text-input"
-                  maxlength="40"
-                  value="${escapeHtml(comp.label)}"
-                  placeholder="${escapeHtml(tr(`e.g. Red ${getToolShortLabel(comp.tool)}`, `مثلاً ${getToolShortLabel(comp.tool)} قرمز`))}"
-                />
-              </div>
-
-              ${
-                sizeBounds
-                  ? `
-                    <div class="sg-add-field sg-add-field-num">
-                      <label class="sg-add-field-label" for="sg-add-tool-size">${sizeBounds.label}</label>
-                      <div class="sg-num-input-wrap">
-                        <input
-                          type="number"
-                          id="sg-add-tool-size"
-                          class="sg-text-input sg-num-input"
-                          min="${sizeBounds.min}"
-                          max="${sizeBounds.max}"
-                          step="${sizeBounds.step}"
-                          value="${comp.size}"
-                        />
-                        <span class="sg-num-unit">px</span>
-                      </div>
-                    </div>
-                  `
-                  : ''
-              }
-            </div>
-
-            ${
-              swatches
-                ? `
-                  <div class="sg-add-tool-row sg-add-color-row">
-                    <span class="sg-add-field-label">${tr('Color', 'رنگ اولیه')}</span>
-                    <div class="sg-add-swatches">
-                      ${swatches
-                        .map((c) => {
-                          const isSel = safeHex.toLowerCase() === c.toLowerCase();
-                          return `
-                            <button
-                              type="button"
-                              class="sg-add-swatch ${isSel ? 'is-selected' : ''}"
-                              style="--swatch-color:${c};"
-                              data-composer-color="${c}"
-                              title="${c}"
-                              aria-label="${c}"
-                              aria-pressed="${isSel}"
-                            >${isSel ? getIconSvg('check', 11) : ''}</button>
-                          `;
-                        })
-                        .join('')}
-                      <label class="sg-add-custom-color" title="${tr('Custom color', 'رنگ دلخواه')}">
-                        <span
-                          class="sg-add-custom-swatch ${!swatches.some((c) => c.toLowerCase() === safeHex.toLowerCase()) ? 'is-selected' : ''}"
-                          style="--custom-swatch:${safeHex};"
-                        >
-                          <input type="color" id="sg-add-tool-color" class="sg-custom-input" value="${safeHex}" />
-                        </span>
-                      </label>
-                    </div>
-                  </div>
-                `
-                : ''
-            }
-
-            ${
-              comp.tool === 'eraser'
-                ? `
-                  <div class="sg-add-tool-row">
-                    <span class="sg-add-field-label">${tr('Eraser Mode', 'حالت پاک‌کن')}</span>
-                    <div class="sg-segmented">
-                      ${(['stroke', 'object', 'pixel'] as const)
-                        .map((m) => {
-                          const label =
-                            m === 'stroke'
-                              ? tr('Stroke', 'خطی')
-                              : m === 'object'
-                                ? tr('Object', 'شیء')
-                                : tr('Pixel', 'پیکسلی');
-                          return `
-                            <button
-                              type="button"
-                              class="sg-seg-btn ${comp.eraserMode === m ? 'is-active' : ''}"
-                              data-composer-eraser-mode="${m}"
-                              aria-pressed="${comp.eraserMode === m}"
-                            >${label}</button>
-                          `;
-                        })
-                        .join('')}
-                    </div>
-                  </div>
-                `
-                : ''
-            }
-
-            ${
-              comp.tool === 'stamp'
-                ? `
-                  <div class="sg-add-tool-row">
-                    <span class="sg-add-field-label">${tr('Stamp Preset', 'طرح مهر')}</span>
-                    <div class="sg-add-preset-strip">
-                      ${['APPROVED', 'CONFIDENTIAL', 'DRAFT', 'SIGN_HERE', 'PAID', 'VOID']
-                        .map(
-                          (st) => `
-                            <button
-                              type="button"
-                              class="sg-seg-btn ${comp.stampPreset === st ? 'is-active' : ''}"
-                              data-composer-stamp="${st}"
-                              aria-pressed="${comp.stampPreset === st}"
-                            >${st.replace('_', ' ')}</button>
-                          `
-                        )
-                        .join('')}
-                    </div>
-                  </div>
-                `
-                : ''
-            }
-
-            ${
-              comp.tool === 'measure-distance'
-                ? `
-                  <div class="sg-add-tool-row sg-add-measure-row">
-                    <div class="sg-segmented">
-                      ${([
-                        { id: 'measure-distance', label: tr('Distance', 'فاصله') },
-                        { id: 'measure-area', label: tr('Area', 'مساحت') },
-                        { id: 'measure-angle', label: tr('Angle', 'زاویه') },
-                      ] as const)
-                        .map(
-                          (m) => `
-                            <button
-                              type="button"
-                              class="sg-seg-btn ${comp.measureMode === m.id ? 'is-active' : ''}"
-                              data-composer-measure-mode="${m.id}"
-                              aria-pressed="${comp.measureMode === m.id}"
-                            >${m.label}</button>
-                          `
-                        )
-                        .join('')}
-                    </div>
-                    <div class="sg-add-preset-strip">
-                      ${(['mm', 'cm', 'm', 'in', 'ft', 'pt', 'px'] as const)
-                        .map(
-                          (u) => `
-                            <button
-                              type="button"
-                              class="sg-seg-btn ${comp.measureUnit === u ? 'is-active' : ''}"
-                              data-composer-measure-unit="${u}"
-                              aria-pressed="${comp.measureUnit === u}"
-                            >${u}</button>
-                          `
-                        )
-                        .join('')}
-                    </div>
-                  </div>
-                `
-                : ''
-            }
-
-            <div class="sg-add-tool-footer">
-              <span class="sg-add-tool-hint">${tr('You can also edit its settings directly from the toolbar popover anytime.', 'پس از افزودن، هر زمان می‌توانید تنظیمات آن را مستقیماً از نوار ابزار تغییر دهید.')}</span>
-              <button type="button" id="sg-add-tool-submit-btn" class="sg-primary-btn">
-                ${getIconSvg('plus', 14)}
-                <span>${tr('Add to Toolbar', 'افزودن به نوار ابزار')}</span>
-              </button>
-            </div>
-          </div>
         </div>
       </section>
 
-      <!-- Tools Visibility & Ordering -->
+      <!-- Tools Visibility & Drag-and-Drop Ordering -->
       <section class="sg-section">
         <div class="sg-section-head">
           <div class="sg-section-head-left">
@@ -863,6 +619,7 @@ function renderToolbarTab(
             <span class="sg-meta-mono">${visibleCount} / ${layout.length}${
               customCount > 0 ? ` · ${customCount} ${tr('custom', 'سفارشی')}` : ''
             }</span>
+            <span class="sg-meta-quiet">· ${tr('Drag rows to reorder', 'برای جابه‌جایی بکشید')}</span>
           </div>
           <button type="button" id="toolbar-layout-reset-btn" class="sg-inline-btn">
             ${getIconSvg('rotate', 12)}
@@ -885,6 +642,9 @@ function renderToolbarTab(
 
               return `
                 <div class="sg-tool-row ${item.visible ? '' : 'is-dimmed'} ${isCustom ? 'is-custom' : ''}" data-toolbar-row="${item.id}">
+                  <span class="sg-drag-handle" title="${tr('Drag to reorder', 'برای تغییر ترتیب بکشید')}" aria-hidden="true">
+                    <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
+                  </span>
                   <span class="sg-tool-icon">
                     ${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}
                     ${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}

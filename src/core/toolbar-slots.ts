@@ -129,7 +129,7 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
     case 'text':
       return ['textColor', 'textBgColor', 'fontSize', 'fontFamily', 'textAlign'];
     case 'sticky-note':
-      return ['noteColor', 'noteTextColor', 'noteFontSize', 'noteAuthor'];
+      return ['noteColor', 'noteTextColor', 'noteFontSize', 'noteAuthor', 'fontFamily'];
     case 'stamp':
       return ['stampPreset'];
     case 'measure-distance':
@@ -331,6 +331,25 @@ export function normalizeToolbarOrder(
     }
   }
   return out;
+}
+
+/**
+ * Reorders a toolbar ID array by moving `draggedId` to `targetIndex`
+ * (0-based insertion slot in the resulting array). Returns a new array.
+ */
+export function reorderToolbarIds(
+  ids: string[],
+  draggedId: string,
+  targetIndex: number
+): string[] {
+  const fromIdx = ids.indexOf(draggedId);
+  if (fromIdx === -1) return [...ids];
+  const clampedTarget = Math.max(0, Math.min(ids.length - 1, Math.round(targetIndex)));
+  if (fromIdx === clampedTarget) return [...ids];
+  const next = [...ids];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(clampedTarget, 0, moved);
+  return next;
 }
 
 /** Resolves the visual separator family for any built-in tool or custom slot. */

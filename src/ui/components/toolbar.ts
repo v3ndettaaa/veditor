@@ -303,14 +303,67 @@ export class ToolbarComponent {
       titleEl.dataset.defaultTitle = titleEl.textContent || '';
     }
     const slotId = wrapper?.dataset.slotId;
+    let nameBar = card.querySelector<HTMLElement>('.gn-slot-name-bar');
     if (slotId) {
       const slot = store.getCustomToolbarSlot(slotId);
       if (slot) {
-        titleEl.textContent = getCustomSlotDisplayName(slot);
+        const displayName = getCustomSlotDisplayName(slot);
+        titleEl.textContent = displayName;
+        if (!nameBar) {
+          const header = card.querySelector<HTMLElement>('.gn-card-header');
+          if (header) {
+            nameBar = document.createElement('div');
+            nameBar.className = 'gn-slot-name-bar';
+            nameBar.innerHTML = `
+              <label class="gn-slot-name-label">${tr('Name', 'نام')}</label>
+              <input type="text" class="gn-slot-name-input" maxlength="40" placeholder="${tr('Custom tool name', 'نام دلخواه ابزار')}" aria-label="${tr('Custom tool name', 'نام دلخواه ابزار')}" />
+            `;
+            header.insertAdjacentElement('afterend', nameBar);
+            const input = nameBar.querySelector<HTMLInputElement>('.gn-slot-name-input');
+            input?.addEventListener('click', (e) => e.stopPropagation());
+            input?.addEventListener('keydown', (e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter' || e.key === 'Escape') {
+                input.blur();
+              }
+            });
+            input?.addEventListener('input', () => {
+              const activeId = nameBar?.dataset.boundSlotId;
+              if (!activeId) return;
+              const val = input.value.trim();
+              store.updateCustomToolbarSlot(activeId, { label: val });
+              const refreshed = store.getCustomToolbarSlot(activeId);
+              if (refreshed) {
+                const nextName = getCustomSlotDisplayName(refreshed);
+                titleEl.textContent = nextName;
+                const btn = this._container.querySelector<HTMLElement>(
+                  `.tool-btn-wrapper[data-wrapper-key="${activeId}"] > .tool-btn`
+                );
+                if (btn) {
+                  btn.setAttribute('title', nextName);
+                  btn.setAttribute('aria-label', nextName);
+                }
+              }
+            });
+          }
+        }
+        if (nameBar) {
+          nameBar.hidden = false;
+          nameBar.dataset.boundSlotId = slotId;
+          const input = nameBar.querySelector<HTMLInputElement>('.gn-slot-name-input');
+          if (input && document.activeElement !== input) {
+            input.value = slot.label || '';
+            input.placeholder = displayName;
+          }
+        }
         return;
       }
     }
     titleEl.textContent = titleEl.dataset.defaultTitle;
+    if (nameBar) {
+      nameBar.hidden = true;
+      delete nameBar.dataset.boundSlotId;
+    }
   }
 
   private triggerButtonSpring(key: string): void {
