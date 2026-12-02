@@ -1,6 +1,6 @@
-appId: com.v3ndettaaa.veditor.electron
+appId: com.v3ndettaaa.veditor
 productName: veditor
-executableName: veditor-electron
+executableName: veditor
 asar: true
 afterPack: ./after-pack.cjs
 
@@ -11,11 +11,14 @@ directories:
 files:
   - main.cjs
   - preload.cjs
+  - desktop-integration.cjs
   - package.json
 
 extraResources:
   - from: ../dist/desktop
     to: web
+  - from: build/icons
+    to: icons
 
 linux:
   target:
@@ -33,23 +36,25 @@ linux:
     - application/pdf
   desktop:
     entry:
-      Name: veditor (Electron)
+      Name: veditor
+      GenericName: PDF Editor
       Comment: PDF reader and annotation studio
-      Icon: veditor-electron
+      Icon: veditor
       Categories: Office;Utility;Viewer;
       MimeType: application/pdf;
-      StartupWMClass: veditor-electron
+      StartupWMClass: veditor
 
 appImage:
   artifactName: veditor-electron-${version}-linux-${arch}.${ext}
   desktop:
     entry:
-      Name: veditor (Electron)
+      Name: veditor
+      GenericName: PDF Editor
       Comment: PDF reader and annotation studio
-      Icon: veditor-electron
+      Icon: veditor
       Categories: Office;Utility;Viewer;
       MimeType: application/pdf;
-      StartupWMClass: veditor-electron
+      StartupWMClass: veditor
       X-AppImage-Homepage: https://github.com/v3ndettaaa/veditor
       X-AppImage-Name: veditor
       X-AppImage-Version: __APPIMAGE_VERSION__

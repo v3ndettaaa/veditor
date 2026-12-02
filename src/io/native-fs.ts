@@ -4,7 +4,11 @@
  * shell, so callers can use these unconditionally without duplicating
  * `isDesktop()` checks.
  */
-import { getElectronBridge, isDesktop } from '../core/platform';
+import {
+  getElectronBridge,
+  isDesktop,
+  type DefaultPdfOpenerResult
+} from '../core/platform';
 
 export interface FileNode {
   id: string;
@@ -364,6 +368,34 @@ export async function nativeCloseWindow(): Promise<void> {
     await getCurrentWindow().close();
   } catch (e) {
     console.warn('Could not close window via Tauri window API:', e);
+  }
+}
+
+export async function nativeSetDefaultPdfOpener(): Promise<DefaultPdfOpenerResult> {
+  const electron = getElectronBridge();
+  if (electron && typeof electron.setDefaultPdfOpener === 'function') {
+    try {
+      return await electron.setDefaultPdfOpener();
+    } catch (err) {
+      return {
+        ok: false,
+        os: electron.platform === 'win32' ? 'windows' : electron.platform === 'darwin' ? 'macos' : 'linux',
+        message: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  if (!isDesktop()) {
+    return { ok: false, os: 'web' };
+  }
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<DefaultPdfOpenerResult>('set_default_pdf_opener');
+  } catch (err) {
+    return {
+      ok: false,
+      os: 'linux',
+      message: err instanceof Error ? err.message : String(err)
+    };
   }
 }
 

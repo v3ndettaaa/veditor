@@ -11,9 +11,15 @@ import { t, tr } from '../i18n';
 import { AppSettings, ToolSettings, ToolType } from '../../core/types';
 import { DEFAULT_ACCENT } from '../theme';
 import { resolveRenderDpr, clampRenderMultiplier } from '../../utils/dpi';
-import { getToolShortLabel } from './toolbar';
+import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import { type ShortcutAction } from '../../input/shortcuts';
-import { isDesktop, isElectron } from '../../core/platform';
+import { detectUserOs, isDesktop } from '../../core/platform';
+import {
+  CONFIGURABLE_CUSTOM_TOOLS,
+  type CustomToolbarSlot,
+  formatSlotSummary,
+  getSlotPrimaryColor,
+} from '../../core/toolbar-slots';
 
 export type SettingsTab =
   | 'appearance'
@@ -27,8 +33,22 @@ export type SettingsTab =
   | 'about';
 
 export interface ToolbarLayoutEntry {
-  id: ToolType;
+  id: string;
+  tool: ToolType;
   visible: boolean;
+  customSlot?: CustomToolbarSlot;
+}
+
+export interface ToolbarComposerState {
+  tool: ToolType;
+  label: string;
+  color: string;
+  size: number;
+  eraserMode: 'stroke' | 'object' | 'pixel';
+  stampPreset: string;
+  measureMode: 'measure-distance' | 'measure-area' | 'measure-angle';
+  measureUnit: 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'pt' | 'px';
+  renamingSlotId: string | null;
 }
 
 export const TOOLBAR_ICONS: Record<string, string> = {
@@ -237,13 +257,14 @@ export function renderTabPane(
   app: AppSettings,
   tools: ToolSettings,
   toolbarLayout: ToolbarLayoutEntry[],
-  bindings: Record<ShortcutAction, string>
+  bindings: Record<ShortcutAction, string>,
+  toolbarComposer?: ToolbarComposerState
 ): string {
   switch (tab) {
     case 'appearance':
       return renderAppearanceTab(app);
     case 'toolbar':
-      return renderToolbarTab(app, toolbarLayout);
+      return renderToolbarTab(app, toolbarLayout, toolbarComposer);
     case 'input':
       return renderInputTab(tools);
     case 'shortcuts':
@@ -482,8 +503,85 @@ function renderAppearanceTab(app: AppSettings): string {
 /* --------------------------------------------------------------------------
  * 2. TOOLBAR
  * -------------------------------------------------------------------------- */
-function renderToolbarTab(app: AppSettings, layout: ToolbarLayoutEntry[]): string {
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getComposerSwatches(tool: ToolType): string[] | null {
+  if (tool === 'highlighter') {
+    return ['#fef08a', '#86efac', '#f472b6', '#7dd3fc', '#fdba74', '#d8b4fe'];
+  }
+  if (tool === 'sticky-note') {
+    return ['#ebd09e', '#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#e9d5ff'];
+  }
+  if (
+    tool === 'pen' ||
+    tool === 'rectangle' ||
+    tool === 'ellipse' ||
+    tool === 'line' ||
+    tool === 'arrow' ||
+    tool === 'polygon' ||
+    tool === 'text'
+  ) {
+    return ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#000000', '#ec4899'];
+  }
+  return null;
+}
+
+function getComposerSizeBounds(tool: ToolType): { min: number; max: number; step: number; label: string } | null {
+  switch (tool) {
+    case 'pen':
+      return { min: 1, max: 50, step: 1, label: tr('Width', 'ضخامت') };
+    case 'highlighter':
+      return { min: 2, max: 100, step: 1, label: tr('Width', 'ضخامت') };
+    case 'eraser':
+      return { min: 4, max: 120, step: 1, label: tr('Size', 'اندازه') };
+    case 'rectangle':
+    case 'ellipse':
+    case 'line':
+    case 'arrow':
+    case 'polygon':
+      return { min: 0.5, max: 40, step: 0.5, label: tr('Stroke', 'ضخامت خط') };
+    case 'text':
+      return { min: 6, max: 144, step: 1, label: tr('Font Size', 'اندازه فونت') };
+    case 'sticky-note':
+      return { min: 10, max: 72, step: 1, label: tr('Font Size', 'اندازه فونت') };
+    default:
+      return null;
+  }
+}
+
+function renderToolbarTab(
+  app: AppSettings,
+  layout: ToolbarLayoutEntry[],
+  composer?: ToolbarComposerState
+): string {
   const visibleCount = layout.filter((l) => l.visible).length;
+  const customSlots = layout.map((l) => l.customSlot).filter((s): s is CustomToolbarSlot => Boolean(s));
+  const customCount = customSlots.length;
+  const lang = app.language === 'fa' ? 'fa' : 'en';
+  const configurableSet = new Set<ToolType>(CONFIGURABLE_CUSTOM_TOOLS);
+
+  const comp: ToolbarComposerState = composer ?? {
+    tool: 'pen',
+    label: '',
+    color: '#ef4444',
+    size: 3,
+    eraserMode: 'stroke',
+    stampPreset: 'APPROVED',
+    measureMode: 'measure-distance',
+    measureUnit: 'mm',
+    renamingSlotId: null,
+  };
+
+  const swatches = getComposerSwatches(comp.tool);
+  const sizeBounds = getComposerSizeBounds(comp.tool);
+  const safeHex = /^#[0-9a-fA-F]{6}$/.test(comp.color) ? comp.color : '#ef4444';
+
   const dockOptions: { edge: 'top' | 'bottom' | 'left' | 'right'; label: string }[] = [
     { edge: 'top', label: tr('Top', 'بالا') },
     { edge: 'bottom', label: tr('Bottom', 'پایین') },
@@ -532,8 +630,229 @@ function renderToolbarTab(app: AppSettings, layout: ToolbarLayoutEntry[]): strin
                   'نوار ابزار هم‌اکنون به‌صورت شناور آزاد است؛ با کشیدن دستگیره به لبه‌ها می‌چسبد یا از گزینه‌های بالا لبه دلخواه را انتخاب کنید.'
                 )
               )
-            : ''
+            : `
+              <div class="sg-group" style="margin-top: 12px;">
+                ${renderSwitchRow({
+                  id: 'toolbar-edge-bar-toggle',
+                  checked: Boolean(app.toolbarEdgeBar),
+                  title: tr('Integrated Full-Edge Bar', 'نوار ابزار یکپارچه تمام‌لبه'),
+                  desc: tr(
+                    'Stretch the docked toolbar flush across the full edge of the workspace instead of floating as a capsule.',
+                    'نوار ابزار متصل به لبه را به‌جای کپسول شناور، به‌صورت یک نوار کامل در تمام طول لبه صفحه قرار می‌دهد.'
+                  ),
+                  note: tr(
+                    'You can also toggle this directly from the edge button at the end of the docked toolbar.',
+                    'همچنین می‌توانید این حالت را مستقیماً از دکمه انتهای نوار ابزار تغییر دهید.'
+                  ),
+                })}
+              </div>
+            `
         }
+      </section>
+
+      <!-- Unlimited Custom Tool Slots Studio Composer -->
+      <section class="sg-section">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Add Custom Tool', 'افزودن ابزار دلخواه به نوار ابزار')}</h3>
+          <span class="sg-meta-quiet">${tr('Add as many presets as you need · Each remembers its own settings', 'هر تعداد ابزار اضافه کنید · تنظیمات هرکدام جداگانه ذخیره می‌شود')}</span>
+        </div>
+
+        <div class="sg-group sg-add-tool-panel">
+          <div class="sg-tool-picker-grid" role="radiogroup" aria-label="${tr('Choose tool type to add', 'انتخاب نوع ابزار')}">
+            ${CONFIGURABLE_CUSTOM_TOOLS.map((tool) => {
+              const selected = comp.tool === tool;
+              return `
+                <button
+                  type="button"
+                  class="sg-tool-picker-btn ${selected ? 'is-selected' : ''}"
+                  data-composer-tool="${tool}"
+                  role="radio"
+                  aria-checked="${selected}"
+                >
+                  <span class="sg-tool-picker-icon">${getIconSvg(TOOLBAR_ICONS[tool] ?? 'pen', 15)}</span>
+                  <span class="sg-tool-picker-label">${getToolShortLabel(tool)}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="sg-add-tool-config">
+            <div class="sg-add-tool-row">
+              <div class="sg-add-field sg-add-field-grow">
+                <label class="sg-add-field-label" for="sg-add-tool-name">${tr('Name (Optional)', 'نام دلخواه (اختیاری)')}</label>
+                <input
+                  type="text"
+                  id="sg-add-tool-name"
+                  class="sg-text-input"
+                  maxlength="40"
+                  value="${escapeHtml(comp.label)}"
+                  placeholder="${escapeHtml(tr(`e.g. Red ${getToolShortLabel(comp.tool)}`, `مثلاً ${getToolShortLabel(comp.tool)} قرمز`))}"
+                />
+              </div>
+
+              ${
+                sizeBounds
+                  ? `
+                    <div class="sg-add-field sg-add-field-num">
+                      <label class="sg-add-field-label" for="sg-add-tool-size">${sizeBounds.label}</label>
+                      <div class="sg-num-input-wrap">
+                        <input
+                          type="number"
+                          id="sg-add-tool-size"
+                          class="sg-text-input sg-num-input"
+                          min="${sizeBounds.min}"
+                          max="${sizeBounds.max}"
+                          step="${sizeBounds.step}"
+                          value="${comp.size}"
+                        />
+                        <span class="sg-num-unit">px</span>
+                      </div>
+                    </div>
+                  `
+                  : ''
+              }
+            </div>
+
+            ${
+              swatches
+                ? `
+                  <div class="sg-add-tool-row sg-add-color-row">
+                    <span class="sg-add-field-label">${tr('Color', 'رنگ اولیه')}</span>
+                    <div class="sg-add-swatches">
+                      ${swatches
+                        .map((c) => {
+                          const isSel = safeHex.toLowerCase() === c.toLowerCase();
+                          return `
+                            <button
+                              type="button"
+                              class="sg-add-swatch ${isSel ? 'is-selected' : ''}"
+                              style="--swatch-color:${c};"
+                              data-composer-color="${c}"
+                              title="${c}"
+                              aria-label="${c}"
+                              aria-pressed="${isSel}"
+                            >${isSel ? getIconSvg('check', 11) : ''}</button>
+                          `;
+                        })
+                        .join('')}
+                      <label class="sg-add-custom-color" title="${tr('Custom color', 'رنگ دلخواه')}">
+                        <span
+                          class="sg-add-custom-swatch ${!swatches.some((c) => c.toLowerCase() === safeHex.toLowerCase()) ? 'is-selected' : ''}"
+                          style="--custom-swatch:${safeHex};"
+                        >
+                          <input type="color" id="sg-add-tool-color" class="sg-custom-input" value="${safeHex}" />
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              comp.tool === 'eraser'
+                ? `
+                  <div class="sg-add-tool-row">
+                    <span class="sg-add-field-label">${tr('Eraser Mode', 'حالت پاک‌کن')}</span>
+                    <div class="sg-segmented">
+                      ${(['stroke', 'object', 'pixel'] as const)
+                        .map((m) => {
+                          const label =
+                            m === 'stroke'
+                              ? tr('Stroke', 'خطی')
+                              : m === 'object'
+                                ? tr('Object', 'شیء')
+                                : tr('Pixel', 'پیکسلی');
+                          return `
+                            <button
+                              type="button"
+                              class="sg-seg-btn ${comp.eraserMode === m ? 'is-active' : ''}"
+                              data-composer-eraser-mode="${m}"
+                              aria-pressed="${comp.eraserMode === m}"
+                            >${label}</button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              comp.tool === 'stamp'
+                ? `
+                  <div class="sg-add-tool-row">
+                    <span class="sg-add-field-label">${tr('Stamp Preset', 'طرح مهر')}</span>
+                    <div class="sg-add-preset-strip">
+                      ${['APPROVED', 'CONFIDENTIAL', 'DRAFT', 'SIGN_HERE', 'PAID', 'VOID']
+                        .map(
+                          (st) => `
+                            <button
+                              type="button"
+                              class="sg-seg-btn ${comp.stampPreset === st ? 'is-active' : ''}"
+                              data-composer-stamp="${st}"
+                              aria-pressed="${comp.stampPreset === st}"
+                            >${st.replace('_', ' ')}</button>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              comp.tool === 'measure-distance'
+                ? `
+                  <div class="sg-add-tool-row sg-add-measure-row">
+                    <div class="sg-segmented">
+                      ${([
+                        { id: 'measure-distance', label: tr('Distance', 'فاصله') },
+                        { id: 'measure-area', label: tr('Area', 'مساحت') },
+                        { id: 'measure-angle', label: tr('Angle', 'زاویه') },
+                      ] as const)
+                        .map(
+                          (m) => `
+                            <button
+                              type="button"
+                              class="sg-seg-btn ${comp.measureMode === m.id ? 'is-active' : ''}"
+                              data-composer-measure-mode="${m.id}"
+                              aria-pressed="${comp.measureMode === m.id}"
+                            >${m.label}</button>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                    <div class="sg-add-preset-strip">
+                      ${(['mm', 'cm', 'm', 'in', 'ft', 'pt', 'px'] as const)
+                        .map(
+                          (u) => `
+                            <button
+                              type="button"
+                              class="sg-seg-btn ${comp.measureUnit === u ? 'is-active' : ''}"
+                              data-composer-measure-unit="${u}"
+                              aria-pressed="${comp.measureUnit === u}"
+                            >${u}</button>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                : ''
+            }
+
+            <div class="sg-add-tool-footer">
+              <span class="sg-add-tool-hint">${tr('You can also edit its settings directly from the toolbar popover anytime.', 'پس از افزودن، هر زمان می‌توانید تنظیمات آن را مستقیماً از نوار ابزار تغییر دهید.')}</span>
+              <button type="button" id="sg-add-tool-submit-btn" class="sg-primary-btn">
+                ${getIconSvg('plus', 14)}
+                <span>${tr('Add to Toolbar', 'افزودن به نوار ابزار')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Tools Visibility & Ordering -->
@@ -541,7 +860,9 @@ function renderToolbarTab(app: AppSettings, layout: ToolbarLayoutEntry[]): strin
         <div class="sg-section-head">
           <div class="sg-section-head-left">
             <h3 class="sg-heading">${tr('Visible Tools & Order', 'ابزارهای فعال و ترتیب چیدمان')}</h3>
-            <span class="sg-meta-mono">${visibleCount} / ${layout.length}</span>
+            <span class="sg-meta-mono">${visibleCount} / ${layout.length}${
+              customCount > 0 ? ` · ${customCount} ${tr('custom', 'سفارشی')}` : ''
+            }</span>
           </div>
           <button type="button" id="toolbar-layout-reset-btn" class="sg-inline-btn">
             ${getIconSvg('rotate', 12)}
@@ -551,38 +872,104 @@ function renderToolbarTab(app: AppSettings, layout: ToolbarLayoutEntry[]): strin
 
         <div class="sg-group sg-toolbar-group" id="toolbar-list">
           ${layout
-            .map(
-              (item, idx) => `
-            <div class="sg-tool-row ${item.visible ? '' : 'is-dimmed'}" data-toolbar-row="${item.id}">
-              <span class="sg-tool-icon">${getIconSvg(TOOLBAR_ICONS[item.id] ?? 'pen', 15)}</span>
-              <span class="sg-tool-name">${getToolShortLabel(item.id)}</span>
-              <div class="sg-tool-actions">
-                <div class="sg-order-btns">
-                  <button
-                    type="button"
-                    class="sg-order-btn"
-                    data-toolbar-up="${item.id}"
-                    title="${tr('Move earlier', 'انتقال به بالاتر')}"
-                    aria-label="${tr('Move up', 'انتقال به بالا')}: ${getToolShortLabel(item.id)}"
-                    ${idx === 0 ? 'disabled' : ''}
-                  >${getIconSvg('chevronUp', 13)}</button>
-                  <button
-                    type="button"
-                    class="sg-order-btn"
-                    data-toolbar-down="${item.id}"
-                    title="${tr('Move later', 'انتقال به پایین‌تر')}"
-                    aria-label="${tr('Move down', 'انتقال به پایین')}: ${getToolShortLabel(item.id)}"
-                    ${idx === layout.length - 1 ? 'disabled' : ''}
-                  >${getIconSvg('chevronDown', 13)}</button>
+            .map((item, idx) => {
+              const slot = item.customSlot;
+              const isCustom = Boolean(slot);
+              const displayName = slot
+                ? getCustomSlotDisplayName(slot, customSlots)
+                : getToolShortLabel(item.tool);
+              const slotColor = slot ? getSlotPrimaryColor(slot) : null;
+              const slotSummary = slot ? formatSlotSummary(slot, lang) : '';
+              const canDuplicate = configurableSet.has(item.tool);
+              const isRenaming = isCustom && comp.renamingSlotId === item.id;
+
+              return `
+                <div class="sg-tool-row ${item.visible ? '' : 'is-dimmed'} ${isCustom ? 'is-custom' : ''}" data-toolbar-row="${item.id}">
+                  <span class="sg-tool-icon">
+                    ${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}
+                    ${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}
+                  </span>
+
+                  <div class="sg-tool-info">
+                    ${
+                      isRenaming
+                        ? `<input
+                             type="text"
+                             class="sg-text-input sg-tool-rename-input"
+                             data-rename-input="${item.id}"
+                             maxlength="40"
+                             value="${escapeHtml(slot?.label || displayName)}"
+                             aria-label="${tr('Rename tool', 'تغییر نام ابزار')}"
+                           />`
+                        : `<span class="sg-tool-name">${escapeHtml(displayName)}</span>`
+                    }
+                    ${
+                      slotSummary && !isRenaming
+                        ? `<span class="sg-tool-meta">${escapeHtml(slotSummary)}</span>`
+                        : ''
+                    }
+                  </div>
+
+                  <div class="sg-tool-actions">
+                    ${
+                      canDuplicate
+                        ? `<button
+                             type="button"
+                             class="sg-order-btn sg-tool-dup-btn"
+                             data-toolbar-duplicate="${item.id}"
+                             title="${tr('Add another copy to toolbar', 'افزودن یک نسخه دیگر به نوار ابزار')}"
+                             aria-label="${tr('Duplicate', 'کپی و افزودن')}: ${escapeHtml(displayName)}"
+                           >${getIconSvg('plus', 13)}</button>`
+                        : ''
+                    }
+                    ${
+                      isCustom
+                        ? `<button
+                             type="button"
+                             class="sg-order-btn"
+                             data-toolbar-rename="${item.id}"
+                             title="${tr('Rename tool', 'تغییر نام ابزار')}"
+                             aria-label="${tr('Rename', 'تغییر نام')}: ${escapeHtml(displayName)}"
+                           >${getIconSvg('edit', 12)}</button>`
+                        : ''
+                    }
+                    <div class="sg-order-btns">
+                      <button
+                        type="button"
+                        class="sg-order-btn"
+                        data-toolbar-up="${item.id}"
+                        title="${tr('Move earlier', 'انتقال به بالاتر')}"
+                        aria-label="${tr('Move up', 'انتقال به بالا')}: ${escapeHtml(displayName)}"
+                        ${idx === 0 ? 'disabled' : ''}
+                      >${getIconSvg('chevronUp', 13)}</button>
+                      <button
+                        type="button"
+                        class="sg-order-btn"
+                        data-toolbar-down="${item.id}"
+                        title="${tr('Move later', 'انتقال به پایین‌تر')}"
+                        aria-label="${tr('Move down', 'انتقال به پایین')}: ${escapeHtml(displayName)}"
+                        ${idx === layout.length - 1 ? 'disabled' : ''}
+                      >${getIconSvg('chevronDown', 13)}</button>
+                    </div>
+                    <label class="setting-switch" title="${tr('Show in toolbar', 'نمایش در نوار ابزار')}">
+                      <input type="checkbox" data-toolbar-visible="${item.id}" ${item.visible ? 'checked' : ''}>
+                      <span class="setting-slider"></span>
+                    </label>
+                    ${
+                      isCustom
+                        ? `<button
+                             type="button"
+                             class="sg-order-btn sg-tool-delete-btn"
+                             data-toolbar-delete="${item.id}"
+                             title="${tr('Remove tool from toolbar', 'حذف ابزار از نوار ابزار')}"
+                             aria-label="${tr('Delete', 'حذف')} ${escapeHtml(displayName)}"
+                           >${getIconSvg('trash', 12)}</button>`
+                        : ''
+                    }
+                  </div>
                 </div>
-                <label class="setting-switch" title="${tr('Show in toolbar', 'نمایش در نوار ابزار')}">
-                  <input type="checkbox" data-toolbar-visible="${item.id}" ${item.visible ? 'checked' : ''}>
-                  <span class="setting-slider"></span>
-                </label>
-              </div>
-            </div>
-          `
-            )
+              `;
+            })
             .join('')}
         </div>
       </section>
@@ -1040,8 +1427,62 @@ function renderViewerTab(app: AppSettings): string {
     { id: '150%', label: '150%' },
   ];
 
+  const detectedOs = detectUserOs();
+  const osBadgeLabel =
+    detectedOs === 'linux'
+      ? 'Linux'
+      : detectedOs === 'windows'
+        ? 'Windows'
+        : detectedOs === 'macos'
+          ? 'macOS'
+          : tr('Web', 'وب');
+
+  const defaultPdfDesc =
+    detectedOs === 'linux'
+      ? tr(
+          'Registers veditor and its app icon with your Linux desktop (XDG MIME) so double-clicking PDFs or using “Open With” opens them directly in veditor.',
+          'ودیتور و آیکون آن را در سیستم لینوکس (XDG MIME) ثبت می‌کند تا باز کردن PDFها و گزینه Open With مستقیماً با ودیتور انجام شود.'
+        )
+      : detectedOs === 'windows'
+        ? tr(
+            'Registers veditor for .pdf files and opens Windows Default Apps so you can confirm it as your primary PDF editor.',
+            'ودیتور را برای فایل‌های PDF ثبت کرده و بخش برنامه‌های پیش‌فرض ویندوز را برای تأیید نهایی باز می‌کند.'
+          )
+        : detectedOs === 'macos'
+          ? tr(
+              'Sets veditor as your default PDF application on macOS (or guides you through Finder “Open With → Change All”).',
+              'ودیتور را به‌عنوان برنامه پیش‌فرض PDF در مک تنظیم می‌کند.'
+            )
+          : tr(
+              'Install the veditor desktop app to register it as your operating system’s default PDF editor.',
+              'برای ثبت ودیتور به‌عنوان ویرایشگر پیش‌فرض PDF سیستم‌عامل، نسخه دسکتاپ را نصب کنید.'
+            );
+
   return `
     <div class="sg-pane">
+      <!-- OS Default PDF Opener -->
+      <section class="sg-section">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Default PDF Opener', 'برنامه پیش‌فرض باز کردن PDF')}</h3>
+          <span class="sg-meta-mono">${osBadgeLabel}</span>
+        </div>
+        <div class="sg-group">
+          <div class="sg-row sg-row-stacked">
+            <div class="sg-default-pdf-row">
+              <div class="sg-row-body">
+                <div class="sg-row-title">${tr('Use veditor as your primary PDF editor', 'تنظیم ودیتور به‌عنوان ویرایشگر اصلی PDF')}</div>
+                <div class="sg-row-desc">${defaultPdfDesc}</div>
+              </div>
+              <button type="button" id="set-default-pdf-btn" class="secondary-btn sg-default-pdf-btn">
+                ${getIconSvg('fileText', 14)}
+                <span>${tr('Set as Default PDF Opener', 'تنظیم به‌عنوان پیش‌فرض PDF')}</span>
+              </button>
+            </div>
+            <div id="default-pdf-status" class="about-update-status" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- Page Flow Visual Cards -->
       <section class="sg-section">
         <div class="sg-section-head">
@@ -1481,11 +1922,9 @@ function renderLanguageTab(app: AppSettings): string {
  * 9. ABOUT (Swiss Editorial Studio Colophon)
  * -------------------------------------------------------------------------- */
 function renderAboutTab(app: AppSettings): string {
-  const platformLabel = isElectron()
-    ? tr('Desktop App (Electron)', 'نسخه دسکتاپ (الکترون)')
-    : isDesktop()
-      ? tr('Desktop App', 'نسخه دسکتاپ')
-      : tr('Web & Extension', 'وب و اکستنشن');
+  const platformLabel = isDesktop()
+    ? tr('Desktop App', 'نسخه دسکتاپ')
+    : tr('Web & Extension', 'وب و اکستنشن');
 
   return `
     <div class="about-pane">

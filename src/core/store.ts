@@ -27,9 +27,25 @@ import { getSystemDpi } from '../utils/dpi';
 import { pruneUnsupportedAnnotations } from '../annotations/migrate';
 import { DEFAULT_APP_FONT } from './fonts';
 
+import {
+  CustomToolbarSlot,
+  createCustomToolbarSlot,
+  extractToolOptionsSnapshot,
+  extractToolSettingsSnapshot,
+  getGroupSettingKeys,
+  getToolSettingKeys,
+  getToolSettingsGroup,
+  insertSlotInOrder,
+  isCustomToolbarSlotId,
+  normalizeToolbarOrder,
+  parsePersistedToolbarState,
+} from './toolbar-slots';
+
 export interface ToolbarLayoutItem {
-  id: ToolType;
+  id: string;
+  tool: ToolType;
   visible: boolean;
+  customSlot?: CustomToolbarSlot;
 }
 
 const TOOLBAR_LAYOUT_KEY = 'veditor_toolbar_layout';
@@ -134,6 +150,7 @@ class StateStore {
     autoHideHeaderInFullscreen: true,
     targetDPI: 150,
     toolbarDock: 'top',
+    toolbarEdgeBar: false,
     customPalette: [],
     removedDefaultColors: [],
     checkUpdatesOnStartup: true
@@ -161,9 +178,18 @@ class StateStore {
   private _searchQuery: string = '';
   private _textSelection: PdfTextSelection | null = null;
 
-  // Toolbar customization (order + visibility persisted; arranged in Settings)
-  private _toolbarOrder: ToolType[] = [...DEFAULT_TOOLBAR_ORDER];
-  private _toolbarHidden: ToolType[] = [];
+  // Toolbar customization (order, visibility, and unlimited custom tool slots persisted; arranged in Settings)
+  private _toolbarOrder: string[] = [...DEFAULT_TOOLBAR_ORDER];
+  private _toolbarHidden: string[] = [];
+  private _customToolbarSlots: CustomToolbarSlot[] = [];
+  private _activeToolbarSlotId: string | null = null;
+  private _builtinToolSnapshots: Record<
+    string,
+    {
+      settings: Partial<ToolSettings>;
+      options?: Partial<Record<ToolOptionKey, boolean>>;
+    }
+  > = {};
 
   // UI Panels State
   private _sidebarOpen: boolean = false;
@@ -187,29 +213,6 @@ class StateStore {
     if (typeof window !== 'undefined' && window.matchMedia) {
       const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
       this._appSettings.theme = prefersDark ? 'dark' : 'light';
-    }
-
-    // Load persisted toolbar layout (unknown ids dropped, new tools appended).
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const savedLayout = localStorage.getItem(TOOLBAR_LAYOUT_KEY);
-        if (savedLayout) {
-          const parsed = JSON.parse(savedLayout) as { order?: string[]; hidden?: string[] };
-          const known = new Set<string>(DEFAULT_TOOLBAR_ORDER);
-          if (Array.isArray(parsed.order)) {
-            const ordered = [...new Set(parsed.order.filter(id => known.has(id)) as ToolType[])];
-            for (const id of DEFAULT_TOOLBAR_ORDER) {
-              if (!ordered.includes(id)) ordered.push(id);
-            }
-            this._toolbarOrder = ordered;
-          }
-          if (Array.isArray(parsed.hidden)) {
-            this._toolbarHidden = (parsed.hidden.filter(id => known.has(id)) as ToolType[]);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to load toolbar layout from localStorage:', e);
     }
 
     // Load persisted settings from localStorage if available
@@ -249,6 +252,22 @@ class StateStore {
       }
     } catch (e) {
       console.warn('Failed to load settings from localStorage:', e);
+    }
+
+    // Load persisted toolbar layout + custom tool slots (unknown ids dropped, new tools appended).
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const savedLayout = localStorage.getItem(TOOLBAR_LAYOUT_KEY);
+        const parsed = parsePersistedToolbarState(savedLayout);
+        if (parsed) {
+          this._toolbarOrder = parsed.order;
+          this._toolbarHidden = parsed.hidden;
+          this._customToolbarSlots = parsed.customSlots;
+          this._builtinToolSnapshots = parsed.builtinSnapshots;
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to load toolbar layout from localStorage:', e);
     }
   }
 
@@ -309,7 +328,24 @@ class StateStore {
   public beginZoomAdjust() { this._zoomAdjusting = true; }
   public endZoomAdjust() { this._zoomAdjusting = false; }
   get activeTool() { return this._activeTool; }
+  get activeToolbarSlotId() { return this._activeToolbarSlotId; }
+  get customToolbarSlots(): CustomToolbarSlot[] { return this._customToolbarSlots; }
+  public getCustomToolbarSlot(id: string): CustomToolbarSlot | undefined {
+    return this._customToolbarSlots.find((s) => s.id === id);
+  }
   get toolSettings() { return this._toolSettings; }
+  /**
+   * Returns built-in tool settings (unaffected by an active custom toolbar slot)
+   * so built-in toolbar indicators always reflect their own independent settings.
+   */
+  public getBuiltinToolSettings(): ToolSettings {
+    if (!this._activeToolbarSlotId) return this._toolSettings;
+    const merged: ToolSettings = { ...this._toolSettings };
+    for (const snap of Object.values(this._builtinToolSnapshots)) {
+      Object.assign(merged, snap.settings);
+    }
+    return merged;
+  }
   get appSettings() { return this._appSettings; }
   get selectedAnnotationIds() { return this._selectedAnnotationIds; }
   get clipboardAnnotations() { return this._clipboardAnnotations; }
@@ -604,9 +640,67 @@ class StateStore {
     this.notify();
   }
 
+  private captureBuiltinSnapshotForGroup(tool: ToolType): void {
+    const group = getToolSettingsGroup(tool);
+    const settings = extractToolSettingsSnapshot(tool, this._toolSettings, true);
+    const options = extractToolOptionsSnapshot(tool, this._toolSettings);
+    this._builtinToolSnapshots[group] = {
+      settings: { ...(this._builtinToolSnapshots[group]?.settings ?? {}), ...settings },
+      ...(options ? { options: { ...(this._builtinToolSnapshots[group]?.options ?? {}), ...options } } : {}),
+    };
+  }
+
+  private restoreBuiltinSnapshotForGroup(group: string): void {
+    const snap = this._builtinToolSnapshots[group];
+    if (!snap) return;
+    this._toolSettings = { ...this._toolSettings, ...snap.settings };
+    if (snap.options) {
+      const nextSnap15 = { ...this._toolSettings.snapAngle15 };
+      const nextConnect = { ...this._toolSettings.connectLines };
+      for (const segTool of SEGMENT_TOOLS) {
+        if (getToolSettingsGroup(segTool) === group) {
+          if (snap.options.snapAngle15 !== undefined) nextSnap15[segTool] = snap.options.snapAngle15;
+          if (snap.options.connectLines !== undefined) nextConnect[segTool] = snap.options.connectLines;
+        }
+      }
+      this._toolSettings = {
+        ...this._toolSettings,
+        snapAngle15: nextSnap15,
+        connectLines: nextConnect,
+      };
+    }
+  }
+
+  private persistToolSettingsSafe(): void {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const toSave = this.getBuiltinToolSettings();
+        localStorage.setItem('veditor_tool_settings', JSON.stringify(toSave));
+      }
+    } catch (e) {
+      console.warn('Failed to persist tool settings:', e);
+    }
+  }
+
   public setActiveTool(tool: ToolType) {
+    let changed = false;
+    if (this._activeToolbarSlotId !== null) {
+      const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+      this._activeToolbarSlotId = null;
+      if (prevSlot) {
+        this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
+      }
+      changed = true;
+    }
+
     if (tool === 'measure-distance' || tool === 'measure-area' || tool === 'measure-angle') {
-      this._toolSettings = { ...this._toolSettings, measureMode: tool };
+      if (this._toolSettings.measureMode !== tool) {
+        this._toolSettings = { ...this._toolSettings, measureMode: tool };
+        if (this._builtinToolSnapshots.measure) {
+          this._builtinToolSnapshots.measure.settings.measureMode = tool;
+        }
+        changed = true;
+      }
     }
     if (this._activeTool !== tool) {
       this._activeTool = tool;
@@ -614,18 +708,132 @@ class StateStore {
         this._selectedAnnotationIds.clear();
         this._textSelection = null;
       }
+      changed = true;
+    }
+    if (changed) {
       this.notify();
     }
   }
 
+  /**
+   * Activates a persistent custom toolbar slot, applying its saved independent
+   * settings without overwriting the built-in tool's baseline settings.
+   */
+  public activateToolbarSlot(slotId: string): void {
+    const slot = this.getCustomToolbarSlot(slotId);
+    if (!slot) return;
+
+    const targetGroup = getToolSettingsGroup(slot.tool);
+    if (this._activeToolbarSlotId === null) {
+      // Preserve built-in settings for the target group before applying custom slot values
+      this.captureBuiltinSnapshotForGroup(slot.tool);
+    } else if (this._activeToolbarSlotId !== slotId) {
+      const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+      if (prevSlot) {
+        const prevGroup = getToolSettingsGroup(prevSlot.tool);
+        this.restoreBuiltinSnapshotForGroup(prevGroup);
+      }
+      if (!this._builtinToolSnapshots[targetGroup]) {
+        this.captureBuiltinSnapshotForGroup(slot.tool);
+      }
+    }
+
+    // Start from built-in defaults for this group, then layer the custom slot's saved settings
+    this.restoreBuiltinSnapshotForGroup(targetGroup);
+    const nextSettings: ToolSettings = {
+      ...this._toolSettings,
+      ...slot.settings,
+    };
+    if (slot.options && SEGMENT_TOOLS.includes(slot.tool)) {
+      nextSettings.snapAngle15 = {
+        ...nextSettings.snapAngle15,
+        ...(slot.options.snapAngle15 !== undefined ? { [slot.tool]: slot.options.snapAngle15 } : {}),
+      };
+      nextSettings.connectLines = {
+        ...nextSettings.connectLines,
+        ...(slot.options.connectLines !== undefined ? { [slot.tool]: slot.options.connectLines } : {}),
+      };
+    }
+
+    this._toolSettings = nextSettings;
+    this._activeToolbarSlotId = slot.id;
+
+    const resolvedTool: ToolType =
+      slot.tool === 'measure-distance'
+        ? (slot.settings.measureMode || 'measure-distance')
+        : slot.tool;
+
+    this._activeTool = resolvedTool;
+    if (resolvedTool !== 'select') {
+      this._selectedAnnotationIds.clear();
+      this._textSelection = null;
+    }
+    this.notify();
+  }
+
   public updateToolSettings(partial: Partial<ToolSettings>) {
     this._toolSettings = { ...this._toolSettings, ...partial };
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        localStorage.setItem('veditor_tool_settings', JSON.stringify(this._toolSettings));
+
+    const activeSlot = this._activeToolbarSlotId
+      ? this.getCustomToolbarSlot(this._activeToolbarSlotId)
+      : undefined;
+
+    if (activeSlot) {
+      const ownedKeys = new Set<keyof ToolSettings>(getToolSettingKeys(activeSlot.tool));
+      let slotMutated = false;
+      const nextSlotSettings: Partial<ToolSettings> = { ...activeSlot.settings };
+      const builtinPatch: Partial<ToolSettings> = {};
+
+      for (const [rawKey, val] of Object.entries(partial) as Array<[keyof ToolSettings, unknown]>) {
+        if (ownedKeys.has(rawKey)) {
+          (nextSlotSettings as Record<string, unknown>)[rawKey] = val;
+          slotMutated = true;
+        } else if (rawKey === 'snapAngle15' || rawKey === 'connectLines') {
+          if (SEGMENT_TOOLS.includes(activeSlot.tool)) {
+            const map = val as Partial<Record<ToolType, boolean>> | undefined;
+            if (map && map[activeSlot.tool] !== undefined) {
+              activeSlot.options = {
+                ...(activeSlot.options ?? {}),
+                [rawKey]: map[activeSlot.tool] === true,
+              };
+              slotMutated = true;
+            }
+          }
+        } else {
+          (builtinPatch as Record<string, unknown>)[rawKey] = val;
+        }
       }
-    } catch (e) {
-      console.warn('Failed to persist tool settings:', e);
+
+      if (slotMutated) {
+        activeSlot.settings = nextSlotSettings;
+        this.persistToolbarLayout();
+      }
+      if (Object.keys(builtinPatch).length > 0) {
+        // Also update built-in snapshots for any non-owned keys if they belong to another group
+        for (const [group, snap] of Object.entries(this._builtinToolSnapshots)) {
+          const groupKeys = new Set(getGroupSettingKeys(group));
+          for (const [k, v] of Object.entries(builtinPatch) as Array<[keyof ToolSettings, unknown]>) {
+            if (groupKeys.has(k)) {
+              (snap.settings as Record<string, unknown>)[k] = v;
+            }
+          }
+        }
+        this.persistToolSettingsSafe();
+      }
+    } else {
+      // Built-in tool is active: keep matching built-in snapshots synchronized
+      for (const [group, snap] of Object.entries(this._builtinToolSnapshots)) {
+        const groupKeys = new Set(getGroupSettingKeys(group));
+        for (const [k, v] of Object.entries(partial) as Array<[keyof ToolSettings, unknown]>) {
+          if (groupKeys.has(k)) {
+            (snap.settings as Record<string, unknown>)[k] = v;
+          }
+        }
+      }
+      this.persistToolSettingsSafe();
+      if (this._customToolbarSlots.length > 0) {
+        this.persistToolbarLayout();
+      }
     }
     this.notify();
   }
@@ -861,48 +1069,148 @@ class StateStore {
 
   // Toolbar customization
 
-  /** Ordered toolbar tools with visibility, merged against known tools. */
+  /** Ordered toolbar tools (built-in + unlimited custom slots) with visibility. */
   get toolbarLayout(): ToolbarLayoutItem[] {
     const hidden = new Set(this._toolbarHidden);
-    return this._toolbarOrder.map(id => ({ id, visible: !hidden.has(id) }));
+    const slotMap = new Map(this._customToolbarSlots.map((s) => [s.id, s]));
+    const items: ToolbarLayoutItem[] = [];
+    for (const id of this._toolbarOrder) {
+      const slot = slotMap.get(id);
+      if (slot) {
+        items.push({ id: slot.id, tool: slot.tool, visible: !hidden.has(slot.id), customSlot: slot });
+      } else if (!isCustomToolbarSlotId(id)) {
+        items.push({ id, tool: id as ToolType, visible: !hidden.has(id) });
+      }
+    }
+    return items;
   }
 
   private persistToolbarLayout() {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        localStorage.setItem(TOOLBAR_LAYOUT_KEY, JSON.stringify({
-          order: this._toolbarOrder,
-          hidden: this._toolbarHidden
-        }));
+        localStorage.setItem(
+          TOOLBAR_LAYOUT_KEY,
+          JSON.stringify({
+            order: this._toolbarOrder,
+            hidden: this._toolbarHidden,
+            customSlots: this._customToolbarSlots,
+            builtinSnapshots: this._builtinToolSnapshots,
+          })
+        );
       }
     } catch (e) {
       console.warn('Failed to persist toolbar layout:', e);
     }
   }
 
-  public setToolbarOrder(ids: ToolType[]) {
-    const known = new Set<string>(DEFAULT_TOOLBAR_ORDER);
-    // Dedupe defensively: a duplicated id would render the tool twice and
-    // could no longer be reasoned about by position.
-    const ordered = [...new Set(ids.filter(id => known.has(id)) as ToolType[])];
-    for (const id of DEFAULT_TOOLBAR_ORDER) {
-      if (!ordered.includes(id)) ordered.push(id);
-    }
-    this._toolbarOrder = ordered;
+  public setToolbarOrder(ids: string[]) {
+    const customIds = this._customToolbarSlots.map((s) => s.id);
+    this._toolbarOrder = normalizeToolbarOrder(ids, customIds);
     this.persistToolbarLayout();
     this.notify();
   }
 
-  public setToolbarHidden(ids: ToolType[]) {
-    const known = new Set<string>(DEFAULT_TOOLBAR_ORDER);
-    this._toolbarHidden = ids.filter(id => known.has(id));
+  public setToolbarHidden(ids: string[]) {
+    const known = new Set<string>([
+      ...DEFAULT_TOOLBAR_ORDER,
+      ...this._customToolbarSlots.map((s) => s.id),
+    ]);
+    this._toolbarHidden = [...new Set(ids.filter((id) => known.has(id)))];
+    this.persistToolbarLayout();
+    this.notify();
+  }
+
+  /** Creates and persists a brand-new custom toolbar slot (unlimited count). */
+  public addCustomToolbarSlot(
+    tool: ToolType,
+    overrides?: {
+      label?: string;
+      settings?: Partial<ToolSettings>;
+      options?: Partial<Record<ToolOptionKey, boolean>>;
+    }
+  ): CustomToolbarSlot {
+    const baseSettings = this.getBuiltinToolSettings();
+    const group = getToolSettingsGroup(tool);
+    if (!this._builtinToolSnapshots[group]) {
+      const snapSettings = extractToolSettingsSnapshot(tool, baseSettings, true);
+      const snapOpts = extractToolOptionsSnapshot(tool, baseSettings);
+      this._builtinToolSnapshots[group] = {
+        settings: snapSettings,
+        ...(snapOpts ? { options: snapOpts } : {}),
+      };
+    }
+
+    const slot = createCustomToolbarSlot(tool, this._customToolbarSlots, baseSettings, overrides);
+    this._customToolbarSlots = [...this._customToolbarSlots, slot];
+    const slotMap = new Map(this._customToolbarSlots.map((s) => [s.id, s]));
+    this._toolbarOrder = insertSlotInOrder(this._toolbarOrder, tool, slot.id, slotMap);
+    this.persistToolbarLayout();
+    this.notify();
+    return slot;
+  }
+
+  /** Updates a custom slot's label or saved settings and persists immediately. */
+  public updateCustomToolbarSlot(
+    slotId: string,
+    patch: {
+      label?: string;
+      settings?: Partial<ToolSettings>;
+      options?: Partial<Record<ToolOptionKey, boolean>>;
+    }
+  ): void {
+    const idx = this._customToolbarSlots.findIndex((s) => s.id === slotId);
+    if (idx === -1) return;
+    const prev = this._customToolbarSlots[idx];
+    const updated: CustomToolbarSlot = {
+      ...prev,
+      ...(patch.label !== undefined ? { label: patch.label.trim() } : {}),
+      ...(patch.settings ? { settings: { ...prev.settings, ...patch.settings } } : {}),
+      ...(patch.options ? { options: { ...(prev.options ?? {}), ...patch.options } } : {}),
+    };
+    const nextList = [...this._customToolbarSlots];
+    nextList[idx] = updated;
+    this._customToolbarSlots = nextList;
+
+    // If this custom slot is currently active, mirror its updated settings live
+    if (this._activeToolbarSlotId === slotId && patch.settings) {
+      this._toolSettings = { ...this._toolSettings, ...patch.settings };
+      if (updated.tool === 'measure-distance' && patch.settings.measureMode) {
+        this._activeTool = patch.settings.measureMode;
+      }
+    }
+    this.persistToolbarLayout();
+    this.notify();
+  }
+
+  /** Deletes a custom toolbar slot permanently and cleans up active selection if needed. */
+  public removeCustomToolbarSlot(slotId: string): void {
+    const target = this.getCustomToolbarSlot(slotId);
+    if (!target) return;
+
+    if (this._activeToolbarSlotId === slotId) {
+      this._activeToolbarSlotId = null;
+      this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(target.tool));
+    }
+
+    this._customToolbarSlots = this._customToolbarSlots.filter((s) => s.id !== slotId);
+    this._toolbarOrder = this._toolbarOrder.filter((id) => id !== slotId);
+    this._toolbarHidden = this._toolbarHidden.filter((id) => id !== slotId);
     this.persistToolbarLayout();
     this.notify();
   }
 
   public resetToolbarLayout() {
+    if (this._activeToolbarSlotId !== null) {
+      const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+      this._activeToolbarSlotId = null;
+      if (prevSlot) {
+        this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
+      }
+    }
+    this._customToolbarSlots = [];
     this._toolbarOrder = [...DEFAULT_TOOLBAR_ORDER];
     this._toolbarHidden = [];
+    this._builtinToolSnapshots = {};
     this.persistToolbarLayout();
     this.notify();
   }

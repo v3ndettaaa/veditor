@@ -2056,6 +2056,7 @@ body.theme-light .sg-seg-btn.is-active {
 }
 
 .sg-tool-icon {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2068,19 +2069,56 @@ body.theme-light .sg-seg-btn.is-active {
   flex-shrink: 0;
 }
 
-.sg-tool-name {
+.sg-tool-color-dot {
+  position: absolute;
+  bottom: -2px;
+  inset-inline-end: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-surface-elevated);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.sg-tool-info {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sg-tool-name {
   font-family: var(--font-display);
   font-size: 12.75px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sg-tool-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sg-tool-rename-input {
+  height: 26px !important;
+  padding: 2px 8px !important;
+  font-size: 12.5px !important;
+  max-width: 220px;
 }
 
 .sg-tool-actions {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
@@ -2115,6 +2153,301 @@ body.theme-light .sg-seg-btn.is-active {
 .sg-order-btn:disabled {
   opacity: 0.3;
   cursor: default;
+}
+
+.sg-tool-dup-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+}
+
+.sg-tool-delete-btn:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-surface));
+}
+
+/* Add Custom Tool Composer Panel */
+.sg-add-tool-panel {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sg-tool-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sg-tool-picker-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: start;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+  min-width: 0;
+}
+
+.sg-tool-picker-btn:hover {
+  border-color: var(--border-medium);
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.sg-tool-picker-btn.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+  color: var(--text-primary);
+}
+
+.sg-tool-picker-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: inherit;
+}
+
+.sg-tool-picker-btn.is-selected .sg-tool-picker-icon {
+  color: var(--accent);
+}
+
+.sg-tool-picker-label {
+  font-family: var(--font-display);
+  font-size: 11.75px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sg-add-tool-config {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sg-add-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sg-add-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sg-add-field-grow {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.sg-add-field-num {
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.sg-add-field-label {
+  font-size: 11.25px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.sg-text-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.sg-text-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.sg-num-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sg-num-input {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  padding-inline-end: 26px;
+}
+
+.sg-num-unit {
+  position: absolute;
+  inset-inline-end: 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.sg-add-color-row {
+  justify-content: space-between;
+}
+
+.sg-add-swatches {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.sg-add-swatch {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--swatch-color);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.25), 0 1px 2px rgba(0, 0, 0, 0.2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  cursor: pointer;
+  padding: 0;
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+body.theme-light .sg-add-swatch {
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.sg-add-swatch:hover {
+  transform: scale(1.1);
+}
+
+.sg-add-swatch.is-selected {
+  box-shadow: 0 0 0 2px var(--bg-surface-elevated), 0 0 0 3.5px var(--accent);
+}
+
+.sg-add-custom-color {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.sg-add-custom-swatch {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444);
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.sg-add-custom-swatch::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--custom-swatch, #ef4444);
+  border: 1.5px solid var(--bg-surface-elevated);
+  pointer-events: none;
+}
+
+.sg-add-custom-swatch:hover {
+  transform: scale(1.1);
+}
+
+.sg-add-custom-swatch.is-selected {
+  box-shadow: 0 0 0 2px var(--bg-surface-elevated), 0 0 0 3.5px var(--accent);
+}
+
+.sg-add-preset-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sg-add-measure-row {
+  justify-content: space-between;
+}
+
+.sg-add-tool-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.sg-add-tool-hint {
+  font-size: 11.25px;
+  color: var(--text-tertiary);
+  line-height: 1.4;
+  flex: 1 1 200px;
+}
+
+.sg-primary-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 33px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  background: var(--accent);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 12.25px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.sg-primary-btn:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 4px 12px -2px color-mix(in srgb, var(--accent) 45%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.sg-primary-btn:active {
+  transform: translateY(0.5px);
+}
+
+@media (max-width: 640px) {
+  .sg-tool-picker-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 /* 3. Pen & Input — SVG Pressure Curve & Taper Cards */
@@ -4503,6 +4836,23 @@ body.theme-light .about-emblem {
   min-height: 32px;
   padding: 0 13px;
   font-family: var(--font-family);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sg-default-pdf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sg-default-pdf-btn {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 0 14px;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;

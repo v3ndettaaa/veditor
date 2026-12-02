@@ -28,9 +28,9 @@ interface PadGeom {
 
 const GEOM_KEY = 'veditor_scratchpad_geom';
 const STROKES_KEY = 'veditor_scratchpad_strokes_v2';
-const DEFAULT_GEOM: PadGeom = { x: -360, y: 70, w: 340, h: 420 };
-const MIN_W = 180;
-const MIN_H = 140;
+const DEFAULT_GEOM: PadGeom = { x: -384, y: 70, w: 364, h: 420 };
+const MIN_W = 260;
+const MIN_H = 160;
 
 function loadGeom(): PadGeom {
   try {
@@ -110,6 +110,7 @@ export class ScratchpadComponent {
             <button id="scratchpad-pan-btn" class="view-btn" title="${tr('Pan / Scroll', 'جابه‌جایی بوم')}">${getIconSvg('hand', 14)}</button>
             <button id="scratchpad-recenter-btn" class="view-btn" title="${tr('Recenter', 'بازگشت به مرکز')}">${getIconSvg('recenter', 14)}</button>
             <button id="scratchpad-min-btn" class="view-btn" title="${tr('Minimize', 'کوچک کردن')}">–</button>
+            <button id="scratchpad-close-btn" class="view-btn scratchpad-close-btn" title="${tr('Close scratchpad', 'بستن چرک‌نویس')}" aria-label="${tr('Close scratchpad', 'بستن چرک‌نویس')}">${getIconSvg('close', 14)}</button>
           </div>
         </div>
         <div class="scratchpad-body">
@@ -166,6 +167,12 @@ export class ScratchpadComponent {
       this._container.querySelector('#scratchpad-recenter-btn')?.setAttribute('title', tr('Recenter', 'بازگشت به مرکز'));
       this._container.querySelector('#scratchpad-clear-btn')?.setAttribute('title', tr('Clear pad', 'پاک کردن کل چرک‌نویس'));
       this._container.querySelector('#scratchpad-export-btn')?.setAttribute('title', tr('Export as PNG', 'ذخیره به عنوان تصویر PNG'));
+      const closeBtn = this._container.querySelector('#scratchpad-close-btn');
+      if (closeBtn) {
+        const closeLabel = tr('Close scratchpad', 'بستن چرک‌نویس');
+        closeBtn.setAttribute('title', closeLabel);
+        closeBtn.setAttribute('aria-label', closeLabel);
+      }
     }
     const doc = store.activeDocument;
     const open = store.scratchpadOpen && !!doc;
@@ -398,6 +405,10 @@ export class ScratchpadComponent {
       // Delegated minimize toggle: sync() swaps the button's inner icon on
       // every store notify, so a listener bound to the icon (or a click whose
       // target was replaced mid-press) could miss. The header always exists.
+      if (target.closest('#scratchpad-close-btn')) {
+        store.setScratchpadOpen(false);
+        return;
+      }
       if (target.closest('#scratchpad-min-btn')) {
         store.setScratchpadMinimized(!store.scratchpadMinimized);
         return;

@@ -71,6 +71,30 @@ test('afterPack wraps Linux executable and launches native Wayland + pinch flags
     assert.match(x11Out, /HINT=auto/);
     assert.match(x11Out, /ARG=--ozone-platform-hint=auto/);
     assert.match(x11Out, /ARG=--enable-pinch/);
+    assert.doesNotMatch(x11Out, /ARG=--no-sandbox/);
+
+    // 5. AppImage launch without SUID chrome-sandbox injects --no-sandbox automatically
+    //    so Linux file manager "Open With" never silently crashes.
+    const appImageOut = execFileSync(exePath, ['file:///tmp/my%20doc.pdf'], {
+      env: {
+        PATH: process.env.PATH || '/usr/bin:/bin',
+        WAYLAND_DISPLAY: 'wayland-1',
+        APPIMAGE: '/home/user/Applications/veditor.AppImage'
+      },
+      encoding: 'utf8'
+    });
+    assert.match(appImageOut, /ARG=--no-sandbox/);
+    assert.match(appImageOut, /ARG=file:\/\/\/tmp\/my%20doc\.pdf/);
+
+    // 6. Explicit --no-sandbox is not duplicated
+    const explicitNoSandboxOut = execFileSync(exePath, ['--no-sandbox', '/tmp/a.pdf'], {
+      env: {
+        PATH: process.env.PATH || '/usr/bin:/bin',
+        APPIMAGE: '/home/user/Applications/veditor.AppImage'
+      },
+      encoding: 'utf8'
+    });
+    assert.equal((explicitNoSandboxOut.match(/ARG=--no-sandbox/g) || []).length, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -390,20 +414,33 @@ test('preload does not launch phantom JS coast after decelerating Wayland fling 
   assert.ok(h.scroller.dispatched.some((e) => e.type === 'veditor:kinetic-scroll-end'));
 });
 
-test('Electron Linux packaging generates a full NxN.png hicolor icon set and matching desktop Icon entry', async () => {
+test('Electron Linux packaging generates a full NxN.png hicolor icon set, removes Electron from app metadata, and keeps electron only in release artifact names', async () => {
   const builderCfg = fs.readFileSync(path.resolve(process.cwd(), 'electron/electron-builder.yml'), 'utf8');
-  assert.match(builderCfg, /executableName:\s*veditor-electron/);
+  assert.match(builderCfg, /executableName:\s*veditor\b/);
   assert.match(builderCfg, /icon:\s*build\/icons\b/);
-  assert.match(builderCfg, /Icon:\s*veditor-electron\b/);
+  assert.match(builderCfg, /Icon:\s*veditor\b/);
+  assert.match(builderCfg, /Name:\s*veditor\b/);
+  assert.match(builderCfg, /StartupWMClass:\s*veditor\b/);
+  assert.doesNotMatch(builderCfg, /Name:\s*veditor\s*\(Electron\)/i);
+  assert.doesNotMatch(builderCfg, /Icon:\s*veditor-electron\b/);
+  assert.match(builderCfg, /artifactName:\s*veditor-electron-\$\{version\}-linux-\$\{arch\}\.\$\{ext\}/);
   assert.doesNotMatch(builderCfg, /icon:\s*\.\.\/src-tauri\/icons\/icon\.png/);
+
+  const electronPkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'electron/package.json'), 'utf8'));
+  assert.equal(electronPkg.name, 'veditor');
+  assert.doesNotMatch(electronPkg.description, /electron/i);
 
   const buildScript = fs.readFileSync(path.resolve(process.cwd(), 'electron/build-linux.mjs'), 'utf8');
   assert.match(buildScript, /ensureLinuxHicolorIcons/);
 
   const { ensureLinuxHicolorIcons, HICOLOR_SIZES, decodePngRgba } = await import('./generate-linux-icons.mjs');
-  const tmpIconsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-icons-'));
+  const tmpBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-icons-'));
+  const tmpIconsDir = path.join(tmpBuildDir, 'icons');
   try {
     ensureLinuxHicolorIcons({ iconsDir: tmpIconsDir, repoRoot: process.cwd() });
+
+    // Root build/icon.png (512x512) must also exist for AppImage .DirIcon fallback
+    assert.equal(fs.existsSync(path.join(tmpBuildDir, 'icon.png')), true);
 
     for (const size of HICOLOR_SIZES) {
       const filePath = path.join(tmpIconsDir, `${size}x${size}.png`);
@@ -426,7 +463,7 @@ test('Electron Linux packaging generates a full NxN.png hicolor icon set and mat
       assert.ok(opaquePixels > 0, `Generated ${size}x${size}.png should contain visible pixels`);
     }
   } finally {
-    fs.rmSync(tmpIconsDir, { recursive: true, force: true });
+    fs.rmSync(tmpBuildDir, { recursive: true, force: true });
   }
 });
 
@@ -562,6 +599,90 @@ test('AppImage build injects dynamic X-AppImage-* desktop metadata, embeds ELF .
   assert.match(releaseYml, /readelf -p \.upd_info/);
   assert.match(releaseYml, /dist\/electron\/\*electron\*\.AppImage\.zsync/);
 });
+
+test('desktop-integration decodes Linux file:// URIs (spaces & Persian UTF-8), skips flags, and registers default PDF opener with hicolor icons', async () => {
+  const {
+    parsePdfArg,
+    extractPdfArg,
+    buildLinuxDesktopEntry,
+    updateMimeAppsList,
+    registerDefaultPdfOpener
+  } = require('./desktop-integration.cjs');
+  const { ensureLinuxHicolorIcons } = await import('./generate-linux-icons.mjs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-desktop-int-'));
+  try {
+    // 1. file:// URI with spaces + Persian UTF-8 characters
+    const spacePdf = path.join(tmpDir, 'My Lecture Notes.pdf');
+    const persianPdf = path.join(tmpDir, 'جزوه ریاضی ۱.pdf');
+    fs.writeFileSync(spacePdf, '%PDF-1.4\n');
+    fs.writeFileSync(persianPdf, '%PDF-1.4\n');
+
+    const spaceUri = `file://${encodeURI(spacePdf)}`;
+    const persianUri = `file://${encodeURI(persianPdf)}`;
+
+    assert.equal(parsePdfArg(spaceUri), spacePdf);
+    assert.equal(parsePdfArg(persianUri), persianPdf);
+    assert.equal(parsePdfArg(`"${spacePdf}"`), spacePdf);
+    assert.equal(parsePdfArg('My Lecture Notes.pdf', tmpDir), spacePdf);
+    assert.equal(parsePdfArg('--no-sandbox'), null);
+    assert.equal(
+      extractPdfArg(['/usr/bin/veditor', '--no-sandbox', '--ozone-platform=wayland', spaceUri], tmpDir, true),
+      spacePdf
+    );
+
+    // 2. Desktop entry has clean veditor branding (zero "Electron")
+    const entry = buildLinuxDesktopEntry({
+      execPath: '/home/user/My Apps/veditor.AppImage',
+      iconPath: '/home/user/.local/share/icons/hicolor/256x256/apps/veditor.png'
+    });
+    assert.match(entry, /^Name=veditor$/m);
+    assert.match(entry, /^Exec="\/home\/user\/My Apps\/veditor\.AppImage" %U$/m);
+    assert.match(entry, /^MimeType=application\/pdf;$/m);
+    assert.doesNotMatch(entry, /electron/i);
+
+    // 3. mimeapps.list updater sets Default Applications and preserves unrelated associations
+    const updatedMime = updateMimeAppsList(
+      '[Default Applications]\ntext/plain=kate.desktop\napplication/pdf=okular.desktop\n\n[Added Associations]\napplication/pdf=okular.desktop;\n',
+      'veditor.desktop'
+    );
+    assert.match(updatedMime, /text\/plain=kate\.desktop/);
+    assert.match(updatedMime, /\[Default Applications\][\s\S]*application\/pdf=veditor\.desktop/);
+    assert.match(updatedMime, /\[Added Associations\][\s\S]*application\/pdf=veditor\.desktop;okular\.desktop;/);
+
+    // 4. Full Linux registration into isolated fake HOME
+    const fakeHome = path.join(tmpDir, 'home');
+    const fakeIcons = path.join(tmpDir, 'pkg-icons');
+    ensureLinuxHicolorIcons({ iconsDir: fakeIcons, repoRoot: process.cwd() });
+
+    const prevXdgData = process.env.XDG_DATA_HOME;
+    const prevXdgConfig = process.env.XDG_CONFIG_HOME;
+    delete process.env.XDG_DATA_HOME;
+    delete process.env.XDG_CONFIG_HOME;
+    try {
+      const res = await registerDefaultPdfOpener({
+        platform: 'linux',
+        execPath: spacePdf,
+        iconSourceDir: fakeIcons,
+        homeDir: fakeHome,
+        version: '6.1.0'
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.os, 'linux');
+      assert.equal(fs.existsSync(path.join(fakeHome, '.local/share/applications/veditor.desktop')), true);
+      assert.equal(fs.existsSync(path.join(fakeHome, '.local/share/icons/hicolor/256x256/apps/veditor.png')), true);
+      assert.equal(fs.existsSync(path.join(fakeHome, '.local/share/pixmaps/veditor.png')), true);
+      const mimeContent = fs.readFileSync(path.join(fakeHome, '.config/mimeapps.list'), 'utf8');
+      assert.match(mimeContent, /application\/pdf=veditor\.desktop/);
+    } finally {
+      if (prevXdgData !== undefined) process.env.XDG_DATA_HOME = prevXdgData;
+      if (prevXdgConfig !== undefined) process.env.XDG_CONFIG_HOME = prevXdgConfig;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

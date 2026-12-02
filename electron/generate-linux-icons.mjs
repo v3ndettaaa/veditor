@@ -297,5 +297,13 @@ export function ensureLinuxHicolorIcons({ iconsDir, repoRoot }) {
     fs.writeFileSync(targetPath, pngBuf);
   }
 
+  // Also mirror the 512x512 icon to build/icon.png so electron-builder / AppImage
+  // .DirIcon and desktop managers always find a high-resolution root icon.
+  const icon512 = path.join(iconsDir, '512x512.png');
+  const rootIcon = path.join(path.dirname(iconsDir), 'icon.png');
+  if (fs.existsSync(icon512) && !hasExactRgbaPng(rootIcon, 512)) {
+    fs.copyFileSync(icon512, rootIcon);
+  }
+
   return HICOLOR_SIZES.map((size) => path.join(iconsDir, `${size}x${size}.png`));
 }

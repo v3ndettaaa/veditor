@@ -8,6 +8,9 @@ import { JumpHistoryItem, PageInfo, ViewMode, MIN_ZOOM, MAX_ZOOM } from './types
 import { persistDocPosition } from '../io/storage';
 import { isElectron } from './platform';
 
+/** Horizontal breathing room (left + right combined) reserved by Fit Width. */
+export const FIT_WIDTH_PADDING = 16;
+
 export interface ViewportPageRect {
   pageIndex: number;
   top: number;
@@ -282,11 +285,11 @@ export class ViewportManager {
 
         const scaledW = baseW * zoom;
         const scaledH = baseH * zoom;
-        if (scaledW + 40 > maxContentWidth) {
-          maxContentWidth = scaledW + 40;
+        if (scaledW + FIT_WIDTH_PADDING > maxContentWidth) {
+          maxContentWidth = scaledW + FIT_WIDTH_PADDING;
         }
 
-        const left = Math.max(20, Math.floor((containerWidth - scaledW) / 2));
+        const left = Math.max(FIT_WIDTH_PADDING / 2, Math.floor((containerWidth - scaledW) / 2));
 
         this._pageLayouts.push({
           pageIndex: i,
@@ -309,8 +312,8 @@ export class ViewportManager {
 
       const scaledW = baseW * zoom;
       const scaledH = baseH * zoom;
-      maxContentWidth = Math.max(containerWidth, scaledW + 40);
-      const left = Math.max(20, Math.floor((containerWidth - scaledW) / 2));
+      maxContentWidth = Math.max(containerWidth, scaledW + FIT_WIDTH_PADDING);
+      const left = Math.max(FIT_WIDTH_PADDING / 2, Math.floor((containerWidth - scaledW) / 2));
 
       this._pageLayouts.push({
         pageIndex: activeIdx,
@@ -340,10 +343,10 @@ export class ViewportManager {
 
         const rowW = w1 + (page2 ? w2 + 16 : 0);
         const rowH = Math.max(h1, h2);
-        if (rowW + 40 > maxContentWidth) {
-          maxContentWidth = rowW + 40;
+        if (rowW + FIT_WIDTH_PADDING > maxContentWidth) {
+          maxContentWidth = rowW + FIT_WIDTH_PADDING;
         }
-        const startLeft = Math.max(20, Math.floor((containerWidth - rowW) / 2));
+        const startLeft = Math.max(FIT_WIDTH_PADDING / 2, Math.floor((containerWidth - rowW) / 2));
 
         this._pageLayouts.push({
           pageIndex: i,
@@ -698,16 +701,35 @@ export class ViewportManager {
   public fitToWidth(focal?: { x: number; y: number }): void {
     const doc = store.activeDocument;
     if (!doc || !this._scrollContainer) return;
-    const activePage = doc.pages[store.activePageIndex || 0] || doc.pages[0];
+    const activeIdx = Math.min(doc.pages.length - 1, Math.max(0, store.activePageIndex || 0));
+    const activePage = doc.pages[activeIdx] || doc.pages[0];
     if (!activePage) return;
-    const { width: baseW } = rotatedPageSize(activePage, store.pageRotations[store.activePageIndex || 0] || 0);
-    const containerW = this._scrollContainer.clientWidth - 64;
+
+    let baseW = rotatedPageSize(activePage, store.pageRotations[activeIdx] || 0).width;
+    let extraGap = 0;
+    if (store.viewMode === 'two-page') {
+      const spreadStart = activeIdx - (activeIdx % 2);
+      const p1 = doc.pages[spreadStart];
+      const p2 = spreadStart + 1 < doc.pages.length ? doc.pages[spreadStart + 1] : null;
+      if (p1) {
+        baseW = rotatedPageSize(p1, store.pageRotations[spreadStart] || 0).width;
+        if (p2) {
+          baseW += rotatedPageSize(p2, store.pageRotations[spreadStart + 1] || 0).width;
+          extraGap = 16;
+        }
+      }
+    }
+
+    const containerW = Math.max(120, this._scrollContainer.clientWidth - FIT_WIDTH_PADDING - extraGap);
     const targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, containerW / baseW));
     if (this._pageLayouts.length === 0 || store.isDocSwitching) {
       store.setZoom(targetZoom);
       return;
     }
     this.zoomByFactor(targetZoom / store.zoom, focal);
+    if (!focal && this._scrollContainer) {
+      this._scrollContainer.scrollLeft = 0;
+    }
   }
 
   public fitToPage() {

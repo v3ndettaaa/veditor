@@ -19,9 +19,181 @@ struct RustFileNode {
     children: Option<Vec<RustFileNode>>,
 }
 
-fn first_file_arg(args: impl Iterator<Item = String>) -> Option<String> {
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn parse_pdf_candidate(raw: &str, cwd: Option<&Path>) -> Option<String> {
+    let mut cleaned = raw.trim();
+    if cleaned.is_empty() || cleaned.starts_with('-') {
+        return None;
+    }
+    if (cleaned.starts_with('"') && cleaned.ends_with('"'))
+        || (cleaned.starts_with('\'') && cleaned.ends_with('\''))
+    {
+        cleaned = cleaned[1..cleaned.len().saturating_sub(1)].trim();
+    }
+    let decoded = if let Some(rest) = cleaned.strip_prefix("file://") {
+        let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+        percent_decode_utf8(path_part)
+    } else {
+        cleaned.to_string()
+    };
+
+    let candidate = PathBuf::from(&decoded);
+    let resolved = if candidate.is_absolute() {
+        candidate
+    } else if let Some(base) = cwd {
+        base.join(&candidate)
+    } else {
+        candidate
+    };
+
+    if resolved.is_file() {
+        Some(resolved.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
+fn first_file_arg(args: impl Iterator<Item = String>, cwd: Option<&Path>) -> Option<String> {
     args.skip(1) // skip argv[0], the executable path
-        .find(|a| !a.starts_with('-') && Path::new(a).is_file())
+        .find_map(|a| parse_pdf_candidate(&a, cwd))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DefaultPdfResult {
+    ok: bool,
+    os: &'static str,
+    needs_system_confirm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[tauri::command]
+async fn set_default_pdf_opener() -> Result<DefaultPdfResult, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let exec_path = std::env::var("APPIMAGE")
+            .ok()
+            .filter(|v| !v.is_empty() && Path::new(v).exists())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .ok_or_else(|| "Could not determine veditor executable path".to_string())?;
+
+        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+        let data_home = std::env::var("XDG_DATA_HOME")
+            .unwrap_or_else(|_| format!("{}/.local/share", home));
+        let config_home = std::env::var("XDG_CONFIG_HOME")
+            .unwrap_or_else(|_| format!("{}/.config", home));
+        let apps_dir = PathBuf::from(&data_home).join("applications");
+        std::fs::create_dir_all(&apps_dir).map_err(|e| e.to_string())?;
+
+        let escaped = exec_path
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('`', "\\`")
+            .replace('%', "%%");
+        let desktop_entry = format!(
+            "[Desktop Entry]\nType=Application\nName=veditor\nGenericName=PDF Editor\nComment=PDF reader and annotation studio\nExec=\"{}\" %U\nIcon=veditor\nTerminal=false\nCategories=Office;Utility;Viewer;\nMimeType=application/pdf;\nStartupNotify=true\nStartupWMClass=veditor\n",
+            escaped
+        );
+        let desktop_path = apps_dir.join("veditor.desktop");
+        std::fs::write(&desktop_path, desktop_entry).map_err(|e| e.to_string())?;
+
+        let _ = std::fs::create_dir_all(&config_home);
+        let _ = std::process::Command::new("xdg-mime")
+            .args(["default", "veditor.desktop", "application/pdf"])
+            .status();
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .status();
+
+        return Ok(DefaultPdfResult {
+            ok: true,
+            os: "linux",
+            needs_system_confirm: false,
+            message: None,
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned();
+        let open_cmd = format!("\"{}\" \"%1\"", exe);
+        let icon_val = format!("\"{}\",0", exe);
+        let _ = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\veditor.PDF", "/ve", "/d", "PDF Document", "/f"])
+            .status();
+        let _ = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\veditor.PDF\DefaultIcon", "/ve", "/d", &icon_val, "/f"])
+            .status();
+        let _ = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\veditor.PDF\shell\open\command", "/ve", "/d", &open_cmd, "/f"])
+            .status();
+        let _ = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Classes\.pdf\OpenWithProgids", "/v", "veditor.PDF", "/t", "REG_NONE", "/d", "", "/f"])
+            .status();
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:defaultapps"])
+            .status();
+
+        return Ok(DefaultPdfResult {
+            ok: true,
+            os: "windows",
+            needs_system_confirm: true,
+            message: None,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let ok_duti = std::process::Command::new("duti")
+            .args(["-s", "com.v3ndettaaa.veditor", ".pdf", "all"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        return Ok(DefaultPdfResult {
+            ok: true,
+            os: "macos",
+            needs_system_confirm: !ok_duti,
+            message: None,
+        });
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        Ok(DefaultPdfResult {
+            ok: false,
+            os: "web",
+            needs_system_confirm: false,
+            message: None,
+        })
+    }
 }
 
 /// Returns the path the app was launched with (file association / "Open
@@ -169,6 +341,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(StartupFile(std::sync::Mutex::new(first_file_arg(
             std::env::args(),
+            std::env::current_dir().ok().as_deref(),
         ))))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -176,14 +349,15 @@ pub fn run() {
             take_startup_file,
             native_read_pdf_fast,
             native_write_pdf_fast,
-            native_build_file_tree
+            native_build_file_tree,
+            set_default_pdf_opener
         ]);
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
         // A second launch (e.g. double-clicking another PDF) hands its path
         // here instead of starting a second window; forward it and refocus.
-        if let Some(path) = first_file_arg(argv.into_iter()) {
+        if let Some(path) = first_file_arg(argv.into_iter(), Some(Path::new(&cwd))) {
             let _ = app.emit("open-file-path", path);
         }
         if let Some(window) = app.get_webview_window("main") {

@@ -4,6 +4,13 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell } = require('
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const {
+  extractPdfArg,
+  parsePdfArg,
+  registerDefaultPdfOpener
+} = require('./desktop-integration.cjs');
+
+app.setName('veditor');
 
 // Enable native Wayland (when active) and touchpad pinch / smooth scrolling on Linux.
 if (process.platform === 'linux') {
@@ -75,9 +82,26 @@ function getWebRoot() {
   return path.resolve(__dirname, '..', 'dist', 'desktop');
 }
 
+function getPackagedIconsDir() {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, 'icons')]
+    : [
+        path.resolve(__dirname, 'build', 'icons'),
+        path.resolve(__dirname, '..', 'src-tauri', 'icons')
+      ];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return '';
+}
+
 function getWindowIconPath() {
   const candidates = app.isPackaged
-    ? [path.join(process.resourcesPath, 'web', 'icons', 'icon-128.png')]
+    ? [
+        path.join(process.resourcesPath, 'icons', '256x256.png'),
+        path.join(process.resourcesPath, 'icons', '512x512.png'),
+        path.join(process.resourcesPath, 'web', 'icons', 'icon-128.png')
+      ]
     : [
         path.resolve(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
         path.resolve(__dirname, '..', 'public', 'icons', 'icon-128.png')
@@ -88,43 +112,46 @@ function getWindowIconPath() {
   return undefined;
 }
 
-function extractPdfArg(argv) {
-  const startIdx = app.isPackaged ? 1 : 2;
-  for (let i = startIdx; i < argv.length; i++) {
-    const arg = argv[i];
-    if (!arg || arg.startsWith('-')) continue;
-    if (arg.toLowerCase().endsWith('.pdf')) {
-      const resolved = path.resolve(arg);
-      if (fs.existsSync(resolved)) {
-        return resolved;
-      }
-    }
-  }
-  return null;
-}
-
 let mainWindow = null;
-let startupFilePath = extractPdfArg(process.argv);
+let rendererReady = false;
+const pendingOpenFiles = [];
+const initialPdf = extractPdfArg(process.argv, process.cwd(), app.isPackaged);
+if (initialPdf) pendingOpenFiles.push(initialPdf);
 let hasCloseGuard = false;
 let forceClosing = false;
+
+function dispatchOrQueueOpenFile(pdfPath) {
+  if (!pdfPath) return;
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
+    mainWindow.webContents.send('native:open-file-path', pdfPath);
+  } else if (!pendingOpenFiles.includes(pdfPath)) {
+    pendingOpenFiles.push(pdfPath);
+  }
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', (_event, commandLine) => {
-    const pdfPath = extractPdfArg(commandLine);
-    if (mainWindow) {
+  app.on('second-instance', (_event, commandLine, workingDirectory) => {
+    const pdfPath = extractPdfArg(commandLine, workingDirectory || process.cwd(), app.isPackaged);
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-      if (pdfPath) {
-        mainWindow.webContents.send('native:open-file-path', pdfPath);
-      }
-    } else if (pdfPath) {
-      startupFilePath = pdfPath;
+    }
+    if (pdfPath) {
+      dispatchOrQueueOpenFile(pdfPath);
     }
   });
 }
+
+app.on('open-file', (event, rawPath) => {
+  event.preventDefault();
+  const pdfPath = parsePdfArg(rawPath, process.cwd());
+  if (pdfPath) {
+    dispatchOrQueueOpenFile(pdfPath);
+  }
+});
 
 function registerAppProtocol() {
   const webRoot = path.resolve(getWebRoot());
@@ -229,9 +256,38 @@ function registerIpcHandlers() {
   ipcMain.handle('app:get-version', () => app.getVersion());
 
   ipcMain.handle('app:take-startup-file', () => {
-    const file = startupFilePath;
-    startupFilePath = null;
-    return file;
+    rendererReady = true;
+    const first = pendingOpenFiles.shift() || null;
+    if (pendingOpenFiles.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      const rest = pendingOpenFiles.splice(0, pendingOpenFiles.length);
+      setTimeout(() => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        for (const p of rest) {
+          mainWindow.webContents.send('native:open-file-path', p);
+        }
+      }, 250);
+    }
+    return first;
+  });
+
+  ipcMain.handle('system:set-default-pdf-opener', async () => {
+    try {
+      return await registerDefaultPdfOpener({
+        platform: process.platform,
+        execPath: process.execPath,
+        appImagePath: process.env.APPIMAGE || '',
+        iconSourceDir: getPackagedIconsDir(),
+        fallbackIconPath: getWindowIconPath() || '',
+        version: app.getVersion(),
+        openExternal: (url) => shell.openExternal(url)
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
+        message: err instanceof Error ? err.message : String(err)
+      };
+    }
   });
 
   ipcMain.handle('dialog:open-pdf', async () => {
@@ -482,6 +538,7 @@ function createMainWindow() {
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
+      rendererReady = false;
     }
   });
 

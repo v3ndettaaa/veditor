@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
 
   getVersion: () => ipcRenderer.invoke('app:get-version'),
   takeStartupFile: () => ipcRenderer.invoke('app:take-startup-file'),
+  setDefaultPdfOpener: () => ipcRenderer.invoke('system:set-default-pdf-opener'),
 
   openPdfDialog: () => ipcRenderer.invoke('dialog:open-pdf'),
   savePdfDialog: (suggestedName) => ipcRenderer.invoke('dialog:save-pdf', suggestedName),

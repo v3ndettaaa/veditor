@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { normalizeWheelDeltaY, rotatedPageSize, ViewportManager } from '../src/core/viewport';
+import { FIT_WIDTH_PADDING, normalizeWheelDeltaY, rotatedPageSize, ViewportManager } from '../src/core/viewport';
 import { store } from '../src/core/store';
 import { MAX_ZOOM, MIN_ZOOM, type DocumentSession, type ViewMode } from '../src/core/types';
 import { persistDocPosition } from '../src/io/storage';
@@ -160,7 +160,7 @@ describe('Page-relative zoom', () => {
     const focal = { x: 450, y: 200 };
     anchorAt(3, 0.5, 0.41, focal);
     viewport.fitToWidth(focal);
-    expect(store.zoom).toBeCloseTo((900 - 64) / 595, 8);
+    expect(store.zoom).toBeCloseTo((900 - FIT_WIDTH_PADDING) / 595, 8);
     expectAnchor(3, 0.5, 0.41, focal);
   });
 
@@ -171,8 +171,17 @@ describe('Page-relative zoom', () => {
     const focal = { x: 450, y: 300 };
     anchorAt(3, 0.5, 0.41, focal);
     viewport.fitToWidth();
-    expect(store.zoom).toBeCloseTo((900 - 64) / 595, 8);
+    expect(store.zoom).toBeCloseTo((900 - FIT_WIDTH_PADDING) / 595, 8);
     expectAnchor(3, 0.5, 0.41, focal);
+  });
+
+  it('fits both facing pages cleanly in two-page spread mode', () => {
+    store.setViewMode('two-page');
+    store.setZoom(1);
+    store.setActivePageIndex(0);
+    viewport.updateLayout();
+    viewport.fitToWidth();
+    expect(store.zoom).toBeCloseTo((900 - FIT_WIDTH_PADDING - 16) / (595 * 2), 8);
   });
 });
 

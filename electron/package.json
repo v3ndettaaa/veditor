@@ -1,7 +1,7 @@
 {
-  "name": "veditor-electron",
+  "name": "veditor",
   "version": "6.1.0",
-  "description": "veditor PDF reader and annotation studio (Electron Linux build)",
+  "description": "PDF reader and annotation studio",
   "author": "v3ndettaaa",
   "homepage": "https://github.com/v3ndettaaa/veditor",
   "license": "MIT",

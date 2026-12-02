@@ -114,7 +114,9 @@ export function enhanceRangeSliders(root: ParentNode, opts?: EnhanceSliderOption
       } catch (_) {}
 
       const wrapper = slider.closest<HTMLElement>('.tool-btn-wrapper');
+      const card = slider.closest<HTMLElement>('.tool-hover-card');
       wrapper?.classList.add('is-slider-dragging');
+      card?.classList.add('is-slider-dragging');
       slider.dataset.dragging = '1';
       activeSliderDragCount++;
       document.body.dataset.sliderDragging = '1';
@@ -144,6 +146,7 @@ export function enhanceRangeSliders(root: ParentNode, opts?: EnhanceSliderOption
 
         delete slider.dataset.dragging;
         wrapper?.classList.remove('is-slider-dragging');
+        card?.classList.remove('is-slider-dragging');
         activeSliderDragCount = Math.max(0, activeSliderDragCount - 1);
         if (activeSliderDragCount === 0) {
           delete document.body.dataset.sliderDragging;

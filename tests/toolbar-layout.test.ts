@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { store } from '../src/core/store';
 import { DEFAULT_TOOLBAR_ORDER, classifyToolbarDock, toolbarFamily, ToolType } from '../src/core/types';
+import {
+  isToolbarEdgeDocked,
+  isToolbarEdgeBarActive,
+  resolveToolbarStateAfterDrag
+} from '../src/ui/toolbar-dock';
 
 describe('Toolbar layout customization', () => {
   it('defaults to every known tool visible in default order', () => {
@@ -46,5 +51,31 @@ describe('Toolbar layout customization', () => {
     expect(toolbarFamily('pen')).toBe('ink');
     expect(toolbarFamily('rectangle')).toBe('shapes');
     expect(toolbarFamily('signature')).toBe('annotate');
+  });
+
+  it('exposes edge-bar mode only when docked to an edge and resets to capsule after dragging', () => {
+    expect(isToolbarEdgeDocked('top')).toBe(true);
+    expect(isToolbarEdgeDocked('bottom')).toBe(true);
+    expect(isToolbarEdgeDocked('left')).toBe(true);
+    expect(isToolbarEdgeDocked('right')).toBe(true);
+    expect(isToolbarEdgeDocked('float')).toBe(false);
+
+    expect(isToolbarEdgeBarActive('right', true)).toBe(true);
+    expect(isToolbarEdgeBarActive('right', false)).toBe(false);
+    expect(isToolbarEdgeBarActive('float', true)).toBe(false);
+
+    // Dragging into a snap zone lands in normal floating capsule mode first (edge bar off)
+    expect(resolveToolbarStateAfterDrag('right', { x: 100, y: 200 })).toEqual({
+      toolbarDock: 'right',
+      toolbarEdgeBar: false,
+      toolbarFloatPos: undefined
+    });
+
+    // Dragging into open workspace floats freely and disables edge bar
+    expect(resolveToolbarStateAfterDrag(null, { x: 320, y: 180 })).toEqual({
+      toolbarDock: 'float',
+      toolbarEdgeBar: false,
+      toolbarFloatPos: { x: 320, y: 180 }
+    });
   });
 });

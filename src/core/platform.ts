@@ -19,11 +19,21 @@ export interface ElectronDirEntry {
   isDirectory: boolean;
 }
 
+export type UserOsType = 'linux' | 'windows' | 'macos' | 'unknown';
+
+export interface DefaultPdfOpenerResult {
+  ok: boolean;
+  os: 'linux' | 'windows' | 'macos' | 'web';
+  needsSystemConfirm?: boolean;
+  message?: string;
+}
+
 export interface ElectronBridge {
   readonly isElectron: true;
   readonly platform: string;
   getVersion(): Promise<string>;
   takeStartupFile(): Promise<string | null>;
+  setDefaultPdfOpener?(): Promise<DefaultPdfOpenerResult>;
   openPdfDialog(): Promise<{ path: string; bytes: Uint8Array } | null>;
   savePdfDialog(suggestedName: string): Promise<string | null>;
   confirmDialog(message: string, title?: string): Promise<boolean>;
@@ -65,5 +75,21 @@ export function getElectronBridge(): ElectronBridge | null {
 
 export function isDesktop(): boolean {
   return isTauri() || isElectron();
+}
+
+export function detectUserOs(): UserOsType {
+  const electronPlatform = getElectronBridge()?.platform;
+  if (electronPlatform === 'linux') return 'linux';
+  if (electronPlatform === 'win32') return 'windows';
+  if (electronPlatform === 'darwin') return 'macos';
+
+  if (typeof navigator !== 'undefined') {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    const raw = `${nav.userAgentData?.platform || ''} ${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
+    if (raw.includes('win')) return 'windows';
+    if (raw.includes('mac') || raw.includes('darwin')) return 'macos';
+    if (raw.includes('linux') || raw.includes('x11')) return 'linux';
+  }
+  return 'unknown';
 }
 

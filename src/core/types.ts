@@ -624,6 +624,8 @@ export interface AppSettings {
   targetDPI: number;
   /** Which window edge the floating toolbar is docked to, or 'float' when positioned freely. */
   toolbarDock: ToolbarDock;
+  /** When true (and docked to an edge), merges the toolbar into a full-edge integrated bar instead of a floating capsule. */
+  toolbarEdgeBar?: boolean;
   /** Saved viewport coordinates when toolbarDock === 'float'. */
   toolbarFloatPos?: ToolbarFloatPos;
   /**

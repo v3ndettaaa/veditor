@@ -8,19 +8,24 @@ import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolType } from '../../core/types';
+import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, ToolType } from '../../core/types';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
 import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
-import { getToolShortLabel } from './toolbar';
+import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import { shortcutManager, type ShortcutAction } from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
 import { checkLatestGitHubRelease } from '../../core/update-checker';
-import { isDesktop, isElectron } from '../../core/platform';
+import { isDesktop } from '../../core/platform';
 import { showToast } from './toast';
-import { nativeConfirm } from '../../io/native-fs';
+import { nativeConfirm, nativeSetDefaultPdfOpener } from '../../io/native-fs';
+import {
+  getSlotPrimaryColor,
+  suggestNextColorForTool,
+} from '../../core/toolbar-slots';
 import {
   type SettingsTab,
+  type ToolbarComposerState,
   getTabHeaderMeta,
   renderSettingsNav,
   renderTabPane,
@@ -45,10 +50,110 @@ export class SettingsModalComponent {
   private _renderedLanguage: string | null = null;
   private _activeRebindCleanup: (() => void) | null = null;
   private _escHandler: ((e: KeyboardEvent) => void) | null = null;
+  private _toolbarComposer: ToolbarComposerState = {
+    tool: 'pen',
+    label: '',
+    color: '#ef4444',
+    size: 3,
+    eraserMode: 'stroke',
+    stampPreset: 'APPROVED',
+    measureMode: 'measure-distance',
+    measureUnit: 'mm',
+    renamingSlotId: null,
+  };
 
   constructor(container: HTMLElement) {
     this._container = container;
     store.subscribe(() => this.render());
+  }
+
+  private seedComposerDefaultsForTool(tool: ToolType): void {
+    const base = store.getBuiltinToolSettings();
+    const baseColor =
+      tool === 'pen'
+        ? base.penColor
+        : tool === 'highlighter'
+          ? base.highlighterColor
+          : tool === 'text'
+            ? base.textColor
+            : tool === 'sticky-note'
+              ? base.noteColor
+              : base.shapeColor;
+    const suggested = suggestNextColorForTool(tool, store.customToolbarSlots, baseColor);
+    this._toolbarComposer.tool = tool;
+    if (suggested) this._toolbarComposer.color = suggested;
+    switch (tool) {
+      case 'pen':
+        this._toolbarComposer.size = base.penWidth || 3;
+        break;
+      case 'highlighter':
+        this._toolbarComposer.size = base.highlighterWidth || 20;
+        break;
+      case 'eraser':
+        this._toolbarComposer.size = base.eraserWidth || 24;
+        this._toolbarComposer.eraserMode = base.eraserMode || 'stroke';
+        break;
+      case 'rectangle':
+      case 'ellipse':
+      case 'line':
+      case 'arrow':
+      case 'polygon':
+        this._toolbarComposer.size = base.shapeWidth || 2;
+        break;
+      case 'text':
+        this._toolbarComposer.size = base.fontSize || 16;
+        break;
+      case 'sticky-note':
+        this._toolbarComposer.size = base.noteFontSize || 24;
+        break;
+      case 'stamp':
+        this._toolbarComposer.stampPreset = base.stampPreset || 'APPROVED';
+        break;
+      case 'measure-distance':
+        this._toolbarComposer.measureMode = base.measureMode || 'measure-distance';
+        this._toolbarComposer.measureUnit = base.measureUnit || 'mm';
+        break;
+      default:
+        break;
+    }
+  }
+
+  private buildComposerSettings(): Partial<ToolSettings> {
+    const c = this._toolbarComposer;
+    switch (c.tool) {
+      case 'pen':
+        return { penColor: c.color, penWidth: Math.max(1, Math.min(50, Math.round(c.size))) };
+      case 'highlighter':
+        return { highlighterColor: c.color, highlighterWidth: Math.max(2, Math.min(100, Math.round(c.size))) };
+      case 'eraser':
+        return { eraserMode: c.eraserMode, eraserWidth: Math.max(4, Math.min(120, Math.round(c.size))) };
+      case 'rectangle':
+      case 'ellipse':
+      case 'line':
+      case 'arrow':
+      case 'polygon':
+        return { shapeColor: c.color, shapeWidth: Math.max(0.5, Math.min(40, c.size)) };
+      case 'text':
+        return { textColor: c.color, fontSize: Math.max(6, Math.min(144, Math.round(c.size))) };
+      case 'sticky-note':
+        return { noteColor: c.color, noteFontSize: Math.max(10, Math.min(72, Math.round(c.size))) };
+      case 'stamp':
+        return { stampPreset: c.stampPreset };
+      case 'measure-distance':
+        return { measureMode: c.measureMode, measureUnit: c.measureUnit };
+      default:
+        return {};
+    }
+  }
+
+  private refreshToolbarTabInPlace(): void {
+    const content = this._container.querySelector<HTMLElement>('.settings-content');
+    if (!content) return;
+    const prevScroll = content.scrollTop;
+    this._lastRenderKey = this.computeRenderKey();
+    content.innerHTML = this.renderCurrentTab();
+    content.scrollTop = prevScroll;
+    this.bindContentEvents();
   }
 
   private computeRenderKey(): string {
@@ -58,6 +163,7 @@ export class SettingsModalComponent {
       tab: this._activeTab,
       app,
       toolbar: store.toolbarLayout,
+      toolbarComposer: this._activeTab === 'toolbar' ? this._toolbarComposer : null,
       pressureSensitivityEnabled: tools.pressureSensitivityEnabled,
       mousePressureSimulation: tools.mousePressureSimulation,
       pressureCurve: tools.pressureCurve,
@@ -140,7 +246,8 @@ export class SettingsModalComponent {
       store.appSettings,
       store.toolSettings,
       store.toolbarLayout,
-      shortcutManager.all()
+      shortcutManager.all(),
+      this._toolbarComposer
     );
   }
 
@@ -337,10 +444,231 @@ export class SettingsModalComponent {
       });
     });
 
+    // Custom Toolbar Tool Composer
+    this._container.querySelectorAll<HTMLElement>('[data-composer-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tool = btn.getAttribute('data-composer-tool') as ToolType | null;
+        if (!tool) return;
+        this.seedComposerDefaultsForTool(tool);
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    const composerNameInput = this._container.querySelector<HTMLInputElement>('#sg-add-tool-name');
+    composerNameInput?.addEventListener('input', () => {
+      this._toolbarComposer.label = composerNameInput.value;
+    });
+    composerNameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this._container.querySelector<HTMLButtonElement>('#sg-add-tool-submit-btn')?.click();
+      }
+    });
+
+    const composerSizeInput = this._container.querySelector<HTMLInputElement>('#sg-add-tool-size');
+    composerSizeInput?.addEventListener('input', () => {
+      const parsed = parseFloat(composerSizeInput.value);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this._toolbarComposer.size = parsed;
+      }
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-composer-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const c = btn.getAttribute('data-composer-color');
+        if (!c) return;
+        this._toolbarComposer.color = c;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    const composerColorPicker = this._container.querySelector<HTMLInputElement>('#sg-add-tool-color');
+    composerColorPicker?.addEventListener('input', () => {
+      this._toolbarComposer.color = composerColorPicker.value;
+      const swatch = composerColorPicker.parentElement;
+      if (swatch) swatch.style.background = composerColorPicker.value;
+      this._container.querySelectorAll<HTMLElement>('[data-composer-color]').forEach((el) => {
+        const match = el.getAttribute('data-composer-color')?.toLowerCase() === composerColorPicker.value.toLowerCase();
+        el.classList.toggle('is-selected', match);
+        el.setAttribute('aria-pressed', String(match));
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-composer-eraser-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-composer-eraser-mode') as 'stroke' | 'object' | 'pixel' | null;
+        if (!mode) return;
+        this._toolbarComposer.eraserMode = mode;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-composer-stamp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-composer-stamp');
+        if (!preset) return;
+        this._toolbarComposer.stampPreset = preset;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-composer-measure-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-composer-measure-mode') as 'measure-distance' | 'measure-area' | 'measure-angle' | null;
+        if (!mode) return;
+        this._toolbarComposer.measureMode = mode;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-composer-measure-unit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const unit = btn.getAttribute('data-composer-measure-unit') as ToolbarComposerState['measureUnit'] | null;
+        if (!unit) return;
+        this._toolbarComposer.measureUnit = unit;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    this._container.querySelector<HTMLButtonElement>('#sg-add-tool-submit-btn')?.addEventListener('click', () => {
+      // Blur composer inputs so Settings modal re-renders the updated toolbar list immediately
+      try {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+      } catch (_) {}
+      const label = this._toolbarComposer.label.trim();
+      const settings = this.buildComposerSettings();
+      const created = store.addCustomToolbarSlot(this._toolbarComposer.tool, {
+        label,
+        settings,
+      });
+      this._toolbarComposer.label = '';
+      // Advance suggested color for the next quick addition
+      const nextColor = suggestNextColorForTool(
+        this._toolbarComposer.tool,
+        store.customToolbarSlots,
+        this._toolbarComposer.color
+      );
+      if (nextColor) this._toolbarComposer.color = nextColor;
+      const shownName = getCustomSlotDisplayName(created);
+      showToast(
+        tr(`Added “${shownName}” to toolbar`, `ابزار «${shownName}» به نوار ابزار اضافه شد`),
+        'success'
+      );
+      this.refreshToolbarTabInPlace();
+    });
+
+    // Quick-duplicate any configurable built-in or custom tool row
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-duplicate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sourceId = btn.getAttribute('data-toolbar-duplicate');
+        if (!sourceId) return;
+        const entry = store.toolbarLayout.find((l) => l.id === sourceId);
+        if (!entry) return;
+        const base = store.getBuiltinToolSettings();
+        const sourceColor = entry.customSlot
+          ? getSlotPrimaryColor(entry.customSlot) ?? undefined
+          : entry.tool === 'pen'
+            ? base.penColor
+            : entry.tool === 'highlighter'
+              ? base.highlighterColor
+              : entry.tool === 'text'
+                ? base.textColor
+                : entry.tool === 'sticky-note'
+                  ? base.noteColor
+                  : base.shapeColor;
+        const nextColor = suggestNextColorForTool(entry.tool, store.customToolbarSlots, sourceColor);
+        const colorOverride: Partial<ToolSettings> = {};
+        if (nextColor) {
+          if (entry.tool === 'pen') colorOverride.penColor = nextColor;
+          else if (entry.tool === 'highlighter') colorOverride.highlighterColor = nextColor;
+          else if (entry.tool === 'text') colorOverride.textColor = nextColor;
+          else if (entry.tool === 'sticky-note') colorOverride.noteColor = nextColor;
+          else if (
+            entry.tool === 'rectangle' ||
+            entry.tool === 'ellipse' ||
+            entry.tool === 'line' ||
+            entry.tool === 'arrow' ||
+            entry.tool === 'polygon'
+          ) {
+            colorOverride.shapeColor = nextColor;
+          }
+        }
+        const created = store.addCustomToolbarSlot(entry.tool, {
+          settings: {
+            ...(entry.customSlot?.settings ?? {}),
+            ...colorOverride,
+          },
+          options: entry.customSlot?.options ? { ...entry.customSlot.options } : undefined,
+        });
+        const shownName = getCustomSlotDisplayName(created);
+        showToast(
+          tr(`Added “${shownName}” to toolbar`, `ابزار «${shownName}» به نوار ابزار اضافه شد`),
+          'success'
+        );
+      });
+    });
+
+    // Inline rename for custom toolbar slots
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-rename]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toolbar-rename');
+        if (!id) return;
+        this._toolbarComposer.renamingSlotId = id;
+        this.refreshToolbarTabInPlace();
+        const input = this._container.querySelector<HTMLInputElement>(`[data-rename-input="${id}"]`);
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      });
+    });
+
+    this._container.querySelectorAll<HTMLInputElement>('[data-rename-input]').forEach((input) => {
+      let committed = false;
+      const commit = (save: boolean) => {
+        if (committed) return;
+        committed = true;
+        const id = input.getAttribute('data-rename-input');
+        this._toolbarComposer.renamingSlotId = null;
+        if (save && id) {
+          store.updateCustomToolbarSlot(id, { label: input.value.trim() });
+        }
+        this.refreshToolbarTabInPlace();
+      };
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit(true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          commit(false);
+        }
+      });
+      input.addEventListener('blur', () => commit(true));
+    });
+
+    // Delete custom toolbar slot
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toolbar-delete');
+        if (!id) return;
+        const slot = store.getCustomToolbarSlot(id);
+        const name = slot ? getCustomSlotDisplayName(slot) : '';
+        if (this._toolbarComposer.renamingSlotId === id) {
+          this._toolbarComposer.renamingSlotId = null;
+        }
+        store.removeCustomToolbarSlot(id);
+        if (name) {
+          showToast(tr(`Removed “${name}”`, `ابزار «${name}» حذف شد`), 'info');
+        }
+      });
+    });
+
     // Toolbar visibility switches
     this._container.querySelectorAll<HTMLInputElement>('[data-toolbar-visible]').forEach((box) => {
       box.addEventListener('change', () => {
-        const id = box.getAttribute('data-toolbar-visible') as ToolType | null;
+        const id = box.getAttribute('data-toolbar-visible');
         if (!id) return;
         const hidden = store.toolbarLayout.filter((l) => !l.visible).map((l) => l.id);
         store.setToolbarHidden(box.checked ? hidden.filter((h) => h !== id) : [...hidden, id]);
@@ -348,7 +676,7 @@ export class SettingsModalComponent {
     });
 
     // Toolbar reorder up/down
-    const moveToolbarItem = (id: ToolType, dir: -1 | 1) => {
+    const moveToolbarItem = (id: string, dir: -1 | 1) => {
       const order = store.toolbarLayout.map((l) => l.id);
       const idx = order.indexOf(id);
       const swapWith = idx + dir;
@@ -358,17 +686,18 @@ export class SettingsModalComponent {
     };
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-up]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.getAttribute('data-toolbar-up') as ToolType | null;
+        const id = btn.getAttribute('data-toolbar-up');
         if (id) moveToolbarItem(id, -1);
       });
     });
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-down]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.getAttribute('data-toolbar-down') as ToolType | null;
+        const id = btn.getAttribute('data-toolbar-down');
         if (id) moveToolbarItem(id, 1);
       });
     });
     this._container.querySelector('#toolbar-layout-reset-btn')?.addEventListener('click', () => {
+      this._toolbarComposer.renamingSlotId = null;
       store.resetToolbarLayout();
       showToast(tr('Toolbar layout reset to defaults', 'چیدمان نوار ابزار بازنشانی شد'), 'success');
     });
@@ -379,8 +708,15 @@ export class SettingsModalComponent {
         const dock = btn.getAttribute('data-set-dock') as AppSettings['toolbarDock'] | null;
         if (dock === 'top' || dock === 'bottom' || dock === 'left' || dock === 'right') {
           store.updateAppSettings({ toolbarDock: dock });
+          requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
         }
       });
+    });
+
+    const toolbarEdgeBarToggle = this._container.querySelector<HTMLInputElement>('#toolbar-edge-bar-toggle');
+    toolbarEdgeBarToggle?.addEventListener('change', () => {
+      store.updateAppSettings({ toolbarEdgeBar: toolbarEdgeBarToggle.checked });
+      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     });
 
     // Pen & Input switches
@@ -437,6 +773,80 @@ export class SettingsModalComponent {
           store.updateToolSettings({ spacebarBehavior: mode });
         }
       });
+    });
+
+    // Viewer & Reading: OS Default PDF Opener
+    const setDefaultPdfBtn = this._container.querySelector<HTMLButtonElement>('#set-default-pdf-btn');
+    const defaultPdfStatus = this._container.querySelector<HTMLElement>('#default-pdf-status');
+    setDefaultPdfBtn?.addEventListener('click', async () => {
+      if (setDefaultPdfBtn.disabled) return;
+      setDefaultPdfBtn.disabled = true;
+      if (defaultPdfStatus) {
+        defaultPdfStatus.className = 'about-update-status is-visible';
+        defaultPdfStatus.textContent = tr('Configuring system PDF association…', 'در حال ثبت ودیتور به‌عنوان برنامه پیش‌فرض PDF…');
+      }
+      try {
+        const res = await nativeSetDefaultPdfOpener();
+        if (res.ok && res.os === 'linux') {
+          const msg = tr(
+            'veditor is now registered as your default PDF opener on Linux (with app icon & Open With entry).',
+            'ودیتور همراه با آیکون و ورودی Open With به‌عنوان برنامه پیش‌فرض PDF در لینوکس ثبت شد.'
+          );
+          if (defaultPdfStatus) {
+            defaultPdfStatus.className = 'about-update-status is-visible is-up-to-date';
+            defaultPdfStatus.textContent = msg;
+          }
+          showToast(msg, 'success');
+        } else if (res.ok && res.os === 'windows') {
+          const msg = tr(
+            'veditor is registered for .pdf files. Select veditor in Windows Default Apps to finalize.',
+            'ودیتور برای فایل‌های PDF ثبت شد؛ برای تأیید نهایی در صفحه بازشده ویندوز، veditor را انتخاب کنید.'
+          );
+          if (defaultPdfStatus) {
+            defaultPdfStatus.className = 'about-update-status is-visible is-up-to-date';
+            defaultPdfStatus.textContent = msg;
+          }
+          showToast(msg, 'info');
+        } else if (res.ok && res.os === 'macos') {
+          const msg = res.needsSystemConfirm
+            ? tr(
+                'On macOS, right-click any PDF in Finder → Get Info → Open with → veditor → Change All.',
+                'در مک روی یک فایل PDF راست‌کلیک کرده و از مسیر Get Info → Open with گزینه veditor و سپس Change All را بزنید.'
+              )
+            : tr('veditor is now set as your default PDF opener on macOS.', 'ودیتور به‌عنوان برنامه پیش‌فرض PDF در مک تنظیم شد.');
+          if (defaultPdfStatus) {
+            defaultPdfStatus.className = 'about-update-status is-visible is-up-to-date';
+            defaultPdfStatus.textContent = msg;
+          }
+          showToast(msg, res.needsSystemConfirm ? 'info' : 'success');
+        } else if (res.os === 'web') {
+          const msg = tr(
+            'Default PDF registration requires the veditor desktop app (Linux, Windows, or macOS).',
+            'تنظیم برنامه پیش‌فرض سیستم‌عامل در نسخه دسکتاپ ودیتور (لینوکس، ویندوز یا مک) فعال است.'
+          );
+          if (defaultPdfStatus) {
+            defaultPdfStatus.className = 'about-update-status is-visible';
+            defaultPdfStatus.textContent = msg;
+          }
+          showToast(msg, 'info');
+        } else {
+          const msg = res.message || tr('Could not update system PDF association.', 'تغییر برنامه پیش‌فرض PDF با خطا مواجه شد.');
+          if (defaultPdfStatus) {
+            defaultPdfStatus.className = 'about-update-status is-visible is-error';
+            defaultPdfStatus.textContent = msg;
+          }
+          showToast(msg, 'error');
+        }
+      } catch {
+        const msg = tr('Could not update system PDF association.', 'تغییر برنامه پیش‌فرض PDF با خطا مواجه شد.');
+        if (defaultPdfStatus) {
+          defaultPdfStatus.className = 'about-update-status is-visible is-error';
+          defaultPdfStatus.textContent = msg;
+        }
+        showToast(msg, 'error');
+      } finally {
+        setDefaultPdfBtn.disabled = false;
+      }
     });
 
     // Viewer & Reading visual controls
@@ -597,11 +1007,9 @@ export class SettingsModalComponent {
     const versionEl = this._container.querySelector('#about-version-text');
     const copyVersionBtn = this._container.querySelector<HTMLButtonElement>('#about-copy-version-btn');
     let resolvedVersion = '';
-    const platformLabel = isElectron()
-      ? tr('Desktop App (Electron)', 'نسخه دسکتاپ (الکترون)')
-      : isDesktop()
-        ? tr('Desktop App', 'نسخه دسکتاپ')
-        : tr('Web & Extension', 'وب و اکستنشن');
+    const platformLabel = isDesktop()
+      ? tr('Desktop App', 'نسخه دسکتاپ')
+      : tr('Web & Extension', 'وب و اکستنشن');
     if (versionEl) {
       void getAppVersion().then((version) => {
         resolvedVersion = version.replace(/^v/i, '').trim();

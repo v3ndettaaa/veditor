@@ -5,13 +5,47 @@
  * floating at clamped (x, y) coordinates inside the workspace.
  */
 
-import type { ToolbarFloatPos } from '../core/types';
+import type { ToolbarDock, ToolbarFloatPos } from '../core/types';
 
 export type ToolbarSnapEdge = 'top' | 'bottom' | 'left' | 'right';
 
 export const TOOLBAR_SNAP_EDGE_PX = 54;
 export const TOOLBAR_HEADER_CLEARANCE_PX = 56;
 export const TOOLBAR_VIEWPORT_MARGIN_PX = 12;
+
+/** True only when the toolbar is snapped to one of the four viewport edges (never when free-floating). */
+export function isToolbarEdgeDocked(dock: ToolbarDock): dock is ToolbarSnapEdge {
+  return dock === 'top' || dock === 'bottom' || dock === 'left' || dock === 'right';
+}
+
+/** True only when both docked to an edge AND full-edge integrated bar mode is enabled. */
+export function isToolbarEdgeBarActive(dock: ToolbarDock, edgeBar?: boolean): boolean {
+  return Boolean(edgeBar) && isToolbarEdgeDocked(dock);
+}
+
+/**
+ * Resolves the persisted toolbar state after a drag drop:
+ * - Dropping in an edge snap zone docks into the normal floating capsule (`toolbarEdgeBar: false`),
+ *   so the user explicitly toggles full-edge bar mode via the edge button.
+ * - Dropping in open workspace sets free-floating mode and clears `toolbarEdgeBar`.
+ */
+export function resolveToolbarStateAfterDrag(
+  snapEdge: ToolbarSnapEdge | null,
+  clampedFloat: ToolbarFloatPos
+): { toolbarDock: ToolbarDock; toolbarEdgeBar: boolean; toolbarFloatPos?: ToolbarFloatPos } {
+  if (snapEdge) {
+    return {
+      toolbarDock: snapEdge,
+      toolbarEdgeBar: false,
+      toolbarFloatPos: undefined
+    };
+  }
+  return {
+    toolbarDock: 'float',
+    toolbarEdgeBar: false,
+    toolbarFloatPos: clampedFloat
+  };
+}
 
 /**
  * Returns the nearest edge dock when the pointer enters one of the four edge snap zones,
