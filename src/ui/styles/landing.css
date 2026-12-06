@@ -330,7 +330,6 @@ body.theme-light .shelf-app {
 }
 
 .shelf-tile:hover:not(.is-active) {
-  transform: translateY(-1.5px);
   border-color: var(--tile-hover-ring);
 }
 
@@ -405,7 +404,6 @@ body.theme-light .shelf-app {
 .shelf-templates-banner:hover {
   background: var(--templates-bg-hover);
   border-color: var(--templates-sheet-border);
-  transform: translateY(-1.5px);
 }
 
 .shelf-templates-banner:active {
@@ -992,16 +990,17 @@ body.theme-light .shelf-app {
   margin: 0 auto;
 }
 
-/* 3-Card (or 4-Card inside a category) Noteshelf Quick Action Strip */
+/* 2-Card (or 3-Card inside a category) Noteshelf Quick Action Strip */
 .shelf-quick-actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 30px;
 }
 
+.shelf-quick-actions.has-three-actions,
 .shelf-quick-actions.has-four-actions {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .shelf-action-card {
@@ -1022,21 +1021,19 @@ body.theme-light .shelf-app {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    transform 180ms var(--ease-spring),
-    background-color 180ms var(--ease-spring),
-    border-color 180ms var(--ease-spring),
-    box-shadow 180ms var(--ease-spring);
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .shelf-action-card:hover {
-  transform: translateY(-2px);
   background: var(--action-card-hover);
   border-color: var(--shelf-border-strong);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
 }
 
 .shelf-action-card:active {
-  transform: translateY(0) scale(0.985);
+  background: var(--action-card-hover);
 }
 
 .shelf-action-badge {
@@ -1047,11 +1044,11 @@ body.theme-light .shelf-app {
   height: 34px;
   border-radius: 10px;
   flex-shrink: 0;
-  transition: transform 200ms var(--ease-spring);
+  transition: background-color 150ms ease;
 }
 
 .shelf-action-card:hover .shelf-action-badge {
-  transform: scale(1.07);
+  opacity: 1;
 }
 
 .shelf-action-badge.is-quick-note {
@@ -1133,7 +1130,6 @@ body.theme-dark .shelf-action-badge.is-subfolder {
 
 .shelf-trash-empty-btn:hover {
   opacity: 0.88;
-  transform: translateY(-1px);
 }
 
 /* ==========================================================================
@@ -1229,15 +1225,15 @@ body.theme-dark .shelf-folder-emblem {
 }
 
 .shelf-folder-card:hover .shelf-folder-visual {
-  transform: translateY(-5px);
+  transform: translateY(-2px);
 }
 
 .shelf-folder-card:hover .shelf-folder-flap {
-  transform: translateY(-2.5px);
+  transform: translateY(-1px);
 }
 
 .shelf-folder-card:hover .shelf-folder-emblem {
-  transform: translateY(-2.5px) scale(1.04);
+  transform: translateY(-1px);
 }
 
 /* Noteshelf Portrait Book / Document Cover Card */
@@ -1249,10 +1245,9 @@ body.theme-dark .shelf-folder-emblem {
   overflow: hidden;
   background: var(--action-card-bg);
   box-shadow: var(--cover-shadow);
-  transform: translateY(0) scale(1);
   transition:
-    transform 220ms var(--ease-spring),
-    box-shadow 220ms var(--ease-spring);
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms ease;
 }
 
 .shelf-doc-card.is-trashed .shelf-cover-frame {
@@ -1261,12 +1256,12 @@ body.theme-dark .shelf-folder-emblem {
 }
 
 .shelf-doc-card:hover .shelf-cover-frame {
-  transform: translateY(-5px) scale(1.012);
+  transform: translateY(-2px);
   box-shadow: var(--cover-shadow-hover);
 }
 
 .shelf-doc-card:active .shelf-cover-frame {
-  transform: translateY(-2px) scale(0.995);
+  transform: translateY(0);
 }
 
 /* Realistic book spine crease on left edge */
@@ -1333,6 +1328,27 @@ body.theme-dark .shelf-folder-emblem {
   object-position: top center;
   -webkit-user-drag: none;
   user-select: none;
+}
+
+.shelf-cover-art.is-custom-photo {
+  background: #181a20;
+}
+
+.shelf-cover-art.is-custom-photo::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  inset-inline-end: 0;
+  width: 4px;
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.22) 0%, #e6e6e8 30%, #d2d4da 72%, #ececef 100%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.shelf-cover-img.is-custom-cover {
+  object-position: center center;
+  width: calc(100% - 3px);
 }
 
 .shelf-doc-card,
@@ -1473,7 +1489,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-star-btn:hover {
-  transform: scale(1.12);
+  transform: scale(1.04);
 }
 
 .shelf-star-btn.is-popping {
@@ -1774,7 +1790,6 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-empty-btn:hover {
-  transform: translateY(-1px);
   background: var(--action-card-hover);
 }
 
@@ -3113,7 +3128,9 @@ body.theme-light .cat-icon-tile.is-selected {
 }
 
 .shelf-folder-card.is-drop-before::before,
-.shelf-folder-card.is-drop-after::after {
+.shelf-folder-card.is-drop-after::after,
+.shelf-doc-card.is-drop-before::before,
+.shelf-doc-card.is-drop-after::after {
   content: '';
   position: absolute;
   top: 10px;
@@ -3126,12 +3143,38 @@ body.theme-light .cat-icon-tile.is-selected {
   z-index: 8;
 }
 
-.shelf-folder-card.is-drop-before::before {
+.shelf-folder-card.is-drop-before::before,
+.shelf-doc-card.is-drop-before::before {
   inset-inline-start: -14px;
 }
 
-.shelf-folder-card.is-drop-after::after {
+.shelf-folder-card.is-drop-after::after,
+.shelf-doc-card.is-drop-after::after {
   inset-inline-end: -14px;
+}
+
+.shelf-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  padding: 8px 13px;
+  border-radius: 11px;
+  background: var(--bg-surface-elevated, var(--bg-surface));
+  color: var(--shelf-ink, var(--text-primary));
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.28);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translate(-50%, -115%);
 }
 
 .shelf-list-row.is-drop-inside {

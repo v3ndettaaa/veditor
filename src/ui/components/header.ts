@@ -204,12 +204,15 @@ export class HeaderComponent {
       this._dropdownOpen = false;
     }
 
+    const activeReadOnly = Boolean(activeDoc?.readOnly);
+
     const renderKey = [
       activeDoc?.id ?? '',
+      activeReadOnly ? 1 : 0,
       tabs.map(t => {
         const d = store.openDocuments.get(t.id);
         const annotCount = d ? Object.values(d.annotations).reduce((sum, arr) => sum + arr.length, 0) : 0;
-        return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${isDocumentDirty(t.id) ? 1 : 0}`;
+        return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
       lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0
     ].join('|');
@@ -218,7 +221,7 @@ export class HeaderComponent {
     this._isFullscreen = fullscreen;
 
     const activeTabName = activeDoc?.name || tabs[0]?.name || t('header.documents');
-    const activeDirty = activeDoc ? isDocumentDirty(activeDoc.id) : false;
+    const activeDirty = activeDoc && !activeReadOnly ? isDocumentDirty(activeDoc.id) : false;
     const activeCover = activeDoc?.notebook?.cover;
     const activeCoverBg = this.safeHexColor(activeCover?.bgColor);
     const activeCoverInk = this.safeHexColor(activeCover?.inkColor) || '#ffffff';
@@ -250,6 +253,7 @@ export class HeaderComponent {
                 ${getIconSvg(isNotebook ? 'book' : 'fileText', 13, 1.95)}
               </span>
               <span class="doc-tab-title">${escapeHtml(activeTabName)}</span>
+              ${activeReadOnly ? `<span class="header-readonly-badge" title="${fa ? 'نمای فقط‌خواندنی (ابزارهای ویرایش غیرفعال هستند)' : 'Read-Only view (editing tools disabled)'}">${fa ? 'فقط‌خواندنی' : 'Read-Only'}</span>` : ''}
               ${activeDirty ? `<span class="doc-tab-dirty" title="${t('header.unsavedChanges')}" aria-label="${t('header.unsavedChanges')}"></span>` : ''}
               <span class="header-docs-count" title="${tabs.length} ${fa ? 'پی‌دی‌اف باز' : `open document${tabs.length === 1 ? '' : 's'}`}">${tabs.length}</span>
               <span class="header-docs-chevron">${getIconSvg('chevronDown', 13, 2)}</span>
@@ -325,6 +329,7 @@ export class HeaderComponent {
                     <div class="header-docs-item-info">
                       <div class="header-docs-item-title-row">
                         <span class="doc-tab-title">${escapeHtml(tab.name)}</span>
+                        ${docSession?.readOnly ? `<span class="header-readonly-badge is-compact">${fa ? 'فقط‌خواندنی' : 'Read-Only'}</span>` : ''}
                         ${dirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}">${fa ? 'ذخیره‌نشده' : 'Unsaved'}</span>` : ''}
                       </div>
                       ${metaParts.length > 0 ? `<span class="header-docs-item-meta">${metaParts.map(p => `<span>${escapeHtml(p)}</span>`).join('<span class="header-docs-meta-sep" aria-hidden="true">·</span>')}</span>` : ''}
@@ -359,7 +364,7 @@ export class HeaderComponent {
       </div>
 
       <div class="header-right">
-        ${isNotebook ? `
+        ${isNotebook && !activeReadOnly ? `
           <button id="header-paper-btn" class="header-btn" title="${t('notebook.paperTitle')}">
             ${getIconSvg('paper', 15)}
             <span>${t('notebook.paperBtn')}</span>
@@ -371,7 +376,7 @@ export class HeaderComponent {
           <div class="toolbar-separator" style="height:20px;"></div>
         ` : ''}
 
-        <div class="header-save-group" ${!activeDoc ? 'style="display:none;"' : ''}>
+        <div class="header-save-group" ${!activeDoc || activeReadOnly ? 'style="display:none;"' : ''}>
           <button id="header-save-btn" class="header-btn header-save-primary" title="${t('header.saveTooltip')}">
             ${getIconSvg('save', 14, 1.85)}
             <span>${t('actions.save')}</span>

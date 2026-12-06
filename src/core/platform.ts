@@ -47,9 +47,13 @@ export interface ElectronBridge {
   revealPath(targetPath: string): Promise<boolean>;
   isFullscreen(): Promise<boolean>;
   setFullscreen(active: boolean): Promise<boolean>;
+  minimizeWindow?(): Promise<void>;
+  toggleMaximizeWindow?(): Promise<boolean>;
+  isMaximized?(): Promise<boolean>;
   closeWindow(): Promise<void>;
   forceCloseWindow(): Promise<void>;
   onFullscreenChanged(callback: (isFullscreen: boolean) => void): () => void;
+  onMaximizedChanged?(callback: (isMaximized: boolean) => void): () => void;
   onOpenFilePath(callback: (filePath: string) => void): () => void;
   onCloseRequested(callback: () => Promise<boolean>): () => void;
 }
@@ -91,5 +95,112 @@ export function detectUserOs(): UserOsType {
     if (raw.includes('linux') || raw.includes('x11')) return 'linux';
   }
   return 'unknown';
+}
+
+export async function minimizeDesktopWindow(): Promise<void> {
+  const electron = getElectronBridge();
+  if (electron?.minimizeWindow) {
+    await electron.minimizeWindow();
+    return;
+  }
+  if (isTauri()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().minimize();
+    } catch (err) {
+      console.warn('Tauri minimize failed:', err);
+    }
+  }
+}
+
+export async function toggleMaximizeDesktopWindow(): Promise<boolean> {
+  const electron = getElectronBridge();
+  if (electron?.toggleMaximizeWindow) {
+    return Boolean(await electron.toggleMaximizeWindow());
+  }
+  if (isTauri()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const win = getCurrentWindow();
+      await win.toggleMaximize();
+      return await win.isMaximized();
+    } catch (err) {
+      console.warn('Tauri toggleMaximize failed:', err);
+    }
+  }
+  return false;
+}
+
+export async function isDesktopWindowMaximized(): Promise<boolean> {
+  const electron = getElectronBridge();
+  if (electron?.isMaximized) {
+    try {
+      return Boolean(await electron.isMaximized());
+    } catch {
+      return false;
+    }
+  }
+  if (isTauri()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      return await getCurrentWindow().isMaximized();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function closeDesktopWindow(): Promise<void> {
+  const electron = getElectronBridge();
+  if (electron) {
+    await electron.closeWindow();
+    return;
+  }
+  if (isTauri()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().close();
+    } catch (err) {
+      console.warn('Tauri close failed:', err);
+    }
+  }
+}
+
+export async function startDesktopWindowDrag(): Promise<void> {
+  if (isTauri()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().startDragging();
+    } catch {
+      // Ignore if drag cannot start
+    }
+  }
+}
+
+export function onDesktopWindowMaximizedChanged(callback: (maximized: boolean) => void): () => void {
+  const electron = getElectronBridge();
+  if (electron?.onMaximizedChanged) {
+    return electron.onMaximizedChanged(callback);
+  }
+  if (isTauri()) {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    import('@tauri-apps/api/window')
+      .then(async ({ getCurrentWindow }) => {
+        if (disposed) return;
+        const win = getCurrentWindow();
+        unlisten = await win.onResized(async () => {
+          const max = await win.isMaximized().catch(() => false);
+          callback(Boolean(max));
+        });
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }
+  return () => {};
 }
 

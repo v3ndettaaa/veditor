@@ -18,6 +18,7 @@ import {
 import { annotationEngine } from './annotations/engine';
 import { getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
 import { pointerHandler } from './input/pointer-handler';
+import { WindowTitlebarComponent } from './ui/components/window-titlebar';
 import { HeaderComponent } from './ui/components/header';
 import { ToolbarComponent } from './ui/components/toolbar';
 import { SidePanelsComponent, sidePanelsInstance } from './ui/components/side-panels';
@@ -54,11 +55,12 @@ import {
 import { mergeBoundingBoxes } from './utils/geometry';
 import { resolveAdaptiveCanvasDpr } from './utils/dpi';
 import { getIconSvg } from './utils/icons';
+import { escapeHtml } from './utils/html';
 import { t, tr } from './ui/i18n';
 import { LandingPageComponent } from './ui/components/landing-page';
 import { isExternalFileDragTypes } from './ui/library-state';
 import { initAppearanceSync } from './ui/theme';
-import { drawingCursorValue, buildFloatingToolCursorSpec } from './ui/cursor';
+import { drawingCursorValue, buildFloatingToolCursorSpec, onCrossCursorAssetReady, getCrossCursorAssetVersion } from './ui/cursor';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
 import { stampTool } from './annotations/tools/stamp';
 import { signatureTool } from './annotations/tools/signature';
@@ -296,8 +298,18 @@ class VeditorApp {
       document.documentElement.classList.add('platform-electron');
     }
     this.initFloatingToolCursor();
+    onCrossCursorAssetReady(() => {
+      this.updateCanvasCursors(true);
+    });
 
     // 2. Initialize Components
+    const windowBarEl = document.getElementById('app-window-bar');
+    if (windowBarEl) {
+      new WindowTitlebarComponent(
+        windowBarEl,
+        () => this.openAddTabLanding()
+      );
+    }
     new HeaderComponent(
       document.getElementById('app-header') as HTMLElement,
       () => void this.requestOpenFile(),
@@ -577,7 +589,7 @@ class VeditorApp {
         },
         onOpenRecent: async (docId: string) => {
           if (store.openDocuments.has(docId)) {
-            store.switchDocumentTab(docId);
+            await this.handleAlreadyOpenDocument(docId);
             return;
           }
           const session = await getDocumentSession(docId);
@@ -603,6 +615,133 @@ class VeditorApp {
       });
     }
     void this._landingPage.render();
+  }
+
+  /**
+   * In-app alert modal shown when opening a notebook/PDF that is already open in a tab.
+   * Offers continuing in the current active session or opening a Read-Only view of the PDF.
+   */
+  private promptAlreadyOpenDocument(docId: string): Promise<'continue' | 'readonly' | 'cancel'> {
+    const openDoc = store.openDocuments.get(docId);
+    const docName = (openDoc?.name || 'Document').replace(/\.pdf$/i, '');
+    const isFa = store.appSettings.language === 'fa';
+
+    return new Promise((resolve) => {
+      const existing = document.getElementById('already-open-doc-overlay');
+      existing?.remove();
+
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      overlay.id = 'already-open-doc-overlay';
+      overlay.innerHTML = `
+        <div class="already-open-dialog" role="alertdialog" aria-modal="true" aria-labelledby="already-open-title" aria-describedby="already-open-desc">
+          <div class="already-open-body">
+            <div class="already-open-head">
+              <span class="already-open-icon" aria-hidden="true">${getIconSvg('bookOpen', 19, 1.9)}</span>
+              <div style="min-width:0;">
+                <h2 id="already-open-title" class="already-open-title">${isFa ? 'این دفترچه هم‌اکنون باز است' : 'Notebook Already Open'}</h2>
+                <p class="already-open-docname">${escapeHtml(docName)}</p>
+              </div>
+            </div>
+            <p id="already-open-desc" class="already-open-desc">
+              ${isFa
+                ? 'این سند در یک تب دیگر باز است. آیا می‌خواهید در جلسه فعلی ادامه دهید یا یک نمای فقط‌خواندنی از پی‌دی‌اف باز کنید؟'
+                : 'This notebook is already open in another tab. Would you like to continue in your current session or open a Read-Only view of the PDF?'}
+            </p>
+          </div>
+          <div class="already-open-actions">
+            <div class="already-open-btn-row">
+              <button type="button" id="already-open-continue-btn" class="primary-btn">
+                ${isFa ? 'ادامه در جلسه فعلی' : 'Continue Session'}
+              </button>
+              <button type="button" id="already-open-readonly-btn" class="secondary-btn">
+                ${isFa ? 'باز کردن فقط‌خواندنی' : 'Open Read-Only'}
+              </button>
+            </div>
+            <button type="button" id="already-open-cancel-btn" class="already-open-cancel-btn">
+              ${isFa ? 'انصراف' : 'Cancel'}
+            </button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      let settled = false;
+      const finish = (choice: 'continue' | 'readonly' | 'cancel') => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('keydown', onKeyDown, true);
+        overlay.remove();
+        resolve(choice);
+      };
+
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          finish('cancel');
+        }
+      };
+
+      window.addEventListener('keydown', onKeyDown, true);
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) finish('cancel');
+      });
+      overlay.querySelector('#already-open-continue-btn')?.addEventListener('click', () => finish('continue'));
+      overlay.querySelector('#already-open-readonly-btn')?.addEventListener('click', () => finish('readonly'));
+      overlay.querySelector('#already-open-cancel-btn')?.addEventListener('click', () => finish('cancel'));
+      requestAnimationFrame(() => {
+        overlay.querySelector<HTMLButtonElement>('#already-open-continue-btn')?.focus();
+      });
+    });
+  }
+
+  private async openDocumentReadOnly(docId: string): Promise<void> {
+    const liveDoc = store.openDocuments.get(docId);
+    const stored = (!liveDoc?.fileData || liveDoc.fileData.byteLength < 8)
+      ? await getDocumentSession(docId)
+      : undefined;
+    const bytes = liveDoc?.fileData ?? stored?.fileData;
+    const name = liveDoc?.name ?? stored?.name;
+    if (!bytes || bytes.byteLength < 8 || !name) {
+      showToast(tr('Could not open a Read-Only copy of this PDF', 'باز کردن نسخه فقط‌خواندنی این PDF انجام نشد'), 'error');
+      return;
+    }
+
+    const cloneData = <T>(val: T): T => {
+      try {
+        return structuredClone(val);
+      } catch {
+        return JSON.parse(JSON.stringify(val));
+      }
+    };
+
+    const readOnlyId = `readonly:${docId}:${Date.now()}`;
+    await this.loadPDF(
+      name,
+      bytes.slice(0),
+      readOnlyId,
+      liveDoc?.notebook ?? stored?.notebook,
+      {
+        activePageIndex: liveDoc?.activePageIndex ?? stored?.activePageIndex ?? 0,
+        savedScrollTop: liveDoc?.savedScrollTop ?? stored?.savedScrollTop,
+        savedScrollLeft: liveDoc?.savedScrollLeft ?? stored?.savedScrollLeft,
+        annotations: cloneData(liveDoc?.annotations ?? stored?.annotations ?? {}),
+        userBookmarks: cloneData(liveDoc?.userBookmarks ?? stored?.userBookmarks ?? []),
+        formValues: cloneData(liveDoc?.formValues ?? stored?.formValues ?? {}),
+        readOnly: true,
+        sourceDocId: docId
+      }
+    );
+  }
+
+  private async handleAlreadyOpenDocument(docId: string): Promise<void> {
+    const choice = await this.promptAlreadyOpenDocument(docId);
+    if (choice === 'continue') {
+      store.switchDocumentTab(docId);
+    } else if (choice === 'readonly') {
+      await this.openDocumentReadOnly(docId);
+    }
   }
 
   /**
@@ -664,7 +803,7 @@ class VeditorApp {
       onOpenRecent: async (docId: string) => {
         close();
         if (store.openDocuments.has(docId)) {
-          store.switchDocumentTab(docId);
+          await this.handleAlreadyOpenDocument(docId);
           return;
         }
         const session = await getDocumentSession(docId);
@@ -752,8 +891,8 @@ class VeditorApp {
     targetFolderId?: string | null
   ): Promise<void> {
     for (const doc of store.openDocuments.values()) {
-      if (doc.nativeFilePath === path) {
-        store.switchDocumentTab(doc.id);
+      if (!doc.readOnly && doc.nativeFilePath === path) {
+        await this.handleAlreadyOpenDocument(doc.id);
         return;
       }
     }
@@ -914,6 +1053,8 @@ class VeditorApp {
       annotations?: DocumentSession['annotations'];
       userBookmarks?: DocumentSession['userBookmarks'];
       formValues?: DocumentSession['formValues'];
+      readOnly?: boolean;
+      sourceDocId?: string;
     },
     nativeFilePath?: string,
     targetFolderId?: string | null
@@ -1028,6 +1169,7 @@ class VeditorApp {
           ? initialState.formValues
           : extractedFormValues;
 
+      const isReadOnly = Boolean(initialState?.readOnly);
       const session: DocumentSession = {
         id: docId,
         name,
@@ -1046,14 +1188,17 @@ class VeditorApp {
         lastModifiedAt: Date.now(),
         lastSavedAt: Date.now(),
         notebook,
-        nativeFilePath
+        nativeFilePath: isReadOnly ? undefined : nativeFilePath,
+        ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
       // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
       // saveDocumentSession race that could wipe nativeFilePath, pageCount, and annotations).
-      void saveDocumentSession(session, {
-        includeBytes: !existingDocId,
-        ...(targetFolderId ? { folderId: targetFolderId } : {})
-      }).catch(() => {});
+      if (!isReadOnly) {
+        void saveDocumentSession(session, {
+          includeBytes: !existingDocId,
+          ...(targetFolderId ? { folderId: targetFolderId } : {})
+        }).catch(() => {});
+      }
 
       this.showPdfLoading(
         name,
@@ -1100,19 +1245,28 @@ class VeditorApp {
         '3 / 3'
       );
 
-      // Capture first-page cover thumbnail off the critical path for the Library gallery.
-      window.setTimeout(async () => {
-        try {
-          if (store.activeDocument?.id !== docId) return;
-          const thumbCanvas = pdfEngine.thumbnailFromCache(0) ?? await pdfEngine.renderThumbnail(0);
-          if (thumbCanvas) {
-            const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.82);
-            await updateRecentThumbnail(docId, dataUrl);
-          }
-        } catch (_) {}
-      }, 280);
+      // Capture crisp HiDPI first-page cover thumbnail off the critical path for the Library gallery.
+      if (!isReadOnly) {
+        window.setTimeout(async () => {
+          try {
+            if (store.activeDocument?.id !== docId) return;
+            const thumbCanvas =
+              pdfEngine.thumbnailFromCache(0, 540, 720) ??
+              await pdfEngine.renderThumbnail(0, 540, 720);
+            if (thumbCanvas) {
+              const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.92);
+              await updateRecentThumbnail(docId, dataUrl);
+            }
+          } catch (_) {}
+        }, 280);
+      }
 
-      showToast(`${name} loaded (${pageCount} pages)`, 'success');
+      showToast(
+        isReadOnly
+          ? `${name} (${isFa ? 'فقط‌خواندنی' : 'Read-Only'}, ${pageCount} ${isFa ? 'صفحه' : 'pages'})`
+          : `${name} loaded (${pageCount} pages)`,
+        'success'
+      );
       return docId;
     } catch (err: any) {
       store.endDocSwitch();
@@ -3941,7 +4095,7 @@ class VeditorApp {
 
     const ts = store.toolSettings;
     const cursorStyle = ts.drawingCursor || 'pen';
-    const sig = `${store.activeTool}|${cursorStyle}|${store.zoom.toFixed(3)}|${ts.penWidth}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}`;
+    const sig = `${store.activeTool}|${cursorStyle}|${store.zoom.toFixed(3)}|${ts.penWidth}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${getCrossCursorAssetVersion()}`;
     if (force || sig !== this._lastCursorSig || !this._lastCursorValue) {
       this._lastCursorSig = sig;
       this._lastCursorValue = drawingCursorValue(
@@ -4003,7 +4157,7 @@ class VeditorApp {
     // Never override normal cursors over toolbars, modals, menus, sidebars, or active text editors.
     if (
       target.closest(
-        '#app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
+        '#app-window-bar, #app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
       )
     ) {
       return false;
@@ -4847,12 +5001,14 @@ class VeditorApp {
             return;
           }
         } else if (key === 'x') {
+          if (store.isActiveDocumentReadOnly) return;
           if (this.cutSelectedAnnotationsToClipboard(true)) {
             this._pendingInternalClipboardAt = performance.now();
             return;
           }
         } else if (key === 'z') {
           e.preventDefault();
+          if (store.isActiveDocumentReadOnly) return;
           if (e.shiftKey) {
             history.redo();
           } else {
@@ -4862,6 +5018,7 @@ class VeditorApp {
           return;
         } else if (key === 'y') {
           e.preventDefault();
+          if (store.isActiveDocumentReadOnly) return;
           history.redo();
           this.repaintAllRenderedAnnotations();
           return;
@@ -4871,6 +5028,7 @@ class VeditorApp {
           return;
         } else if (key === 's') {
           e.preventDefault();
+          if (store.isActiveDocumentReadOnly) return;
           if (e.shiftKey) {
             void saveActiveDocumentAs();
           } else {
@@ -4885,6 +5043,7 @@ class VeditorApp {
           return;
         } else if (key === 'd') {
           e.preventDefault();
+          if (store.isActiveDocumentReadOnly) return;
           this.duplicateSelection();
           return;
         } else if (key === 'w') {
@@ -4938,7 +5097,7 @@ class VeditorApp {
         const distance = e.shiftKey ? 10 : 1;
         const dx = key === 'arrowleft' ? -distance : key === 'arrowright' ? distance : 0;
         const dy = key === 'arrowup' ? -distance : key === 'arrowdown' ? distance : 0;
-        if (doc && selectedIds.size > 0) {
+        if (doc && !doc.readOnly && selectedIds.size > 0) {
           for (const [pageKey, annotations] of Object.entries(doc.annotations)) {
             const pairs = annotations
               .filter(annotation => selectedIds.has(annotation.id) && !annotation.locked)
@@ -4961,7 +5120,7 @@ class VeditorApp {
       if (key === 'delete' || key === 'backspace') {
         const selectedIds = Array.from(store.selectedAnnotationIds);
         const doc = store.activeDocument;
-        if (doc && selectedIds.length > 0) {
+        if (doc && !doc.readOnly && selectedIds.length > 0) {
           e.preventDefault();
           for (const pageIdx in doc.annotations) {
             const anns = doc.annotations[pageIdx].filter(a => selectedIds.includes(a.id));

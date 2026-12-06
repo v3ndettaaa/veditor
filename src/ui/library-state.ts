@@ -2,7 +2,7 @@ import { PDFFolder, RecentDocItem } from '../core/types';
 
 export type ShelfView = 'home' | 'starred' | 'unfiled' | 'trash' | string;
 export type LibraryViewMode = 'grid' | 'list';
-export type LibrarySortBy = 'recent' | 'name' | 'pages';
+export type LibrarySortBy = 'recent' | 'name' | 'pages' | 'custom';
 
 export interface ShelfCounts {
   home: number;
@@ -88,7 +88,14 @@ export function filterAndSortShelfDocs(
   }
 
   const sorted = [...list];
-  if (sortBy === 'name') {
+  if (sortBy === 'custom') {
+    sorted.sort((a, b) => {
+      const oa = typeof a.order === 'number' && Number.isFinite(a.order) ? a.order : Number.MAX_SAFE_INTEGER;
+      const ob = typeof b.order === 'number' && Number.isFinite(b.order) ? b.order : Number.MAX_SAFE_INTEGER;
+      if (oa !== ob) return oa - ob;
+      return b.lastOpenedAt - a.lastOpenedAt;
+    });
+  } else if (sortBy === 'name') {
     sorted.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   } else if (sortBy === 'pages') {
     sorted.sort((a, b) => (b.pageCount || 0) - (a.pageCount || 0) || b.lastOpenedAt - a.lastOpenedAt);
@@ -99,6 +106,46 @@ export function filterAndSortShelfDocs(
   }
 
   return sorted;
+}
+
+/**
+ * Pure document reorder operation for shelf drag-and-drop.
+ * Moves `sourceId` directly before or after `targetId` within `visibleDocIds`,
+ * then assigns sequential `order` indices across all documents.
+ */
+export function reorderShelfDocs(
+  docs: readonly RecentDocItem[],
+  visibleDocIds: readonly string[],
+  sourceId: string,
+  targetId: string,
+  position: 'before' | 'after'
+): RecentDocItem[] {
+  if (sourceId === targetId) return [...docs];
+  const orderedVisible = visibleDocIds.filter(id => id !== sourceId);
+  const targetIdx = orderedVisible.indexOf(targetId);
+  if (targetIdx === -1) return [...docs];
+  const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+  orderedVisible.splice(insertIdx, 0, sourceId);
+
+  const visibleSet = new Set(orderedVisible);
+  const remaining = docs
+    .filter(d => !visibleSet.has(d.id))
+    .sort((a, b) => {
+      const oa = typeof a.order === 'number' && Number.isFinite(a.order) ? a.order : Number.MAX_SAFE_INTEGER;
+      const ob = typeof b.order === 'number' && Number.isFinite(b.order) ? b.order : Number.MAX_SAFE_INTEGER;
+      if (oa !== ob) return oa - ob;
+      return b.lastOpenedAt - a.lastOpenedAt;
+    })
+    .map(d => d.id);
+
+  const fullOrder = [...orderedVisible, ...remaining];
+  const rankById = new Map<string, number>();
+  fullOrder.forEach((id, idx) => rankById.set(id, idx));
+
+  return docs.map(d => {
+    const order = rankById.get(d.id);
+    return order !== undefined ? { ...d, order } : { ...d };
+  });
 }
 
 export type FolderDropPosition = 'before' | 'after' | 'inside';

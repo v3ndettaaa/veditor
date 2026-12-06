@@ -683,6 +683,30 @@ test('desktop-integration decodes Linux file:// URIs (spaces & Persian UTF-8), s
   }
 });
 
+test('Desktop builds remove native window controls bar and expose custom minimize/maximize/close window controls', () => {
+  const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
+  assert.match(electronMain, /frame:\s*false/);
+  assert.match(electronMain, /ipcMain\.handle\('window:minimize'/);
+  assert.match(electronMain, /ipcMain\.handle\('window:toggle-maximize'/);
+  assert.match(electronMain, /ipcMain\.handle\('window:is-maximized'/);
+  assert.match(electronMain, /window:maximized-changed/);
+
+  const electronPreload = fs.readFileSync(path.resolve(process.cwd(), 'electron/preload.cjs'), 'utf8');
+  assert.match(electronPreload, /minimizeWindow:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('window:minimize'\)/);
+  assert.match(electronPreload, /toggleMaximizeWindow:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('window:toggle-maximize'\)/);
+  assert.match(electronPreload, /isMaximized:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('window:is-maximized'\)/);
+  assert.match(electronPreload, /onMaximizedChanged:/);
+
+  const tauriConf = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/tauri.conf.json'), 'utf8'));
+  assert.equal(tauriConf.app.windows[0].decorations, false);
+
+  const tauriCaps = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'src-tauri/capabilities/default.json'), 'utf8'));
+  assert.ok(tauriCaps.permissions.includes('core:window:allow-minimize'));
+  assert.ok(tauriCaps.permissions.includes('core:window:allow-toggle-maximize'));
+  assert.ok(tauriCaps.permissions.includes('core:window:allow-is-maximized'));
+  assert.ok(tauriCaps.permissions.includes('core:window:allow-start-dragging'));
+});
+
 
 
 

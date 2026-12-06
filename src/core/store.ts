@@ -114,7 +114,7 @@ class StateStore {
     measureUnit: 'mm',
     measureScale: 1.0,
     pressureSensitivityEnabled: true,
-    mousePressureSimulation: false,
+    mousePressureSimulation: true,
     pressureCurve: 'linear',
     pressureStrength: 'balanced',
     strokeSmoothing: 'medium',
@@ -306,6 +306,7 @@ class StateStore {
 
   // Getters
   get activeDocument() { return this._activeDocument; }
+  get isActiveDocumentReadOnly(): boolean { return Boolean(this._activeDocument?.readOnly); }
   get documentTabs() { return this._documentTabs; }
   get openDocuments() { return this._openDocuments; }
   get zoom() { return this._zoom; }
@@ -413,7 +414,18 @@ class StateStore {
         this._documentTabs.push({ id: doc.id, name: doc.name });
       }
       this._activePageIndex = doc.activePageIndex || 0;
-      this.persistActiveSessionId(doc.id);
+      if (doc.readOnly) {
+        if (this._activeToolbarSlotId !== null) {
+          const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+          this._activeToolbarSlotId = null;
+          if (prevSlot) this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
+        }
+        if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
+          this._activeTool = 'select';
+        }
+      } else {
+        this.persistActiveSessionId(doc.id);
+      }
     } else {
       this._sidebarOpen = false;
       this.persistActiveSessionId(null);
@@ -430,7 +442,7 @@ class StateStore {
   }
 
   public addUserBookmark(pageIndex: number, title?: string, note?: string) {
-    if (!this._activeDocument) return;
+    if (!this._activeDocument || this._activeDocument.readOnly) return;
     const list = [...(this._activeDocument.userBookmarks || [])];
     const cleanTitle = (title || '').trim() || `Page ${pageIndex + 1}`;
     const cleanNote = (note || '').trim();
@@ -462,7 +474,7 @@ class StateStore {
   }
 
   public updateUserBookmark(bookmarkId: string, patch: { title?: string; note?: string }) {
-    if (!this._activeDocument || !this._activeDocument.userBookmarks) return;
+    if (!this._activeDocument || this._activeDocument.readOnly || !this._activeDocument.userBookmarks) return;
     const now = Date.now();
     let changed = false;
     this._activeDocument.userBookmarks = this._activeDocument.userBookmarks.map((bm) => {
@@ -487,7 +499,7 @@ class StateStore {
   }
 
   public removeUserBookmark(bookmarkId: string) {
-    if (!this._activeDocument || !this._activeDocument.userBookmarks) return;
+    if (!this._activeDocument || this._activeDocument.readOnly || !this._activeDocument.userBookmarks) return;
     const prevLen = this._activeDocument.userBookmarks.length;
     this._activeDocument.userBookmarks = this._activeDocument.userBookmarks.filter(b => b.id !== bookmarkId);
     if (this._activeDocument.userBookmarks.length !== prevLen) {
@@ -509,7 +521,18 @@ class StateStore {
     if (targetDoc) {
       this._activeDocument = targetDoc;
       this._activePageIndex = targetDoc.activePageIndex || 0;
-      this.persistActiveSessionId(targetDoc.id);
+      if (targetDoc.readOnly) {
+        if (this._activeToolbarSlotId !== null) {
+          const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+          this._activeToolbarSlotId = null;
+          if (prevSlot) this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
+        }
+        if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
+          this._activeTool = 'select';
+        }
+      } else {
+        this.persistActiveSessionId(targetDoc.id);
+      }
       this._selectedAnnotationIds.clear();
       this._searchMatches = [];
       this._activeSearchMatchIndex = -1;
@@ -540,7 +563,13 @@ class StateStore {
         const nextDoc = this._openDocuments.get(nextTab.id) || null;
         this._activeDocument = nextDoc;
         this._activePageIndex = nextDoc?.activePageIndex || 0;
-        this.persistActiveSessionId(nextDoc?.id || null);
+        if (nextDoc?.readOnly) {
+          if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
+            this._activeTool = 'select';
+          }
+        } else {
+          this.persistActiveSessionId(nextDoc?.id || null);
+        }
       } else {
         this._activeDocument = null;
         this._activePageIndex = 0;
@@ -683,6 +712,9 @@ class StateStore {
   }
 
   public setActiveTool(tool: ToolType) {
+    if (this._activeDocument?.readOnly && tool !== 'select' && tool !== 'hand') {
+      return;
+    }
     let changed = false;
     if (this._activeToolbarSlotId !== null) {
       const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
@@ -720,6 +752,7 @@ class StateStore {
    * settings without overwriting the built-in tool's baseline settings.
    */
   public activateToolbarSlot(slotId: string): void {
+    if (this._activeDocument?.readOnly) return;
     const slot = this.getCustomToolbarSlot(slotId);
     if (!slot) return;
 
@@ -884,7 +917,7 @@ class StateStore {
       measureUnit: 'mm',
       measureScale: 1.0,
       pressureSensitivityEnabled: true,
-      mousePressureSimulation: false,
+      mousePressureSimulation: true,
       pressureCurve: 'linear',
       pressureStrength: 'balanced',
       strokeSmoothing: 'medium',

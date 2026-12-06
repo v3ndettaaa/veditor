@@ -98,7 +98,7 @@ export async function validatePdfTemplateBytes(
  */
 export async function renderPdfTemplateThumbnail(
   bytes: Uint8Array,
-  maxDimension = 260
+  maxDimension = 520
 ): Promise<string> {
   if (typeof document === 'undefined' || typeof HTMLCanvasElement === 'undefined') {
     return '';
@@ -123,7 +123,7 @@ export async function renderPdfTemplateThumbnail(
     const page = await pdfDoc.getPage(1);
     const baseVp = page.getViewport({ scale: 1 });
     const longest = Math.max(baseVp.width || 1, baseVp.height || 1);
-    const scale = Math.min(2, Math.max(0.1, maxDimension / longest));
+    const scale = Math.min(2.5, Math.max(0.1, maxDimension / longest));
     const vp = page.getViewport({ scale });
 
     const canvas = document.createElement('canvas');
@@ -132,11 +132,13 @@ export async function renderPdfTemplateThumbnail(
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
-    return canvas.toDataURL('image/jpeg', 0.86);
+    return canvas.toDataURL('image/jpeg', 0.92);
   } catch (err) {
     console.warn('Could not render PDF template thumbnail:', err);
     return '';

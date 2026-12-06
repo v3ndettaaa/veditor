@@ -13,7 +13,7 @@
 
 import { store } from '../core/store';
 import { DrawingCursorType, ToolType } from '../core/types';
-import { isElectron } from '../core/platform';
+import { isElectron, detectUserOs } from '../core/platform';
 import { getDevicePixelRatio } from '../utils/dpi';
 
 /** Largest cursor image a browser will accept, in physical px. */
@@ -139,14 +139,132 @@ function buildEraserIconSvg(): { svg: string; hotspotX: number; hotspotY: number
   return { svg, hotspotX: 4, hotspotY: 19 };
 }
 
+/** Local asset path for the Windows Pen / Windows Ink diamond-and-dots Cross cursor. */
+export const CROSS_CURSOR_ASSET_PATH = './assets/aistudio/windows-pen-diamond-cursor_b0805d27.png';
+
+/** Target on-screen CSS cursor size matching the native Windows Pen cursor (~12px visible span inside 15px box). */
+const CROSS_CURSOR_CSS_SIZE = 15;
+const CROSS_CURSOR_HOTSPOT = 7;
+
+let cachedCrossCursor1xDataUrl: string | null = null;
+let cachedCrossCursor2xDataUrl: string | null = null;
+let crossCursorAssetVersion = 0;
+let crossCursorLoadStarted = false;
+let supportsImageSetCursor: boolean | null = null;
+const crossCursorReadyListeners = new Set<() => void>();
+
+export function getCrossCursorAssetVersion(): number {
+  return crossCursorAssetVersion;
+}
+
+export function onCrossCursorAssetReady(listener: () => void): () => void {
+  crossCursorReadyListeners.add(listener);
+  return () => {
+    crossCursorReadyListeners.delete(listener);
+  };
+}
+
+/** Test-only helper to inject or reset pre-resized cross cursor PNG data URLs. */
+export function _setCrossCursorDataUrlsForTest(png1x: string | null, png2x: string | null = null): void {
+  cachedCrossCursor1xDataUrl = png1x;
+  cachedCrossCursor2xDataUrl = png2x;
+  crossCursorLoadStarted = png1x !== null;
+  crossCursorAssetVersion += 1;
+}
+
+function canUseImageSetCursor(): boolean {
+  if (supportsImageSetCursor !== null) return supportsImageSetCursor;
+  try {
+    supportsImageSetCursor =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports(
+        'cursor',
+        'image-set(url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 1x) 0 0, crosshair'
+      );
+  } catch {
+    supportsImageSetCursor = false;
+  }
+  return supportsImageSetCursor;
+}
+
+function renderResizedPngDataUrl(source: CanvasImageSource, size: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, size, size);
+  ctx.drawImage(source, 0, 0, size, size);
+  return canvas;
+}
+
+function ensureCrossCursorAssetLoaded(): void {
+  if (crossCursorLoadStarted || cachedCrossCursor1xDataUrl) return;
+  if (typeof window === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+  crossCursorLoadStarted = true;
+  const img = new Image();
+  img.decoding = 'async';
+  img.onload = () => {
+    try {
+      // Progressive 2-step downscale (64 -> 30 -> 15) keeps the 1px black diamond border
+      // and 4 outer dots razor-sharp at both 1x and 2x/HiDPI display scales.
+      const canvas2x = renderResizedPngDataUrl(img, CROSS_CURSOR_CSS_SIZE * 2);
+      const canvas1x = canvas2x
+        ? renderResizedPngDataUrl(canvas2x, CROSS_CURSOR_CSS_SIZE)
+        : renderResizedPngDataUrl(img, CROSS_CURSOR_CSS_SIZE);
+      if (!canvas1x) return;
+      cachedCrossCursor1xDataUrl = canvas1x.toDataURL('image/png');
+      cachedCrossCursor2xDataUrl = canvas2x ? canvas2x.toDataURL('image/png') : null;
+      crossCursorAssetVersion += 1;
+      for (const listener of crossCursorReadyListeners) {
+        try {
+          listener();
+        } catch {
+          // Ignore listener failures
+        }
+      }
+    } catch {
+      // Keep fallback crosshair if canvas export is unavailable
+    }
+  };
+  img.src = CROSS_CURSOR_ASSET_PATH;
+}
+
+// Kick off preload immediately in browser environments so the 15x15 PNG cursor is ready before first hover.
+ensureCrossCursorAssetLoaded();
+
 function buildCrosshairSvg(): { svg: string; hotspotX: number; hotspotY: number } {
+  // Render the exact Windows Pen diamond PNG asset at crisp 15x15 CSS px in the floating overlay.
+  const src = cachedCrossCursor2xDataUrl || CROSS_CURSOR_ASSET_PATH;
   const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">` +
-    `<path d="M12 2v7M12 15v7M2 12h7M15 12h7" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" opacity="0.9"/>` +
-    `<path d="M12 2v7M12 15v7M2 12h7M15 12h7" stroke="#0f172a" stroke-width="1.4" stroke-linecap="round"/>` +
-    `<circle cx="12" cy="12" r="1.35" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>` +
-    `</svg>`;
-  return { svg, hotspotX: 12, hotspotY: 12 };
+    `<img src="${src}" width="${CROSS_CURSOR_CSS_SIZE}" height="${CROSS_CURSOR_CSS_SIZE}" alt="" draggable="false" ` +
+    `style="display:block;width:${CROSS_CURSOR_CSS_SIZE}px;height:${CROSS_CURSOR_CSS_SIZE}px;pointer-events:none;user-select:none;"/>`;
+  return { svg, hotspotX: CROSS_CURSOR_HOTSPOT, hotspotY: CROSS_CURSOR_HOTSPOT };
+}
+
+/** Windows Pen / Windows Ink diamond-and-dots cursor backed by the local PNG asset scaled to 15x15 CSS px. */
+function crosshairCursor(): string {
+  ensureCrossCursorAssetLoaded();
+  if (cachedCrossCursor1xDataUrl) {
+    if (cachedCrossCursor2xDataUrl && canUseImageSetCursor()) {
+      return `image-set(url("${cachedCrossCursor1xDataUrl}") 1x, url("${cachedCrossCursor2xDataUrl}") 2x) ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
+    }
+    return `url("${cachedCrossCursor1xDataUrl}") ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
+  }
+  return 'crosshair';
+}
+
+function isCrosshairOptionSelected(tool: ToolType, style: DrawingCursorType): boolean {
+  if (tool === 'pen') return style === 'crosshair';
+  if (tool === 'highlighter') return (store.toolSettings.highlighterCursor || 'rectangle') === 'crosshair';
+  if (tool === 'eraser') return (store.toolSettings.eraserCursor || 'circle') === 'crosshair';
+  return false;
 }
 
 /** Tools whose active interaction is freehand writing/highlighting/erasing on the PDF canvas. */
@@ -234,9 +352,13 @@ export function shouldUseFloatingToolCursor(
   electron: boolean = isElectron()
 ): boolean {
   if (electron) {
-    // On Electron (especially Linux Wayland/X11), render ALL drawing/writing tool
-    // cursors via the 0ms GPU floating overlay with `cursor: none` so Ozone/Xcursor
-    // can never revert any writing, erasing, highlighting, or shape cursor to the OS arrow.
+    // On Windows Electron, use the hardware-composited CSS Windows Pen ("Dot (Windows)") cursor
+    // directly for the Cross option for 0ms OS pointer plane tracking.
+    if (detectUserOs() === 'windows' && isCrosshairOptionSelected(tool, style)) {
+      return false;
+    }
+    // On Linux Electron (Wayland/X11), render drawing/writing tool cursors via the
+    // 0ms GPU floating overlay with `cursor: none` so Ozone/Xcursor never reverts them.
     return tool !== 'select' && tool !== 'hand';
   }
   if (tool === 'eraser') {
@@ -371,7 +493,7 @@ export function drawingCursorValue(
         return dotCursor(onScreen, color);
       case 'crosshair':
       default:
-        return 'crosshair';
+        return crosshairCursor();
     }
   }
 
@@ -386,7 +508,7 @@ export function drawingCursorValue(
         return eraserIconCursor();
       case 'crosshair':
       default:
-        return 'crosshair';
+        return crosshairCursor();
     }
   }
 
@@ -395,6 +517,7 @@ export function drawingCursorValue(
     case 'dot': return dotCursor(onScreen, inkColor(tool));
     case 'pen': return penCursor();
     case 'crosshair':
-    default: return 'crosshair';
+    default:
+      return crosshairCursor();
   }
 }

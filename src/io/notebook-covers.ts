@@ -349,7 +349,7 @@ export async function createCustomCoverFromImageFile(file: File): Promise<Custom
 
     const srcW = Math.max(1, img.naturalWidth || img.width);
     const srcH = Math.max(1, img.naturalHeight || img.height);
-    const MAX_DIM = 1200;
+    const MAX_DIM = 2400;
     const scale = Math.min(1, MAX_DIM / Math.max(srcW, srcH));
     const width = Math.max(1, Math.round(srcW * scale));
     const height = Math.max(1, Math.round(srcH * scale));
@@ -374,7 +374,7 @@ export async function createCustomCoverFromImageFile(file: File): Promise<Custom
     const mimeType: 'image/png' | 'image/jpeg' = usePng ? 'image/png' : 'image/jpeg';
     const dataUrl = usePng
       ? canvas.toDataURL('image/png')
-      : canvas.toDataURL('image/jpeg', 0.88);
+      : canvas.toDataURL('image/jpeg', 0.94);
 
     const cleanName = file.name
       .replace(/\.[^.]+$/, '')
@@ -439,6 +439,8 @@ const TERRAZZO_SHARDS: ReadonlyArray<{ x: number; y: number; r: number; color: s
   { x: 0.76, y: 0.82, r: 0.015, color: '#64748b' }
 ];
 
+let coverSvgIdSeq = 0;
+
 /**
  * Renders a razor-sharp proportional vector SVG representing a hardcover notebook.
  * Used identically across the Create/Edit Notebook Studio, preview rail, and Library cards.
@@ -457,7 +459,7 @@ export function renderNotebookCoverSvg(
 
   if (cover.category === 'none' || cover.id === 'none') {
     return `
-      <svg class="nb-cover-svg is-none" viewBox="0 0 ${vw} ${vh}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <svg class="nb-cover-svg is-none" viewBox="0 0 ${vw} ${vh}" xmlns="http://www.w3.org/2000/svg" shape-rendering="geometricPrecision" aria-hidden="true">
         <rect x="3" y="3" width="${vw - 6}" height="${vh - 6}" rx="6" fill="none"
               stroke="currentColor" stroke-opacity="0.28" stroke-width="1.6" stroke-dasharray="5 4"/>
       </svg>
@@ -584,7 +586,7 @@ export function renderNotebookCoverSvg(
   } else if (cover.pattern === 'custom-image' && cover.customImageDataUrl) {
     const creaseX = Math.max(4, Math.round(vw * 0.045));
     detailSvg = `
-      <image href="${escapeXml(cover.customImageDataUrl)}" x="0" y="0" width="${bodyW}" height="${vh}" preserveAspectRatio="xMidYMid slice" />
+      <image href="${escapeXml(cover.customImageDataUrl)}" x="0" y="0" width="${bodyW}" height="${vh}" preserveAspectRatio="xMidYMid slice" image-rendering="auto" />
       <rect x="0" y="0" width="${creaseX}" height="${vh}" fill="#000000" fill-opacity="0.22" />
       <rect x="${creaseX}" y="0" width="1" height="${vh}" fill="#ffffff" fill-opacity="0.18" />
     `;
@@ -598,14 +600,22 @@ export function renderNotebookCoverSvg(
              font-family="system-ui, -apple-system, sans-serif">${escapeXml(cleanTitle.slice(0, 18))}</text>`
     : '';
 
-  const safeClipId = `nb-clip-${cover.id.replace(/[^a-zA-Z0-9_-]/g, '_')}-${vw}x${vh}`;
+  const seq = ++coverSvgIdSeq;
+  const safeBase = cover.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeClipId = `nb-clip-${safeBase}-${vw}x${vh}-${seq}`;
+  const safeLightId = `nb-light-${safeBase}-${seq}`;
 
   return `
-    <svg class="nb-cover-svg" viewBox="0 0 ${vw} ${vh}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <svg class="nb-cover-svg" viewBox="0 0 ${vw} ${vh}" xmlns="http://www.w3.org/2000/svg" shape-rendering="geometricPrecision" aria-hidden="true">
       <defs>
         <clipPath id="${safeClipId}">
           <rect x="0" y="0" width="${vw}" height="${vh}" rx="4" />
         </clipPath>
+        <linearGradient id="${safeLightId}" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.1" />
+          <stop offset="45%" stop-color="#ffffff" stop-opacity="0" />
+          <stop offset="100%" stop-color="#000000" stop-opacity="0.12" />
+        </linearGradient>
       </defs>
       <g clip-path="url(#${safeClipId})">
         <!-- Page block edge peeking on the right -->
@@ -614,6 +624,7 @@ export function renderNotebookCoverSvg(
         <!-- Front hardcover board -->
         <rect x="0" y="0" width="${bodyW}" height="${vh}" rx="2" fill="${cover.bgColor}" />
         ${detailSvg}
+        ${cover.pattern !== 'custom-image' ? `<rect x="0" y="0" width="${bodyW}" height="${vh}" fill="url(#${safeLightId})" />` : ''}
         ${titleMarkup}
         <!-- Subtle top highlight & right board bevel -->
         <rect x="0" y="0" width="${bodyW}" height="1.2" fill="#ffffff" fill-opacity="0.16" />

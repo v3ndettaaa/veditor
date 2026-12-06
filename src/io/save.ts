@@ -55,7 +55,7 @@ export function forgetFileHandle(docId: string): void {
 /** Dirty when edits happened after the last successful Save/load. */
 export function isDocumentDirty(docId: string): boolean {
   const doc = store.openDocuments.get(docId) ?? (store.activeDocument?.id === docId ? store.activeDocument : null);
-  if (!doc) return false;
+  if (!doc || doc.readOnly) return false;
   return (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
 }
 

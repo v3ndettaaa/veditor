@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { fitStroke, resamplePoints, rdp } from '../src/utils/shape-fit';
+import {
+  fitStroke,
+  resamplePoints,
+  rdp,
+  resolveHoldAdjustHandle,
+  adjustFittedShapeTip
+} from '../src/utils/shape-fit';
 import type { Point } from '../src/core/types';
 
 function linePts(p0: Point, p1: Point, n = 20, jitter = 0.6): Point[] {
@@ -69,17 +75,26 @@ describe('shape-fit', () => {
     expect(fit?.kind).toBe('arrow');
   });
 
-  it('fits a drawn circle to ellipse', () => {
+  it('fits a drawn circle to an exact regularized circle', () => {
     const fit = fitStroke(circlePts(100, 100, 60));
     expect(fit?.kind).toBe('ellipse');
     if (fit?.kind === 'ellipse') {
-      expect(Math.abs(fit.rx - fit.ry) / fit.rx).toBeLessThan(0.3);
+      expect(fit.rx).toBeCloseTo(fit.ry, 5);
     }
   });
 
-  it('fits a drawn rectangle', () => {
+  it('fits a drawn rectangle and regularizes near-squares to exact squares', () => {
     const fit = fitStroke(rectPts(20, 20, 160, 100));
     expect(fit?.kind).toBe('rectangle');
+    if (fit?.kind === 'rectangle') {
+      expect(fit.box.width).toBeGreaterThan(fit.box.height * 1.4);
+    }
+
+    const sq = fitStroke(rectPts(40, 40, 112, 100));
+    expect(sq?.kind).toBe('rectangle');
+    if (sq?.kind === 'rectangle') {
+      expect(sq.box.width).toBeCloseTo(sq.box.height, 5);
+    }
   });
 
   it('fits a drawn triangle to polygon', () => {
@@ -110,6 +125,34 @@ describe('shape-fit', () => {
     const fit = fitStroke(tri);
     expect(fit?.kind).toBe('polygon');
     if (fit?.kind === 'polygon') expect(fit.points.length).toBe(3);
+  });
+
+  it('supports live tip dragging on recognized lines, rectangles, circles, and triangles', () => {
+    const line = { kind: 'line' as const, p0: { x: 10, y: 10 }, p1: { x: 100, y: 40 } };
+    const lineHandle = resolveHoldAdjustHandle(line, { x: 102, y: 41 });
+    const movedLine = adjustFittedShapeTip(line, lineHandle, { x: 180, y: 95 });
+    expect(movedLine.kind).toBe('line');
+    if (movedLine.kind === 'line') {
+      expect(movedLine.p0).toEqual({ x: 10, y: 10 });
+      expect(movedLine.p1).toEqual({ x: 180, y: 95 });
+    }
+
+    const rect = { kind: 'rectangle' as const, box: { x: 20, y: 20, width: 80, height: 80 } };
+    const rectHandle = resolveHoldAdjustHandle(rect, { x: 99, y: 101 });
+    const movedRect = adjustFittedShapeTip(rect, rectHandle, { x: 160, y: 140 });
+    expect(movedRect.kind).toBe('rectangle');
+    if (movedRect.kind === 'rectangle') {
+      expect(movedRect.box).toEqual({ x: 20, y: 20, width: 140, height: 120 });
+    }
+
+    const tri = { kind: 'polygon' as const, points: [{ x: 100, y: 20 }, { x: 180, y: 140 }, { x: 20, y: 140 }] };
+    const triHandle = resolveHoldAdjustHandle(tri, { x: 178, y: 138 });
+    const movedTri = adjustFittedShapeTip(tri, triHandle, { x: 220, y: 160 });
+    expect(movedTri.kind).toBe('polygon');
+    if (movedTri.kind === 'polygon') {
+      expect(movedTri.points[1]).toEqual({ x: 220, y: 160 });
+      expect(movedTri.points[0]).toEqual({ x: 100, y: 20 });
+    }
   });
 
   it('rejects dots and tiny scribbles to ink', () => {

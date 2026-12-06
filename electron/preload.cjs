@@ -33,6 +33,9 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
 
   isFullscreen: () => ipcRenderer.invoke('window:is-fullscreen'),
   setFullscreen: (active) => ipcRenderer.invoke('window:set-fullscreen', active),
+  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),
+  isMaximized: () => ipcRenderer.invoke('window:is-maximized'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   forceCloseWindow: () => ipcRenderer.invoke('window:force-close'),
 
@@ -40,6 +43,12 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
     const listener = (_event, isFullscreen) => callback(Boolean(isFullscreen));
     ipcRenderer.on('window:fullscreen-changed', listener);
     return () => ipcRenderer.removeListener('window:fullscreen-changed', listener);
+  },
+
+  onMaximizedChanged: (callback) => {
+    const listener = (_event, isMaximized) => callback(Boolean(isMaximized));
+    ipcRenderer.on('window:maximized-changed', listener);
+    return () => ipcRenderer.removeListener('window:maximized-changed', listener);
   },
 
   onOpenFilePath: (callback) => {

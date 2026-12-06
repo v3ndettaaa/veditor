@@ -435,6 +435,27 @@ function registerIpcHandlers() {
     return win.isFullScreen();
   });
 
+  ipcMain.handle('window:minimize', () => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    if (win && !win.isDestroyed()) win.minimize();
+  });
+
+  ipcMain.handle('window:is-maximized', () => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    return win && !win.isDestroyed() ? win.isMaximized() : false;
+  });
+
+  ipcMain.handle('window:toggle-maximize', () => {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    if (!win || win.isDestroyed()) return false;
+    if (win.isMaximized()) {
+      win.unmaximize();
+    } else {
+      win.maximize();
+    }
+    return win.isMaximized();
+  });
+
   ipcMain.on('window:register-close-guard', () => {
     hasCloseGuard = true;
   });
@@ -463,6 +484,7 @@ function createMainWindow() {
     minWidth: 800,
     minHeight: 600,
     center: true,
+    frame: false,
     title: 'veditor',
     backgroundColor: '#050507',
     autoHideMenuBar: true,
@@ -514,6 +536,18 @@ function createMainWindow() {
       if (url.startsWith('https://') || url.startsWith('http://')) {
         void shell.openExternal(url);
       }
+    }
+  });
+
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('window:maximized-changed', true);
+    }
+  });
+
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('window:maximized-changed', false);
     }
   });
 

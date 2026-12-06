@@ -1358,22 +1358,43 @@ export class PDFEngine {
    * `renderThumbnail`). Quality matches or beats a direct thumbnail render
    * because the source is a full-resolution page bitmap.
    */
-  public thumbnailFromCache(pageIndex: number, maxWidth = 120, maxHeight = 156): HTMLCanvasElement | null {
+  public thumbnailFromCache(pageIndex: number, maxWidth = 240, maxHeight = 312): HTMLCanvasElement | null {
     const cached = this.findAnyBitmap(pageIndex);
     if (!cached || cached.width <= 0 || cached.height <= 0) return null;
     const scale = Math.min(maxWidth / cached.width, maxHeight / cached.height);
+    // Never upscale a lower-resolution cached bitmap — let renderThumbnail rasterize cleanly from PDF vectors.
+    if (scale > 1.05) return null;
+
+    const targetW = Math.max(1, Math.round(cached.width * scale));
+    const targetH = Math.max(1, Math.round(cached.height * scale));
+
+    let source: HTMLCanvasElement = cached.canvas;
+    // Progressive 2-step downscale when shrinking more than 2x keeps fine notebook lines and cover text sharp.
+    if (cached.width > targetW * 2.1 || cached.height > targetH * 2.1) {
+      const midCanvas = document.createElement('canvas');
+      midCanvas.width = Math.max(targetW, Math.round(targetW * 2));
+      midCanvas.height = Math.max(targetH, Math.round(targetH * 2));
+      const midCtx = midCanvas.getContext('2d', { alpha: false });
+      if (midCtx) {
+        midCtx.imageSmoothingEnabled = true;
+        midCtx.imageSmoothingQuality = 'high';
+        midCtx.drawImage(source, 0, 0, midCanvas.width, midCanvas.height);
+        source = midCanvas;
+      }
+    }
+
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(cached.width * scale));
-    canvas.height = Math.max(1, Math.round(cached.height * scale));
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return null;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(cached.canvas, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, targetW, targetH);
     return canvas;
   }
 
-  public async renderThumbnail(pageIndex: number, maxWidth = 136, maxHeight = 176): Promise<HTMLCanvasElement | null> {
+  public async renderThumbnail(pageIndex: number, maxWidth = 240, maxHeight = 312): Promise<HTMLCanvasElement | null> {
     if (!this._pdfDoc) return null;
 
     let page = this._pageCache.get(pageIndex);
@@ -1398,6 +1419,8 @@ export class PDFEngine {
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return null;
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 

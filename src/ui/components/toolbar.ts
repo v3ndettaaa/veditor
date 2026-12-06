@@ -218,8 +218,11 @@ export class ToolbarComponent {
   private _lastEdgeBar: boolean = false;
   private _lastFloatKey: string = '';
   private _lastLang: string = '';
+  private _lastReadOnly: boolean = false;
   private _pinnedKey: string | null = null;
   private _justClickedKey: string | null = null;
+  private _lastToolClick: { key: string; time: number } | null = null;
+  private static readonly POPOVER_DBLCLICK_MS = 400;
   private _renderSeq: number = 0;
   private _hostedPopover: { card: HTMLElement; wrapper: HTMLElement; homeParent: HTMLElement } | null = null;
 
@@ -232,6 +235,7 @@ export class ToolbarComponent {
     document.addEventListener('pointerdown', (e) => {
       if (isSliderDragging()) return;
       if (!this._container.contains(e.target as Node)) {
+        this._lastToolClick = null;
         this.unpinAll();
       }
     });
@@ -269,10 +273,12 @@ export class ToolbarComponent {
     const edgeBar = isToolbarEdgeBarActive(dock, store.appSettings.toolbarEdgeBar);
     const floatKey = dock === 'float' ? JSON.stringify(store.appSettings.toolbarFloatPos ?? null) : '';
     const lang = store.appSettings.language;
+    const readOnly = store.isActiveDocumentReadOnly;
 
     if (
       !isSliderDragging() &&
       (hasDoc !== this._lastHasDoc ||
+        readOnly !== this._lastReadOnly ||
         activeTool !== this._lastActiveTool ||
         activeSlotId !== this._lastActiveSlotId ||
         canUndo !== this._lastCanUndo ||
@@ -285,6 +291,7 @@ export class ToolbarComponent {
         lang !== this._lastLang)
     ) {
       this._lastHasDoc = hasDoc;
+      this._lastReadOnly = readOnly;
       this._lastActiveSlotId = activeSlotId;
       this._lastLayoutKey = layoutKey;
       this._lastEdgeBar = edgeBar;
@@ -460,10 +467,10 @@ export class ToolbarComponent {
     this.syncPopoverTitle(card, wrapper);
 
     const dock = store.appSettings.toolbarDock;
-    const isEdgeBar = isToolbarEdgeBarActive(dock, store.appSettings.toolbarEdgeBar);
-    const isCustomSlot = Boolean(wrapper.dataset.slotId);
-    const shouldHoist = dock === 'left' || dock === 'right' || isEdgeBar || isCustomSlot || card.parentElement !== wrapper;
     const layer = this._container.querySelector<HTMLElement>('.toolbar-popover-layer');
+    // Always hoist open popovers into the viewport-fixed layer so they anchor on
+    // exact whole CSS pixels and never inherit subpixel offsets from centered toolbars.
+    const shouldHoist = Boolean(layer);
 
     if (shouldHoist && layer) {
       if (this._hostedPopover && this._hostedPopover.wrapper !== wrapper) {
@@ -634,6 +641,12 @@ export class ToolbarComponent {
     const builtinS = store.getBuiltinToolSettings();
     const selectedIds = Array.from(store.selectedAnnotationIds);
 
+    const readOnly = store.isActiveDocumentReadOnly;
+    this._container.classList.toggle('is-read-only', readOnly);
+    if (readOnly && this._pinnedKey) {
+      this.unpinAll();
+    }
+    this._lastReadOnly = readOnly;
     this._lastActiveTool = activeTool;
     this._lastActiveSlotId = activeSlotId;
     this._lastCanUndo = canUndo;
@@ -1490,6 +1503,18 @@ export class ToolbarComponent {
       const clickedKey = this._justClickedKey;
       this._justClickedKey = null;
       this.triggerButtonSpring(clickedKey);
+    }
+
+    if (store.isActiveDocumentReadOnly) {
+      this._container.querySelectorAll<HTMLButtonElement>('.tool-btn').forEach(btn => {
+        const rawTool = btn.getAttribute('data-tool');
+        const isAllowed = !btn.hasAttribute('data-slot-id') && (rawTool === 'select' || rawTool === 'hand');
+        if (!isAllowed) {
+          btn.disabled = true;
+          btn.setAttribute('aria-disabled', 'true');
+          btn.classList.add('is-readonly-disabled');
+        }
+      });
     }
 
     if (this._pinnedKey) {
@@ -2377,24 +2402,47 @@ export class ToolbarComponent {
       if (wrapper) this.positionPopover(wrapper);
     }, { passive: true });
 
-    // Tool buttons click & toggle pin (built-in tools and unlimited custom slots)
+    // Tool buttons: single-click switches tools cleanly without interrupting immersion;
+    // double-click (mouse, touch, or stylus) opens the tool's configuration popover.
     this._container.querySelectorAll<HTMLElement>('.tool-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const rawTool = btn.getAttribute('data-tool') as ToolType;
         if (!rawTool) return;
 
         const slotId = btn.getAttribute('data-slot-id');
+        if (store.isActiveDocumentReadOnly && (slotId || (rawTool !== 'select' && rawTool !== 'hand'))) {
+          return;
+        }
         const wrapperKey = slotId || rawTool;
         const tool = rawTool === 'measure-distance'
           ? (store.toolSettings.measureMode || 'measure-distance')
           : rawTool;
 
+        const now = performance.now();
         const wasPinned = this._pinnedKey === wrapperKey;
+        const hasPopover =
+          tool !== 'signature' &&
+          tool !== 'scratchpad' &&
+          (POPOVER_TOOLS.has(rawTool) || (rawTool === 'select' && store.selectedAnnotationIds.size > 0));
+        const isDoubleClick =
+          !wasPinned &&
+          this._lastToolClick !== null &&
+          this._lastToolClick.key === wrapperKey &&
+          now - this._lastToolClick.time <= ToolbarComponent.POPOVER_DBLCLICK_MS;
+
         this.unpinAll();
-        if (tool !== 'signature' && tool !== 'scratchpad' && !wasPinned) {
+
+        if (wasPinned) {
+          // Single-clicking an already-open popover button cleanly dismisses it
+          this._lastToolClick = null;
+        } else if (isDoubleClick && hasPopover && !store.isActiveDocumentReadOnly) {
+          this._lastToolClick = null;
           this._pinnedKey = wrapperKey;
+        } else {
+          this._lastToolClick = hasPopover ? { key: wrapperKey, time: now } : null;
         }
 
+        const shouldPinNow = this._pinnedKey === wrapperKey;
         this._justClickedKey = wrapperKey;
         const seqBefore = this._renderSeq;
 
@@ -2406,23 +2454,25 @@ export class ToolbarComponent {
 
         if (tool === 'signature') {
           this._justClickedKey = null;
+          this._lastToolClick = null;
           store.setSignatureModalOpen(true);
           return;
         }
 
         if (tool === 'scratchpad') {
           this._justClickedKey = null;
+          this._lastToolClick = null;
           store.setScratchpadOpen(true);
           return;
         }
 
-        // If store activation did NOT trigger a full re-render (e.g. clicking the already-active
-        // tool to open/close its popover), update popover pinning & tactile spring directly.
+        // If store activation did NOT trigger a full re-render (e.g. clicking or double-clicking
+        // the already-active tool), update popover pinning & tactile spring directly.
         if (this._renderSeq === seqBefore) {
           this._justClickedKey = null;
           this.triggerButtonSpring(wrapperKey);
           const liveWrapper = this._container.querySelector<HTMLElement>(`.tool-btn-wrapper[data-wrapper-key="${wrapperKey}"]`);
-          if (liveWrapper && !wasPinned) {
+          if (liveWrapper && shouldPinNow && !store.isActiveDocumentReadOnly) {
             liveWrapper.classList.add('is-pinned');
             this.positionPopover(liveWrapper);
           }
@@ -2433,11 +2483,13 @@ export class ToolbarComponent {
 
     // Undo / Redo
     this._container.querySelector('#toolbar-undo-btn')?.addEventListener('click', () => {
+      if (store.isActiveDocumentReadOnly) return;
       history.undo();
       store.setActivePageIndex(store.activePageIndex);
     });
 
     this._container.querySelector('#toolbar-redo-btn')?.addEventListener('click', () => {
+      if (store.isActiveDocumentReadOnly) return;
       history.redo();
       store.setActivePageIndex(store.activePageIndex);
     });

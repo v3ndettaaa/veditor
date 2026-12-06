@@ -487,6 +487,10 @@ export interface DocumentSession {
    * to this path without a dialog.
    */
   nativeFilePath?: string;
+  /** True when opened as a non-editable read-only view alongside an active session. */
+  readOnly?: boolean;
+  /** Original document ID when this session is a read-only view of an open document. */
+  sourceDocId?: string;
 }
 
 /**
@@ -667,5 +671,7 @@ export interface RecentDocItem {
   notebook?: NotebookSpec;
   starred?: boolean;
   trashedAt?: number | null;
+  /** Persistent manual sort order for shelf drag-and-drop reordering. */
+  order?: number;
 }
 

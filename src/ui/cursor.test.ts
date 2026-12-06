@@ -3,7 +3,9 @@ import { computeWheelZoomFactor } from '../core/viewport';
 import {
   shouldUseFloatingToolCursor,
   buildFloatingToolCursorSpec,
-  drawingCursorValue
+  drawingCursorValue,
+  CROSS_CURSOR_ASSET_PATH,
+  _setCrossCursorDataUrlsForTest
 } from './cursor';
 import { store } from '../core/store';
 
@@ -109,8 +111,10 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
       const penCrosshairSpec = buildFloatingToolCursorSpec('pen', 'crosshair', 1.0, true);
       expect(penCrosshairSpec).not.toBeNull();
       expect(penCrosshairSpec!.sig).toBe('pen|crosshair');
-      expect(penCrosshairSpec!.hotspotX).toBe(12);
-      expect(penCrosshairSpec!.hotspotY).toBe(12);
+      expect(penCrosshairSpec!.hotspotX).toBe(7);
+      expect(penCrosshairSpec!.hotspotY).toBe(7);
+      expect(penCrosshairSpec!.svg).toContain('width="15" height="15"');
+      expect(penCrosshairSpec!.svg).toContain(CROSS_CURSOR_ASSET_PATH);
 
       const rectSpec = buildFloatingToolCursorSpec('rectangle', 'pen', 1.0, true);
       expect(rectSpec).not.toBeNull();
@@ -132,6 +136,53 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
     } finally {
       store.toolSettings.eraserCursor = prevEraserCursor;
       store.toolSettings.highlighterCursor = prevHlCursor;
+    }
+  });
+
+  it('uses 15x15 downscaled Windows Pen PNG asset cursor with (7, 7) hotspot for Cross option on web and Windows Electron', () => {
+    const prevEraserCursor = store.toolSettings.eraserCursor;
+    const prevHlCursor = store.toolSettings.highlighterCursor;
+    const g = globalThis as unknown as { window?: Record<string, unknown> };
+    const prevWindow = g.window;
+    const fake1x = 'data:image/png;base64,AAAA1X';
+    const fake2x = 'data:image/png;base64,AAAA2X';
+    try {
+      store.toolSettings.eraserCursor = 'crosshair';
+      store.toolSettings.highlighterCursor = 'crosshair';
+
+      // Before image decode finishes, never flash the unscaled 64x64 PNG
+      _setCrossCursorDataUrlsForTest(null, null);
+      withWindowElectron(false, () => {
+        expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe('crosshair');
+      });
+
+      // Once downscaled 15x15 / 30x30 PNG data URLs are ready, emit crisp (7, 7) centered PNG cursor
+      _setCrossCursorDataUrlsForTest(fake1x, fake2x);
+      const isScaledWindowsPenCursor = (val: string) =>
+        val.includes(fake1x) && val.includes('7 7, crosshair') && !val.includes('32 32');
+
+      withWindowElectron(false, () => {
+        expect(isScaledWindowsPenCursor(drawingCursorValue('pen', 'crosshair', 1.0))).toBe(true);
+        expect(isScaledWindowsPenCursor(drawingCursorValue('highlighter', 'pen', 1.0))).toBe(true);
+        expect(isScaledWindowsPenCursor(drawingCursorValue('eraser', 'pen', 1.0))).toBe(true);
+        // Other custom cursors remain intact
+        expect(drawingCursorValue('pen', 'pen', 1.0).startsWith('url("data:image/svg+xml,')).toBe(true);
+        expect(isScaledWindowsPenCursor(drawingCursorValue('pen', 'pen', 1.0))).toBe(false);
+      });
+
+      g.window = { __VEDITOR_ELECTRON__: { isElectron: true, platform: 'win32' }, devicePixelRatio: 2 };
+      expect(shouldUseFloatingToolCursor('pen', 'crosshair', true)).toBe(false);
+      expect(shouldUseFloatingToolCursor('highlighter', 'pen', true)).toBe(false);
+      expect(shouldUseFloatingToolCursor('eraser', 'pen', true)).toBe(false);
+      expect(isScaledWindowsPenCursor(drawingCursorValue('pen', 'crosshair', 1.0))).toBe(true);
+      expect(isScaledWindowsPenCursor(drawingCursorValue('highlighter', 'pen', 1.0))).toBe(true);
+      expect(isScaledWindowsPenCursor(drawingCursorValue('eraser', 'pen', 1.0))).toBe(true);
+    } finally {
+      _setCrossCursorDataUrlsForTest(null, null);
+      store.toolSettings.eraserCursor = prevEraserCursor;
+      store.toolSettings.highlighterCursor = prevHlCursor;
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
     }
   });
 });

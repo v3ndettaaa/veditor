@@ -8,7 +8,14 @@ import { store } from '../core/store';
 import { history, AddAnnotationCommand, DeleteAnnotationsCommand, ReplaceAnnotationsCommand, BulkModifyCommand, ModifyAnnotationCommand } from '../core/history';
 import { mergeBoundingBoxes, computePointsBoundingBox, findNearestVertex, distance, distanceToSegment } from '../utils/geometry';
 import { resolveAdaptiveCanvasDpr } from '../utils/dpi';
-import { fitStroke, type FittedShape } from '../utils/shape-fit';
+import {
+  fitStroke,
+  resolveHoldAdjustHandle,
+  adjustFittedShapeTip,
+  getFittedShapeActiveTip,
+  type FittedShape,
+  type HoldAdjustHandle
+} from '../utils/shape-fit';
 import { renderLiveStroke, calculateStrokeWidth } from '../annotations/spline';
 import {
   getLowLatency2DContext,
@@ -64,7 +71,7 @@ import {
 } from '../annotations/selection';
 import { floatingPropsBar } from '../ui/components/floating-props';
 import { openInlineEditor } from '../ui/components/inline-editor';
-import { drawingCursorValue, isWritingCursorTool } from '../ui/cursor';
+import { drawingCursorValue, isWritingCursorTool, getCrossCursorAssetVersion } from '../ui/cursor';
 import { isElectron } from '../core/platform';
 import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
 
@@ -189,6 +196,8 @@ export class PointerHandler {
   private _activeStickyMeasureNoteId: string | null = null;
   /** Cached shape vertices collected once on pointerdown to avoid scanning all page annotations on 240Hz pointermove. */
   private _cachedShapeVertices: Point[] | null = null;
+  /** Cached shape edges (line/arrow/polygon/rectangle segments) for Connect Lines snapping. */
+  private _cachedShapeEdges: Array<{ a: Point; b: Point }> | null = null;
   /** Active drag of an embedded item inside an already-selected expanded Sticky Note. */
   private _stickyItemDrag: {
     pageIndex: number;
@@ -241,14 +250,16 @@ export class PointerHandler {
   private _holdLastMoveMs: number = 0;
   private _holdFired: boolean = false;
   private _holdShape: FittedShape | null = null;
+  private _holdAdjustHandle: HoldAdjustHandle | null = null;
   private _hoverCursorSig: string = '';
   private _hoverCursorValue: string = '';
   /** Tracks a scratch canvas whose cursor was temporarily switched to the eraser circle for stylus barrel/inverted erasing. */
   private _stylusEraserCursorCanvas: HTMLCanvasElement | null = null;
   /** In-flight raw-ink -> fitted-shape crossfade on the scratch canvas. */
   private _morphHandle: TweenHandle | null = null;
-  /** Vertex the active shape/polygon point is currently magnet-snapped to. */
+  /** Vertex or edge point the active shape/hold tip is currently magnet-snapped to. */
   private _snapTarget: Point | null = null;
+  private _snapTargetKind: 'vertex' | 'edge' | null = null;
   private static readonly HOLD_DELAY_MS = 320;
   /** Settle-in duration for the recognized shape. */
   private static readonly MORPH_MS = 220;
@@ -297,6 +308,7 @@ export class PointerHandler {
       if (preview) {
         this.withScratchOffset(c, cv, () => {
           annotationEngine.renderSingleAnnotation(c, preview, rs);
+          this.renderSnapTarget(c, rs);
         });
       }
     } else {
@@ -634,16 +646,91 @@ export class PointerHandler {
   }
 
   /**
-   * Magnetic vertex snapping: binds `pt` to a nearby existing vertex and
-   * records it for the on-canvas target indicator. Tolerance is screen-space
-   * (8 CSS px) so it feels the same at every zoom.
+   * Geometry edges already on the page that a shape tip or line endpoint can
+   * connect onto (line/arrow/polygon/freeform segments plus rectangle sides).
+   */
+  private collectShapeEdges(pageIndex: number): Array<{ a: Point; b: Point }> {
+    const doc = store.activeDocument;
+    if (!doc) return [];
+    const out: Array<{ a: Point; b: Point }> = [];
+    for (const a of (doc.annotations[pageIndex] || [])) {
+      if (a.type === 'line' || a.type === 'arrow' || a.type === 'freeform-shape') {
+        const pts = (a as { points?: Point[] }).points;
+        if (pts && pts.length >= 2) {
+          for (let i = 1; i < pts.length; i++) {
+            out.push({ a: { x: pts[i - 1].x, y: pts[i - 1].y }, b: { x: pts[i].x, y: pts[i].y } });
+          }
+        }
+      } else if (a.type === 'polygon') {
+        const pts = (a as { points?: Point[] }).points;
+        if (pts && pts.length >= 2) {
+          for (let i = 0; i < pts.length; i++) {
+            const p0 = pts[i];
+            const p1 = pts[(i + 1) % pts.length];
+            out.push({ a: { x: p0.x, y: p0.y }, b: { x: p1.x, y: p1.y } });
+          }
+        }
+      } else if (a.type === 'rectangle') {
+        const b = a.box;
+        const c0 = { x: b.x, y: b.y };
+        const c1 = { x: b.x + b.width, y: b.y };
+        const c2 = { x: b.x + b.width, y: b.y + b.height };
+        const c3 = { x: b.x, y: b.y + b.height };
+        out.push({ a: c0, b: c1 }, { a: c1, b: c2 }, { a: c2, b: c3 }, { a: c3, b: c0 });
+      }
+    }
+    return out;
+  }
+
+  private closestPointOnSegment(p: Point, a: Point, b: Point): { point: Point; dist: number } {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) {
+      return { point: { x: a.x, y: a.y }, dist: distance(p, a) };
+    }
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+    const proj = { x: a.x + t * dx, y: a.y + t * dy };
+    return { point: proj, dist: distance(p, proj) };
+  }
+
+  /**
+   * Magnetic Connect Lines snapping: binds `pt` to a nearby existing shape vertex
+   * or edge segment and records the target for the on-canvas Connect Lines Ring.
+   * Tolerance is screen-space so it feels identical at every zoom level.
    */
   private snapToVertex(pt: Point, pageIndex: number): Point {
-    const tolPage = 8 / Math.max(store.zoom, 0.0001);
+    const zoom = Math.max(store.zoom, 0.0001);
+    const vertexTol = 11 / zoom;
     const vertices = this._cachedShapeVertices ?? this.collectShapeVertices(pageIndex);
-    const hit = findNearestVertex(pt, vertices, tolPage);
-    this._snapTarget = hit;
-    return hit ?? pt;
+    const vertexHit = findNearestVertex(pt, vertices, vertexTol);
+    if (vertexHit) {
+      this._snapTarget = vertexHit;
+      this._snapTargetKind = 'vertex';
+      return vertexHit;
+    }
+
+    const edgeTol = 9 / zoom;
+    const edges = this._cachedShapeEdges ?? this.collectShapeEdges(pageIndex);
+    let bestEdgePt: Point | null = null;
+    let bestEdgeDist = edgeTol;
+    for (let i = 0; i < edges.length; i++) {
+      const seg = edges[i];
+      const { point, dist } = this.closestPointOnSegment(pt, seg.a, seg.b);
+      if (dist <= bestEdgeDist) {
+        bestEdgeDist = dist;
+        bestEdgePt = point;
+      }
+    }
+    if (bestEdgePt) {
+      this._snapTarget = bestEdgePt;
+      this._snapTargetKind = 'edge';
+      return bestEdgePt;
+    }
+
+    this._snapTarget = null;
+    this._snapTargetKind = null;
+    return pt;
   }
 
   /**
@@ -707,20 +794,50 @@ export class PointerHandler {
     return { remove: connected, add: merged };
   }
 
-  /** Draws the magnetic snap target as a screen-constant ring. */
+  /** Draws the Connect Lines magnetic snap indicator as a crisp screen-constant ring. */
   private renderSnapTarget(ctx: CanvasRenderingContext2D, renderScale: number): void {
     const target = this._snapTarget;
     if (!target) return;
+    const zoom = Math.max(store.zoom, 0.0001);
+    const isEdge = this._snapTargetKind === 'edge';
+    const accent = isEdge ? '#0ea5e9' : '#4f46e5';
+    const aura = isEdge ? 'rgba(14, 165, 233, 0.18)' : 'rgba(79, 70, 229, 0.2)';
+    const outerR = 10.5 / zoom;
+    const ringR = 6.5 / zoom;
+    const dotR = 2.2 / zoom;
+
     ctx.save();
     ctx.scale(renderScale, renderScale);
-    const r = 6 / Math.max(store.zoom, 0.0001);
+
+    // Soft outer halo so connection lock is immediately visible
     ctx.beginPath();
-    ctx.arc(target.x, target.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(99, 102, 241, 0.35)';
+    ctx.arc(target.x, target.y, outerR, 0, Math.PI * 2);
+    ctx.fillStyle = aura;
     ctx.fill();
-    ctx.strokeStyle = '#6366f1';
-    ctx.lineWidth = 1.5 / Math.max(store.zoom, 0.0001);
+
+    // High-contrast white backing ring (legible on both white paper and dark ink)
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3.2 / zoom;
     ctx.stroke();
+
+    // Crisp accent Connect Lines ring
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.8 / zoom;
+    ctx.stroke();
+
+    // Crisp center connection node
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1 / zoom;
+    ctx.stroke();
+
     ctx.restore();
   }
 
@@ -771,10 +888,40 @@ export class PointerHandler {
     const box = computePointsBoundingBox([...pts]);
     const minSizePage = PointerHandler.HOLD_MIN_SIZE / Math.max(store.zoom, 0.25);
     if (Math.hypot(box.width, box.height) < minSizePage) return;
-    const fit = fitStroke(pts.map(p => ({ x: p.x, y: p.y })));
+    let fit = fitStroke(pts.map(p => ({ x: p.x, y: p.y })));
     if (!fit) return;
+
+    const lastRaw = pts[pts.length - 1];
+    const tipPt: Point = { x: lastRaw.x, y: lastRaw.y };
+    let handle = resolveHoldAdjustHandle(fit, tipPt);
+
+    if (!stickyPen) {
+      this._cachedShapeVertices = this.collectShapeVertices(this._activePageIndex);
+      this._cachedShapeEdges = this.collectShapeEdges(this._activePageIndex);
+      // If a line/arrow started right on another shape's vertex/edge, lock its anchor onto it too.
+      if ((fit.kind === 'line' || fit.kind === 'arrow') && (handle.kind === 'line-end' || handle.kind === 'arrow-end')) {
+        const snappedAnchor = this.snapToVertex(handle.anchor, this._activePageIndex);
+        if (this._snapTarget) {
+          handle = { ...handle, anchor: { ...snappedAnchor } };
+          fit = handle.moving === 'p1'
+            ? { ...fit, p0: { ...snappedAnchor } }
+            : { ...fit, p1: { ...snappedAnchor } };
+        }
+      }
+      // Check if the active tip itself is already touching an existing shape vertex/edge
+      const activeTip = getFittedShapeActiveTip(fit, handle);
+      const snappedTip = this.snapToVertex(activeTip, this._activePageIndex);
+      if (this._snapTarget) {
+        fit = adjustFittedShapeTip(fit, handle, snappedTip);
+      }
+    } else {
+      this._snapTarget = null;
+      this._snapTargetKind = null;
+    }
+
     this._holdFired = true;
     this._holdShape = fit;
+    this._holdAdjustHandle = handle;
     const canvas = this._pageScratchCanvas;
     const ctx = this._pageScratchCtx;
     if (!ctx || !canvas) return;
@@ -832,6 +979,9 @@ export class PointerHandler {
           c.translate(-shapeCx, -shapeCy);
           annotationEngine.renderSingleAnnotation(c, preview, 1);
           c.restore();
+          if (!stickyNote) {
+            this.renderSnapTarget(c, renderScale);
+          }
         };
 
         this.withScratchOffset(c, cv, () => {
@@ -856,6 +1006,7 @@ export class PointerHandler {
             });
           } else {
             annotationEngine.renderSingleAnnotation(c, preview, renderScale);
+            this.renderSnapTarget(c, renderScale);
           }
         });
       }
@@ -968,6 +1119,30 @@ export class PointerHandler {
 
     const pt = this.getPointInPage(e, scratchCanvas);
     let tool = store.activeTool;
+
+    if (store.activeDocument?.readOnly) {
+      this._strokeTool = tool === 'select' ? 'select' : null;
+      if (tool === 'select') {
+        const textLayout = pdfEngine.getCachedPageTextLayout(pageIndex);
+        const textHit = textLayout ? hitTestPageTextPoint(textLayout, pt.x, pt.y, 4, false) : null;
+        store.clearSelection();
+        store.setTextSelection(null);
+        if (textHit) {
+          this._textSelectDrag = {
+            pageIndex,
+            anchorOffset: textHit.charOffset,
+            currentOffset: textHit.charOffset,
+            previewSelection: null
+          };
+        } else {
+          void pdfEngine.getPageTextLayout(pageIndex);
+        }
+        onNeedRepaint();
+      } else {
+        this._isPointerDown = false;
+      }
+      return;
+    }
 
     // Auto-detect stylus eraser tip / barrel button (buttons & 32 or button === 5)
     const isStylusEraser = this.isStylusEraserEvent(e);
@@ -2246,13 +2421,25 @@ export class PointerHandler {
           }
           if (s.mode === 'pen') {
             const clampedLast = stickyNoteTool.clampPointToNote(currentNote, lastPt, 2);
-            const holdRadiusPage = PointerHandler.HOLD_RADIUS / Math.max(store.zoom, 0.25);
-            if (this._holdAnchor && Math.hypot(clampedLast.x - this._holdAnchor.x, clampedLast.y - this._holdAnchor.y) > holdRadiusPage) {
-              this._holdFired = false;
-              this._holdShape = null;
+            if (this._holdFired && this._holdShape && this._holdAdjustHandle) {
               this._morphHandle?.cancel();
               this._morphHandle = null;
-              this.startHoldTimer({ x: clampedLast.x, y: clampedLast.y });
+              this._holdShape = adjustFittedShapeTip(
+                this._holdShape,
+                this._holdAdjustHandle,
+                { x: clampedLast.x, y: clampedLast.y },
+                { keepAspect: shiftKey, snapAngle15: shiftKey }
+              );
+            } else {
+              const holdRadiusPage = PointerHandler.HOLD_RADIUS / Math.max(store.zoom, 0.25);
+              if (this._holdAnchor && Math.hypot(clampedLast.x - this._holdAnchor.x, clampedLast.y - this._holdAnchor.y) > holdRadiusPage) {
+                this._holdFired = false;
+                this._holdShape = null;
+                this._holdAdjustHandle = null;
+                this._morphHandle?.cancel();
+                this._morphHandle = null;
+                this.startHoldTimer({ x: clampedLast.x, y: clampedLast.y });
+              }
             }
           }
           this.scheduleLiveInkPaint(() => {
@@ -2347,6 +2534,23 @@ export class PointerHandler {
     // Coalesced rAF paint for freehand ink & highlighter (zero-GC hot path)
     if (tool === 'pen') {
       const zoom = store.zoom;
+      // Once draw-and-hold shape recognition has triggered, keep the shape locked
+      // and move its active tip wherever the still-held pen moves, with magnetic
+      // Connect Lines snapping to nearby shape vertices and edges.
+      if (this._holdFired && this._holdShape && this._holdAdjustHandle) {
+        this._morphHandle?.cancel();
+        this._morphHandle = null;
+        const snappedPt = this.snapToVertex(lastPt, pageIndex);
+        const isConnected = this._snapTarget !== null;
+        const snapAngle15 = !isConnected && (shiftKey || this.toolOpt('line', 'snapAngle15'));
+        this._holdShape = adjustFittedShapeTip(this._holdShape, this._holdAdjustHandle, snappedPt, {
+          keepAspect: shiftKey,
+          snapAngle15,
+          gentleAxisSnap: !isConnected
+        });
+        this.scheduleLiveInkPaint(this._livePenPaintFn);
+        return;
+      }
       for (let i = 0; i < pts.length; i++) {
         penTool.move(pts[i], zoom);
       }
@@ -2354,6 +2558,9 @@ export class PointerHandler {
       if (this._holdAnchor && Math.hypot(lastPt.x - this._holdAnchor.x, lastPt.y - this._holdAnchor.y) > holdRadiusPage) {
         this._holdFired = false;
         this._holdShape = null;
+        this._holdAdjustHandle = null;
+        this._snapTarget = null;
+        this._snapTargetKind = null;
         this._morphHandle?.cancel();
         this._morphHandle = null;
         this.startHoldTimer(lastPt);
@@ -3061,6 +3268,10 @@ export class PointerHandler {
       this.clearHoldTimer();
       this._holdFired = false;
       this._holdShape = null;
+      this._holdAdjustHandle = null;
+      this._snapTarget = null;
+      this._snapTargetKind = null;
+      this._cachedShapeEdges = null;
 
       const doc = store.activeDocument;
       const currentNote = doc?.annotations[pageIndex]?.find(
@@ -3291,16 +3502,32 @@ export class PointerHandler {
           const shapeAnn = this.buildHoldShapeAnnotation(snapped, holdPage, defaultLayerId);
           this._holdFired = false;
           this._holdShape = null;
+          this._holdAdjustHandle = null;
+          this._snapTarget = null;
+          this._snapTargetKind = null;
+          this._cachedShapeVertices = null;
+          this._cachedShapeEdges = null;
           if (penAnn) history.execute(new AddAnnotationCommand(holdPage, penAnn));
           // Recognition is deliberately silent: the tool stays on the pen and
-          // nothing gets selected. Yanking the user into Select mid-flow broke
-          // the rhythm of drawing; they can pick the shape up themselves.
+          // nothing gets selected. If a snapped line connects endpoints with an
+          // existing line on the page, join them seamlessly.
           if (shapeAnn) {
-            history.execute(new ReplaceAnnotationsCommand(
-              holdPage,
-              penAnn ? [penAnn] : [],
-              [shapeAnn]
-            ));
+            const connected = shapeAnn.type === 'line'
+              ? this.tryConnectLines(holdPage, shapeAnn)
+              : null;
+            if (connected) {
+              history.execute(new ReplaceAnnotationsCommand(
+                holdPage,
+                [...(penAnn ? [penAnn] : []), ...connected.remove],
+                [connected.add]
+              ));
+            } else {
+              history.execute(new ReplaceAnnotationsCommand(
+                holdPage,
+                penAnn ? [penAnn] : [],
+                [shapeAnn]
+              ));
+            }
           }
         } else {
           // Commit & stamp onto annotCanvas FIRST, then clear ONLY the tight
@@ -4220,7 +4447,7 @@ export class PointerHandler {
     const ts = store.toolSettings;
     const style = ts.drawingCursor || 'pen';
     const zoomKey = Math.round((store.zoom || 1) * 100);
-    const sig = `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}`;
+    const sig = `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${getCrossCursorAssetVersion()}`;
     if (sig !== this._hoverCursorSig) {
       this._hoverCursorSig = sig;
       this._hoverCursorValue = drawingCursorValue(tool, style, store.zoom);
@@ -4366,6 +4593,10 @@ export class PointerHandler {
     this._morphHandle = null;
     this._holdFired = false;
     this._holdShape = null;
+    this._holdAdjustHandle = null;
+    this._snapTarget = null;
+    this._snapTargetKind = null;
+    this._cachedShapeEdges = null;
 
     if (tool === 'eraser' && this._eraserSession) {
       const pending = this._eraserPendingPts.splice(0, this._eraserPendingPts.length);
@@ -5023,13 +5254,14 @@ export class PointerHandler {
     const tSettings = store.toolSettings;
     const now = performance.now();
 
+    const dt = Math.max(4, now - (this._lastPointerTime || now));
+    const dist = Math.hypot(e.clientX - (this._lastPointerX || e.clientX), e.clientY - (this._lastPointerY || e.clientY));
+    const speed = dist / dt; // screen pixels per ms
+
     if (e.pointerType === 'mouse' && tSettings.mousePressureSimulation) {
-      const dt = Math.max(4, now - (this._lastPointerTime || now));
-      const dist = Math.hypot(e.clientX - (this._lastPointerX || e.clientX), e.clientY - (this._lastPointerY || e.clientY));
-      const speed = dist / dt; // pixels per ms
-      // Natural ballpoint/gel pen velocity-pressure mapping: subtle range [0.42 .. 0.76]
-      const targetP = Math.max(0.42, Math.min(0.76, 0.74 - speed * 0.14));
-      this._simulatedVelocityPressure = this._simulatedVelocityPressure * 0.80 + targetP * 0.20;
+      // Silky fountain-pen velocity flow: slow curves pool richer ink, fast flicks taper delicately
+      const targetP = Math.max(0.32, Math.min(0.80, 0.78 - speed * 0.22));
+      this._simulatedVelocityPressure = this._simulatedVelocityPressure * 0.76 + targetP * 0.24;
     } else {
       this._simulatedVelocityPressure = 0.5;
     }
@@ -5054,7 +5286,7 @@ export class PointerHandler {
       ? 'pen'
       : e.pointerType;
 
-    const mappedPressure = PressureEngine.mapPressure(
+    let mappedPressure = PressureEngine.mapPressure(
       clampedRaw,
       'linear',
       tSettings.pressureSensitivityEnabled !== false,
@@ -5062,6 +5294,12 @@ export class PointerHandler {
       tSettings.mousePressureSimulation === true,
       this._simulatedVelocityPressure
     );
+
+    // Subtle fountain-pen ink flow for real stylus: slow curves gain slight richness while fast flicks taper cleanly
+    if (effectivePointerType === 'pen' && tSettings.pressureSensitivityEnabled !== false && this._isPointerDown) {
+      const flowMod = Math.max(0.86, Math.min(1.10, 1.08 - speed * 0.11));
+      mappedPressure = Math.max(0.04, Math.min(1.0, mappedPressure * flowMod));
+    }
 
     return {
       x: rawX,

@@ -12,6 +12,7 @@ import {
   saveFolders,
   deleteFolder,
   assignDocToFolder,
+  reorderRecentDocuments,
   deleteRecentDocument,
   renameRecentDocument,
   toggleStarRecentDocument,
@@ -61,6 +62,7 @@ import {
   canNestFolder,
   getFolderAncestors,
   reorderOrNestFolder,
+  reorderShelfDocs,
   sortFolders
 } from '../library-state';
 import {
@@ -124,7 +126,8 @@ export class LandingPageComponent {
   private _popover: PopoverState = null;
   private _dragPayload: InternalDragPayload = null;
   private _dragDepth: number = 0;
-  private _quickNoteBusy: boolean = false;
+  private _suppressClickUntil: number = 0;
+  private _pointerDragGhost: HTMLElement | null = null;
   private _lastLang: 'en' | 'fa' = store.appSettings.language;
   private _lastTheme: ThemeMode = store.appSettings.theme;
   private _hasAnimatedShelf: boolean = false;
@@ -203,7 +206,7 @@ export class LandingPageComponent {
         this._viewMode = savedView;
       }
       const savedSort = localStorage.getItem(SORT_BY_STORAGE_KEY);
-      if (savedSort === 'recent' || savedSort === 'name' || savedSort === 'pages') {
+      if (savedSort === 'recent' || savedSort === 'name' || savedSort === 'pages' || savedSort === 'custom') {
         this._sortBy = savedSort;
       }
       const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
@@ -530,6 +533,16 @@ export class LandingPageComponent {
       item.addEventListener('dragend', () => {
         this.clearInternalDragState();
       });
+
+      const sidebarFolderObj = this._folders.find(f => f.id === folderId);
+      if (sidebarFolderObj) {
+        this.attachPointerDrag(
+          item,
+          { kind: 'folder', id: folderId },
+          sidebarFolderObj.name,
+          '[data-toggle-tree]'
+        );
+      }
 
       item.addEventListener('dragover', (e: DragEvent) => {
         const payload = this.resolveInternalDragPayload(e);
@@ -1075,14 +1088,7 @@ export class LandingPageComponent {
   private renderQuickActionsStrip(): string {
     const activeFolderId = this.getTargetFolderId();
     return `
-      <div class="shelf-quick-actions ${activeFolderId ? 'has-four-actions' : ''}" role="group" aria-label="${tr('Quick actions', 'عملیات سریع')}">
-        <button type="button" class="shelf-action-card" id="shelf-quick-note-btn">
-          <span class="shelf-action-badge is-quick-note" aria-hidden="true">
-            ${getIconSvg('plus', 16, 2.4)}
-          </span>
-          <span class="shelf-action-label">${tr('Quick Note', 'یادداشت سریع')}</span>
-        </button>
-
+      <div class="shelf-quick-actions ${activeFolderId ? 'has-three-actions' : ''}" role="group" aria-label="${tr('Quick actions', 'عملیات سریع')}">
         <button type="button" class="shelf-action-card" id="shelf-new-notebook-btn">
           <span class="shelf-action-badge is-notebook" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -1210,12 +1216,27 @@ export class LandingPageComponent {
   private renderDocumentCover(doc: RecentDocItem, folder?: PDFFolder): string {
     const accentColor = folder?.color || '#6366f1';
 
-    // 1. Notebook with an active hardcover: razor-sharp proportional book cover SVG
+    // 1. Notebook with an active hardcover: native full-res img for custom covers, razor-sharp vector SVG for built-in covers
     if (doc.notebook && hasNotebookCover(doc.notebook.cover) && doc.notebook.cover) {
+      const cover = doc.notebook.cover;
       const isLand = doc.notebook.orientation === 'landscape';
+      if (cover.pattern === 'custom-image' && cover.customImageDataUrl) {
+        return `
+          <div class="shelf-cover-art is-book-cover is-custom-photo ${isLand ? 'is-landscape' : ''}">
+            <img
+              src="${escapeHtml(cover.customImageDataUrl)}"
+              alt="${escapeHtml(doc.name)}"
+              class="shelf-cover-img is-custom-cover"
+              draggable="false"
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
+        `;
+      }
       return `
         <div class="shelf-cover-art is-book-cover ${isLand ? 'is-landscape' : ''}">
-          ${renderNotebookCoverSvg(doc.notebook.cover, {
+          ${renderNotebookCoverSvg(cover, {
             landscape: isLand,
             compact: true
           })}
@@ -1613,10 +1634,6 @@ export class LandingPageComponent {
     if (this._popover.kind === 'create') {
       const activeFolderId = this.getTargetFolderId();
       menuHtml = `
-        <button type="button" class="shelf-pop-item" data-pop-action="quick-note">
-          ${getIconSvg('plus', 15, 2)}
-          <span>${tr('Quick Note', 'یادداشت سریع')}</span>
-        </button>
         <button type="button" class="shelf-pop-item" data-pop-action="new-notebook">
           ${getIconSvg('notebook', 15, 1.85)}
           <span>${tr('New Notebook & Templates', 'دفترچه جدید و قالب‌ها')}</span>
@@ -1638,6 +1655,7 @@ export class LandingPageComponent {
     } else if (this._popover.kind === 'sort') {
       const options: Array<{ id: LibrarySortBy; label: string }> = [
         { id: 'recent', label: tr('Recently Opened', 'آخرین بازدید') },
+        { id: 'custom', label: tr('Custom Order', 'ترتیب دستی') },
         { id: 'name', label: tr('Name (A–Z)', 'نام (الفبایی)') },
         { id: 'pages', label: tr('Page Count', 'تعداد صفحات') }
       ];
@@ -1792,8 +1810,7 @@ export class LandingPageComponent {
       btn.addEventListener('click', () => {
         const action = btn.getAttribute('data-pop-action');
         close();
-        if (action === 'quick-note') void this.createQuickNote();
-        else if (action === 'new-notebook') this.openNotebookDialog();
+        if (action === 'new-notebook') this.openNotebookDialog();
         else if (action === 'import-file') this._callbacks.onOpenFile(this.getTargetFolderId());
         else if (action === 'new-category') {
           this.openCreateFolderModal(this.getTargetFolderId());
@@ -1806,7 +1823,7 @@ export class LandingPageComponent {
     pop.querySelectorAll<HTMLButtonElement>('[data-pop-sort]').forEach(btn => {
       btn.addEventListener('click', () => {
         const sort = btn.getAttribute('data-pop-sort') as LibrarySortBy;
-        if (sort === 'recent' || sort === 'name' || sort === 'pages') {
+        if (sort === 'recent' || sort === 'name' || sort === 'pages' || sort === 'custom') {
           this._sortBy = sort;
           this.savePreferences();
           close();
@@ -1983,43 +2000,6 @@ export class LandingPageComponent {
     return resolveTargetFolderId(this._activeView, this._folders);
   }
 
-  private async createQuickNote(): Promise<void> {
-    if (this._quickNoteBusy) return;
-    this._quickNoteBusy = true;
-    const targetFolderId = this.getTargetFolderId();
-    try {
-      const ruledPreset = PAPER_PRESETS.find(p => p.id === 'ruled') || PAPER_PRESETS[0];
-      const paper = { ...ruledPreset.paper };
-      const cover = getDefaultNotebookCover();
-      const now = new Date();
-      const label = now.toLocaleDateString(store.appSettings.language === 'fa' ? 'fa-IR' : 'en-US', {
-        month: 'short',
-        day: 'numeric'
-      });
-      const fileName = `${tr('Quick Note', 'یادداشت سریع')} ${label}.pdf`;
-      const bytes = await buildNotebookPdf(paper, 'a4', 4, {
-        cover,
-        orientation: 'portrait'
-      });
-      await this._callbacks.onOpenBytes(
-        fileName,
-        bytes,
-        {
-          paper,
-          pageSize: 'a4',
-          orientation: 'portrait',
-          cover
-        },
-        targetFolderId
-      );
-    } catch (err) {
-      console.error('Error creating quick note:', err);
-      showToast(tr('Could not create quick note', 'خطا در ایجاد یادداشت سریع'), 'error');
-    } finally {
-      this._quickNoteBusy = false;
-    }
-  }
-
   private async openSamplePdf(): Promise<void> {
     const targetFolderId = this.getTargetFolderId();
     try {
@@ -2062,6 +2042,32 @@ export class LandingPageComponent {
       ? tr(`Moved to “${targetFolder.name}”`, `به پوشه «${targetFolder.name}» منتقل شد`)
       : tr('Moved to Unfiled', 'به دسته‌بندی‌نشده منتقل شد');
     showToast(label, 'success');
+  }
+
+  private applyDocReorder(sourceId: string, targetId: string, position: 'before' | 'after'): void {
+    if (sourceId === targetId) return;
+    const visibleDocs = filterAndSortShelfDocs(
+      this._recentDocs,
+      this._folders,
+      this._activeView,
+      this._searchQuery,
+      this._sortBy
+    );
+    const visibleIds = visibleDocs.map(d => d.id);
+    if (!visibleIds.includes(sourceId) || !visibleIds.includes(targetId)) return;
+
+    const next = reorderShelfDocs(this._recentDocs, visibleIds, sourceId, targetId, position);
+    this._recentDocs = next;
+    if (this._sortBy !== 'custom') {
+      this._sortBy = 'custom';
+      this.savePreferences();
+    }
+    this.renderStageBody();
+
+    const orderedIds = [...next]
+      .sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER))
+      .map(d => d.id);
+    void reorderRecentDocuments(orderedIds);
   }
 
   private applyFolderReorderOrNest(
@@ -2330,6 +2336,10 @@ export class LandingPageComponent {
 
   private clearInternalDragState(): void {
     this._dragPayload = null;
+    if (this._pointerDragGhost) {
+      this._pointerDragGhost.remove();
+      this._pointerDragGhost = null;
+    }
     this._container
       .querySelectorAll<HTMLElement>('.is-dragging, .is-drop-inside, .is-drop-before, .is-drop-after')
       .forEach(el => {
@@ -2337,13 +2347,32 @@ export class LandingPageComponent {
       });
   }
 
-  private resolveFolderDropPosition(
-    e: DragEvent,
+  private resolveDocDropPositionAt(
+    clientX: number,
+    clientY: number,
+    targetEl: HTMLElement,
+    axis: 'vertical' | 'horizontal'
+  ): 'before' | 'after' {
+    const rect = targetEl.getBoundingClientRect();
+    let ratio: number;
+    if (axis === 'vertical') {
+      ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+    } else {
+      const raw = rect.width > 0 ? (clientX - rect.left) / rect.width : 0.5;
+      const isRtl = document.documentElement.dir === 'rtl' || document.body.dir === 'rtl';
+      ratio = isRtl ? 1 - raw : raw;
+    }
+    return ratio < 0.5 ? 'before' : 'after';
+  }
+
+  private resolveFolderDropPositionAt(
+    clientX: number,
+    clientY: number,
+    payload: ShelfDragPayload | null,
     targetEl: HTMLElement,
     targetFolderId: string,
     axis: 'vertical' | 'horizontal'
   ): FolderDropPosition | null {
-    const payload = this.resolveInternalDragPayload(e);
     if (payload?.kind !== 'folder') return null;
     const sourceId = payload.id;
     if (sourceId === targetFolderId) return null;
@@ -2358,9 +2387,9 @@ export class LandingPageComponent {
     const rect = targetEl.getBoundingClientRect();
     let ratio: number;
     if (axis === 'vertical') {
-      ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
     } else {
-      const raw = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const raw = rect.width > 0 ? (clientX - rect.left) / rect.width : 0.5;
       const isRtl = document.documentElement.dir === 'rtl' || document.body.dir === 'rtl';
       ratio = isRtl ? 1 - raw : raw;
     }
@@ -2374,6 +2403,246 @@ export class LandingPageComponent {
       return ratio < 0.5 ? 'before' : 'after';
     }
     return 'inside';
+  }
+
+  private resolveFolderDropPosition(
+    e: DragEvent,
+    targetEl: HTMLElement,
+    targetFolderId: string,
+    axis: 'vertical' | 'horizontal'
+  ): FolderDropPosition | null {
+    return this.resolveFolderDropPositionAt(
+      e.clientX,
+      e.clientY,
+      this.resolveInternalDragPayload(e),
+      targetEl,
+      targetFolderId,
+      axis
+    );
+  }
+
+  /**
+   * Pointer-driven drag-and-drop fallback for Windows Ink stylus and touch devices
+   * (where native HTML5 drag-and-drop often fails to engage).
+   */
+  private attachPointerDrag(
+    el: HTMLElement,
+    payload: ShelfDragPayload,
+    label: string,
+    ignoreSelector: string
+  ): void {
+    el.addEventListener('pointerdown', (downEv: PointerEvent) => {
+      if (downEv.pointerType !== 'pen' && downEv.pointerType !== 'touch') return;
+      if (downEv.button !== 0) return;
+      const target = downEv.target as HTMLElement | null;
+      if (target?.closest(ignoreSelector)) return;
+      if (payload.kind === 'doc') {
+        const doc = this._recentDocs.find(d => d.id === payload.id);
+        if (!doc || isTrashedDoc(doc) || this._editingDocId === payload.id) return;
+      }
+
+      const startX = downEv.clientX;
+      const startY = downEv.clientY;
+      const pointerId = downEv.pointerId;
+      let dragging = false;
+      let activeDrop: {
+        kind: 'folder-card' | 'sidebar-folder' | 'doc-card' | 'crumb' | 'tile' | 'root';
+        id: string;
+        el: HTMLElement;
+        pos: FolderDropPosition;
+      } | null = null;
+
+      const updateHitTarget = (cx: number, cy: number) => {
+        const stack = document.elementsFromPoint(cx, cy) as HTMLElement[];
+        let found: typeof activeDrop = null;
+        const shelfAxis = this._viewMode === 'list' ? 'vertical' : 'horizontal';
+
+        for (const node of stack) {
+          if (node === this._pointerDragGhost || node.closest('.shelf-drag-ghost')) continue;
+
+          const folderCard = node.closest<HTMLElement>('[data-open-folder]');
+          if (folderCard && this._container.contains(folderCard)) {
+            const fid = folderCard.getAttribute('data-open-folder');
+            if (fid) {
+              if (payload.kind === 'doc') {
+                found = { kind: 'folder-card', id: fid, el: folderCard, pos: 'inside' };
+                break;
+              }
+              const pos = this.resolveFolderDropPositionAt(cx, cy, payload, folderCard, fid, shelfAxis);
+              if (pos) {
+                found = { kind: 'folder-card', id: fid, el: folderCard, pos };
+                break;
+              }
+            }
+          }
+
+          const sidebarFolder = node.closest<HTMLElement>('[data-sidebar-folder]');
+          if (sidebarFolder && this._container.contains(sidebarFolder)) {
+            const fid = sidebarFolder.getAttribute('data-sidebar-folder');
+            if (fid) {
+              if (payload.kind === 'doc') {
+                found = { kind: 'sidebar-folder', id: fid, el: sidebarFolder, pos: 'inside' };
+                break;
+              }
+              const pos = this.resolveFolderDropPositionAt(cx, cy, payload, sidebarFolder, fid, 'vertical');
+              if (pos) {
+                found = { kind: 'sidebar-folder', id: fid, el: sidebarFolder, pos };
+                break;
+              }
+            }
+          }
+
+          if (payload.kind === 'doc') {
+            const docCard = node.closest<HTMLElement>('[data-recent-id]');
+            if (docCard && this._container.contains(docCard)) {
+              const did = docCard.getAttribute('data-recent-id');
+              if (did && did !== payload.id) {
+                const docObj = this._recentDocs.find(d => d.id === did);
+                if (docObj && !isTrashedDoc(docObj)) {
+                  const pos = this.resolveDocDropPositionAt(cx, cy, docCard, shelfAxis);
+                  found = { kind: 'doc-card', id: did, el: docCard, pos };
+                  break;
+                }
+              }
+            }
+          }
+
+          const crumb = node.closest<HTMLElement>('[data-crumb-view]');
+          if (crumb && this._container.contains(crumb)) {
+            const view = crumb.getAttribute('data-crumb-view');
+            if (view) {
+              const valid =
+                payload.kind === 'doc' ||
+                canNestFolder(this._folders, payload.id, view === 'home' ? null : view);
+              if (valid) {
+                found = { kind: 'crumb', id: view, el: crumb, pos: 'inside' };
+                break;
+              }
+            }
+          }
+
+          const tile = node.closest<HTMLElement>('[data-drop-tile]');
+          if (tile && this._container.contains(tile)) {
+            const tileId = tile.getAttribute('data-drop-tile');
+            if (tileId) {
+              if (payload.kind === 'doc' && (tileId === 'unfiled' || tileId === 'starred' || tileId === 'trash')) {
+                found = { kind: 'tile', id: tileId, el: tile, pos: 'inside' };
+                break;
+              }
+              if (payload.kind === 'folder' && tileId === 'home') {
+                const src = this._folders.find(f => f.id === payload.id);
+                if (src?.parentId) {
+                  found = { kind: 'tile', id: tileId, el: tile, pos: 'inside' };
+                  break;
+                }
+              }
+            }
+          }
+
+          const rootHeader = node.closest<HTMLElement>('#shelf-categories-root-drop');
+          if (rootHeader && this._container.contains(rootHeader) && payload.kind === 'folder') {
+            const src = this._folders.find(f => f.id === payload.id);
+            if (src?.parentId) {
+              found = { kind: 'root', id: 'root', el: rootHeader, pos: 'inside' };
+              break;
+            }
+          }
+        }
+
+        activeDrop = found;
+        if (found) {
+          this.setDropIndicator(found.el, found.pos);
+        } else {
+          this._container
+            .querySelectorAll<HTMLElement>('.is-drop-inside, .is-drop-before, .is-drop-after')
+            .forEach(n => this.clearElementDropClasses(n));
+        }
+      };
+
+      const onMove = (moveEv: PointerEvent) => {
+        if (moveEv.pointerId !== pointerId) return;
+        const dx = moveEv.clientX - startX;
+        const dy = moveEv.clientY - startY;
+        if (!dragging) {
+          if (Math.hypot(dx, dy) < 9) return;
+          dragging = true;
+          this._dragPayload = payload;
+          el.classList.add('is-dragging');
+          const ghost = document.createElement('div');
+          ghost.className = 'shelf-drag-ghost';
+          ghost.innerHTML = `${getIconSvg(payload.kind === 'folder' ? 'folder' : 'notebook', 15, 1.9)}<span>${escapeHtml(label)}</span>`;
+          document.body.appendChild(ghost);
+          this._pointerDragGhost = ghost;
+        }
+        moveEv.preventDefault();
+        if (this._pointerDragGhost) {
+          this._pointerDragGhost.style.left = `${Math.round(moveEv.clientX)}px`;
+          this._pointerDragGhost.style.top = `${Math.round(moveEv.clientY)}px`;
+        }
+        updateHitTarget(moveEv.clientX, moveEv.clientY);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+        if (dragging) {
+          this._suppressClickUntil = Date.now() + 300;
+          this.clearInternalDragState();
+        }
+      };
+
+      const onUp = (upEv: PointerEvent) => {
+        if (upEv.pointerId !== pointerId) return;
+        cleanup();
+        if (!dragging) return;
+        this._suppressClickUntil = Date.now() + 300;
+        const drop = activeDrop;
+        this.clearInternalDragState();
+        if (!drop) return;
+
+        if (drop.kind === 'folder-card' || drop.kind === 'sidebar-folder') {
+          if (payload.kind === 'doc') {
+            this.moveDocToFolder(payload.id, drop.id);
+          } else {
+            this.applyFolderReorderOrNest(payload.id, drop.id, drop.pos);
+          }
+        } else if (drop.kind === 'doc-card' && payload.kind === 'doc') {
+          this.applyDocReorder(payload.id, drop.id, drop.pos === 'after' ? 'after' : 'before');
+        } else if (drop.kind === 'crumb') {
+          const targetFolderId = drop.id === 'home' ? null : drop.id;
+          if (payload.kind === 'doc') {
+            this.moveDocToFolder(payload.id, targetFolderId);
+          } else {
+            this.applyFolderReorderOrNest(payload.id, targetFolderId, 'inside');
+          }
+        } else if (drop.kind === 'tile') {
+          if (payload.kind === 'doc') {
+            if (drop.id === 'unfiled') {
+              this.moveDocToFolder(payload.id, null);
+            } else if (drop.id === 'starred') {
+              const target = this._recentDocs.find(d => d.id === payload.id);
+              if (target && !target.starred) this.handleToggleStar(payload.id);
+            } else if (drop.id === 'trash') {
+              this.handleMoveToTrash(payload.id);
+            }
+          } else if (payload.kind === 'folder' && drop.id === 'home') {
+            this.applyFolderReorderOrNest(payload.id, null, 'inside');
+          }
+        } else if (drop.kind === 'root' && payload.kind === 'folder') {
+          this.applyFolderReorderOrNest(payload.id, null, 'inside');
+        }
+      };
+
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+    });
   }
 
   private bindShellEvents(): void {
@@ -2467,10 +2736,6 @@ export class LandingPageComponent {
   }
 
   private bindStageBodyEvents(bodyEl: HTMLElement): void {
-    bodyEl.querySelector('#shelf-quick-note-btn')?.addEventListener('click', () => {
-      void this.createQuickNote();
-    });
-
     bodyEl.querySelector('#shelf-new-notebook-btn')?.addEventListener('click', () => {
       this.openNotebookDialog();
     });
@@ -2511,6 +2776,7 @@ export class LandingPageComponent {
       if (!folderId) return;
 
       const openIt = (e: Event) => {
+        if (Date.now() < this._suppressClickUntil) return;
         const target = e.target as HTMLElement;
         if (target.closest('[data-folder-menu]')) return;
         this.setActiveView(folderId);
@@ -2556,6 +2822,16 @@ export class LandingPageComponent {
       el.addEventListener('dragend', () => {
         this.clearInternalDragState();
       });
+
+      const folderObj = this._folders.find(f => f.id === folderId);
+      if (folderObj) {
+        this.attachPointerDrag(
+          el,
+          { kind: 'folder', id: folderId },
+          folderObj.name,
+          '[data-folder-menu]'
+        );
+      }
 
       el.addEventListener('dragover', (e: DragEvent) => {
         const payload = this.resolveInternalDragPayload(e);
@@ -2729,12 +3005,14 @@ export class LandingPageComponent {
       input.addEventListener('blur', () => commit());
     });
 
-    // Document card / row: open, right-click context menu, and drag-to-folder
+    // Document card / row: open, right-click context menu, drag-to-folder, and drag-to-reorder
+    const docDropAxis = this._viewMode === 'list' ? 'vertical' : 'horizontal';
     bodyEl.querySelectorAll<HTMLElement>('[data-recent-id]').forEach(el => {
       const id = el.getAttribute('data-recent-id');
       if (!id) return;
 
       el.addEventListener('click', async (e) => {
+        if (Date.now() < this._suppressClickUntil) return;
         const target = e.target as HTMLElement;
         if (
           target.closest('[data-toggle-star]') ||
@@ -2792,6 +3070,46 @@ export class LandingPageComponent {
       el.addEventListener('dragend', () => {
         this.clearInternalDragState();
       });
+
+      el.addEventListener('dragover', (e: DragEvent) => {
+        const payload = this.resolveInternalDragPayload(e);
+        if (!payload || payload.kind !== 'doc' || payload.id === id) return;
+        const targetDoc = this._recentDocs.find(d => d.id === id);
+        if (!targetDoc || isTrashedDoc(targetDoc)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const pos = this.resolveDocDropPositionAt(e.clientX, e.clientY, el, docDropAxis);
+        this.setDropIndicator(el, pos);
+      });
+
+      el.addEventListener('dragleave', (e: DragEvent) => {
+        if (!el.contains(e.relatedTarget as Node | null)) {
+          this.clearElementDropClasses(el);
+        }
+      });
+
+      el.addEventListener('drop', (e: DragEvent) => {
+        const payload = this.resolveInternalDragPayload(e);
+        if (!payload || payload.kind !== 'doc' || payload.id === id) return;
+        const targetDoc = this._recentDocs.find(d => d.id === id);
+        if (!targetDoc || isTrashedDoc(targetDoc)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const pos = this.resolveDocDropPositionAt(e.clientX, e.clientY, el, docDropAxis);
+        this.clearInternalDragState();
+        this.applyDocReorder(payload.id, id, pos);
+      });
+
+      const docObj = this._recentDocs.find(d => d.id === id);
+      if (docObj && !isTrashedDoc(docObj)) {
+        this.attachPointerDrag(
+          el,
+          { kind: 'doc', id },
+          docObj.name.replace(/\.pdf$/i, ''),
+          '[data-toggle-star], [data-doc-menu], [data-restore-doc], [data-rename-input]'
+        );
+      }
     });
   }
 

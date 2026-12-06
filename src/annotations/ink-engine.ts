@@ -45,12 +45,12 @@ export function resolveOneEuroParams(smoothing: SmoothingPreset): OneEuroParams 
     case 'none':
       return null;
     case 'subtle':
-      return { minCutoff: 5.0, beta: 0.12, dCutoff: 1.5 };
+      return { minCutoff: 3.8, beta: 0.12, dCutoff: 1.45 };
     case 'high':
-      return { minCutoff: 1.9, beta: 0.055, dCutoff: 1.25 };
+      return { minCutoff: 1.45, beta: 0.06, dCutoff: 1.15 };
     case 'medium':
     default:
-      return { minCutoff: 3.0, beta: 0.085, dCutoff: 1.4 };
+      return { minCutoff: 2.25, beta: 0.09, dCutoff: 1.3 };
   }
 }
 
@@ -126,10 +126,10 @@ export class OneEuroStrokeFilter {
     const rawDy = (y - this._y) * effZoom;
     const rawDistPage = Math.hypot(x - this._x, y - this._y);
 
-    // Smooth hardware pressure while clamping single-sample spikes by arc-length slope
-    const pAlpha = smoothingAlpha(12.0, dtSec);
+    // Liquid fountain-pen pressure low-pass with arc-length slope damping to prevent chalky width jitter
+    const pAlpha = smoothingAlpha(9.5, dtSec);
     let nextP = this._pressure + pAlpha * (safePressure - this._pressure);
-    const maxPDelta = Math.max(0.035, rawDistPage * 0.18);
+    const maxPDelta = Math.max(0.028, rawDistPage * 0.14);
     if (nextP > this._pressure + maxPDelta) nextP = this._pressure + maxPDelta;
     else if (nextP < this._pressure - maxPDelta) nextP = this._pressure - maxPDelta;
     this._pressure = nextP;
@@ -159,7 +159,7 @@ export class OneEuroStrokeFilter {
     const lagDx = x - fx;
     const lagDy = y - fy;
     const lagDistScreen = Math.hypot(lagDx, lagDy) * effZoom;
-    const maxLagScreenPx = params.minCutoff <= 2.0 ? 2.4 : params.minCutoff <= 3.0 ? 1.55 : 0.95;
+    const maxLagScreenPx = params.minCutoff <= 1.8 ? 2.3 : params.minCutoff <= 2.6 ? 1.52 : 0.95;
     if (lagDistScreen > maxLagScreenPx) {
       const pull = (lagDistScreen - maxLagScreenPx) / lagDistScreen;
       fx += lagDx * pull;
@@ -407,7 +407,7 @@ export function quantizePenSegmentWidth(
   w2: number,
   baseWidth: number
 ): number {
-  const widthStep = Math.max(0.06, baseWidth * 0.03);
+  const widthStep = Math.max(0.025, baseWidth * 0.015);
   const avgW = (w1 + w2) * 0.5;
   return Math.max(INK_MIN_WIDTH, Math.round(avgW / widthStep) * widthStep);
 }
@@ -415,7 +415,8 @@ export function quantizePenSegmentWidth(
 /**
  * Pure causal quadratic control-point calculation for segment `points[i-1] -> points[i]`.
  * Depends ONLY on `points[i-2]`, `points[i-1]`, and `points[i]` (zero look-ahead), so live
- * streaming and committed rendering produce mathematically identical curves with 0px shift.
+ * streaming and committed rendering produce mathematically identical silky fountain-pen curves
+ * with 0px shift — even on tight handwriting chords (0.35pt+).
  */
 export function computeStreamingQuadControl(
   points: readonly StrokePoint[],
@@ -430,23 +431,28 @@ export function computeStreamingQuadControl(
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
   const chord = Math.hypot(dx, dy);
-  if (chord <= 4.0) return { useQuad: false, cpx: mx, cpy: my };
+  if (chord <= 0.35) return { useQuad: false, cpx: mx, cpy: my };
 
   const p0 = points[i - 2];
   const pdx = p1.x - p0.x;
   const pdy = p1.y - p0.y;
   const pLen = Math.hypot(pdx, pdy);
-  if (pLen <= 0.4) return { useQuad: false, cpx: mx, cpy: my };
+  if (pLen <= 0.12) return { useQuad: false, cpx: mx, cpy: my };
 
   const dot = (pdx * dx + pdy * dy) / (pLen * chord);
-  if (dot <= 0.25) return { useQuad: false, cpx: mx, cpy: my };
+  if (dot <= -0.15) return { useQuad: false, cpx: mx, cpy: my };
 
-  const tx = p1.x + (pdx / pLen) * chord * 0.35;
-  const ty = p1.y + (pdy / pLen) * chord * 0.35;
+  // Project along incoming unit tangent, scaled smoothly by turn alignment so
+  // gentle arcs stay silky C1 while crisp letter corners never loop or overshoot.
+  const align = Math.max(0.22, Math.min(1.0, 0.52 + 0.48 * dot));
+  const handleLen = chord * 0.44 * align;
+  const tx = p1.x + (pdx / pLen) * handleLen;
+  const ty = p1.y + (pdy / pLen) * handleLen;
+  const blend = 0.58 * align;
   return {
     useQuad: true,
-    cpx: (mx + tx) * 0.5,
-    cpy: (my + ty) * 0.5
+    cpx: mx + (tx - mx) * blend,
+    cpy: my + (ty - my) * blend
   };
 }
 
@@ -525,7 +531,7 @@ export class UnifiedPenPlanBuilder {
       return;
     }
 
-    const widthTol = Math.max(0.08, baseWidth * 0.04);
+    const widthTol = Math.max(0.035, baseWidth * 0.02);
 
     for (let i = startIdx; i < n; i++) {
       const p1 = points[i - 1];
@@ -553,7 +559,7 @@ export class UnifiedPenPlanBuilder {
       } else {
         this._activePath = null;
         this._activeBatchW = -1;
-        const steps = Math.min(3, Math.max(2, Math.ceil(dw / Math.max(0.25, baseWidth * 0.14))));
+        const steps = Math.min(7, Math.max(3, Math.ceil(dw / Math.max(0.09, baseWidth * 0.05))));
         let prevX = p1.x;
         let prevY = p1.y;
         for (let s = 1; s <= steps; s++) {
@@ -565,7 +571,9 @@ export class UnifiedPenPlanBuilder {
           const ny = q.useQuad
             ? it * it * p1.y + 2 * it * t * q.cpy + t * t * p2.y
             : p1.y + dy * t;
-          const sw = w1 + (w2 - w1) * ((s - 0.5) / steps);
+          const midT = (s - 0.5) / steps;
+          const smoothT = midT * midT * (3 - 2 * midT);
+          const sw = Math.max(INK_MIN_WIDTH, w1 + (w2 - w1) * smoothT);
           const segPath = new Path2D();
           segPath.moveTo(prevX, prevY);
           segPath.lineTo(nx, ny);
@@ -826,7 +834,7 @@ export class StreamingInkRenderer {
       } else {
         let activeBatchW = -1;
         let pathOpen = false;
-        const widthTol = Math.max(0.08, baseWidth * 0.04);
+        const widthTol = Math.max(0.035, baseWidth * 0.02);
 
         const flushBatch = () => {
           if (pathOpen) {
@@ -866,7 +874,7 @@ export class StreamingInkRenderer {
             }
           } else {
             flushBatch();
-            const steps = Math.min(3, Math.max(2, Math.ceil(dw / Math.max(0.25, baseWidth * 0.14))));
+            const steps = Math.min(7, Math.max(3, Math.ceil(dw / Math.max(0.09, baseWidth * 0.05))));
             let prevX = p1.x;
             let prevY = p1.y;
             for (let s = 1; s <= steps; s++) {
@@ -878,7 +886,9 @@ export class StreamingInkRenderer {
               const ny = q.useQuad
                 ? it * it * p1.y + 2 * it * t * q.cpy + t * t * p2.y
                 : p1.y + dy * t;
-              const sw = w1 + (w2 - w1) * ((s - 0.5) / steps);
+              const midT = (s - 0.5) / steps;
+              const smoothT = midT * midT * (3 - 2 * midT);
+              const sw = Math.max(INK_MIN_WIDTH, w1 + (w2 - w1) * smoothT);
               targetCtx.lineWidth = sw;
               targetCtx.beginPath();
               targetCtx.moveTo(prevX, prevY);

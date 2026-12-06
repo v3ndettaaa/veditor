@@ -31,6 +31,7 @@ interface VeditorDB extends DBSchema {
       notebook?: NotebookSpec;
       starred?: boolean;
       trashedAt?: number | null;
+      order?: number;
     };
   };
   signatures: {
@@ -215,6 +216,7 @@ export async function saveDocumentSession(
   session: DocumentSession,
   opts?: { includeBytes?: boolean; folderId?: string | null }
 ): Promise<void> {
+  if (session.readOnly) return;
   return enqueueIdbWrite(async () => {
     try {
       const db = await getDB();
@@ -252,7 +254,8 @@ export async function saveDocumentSession(
         thumbnailDataUrl: existingRecent?.thumbnailDataUrl,
         notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook),
         starred: existingRecent?.starred ?? false,
-        trashedAt: resolvedTrashedAt
+        trashedAt: resolvedTrashedAt,
+        order: existingRecent?.order
       });
     } catch (err) {
       console.warn('Could not auto-save document to IndexedDB:', err);
@@ -607,6 +610,25 @@ export async function assignDocToFolder(docId: string, folderId: string | null):
   }
 }
 
+export async function reorderRecentDocuments(orderedIds: string[]): Promise<void> {
+  if (orderedIds.length === 0) return;
+  try {
+    const db = await getDB();
+    const orderById = new Map<string, number>();
+    orderedIds.forEach((id, idx) => orderById.set(id, idx));
+    const all = await db.getAll('recent');
+    for (const item of all) {
+      const nextOrder = orderById.get(item.id);
+      if (nextOrder !== undefined && item.order !== nextOrder) {
+        item.order = nextOrder;
+        await db.put('recent', item);
+      }
+    }
+  } catch (e) {
+    console.warn('Could not persist recent document order:', e);
+  }
+}
+
 // Stroke-aware Auto-save scheduler:
 // 1. Tracks the exact modified document ID(s) so switching tabs never drops an
 //    outgoing document's save or corrupts the newly active tab.
@@ -671,7 +693,7 @@ async function persistPendingDocs(targetDocId?: string, sessionOverride?: Docume
       (sessionOverride && sessionOverride.id === id ? sessionOverride : undefined) ??
       store.openDocuments.get(id) ??
       (store.activeDocument?.id === id ? store.activeDocument : undefined);
-    if (!doc) continue;
+    if (!doc || doc.readOnly) continue;
 
     const snapshotModifiedAt = doc.lastModifiedAt ?? 0;
 
@@ -739,6 +761,8 @@ export function reschedulePendingAutoSave(): void {
 export function triggerAutoSave(docId?: string): void {
   const targetId = docId ?? store.activeDocument?.id;
   if (!targetId) return;
+  const doc = store.openDocuments.get(targetId) ?? (store.activeDocument?.id === targetId ? store.activeDocument : undefined);
+  if (doc?.readOnly) return;
   pendingAutoSaveDocIds.add(targetId);
   const delayMs = resolveAutoSaveDelayMs(store.appSettings.autoSaveIntervalMs);
   scheduleAutoSaveTimer(delayMs);
@@ -788,6 +812,7 @@ export function hasPendingAutoSave(docId?: string): boolean {
 const positionSaveTimers = new Map<string, any>();
 
 export function persistDocPosition(doc: DocumentSession): void {
+  if (doc.readOnly) return;
   const existing = positionSaveTimers.get(doc.id);
   if (existing) clearTimeout(existing);
   positionSaveTimers.set(doc.id, setTimeout(() => {
@@ -798,6 +823,7 @@ export function persistDocPosition(doc: DocumentSession): void {
 
 /** Immediately flushes any pending position save for `doc` (tab close / app exit). */
 export async function flushDocPosition(doc: DocumentSession): Promise<void> {
+  if (doc.readOnly) return;
   const existing = positionSaveTimers.get(doc.id);
   if (existing) {
     clearTimeout(existing);
