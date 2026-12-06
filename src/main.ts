@@ -18,7 +18,6 @@ import {
 import { annotationEngine } from './annotations/engine';
 import { getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
 import { pointerHandler } from './input/pointer-handler';
-import { WindowTitlebarComponent } from './ui/components/window-titlebar';
 import { HeaderComponent } from './ui/components/header';
 import { ToolbarComponent } from './ui/components/toolbar';
 import { SidePanelsComponent, sidePanelsInstance } from './ui/components/side-panels';
@@ -304,13 +303,6 @@ class VeditorApp {
     });
 
     // 2. Initialize Components
-    const windowBarEl = document.getElementById('app-window-bar');
-    if (windowBarEl) {
-      new WindowTitlebarComponent(
-        windowBarEl,
-        () => this.openAddTabLanding()
-      );
-    }
     new HeaderComponent(
       document.getElementById('app-header') as HTMLElement,
       () => void this.requestOpenFile(),
@@ -570,7 +562,7 @@ class VeditorApp {
       return;
     }
 
-    document.body.classList.toggle('is-landing-unified-header', store.documentTabs.length === 0);
+    document.body.classList.toggle('is-landing-unified-header', !isDesktop() && store.documentTabs.length === 0);
     document.body.classList.remove('writing-cursor-locked');
     this.hideFloatingToolCursor();
     this._scrollContainer.classList.remove('viewport-active-enter');
@@ -4165,7 +4157,7 @@ class VeditorApp {
     // Never override normal cursors over toolbars, modals, menus, sidebars, or active text editors.
     if (
       target.closest(
-        '#app-window-bar, #app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-history-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
+        '#app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-history-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
       )
     ) {
       return false;

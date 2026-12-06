@@ -82,469 +82,8 @@ body.focus-mode .header-hover-zone {
 }
 
 /* ==========================================================================
-   Custom Frameless Desktop Window Control Appbar & Studio Tabbar
-   Visible on desktop builds (Electron / Tauri) where native OS chrome is hidden.
+   Unified Application Header & Desktop Frameless Window Controls
    ========================================================================== */
-body.has-custom-titlebar {
-  --wtb-h: 42px;
-}
-
-body.has-custom-titlebar.density-compact {
-  --wtb-h: 36px;
-}
-
-.app-window-bar {
-  display: none;
-  height: var(--wtb-h, 42px);
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-surface) 92%, #050508 8%) 0%,
-    color-mix(in srgb, var(--bg-canvas) 94%, var(--bg-surface) 6%) 100%
-  );
-  border-bottom: 1px solid var(--border-subtle);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  user-select: none;
-  -webkit-app-region: drag;
-  position: relative;
-  z-index: 60;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
-}
-
-body.theme-light .app-window-bar {
-  background: linear-gradient(180deg, #f4f6fa 0%, #ebeef4 100%);
-  border-bottom-color: rgba(15, 23, 42, 0.09);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-}
-
-body.has-custom-titlebar .app-window-bar {
-  display: flex;
-}
-
-/* Streamline #app-header when custom desktop appbar + tabbar + fullscreen control are active */
-body.has-custom-titlebar .app-header .header-logo,
-body.has-custom-titlebar .app-header .document-tabs-bar.header-docs-dropdown-wrap,
-body.has-custom-titlebar .app-header #header-fullscreen-btn {
-  display: none !important;
-}
-
-.wtb-brand-zone {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  padding-inline: 8px 4px;
-  -webkit-app-region: no-drag;
-}
-
-.wtb-home-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-width: 30px;
-  height: 30px;
-  padding-inline: 6px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-  -webkit-app-region: no-drag;
-}
-
-body.density-compact .wtb-home-btn {
-  height: 26px;
-  min-width: 26px;
-}
-
-.wtb-home-btn.has-label,
-.wtb-home-btn.is-active {
-  padding-inline: 7px 10px;
-}
-
-.wtb-home-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-subtle);
-  color: var(--text-primary);
-}
-
-.wtb-home-btn.is-active {
-  background: var(--bg-surface-elevated);
-  border-color: var(--border-medium);
-  color: var(--text-primary);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.24);
-}
-
-body.theme-light .wtb-home-btn.is-active {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.11);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.07);
-}
-
-.wtb-home-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.wtb-brand-icon {
-  width: 17px;
-  height: 17px;
-  border-radius: 4.5px;
-  object-fit: contain;
-  display: block;
-  flex-shrink: 0;
-}
-
-.wtb-home-label {
-  letter-spacing: -0.01em;
-  line-height: 1;
-}
-
-.wtb-divider {
-  width: 1px;
-  height: 16px;
-  flex-shrink: 0;
-  margin-inline: 2px 4px;
-  background: var(--border-subtle);
-}
-
-.wtb-tabs-zone {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  flex: 0 1 auto;
-  max-width: calc(100% - 252px);
-  gap: 4px;
-  -webkit-app-region: no-drag;
-}
-
-.wtb-tabbar-shell {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  flex: 0 1 auto;
-  overflow: hidden;
-  border-radius: 9px;
-}
-
-.wtb-tabbar {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 2px;
-  scrollbar-width: none;
-  -webkit-app-region: no-drag;
-}
-
-.wtb-tabbar::-webkit-scrollbar {
-  display: none;
-}
-
-.wtb-tabbar-shell.has-overflow-left .wtb-tabbar {
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 100%);
-}
-
-.wtb-tabbar-shell.has-overflow-right .wtb-tabbar {
-  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
-}
-
-.wtb-tabbar-shell.has-overflow-left.has-overflow-right .wtb-tabbar {
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 calc(100% - 22px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 calc(100% - 22px), transparent 100%);
-}
-
-.wtb-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  flex: 0 1 208px;
-  min-width: 112px;
-  max-width: 224px;
-  padding-inline: 9px 6px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-  -webkit-app-region: no-drag;
-}
-
-body.density-compact .wtb-tab {
-  height: 26px;
-  font-size: 11.5px;
-}
-
-/* Subtle separator between inactive tabs; vanishes next to hovered or active tabs */
-.wtb-tab::after {
-  content: '';
-  position: absolute;
-  inset-inline-end: -2px;
-  top: 7px;
-  bottom: 7px;
-  width: 1px;
-  background: var(--border-subtle);
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-
-.wtb-tab:last-child::after,
-.wtb-tab.is-active::after,
-.wtb-tab:hover::after,
-.wtb-tab:has(+ .wtb-tab.is-active)::after,
-.wtb-tab:has(+ .wtb-tab:hover)::after {
-  opacity: 0;
-}
-
-.wtb-tab:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-primary);
-}
-
-body.theme-light .wtb-tab:hover {
-  background: rgba(15, 23, 42, 0.055);
-}
-
-.wtb-tab.is-active {
-  background: var(--bg-surface-elevated);
-  border-color: var(--border-medium);
-  color: var(--text-primary);
-  font-weight: 600;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 1px 4px rgba(0, 0, 0, 0.28);
-}
-
-body.theme-light .wtb-tab.is-active {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.11);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-}
-
-/* Crisp accent bar inside active tab bottom edge */
-.wtb-tab.is-active::before {
-  content: '';
-  position: absolute;
-  inset-inline: 12px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
-}
-
-.wtb-tab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.wtb-tab-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--accent-subtle);
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
-.wtb-tab-icon.is-notebook {
-  background: var(--nb-bg, var(--accent-subtle));
-  color: var(--nb-ink, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
-}
-
-.wtb-tab-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  letter-spacing: -0.01em;
-}
-
-.wtb-tab-ro {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--warning);
-  opacity: 0.9;
-  line-height: 1;
-}
-
-.wtb-tab-dirty {
-  width: 6px;
-  height: 6px;
-  border-radius: 99px;
-  background: var(--warning);
-  flex-shrink: 0;
-}
-
-.wtb-tab-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-muted);
-  opacity: 0;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
-}
-
-.wtb-tab.is-active .wtb-tab-close,
-.wtb-tab:hover .wtb-tab-close,
-.wtb-tab:focus-within .wtb-tab-close {
-  opacity: 0.72;
-}
-
-.wtb-tab-close:hover {
-  opacity: 1 !important;
-  background: var(--danger-subtle);
-  color: var(--danger);
-}
-
-.wtb-add-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-  -webkit-app-region: no-drag;
-}
-
-body.density-compact .wtb-add-tab-btn {
-  width: 26px;
-  height: 26px;
-}
-
-.wtb-add-tab-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-subtle);
-  color: var(--text-primary);
-}
-
-.wtb-add-tab-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.wtb-drag-spacer {
-  flex: 1 1 32px;
-  min-width: 32px;
-  height: 100%;
-  -webkit-app-region: drag;
-}
-
-.wtb-window-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding-inline: 4px 7px;
-  flex-shrink: 0;
-  -webkit-app-region: no-drag;
-}
-
-.wtb-controls-divider {
-  width: 1px;
-  height: 16px;
-  margin-inline: 3px;
-  background: var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.wtb-win-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 28px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
-  -webkit-app-region: no-drag;
-}
-
-body.density-compact .wtb-win-btn {
-  width: 32px;
-  height: 25px;
-}
-
-.wtb-win-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-subtle);
-  color: var(--text-primary);
-}
-
-.wtb-win-btn:active {
-  background: var(--bg-surface-active);
-}
-
-.wtb-win-btn.is-fullscreen.is-active {
-  background: var(--accent-subtle);
-  border-color: var(--accent-border);
-  color: var(--accent);
-}
-
-.wtb-win-btn.is-fullscreen.is-active:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent);
-}
-
-.wtb-win-btn.is-close:hover {
-  background: #e11d48;
-  border-color: #e11d48;
-  color: #ffffff;
-}
-
-.wtb-win-btn.is-close:active {
-  background: #be123c;
-  border-color: #be123c;
-  color: #ffffff;
-}
-
-.wtb-win-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-/* App Header */
 .app-header {
   height: var(--header-h);
   flex-shrink: 0;
@@ -555,20 +94,110 @@ body.density-compact .wtb-win-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2);
   padding: 0 var(--space-4);
   z-index: 45;
   transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+body.has-custom-titlebar .app-header {
+  -webkit-app-region: drag;
+  user-select: none;
+  padding-inline-end: 10px;
+}
+
+body.has-custom-titlebar .header-left,
+body.has-custom-titlebar .header-right {
+  -webkit-app-region: no-drag;
+}
+
+.header-drag-region {
+  flex: 1 1 16px;
+  min-width: 12px;
+  height: 100%;
+  -webkit-app-region: drag;
 }
 
 .header-left, .header-right {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .header-left {
   min-width: 0;
+  flex-shrink: 1;
+}
+
+.header-btn.is-active,
+#header-fullscreen-btn[aria-pressed='true'] {
+  background: var(--accent-subtle);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.header-win-divider {
+  width: 1px;
+  height: 18px;
+  margin-inline: 4px 2px;
+  background: var(--border-medium);
+  flex-shrink: 0;
+}
+
+.header-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.header-win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+  -webkit-app-region: no-drag;
+}
+
+body.density-compact .header-win-btn {
+  width: 30px;
+  height: 25px;
+}
+
+.header-win-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.header-win-btn:active {
+  background: var(--bg-surface-active);
+}
+
+.header-win-btn.is-close:hover {
+  background: #e11d48;
+  border-color: #e11d48;
+  color: #ffffff;
+}
+
+.header-win-btn.is-close:active {
+  background: #be123c;
+  border-color: #be123c;
+  color: #ffffff;
+}
+
+.header-win-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 @keyframes logoRingOrbit {
@@ -1623,25 +1252,12 @@ body.density-compact .header-save-group .header-save-secondary {
 }
 
 /*
- * Fullscreen & Focus mode auto-hiding chrome:
- * In Fullscreen (when auto-hide is enabled) or Focus Mode (F), both the custom
- * desktop window appbar and compact header auto-hide upward so the document
- * canvas uses the full screen height, and smoothly slide down together when
- * hovering near the top edge of the screen.
+ * Fullscreen & Focus mode auto-hiding header:
+ * In Fullscreen (when auto-hide is enabled) or Focus Mode (F), the unified
+ * header auto-hides upward so the document canvas uses the full screen height,
+ * and smoothly slides down with a solid themed surface when hovering near the
+ * top edge—pushing any top-docked toolbar cleanly underneath so they never overlap.
  */
-body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .app-window-bar,
-body.has-custom-titlebar.focus-mode .app-window-bar {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  transform: translateY(-105%);
-  opacity: 0;
-  pointer-events: none;
-  z-index: 60;
-  box-shadow: var(--shadow-md);
-}
-
 body.is-fullscreen.fullscreen-autohide .app-header,
 body.focus-mode .app-header {
   position: fixed;
@@ -1649,42 +1265,38 @@ body.focus-mode .app-header {
   left: 0;
   right: 0;
   height: var(--header-h);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-medium);
   transform: translateY(-105%);
   opacity: 0;
   pointer-events: none;
-  z-index: 50;
-  box-shadow: var(--shadow-md);
+  z-index: 60;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
 }
 
-body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .app-header,
-body.has-custom-titlebar.focus-mode .app-header {
-  top: var(--wtb-h, 42px);
-  transform: translateY(calc(-100% - var(--wtb-h, 42px) - 8px));
-}
-
-body.has-custom-titlebar.is-fullscreen.fullscreen-autohide.header-peek .app-window-bar,
-body.has-custom-titlebar.focus-mode.header-peek .app-window-bar,
-body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .header-hover-zone:hover ~ .app-window-bar,
-body.has-custom-titlebar.focus-mode .header-hover-zone:hover ~ .app-window-bar,
-body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .app-window-bar:hover,
-body.has-custom-titlebar.focus-mode .app-window-bar:hover {
-  transform: translateY(0);
-  opacity: 1;
-  pointer-events: auto;
+body.theme-light.is-fullscreen.fullscreen-autohide .app-header,
+body.theme-light.focus-mode .app-header {
+  background: var(--bg-surface);
+  border-bottom-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
 }
 
 body.is-fullscreen.fullscreen-autohide.header-peek .app-header,
 body.focus-mode.header-peek .app-header,
 body.is-fullscreen.fullscreen-autohide .header-hover-zone:hover ~ .app-header,
 body.focus-mode .header-hover-zone:hover ~ .app-header,
-body.is-fullscreen.fullscreen-autohide .app-window-bar:hover ~ .app-header,
-body.focus-mode .app-window-bar:hover ~ .app-header,
 body.is-fullscreen.fullscreen-autohide .app-header:hover,
 body.focus-mode .app-header:hover {
   transform: translateY(0);
   opacity: 1;
   pointer-events: auto;
   overflow: visible;
+}
+
+/* Glide any top-docked toolbar down beneath the peeking header in fullscreen so they never collide */
+body.is-fullscreen.fullscreen-autohide.header-peek .floating-toolbar[data-dock='top'],
+body.is-fullscreen.fullscreen-autohide:has(.header-hover-zone:hover, .app-header:hover) .floating-toolbar[data-dock='top'] {
+  transform: translateY(var(--header-h));
 }
 
 body.focus-mode .floating-toolbar,
@@ -1923,7 +1535,7 @@ body.no-page-shadows .pdf-page-container {
   align-items: center;
   gap: 8px;
   z-index: 25;
-  transition: opacity var(--transition-fast);
+  transition: opacity var(--transition-fast), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: auto;
 }
 
@@ -5296,12 +4908,14 @@ html.platform-desktop .tool-popover {
   -webkit-backdrop-filter: none !important;
 }
 
+html.platform-linux .app-header,
 html.platform-linux .floating-view-controls,
 html.platform-linux .floating-history-controls,
 html.platform-linux .toolbar-main-row,
 html.platform-linux .toolbar-sub-row,
 html.platform-linux .floating-props-bar .props-bar-inner,
 html.platform-linux .tool-popover,
+html.platform-desktop .app-header,
 html.platform-desktop .floating-view-controls,
 html.platform-desktop .floating-history-controls,
 html.platform-desktop .toolbar-main-row,
@@ -5331,6 +4945,7 @@ html.platform-electron .jump-back-pill {
   -webkit-backdrop-filter: none !important;
 }
 
+html.platform-electron .app-header,
 html.platform-electron .toolbar-main-row,
 html.platform-electron .toolbar-sub-row {
   background: var(--bg-surface);

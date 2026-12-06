@@ -16,6 +16,16 @@ import { notebookController } from '../../core/notebook';
 import { NotebookDialogComponent } from './notebook-dialog';
 import { nativeConfirm } from '../../io/native-fs';
 import { openContextMenu, type MenuEntry } from './context-menu';
+import {
+  isDesktop,
+  isTauri,
+  minimizeDesktopWindow,
+  toggleMaximizeDesktopWindow,
+  closeDesktopWindow,
+  isDesktopWindowMaximized,
+  onDesktopWindowMaximizedChanged,
+  startDesktopWindowDrag
+} from '../../core/platform';
 
 export class HeaderComponent {
   private _container: HTMLElement;
@@ -25,6 +35,9 @@ export class HeaderComponent {
   private _lastRenderKey: string = '';
   private _isFullscreen = false;
   private _dropdownOpen = false;
+  private _isDesktop = false;
+  private _isMaximized = false;
+  private _unsubMaximized: (() => void) | null = null;
 
   constructor(
     container: HTMLElement,
@@ -100,7 +113,66 @@ export class HeaderComponent {
       }
     });
 
+    this._isDesktop = isDesktop();
+    document.body.classList.toggle('has-custom-titlebar', this._isDesktop);
+
+    if (this._isDesktop) {
+      void isDesktopWindowMaximized().then((max) => {
+        this.setMaximizedState(max);
+      });
+      this._unsubMaximized = onDesktopWindowMaximizedChanged((max) => {
+        this.setMaximizedState(max);
+      });
+
+      const isInteractiveHeaderTarget = (target: HTMLElement | null): boolean =>
+        Boolean(
+          target?.closest(
+            'button, a, input, [role="button"], [role="option"], .header-logo, .header-docs-dropdown-wrap, .header-win-controls'
+          )
+        );
+
+      // Drag frameless window from any empty space in the header (Tauri v2)
+      this._container.addEventListener('mousedown', (e: MouseEvent) => {
+        if (!isTauri() || e.button !== 0 || e.detail !== 1) return;
+        if (isInteractiveHeaderTarget(e.target as HTMLElement | null)) return;
+        void startDesktopWindowDrag();
+      });
+
+      // Double-click empty header space to maximize / restore
+      this._container.addEventListener('dblclick', (e: MouseEvent) => {
+        if (isInteractiveHeaderTarget(e.target as HTMLElement | null)) return;
+        void toggleMaximizeDesktopWindow().then((max) => this.setMaximizedState(max));
+      });
+    }
+
     this.render();
+  }
+
+  public destroy(): void {
+    this._unsubMaximized?.();
+    this._unsubMaximized = null;
+  }
+
+  private setMaximizedState(maximized: boolean): void {
+    if (this._isMaximized === maximized) return;
+    this._isMaximized = maximized;
+    document.body.classList.toggle('is-window-maximized', maximized);
+    this.render();
+  }
+
+  private renderWinMinimizeIcon(): string {
+    return `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><line x1="2" y1="6.5" x2="10" y2="6.5"/></svg>`;
+  }
+
+  private renderWinMaximizeIcon(maximized: boolean): string {
+    if (maximized) {
+      return `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.8" width="6.2" height="6.2" rx="1.1"/><path d="M4.2 3.8V2.8a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-1"/></svg>`;
+    }
+    return `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4"/></svg>`;
+  }
+
+  private renderWinCloseIcon(): string {
+    return `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`;
   }
 
   private _focusedTabIndex = -1;
@@ -197,7 +269,7 @@ export class HeaderComponent {
     const isNotebook = notebookController.isNotebook(activeDoc);
     const fullscreen = isFullscreen();
 
-    const isUnifiedLanding = !activeDoc && tabs.length === 0;
+    const isUnifiedLanding = !this._isDesktop && !activeDoc && tabs.length === 0;
     document.body.classList.toggle('is-landing-unified-header', isUnifiedLanding);
 
     if (tabs.length === 0 && this._dropdownOpen) {
@@ -214,7 +286,7 @@ export class HeaderComponent {
         const annotCount = d ? Object.values(d.annotations).reduce((sum, arr) => sum + arr.length, 0) : 0;
         return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
-      lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0
+      lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0
     ].join('|');
     if (renderKey === this._lastRenderKey && this._container.innerHTML !== '') return;
     this._lastRenderKey = renderKey;
@@ -363,6 +435,8 @@ export class HeaderComponent {
         </div>
       </div>
 
+      <div class="header-drag-region" data-tauri-drag-region></div>
+
       <div class="header-right">
         ${isNotebook && !activeReadOnly ? `
           <button id="header-paper-btn" class="header-btn" title="${t('notebook.paperTitle')}">
@@ -398,7 +472,7 @@ export class HeaderComponent {
           ${getIconSvg('command', 16)}
         </button>
 
-        <button id="header-fullscreen-btn" class="header-btn" title="${t('view.fullscreen')}" aria-pressed="${fullscreen ? 'true' : 'false'}">
+        <button id="header-fullscreen-btn" class="header-btn ${fullscreen ? 'is-active' : ''}" title="${t('view.fullscreen')}" aria-pressed="${fullscreen ? 'true' : 'false'}">
           ${getIconSvg(fullscreen ? 'compress' : 'expand', 16)}
         </button>
 
@@ -409,6 +483,21 @@ export class HeaderComponent {
         <button id="header-settings-btn" class="header-btn" title="${t('settings.title')}">
           ${getIconSvg('settings', 16)}
         </button>
+
+        ${this._isDesktop ? `
+          <span class="header-win-divider" aria-hidden="true"></span>
+          <div class="header-win-controls" role="group" aria-label="${fa ? 'کنترل‌های پنجره' : 'Window controls'}">
+            <button type="button" id="header-win-min-btn" class="header-win-btn is-minimize" title="${fa ? 'کوچک‌کردن' : 'Minimize'}" aria-label="${fa ? 'کوچک‌کردن' : 'Minimize'}">
+              ${this.renderWinMinimizeIcon()}
+            </button>
+            <button type="button" id="header-win-max-btn" class="header-win-btn is-maximize" title="${this._isMaximized ? (fa ? 'بازگردانی اندازه' : 'Restore') : (fa ? 'بزرگ‌کردن' : 'Maximize')}" aria-label="${this._isMaximized ? (fa ? 'بازگردانی اندازه' : 'Restore') : (fa ? 'بزرگ‌کردن' : 'Maximize')}">
+              ${this.renderWinMaximizeIcon(this._isMaximized)}
+            </button>
+            <button type="button" id="header-win-close-btn" class="header-win-btn is-close" title="${fa ? 'بستن پنجره' : 'Close'}" aria-label="${fa ? 'بستن پنجره' : 'Close'}">
+              ${this.renderWinCloseIcon()}
+            </button>
+          </div>
+        ` : ''}
       </div>
     `;
 
@@ -485,6 +574,18 @@ export class HeaderComponent {
     this._container.querySelector('#header-settings-btn')?.addEventListener('click', () => {
       store.setSettingsModalOpen(true);
     });
+
+    if (this._isDesktop) {
+      this._container.querySelector('#header-win-min-btn')?.addEventListener('click', () => {
+        void minimizeDesktopWindow();
+      });
+      this._container.querySelector('#header-win-max-btn')?.addEventListener('click', () => {
+        void toggleMaximizeDesktopWindow().then((max) => this.setMaximizedState(max));
+      });
+      this._container.querySelector('#header-win-close-btn')?.addEventListener('click', () => {
+        void closeDesktopWindow();
+      });
+    }
 
     // Open Documents Dropdown toggle
     this._container.querySelector('#header-docs-dropdown-btn')?.addEventListener('click', (e) => {
