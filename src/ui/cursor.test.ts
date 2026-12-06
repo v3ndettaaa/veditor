@@ -5,7 +5,7 @@ import {
   buildFloatingToolCursorSpec,
   drawingCursorValue,
   CROSS_CURSOR_ASSET_PATH,
-  _setCrossCursorDataUrlsForTest
+  CROSS_CURSOR_PNG_15_DATA_URL
 } from './cursor';
 import { store } from '../core/store';
 
@@ -139,46 +139,40 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
     }
   });
 
-  it('uses 15x15 downscaled Windows Pen PNG asset cursor with (7, 7) hotspot for Cross option on web and Windows Electron', () => {
+  it('uses synchronous 15x15 Windows Pen PNG data URL cursor with (7, 7) hotspot for Cross option on web, Windows Tauri, and Windows Electron', () => {
     const prevEraserCursor = store.toolSettings.eraserCursor;
     const prevHlCursor = store.toolSettings.highlighterCursor;
     const g = globalThis as unknown as { window?: Record<string, unknown> };
     const prevWindow = g.window;
-    const fake1x = 'data:image/png;base64,AAAA1X';
-    const fake2x = 'data:image/png;base64,AAAA2X';
     try {
       store.toolSettings.eraserCursor = 'crosshair';
       store.toolSettings.highlighterCursor = 'crosshair';
 
-      // Before image decode finishes, never flash the unscaled 64x64 PNG
-      _setCrossCursorDataUrlsForTest(null, null);
-      withWindowElectron(false, () => {
-        expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe('crosshair');
-      });
-
-      // Once downscaled 15x15 / 30x30 PNG data URLs are ready, emit crisp (7, 7) centered PNG cursor
-      _setCrossCursorDataUrlsForTest(fake1x, fake2x);
-      const isScaledWindowsPenCursor = (val: string) =>
-        val.includes(fake1x) && val.includes('7 7, crosshair') && !val.includes('32 32');
+      const expected = `url("${CROSS_CURSOR_PNG_15_DATA_URL}") 7 7, crosshair`;
 
       withWindowElectron(false, () => {
-        expect(isScaledWindowsPenCursor(drawingCursorValue('pen', 'crosshair', 1.0))).toBe(true);
-        expect(isScaledWindowsPenCursor(drawingCursorValue('highlighter', 'pen', 1.0))).toBe(true);
-        expect(isScaledWindowsPenCursor(drawingCursorValue('eraser', 'pen', 1.0))).toBe(true);
+        expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe(expected);
+        expect(drawingCursorValue('highlighter', 'pen', 1.0)).toBe(expected);
+        expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe(expected);
         // Other custom cursors remain intact
         expect(drawingCursorValue('pen', 'pen', 1.0).startsWith('url("data:image/svg+xml,')).toBe(true);
-        expect(isScaledWindowsPenCursor(drawingCursorValue('pen', 'pen', 1.0))).toBe(false);
+        expect(drawingCursorValue('pen', 'pen', 1.0)).not.toBe(expected);
       });
+
+      g.window = { __TAURI_INTERNALS__: {}, devicePixelRatio: 1.5 };
+      expect(shouldUseFloatingToolCursor('pen', 'crosshair', false)).toBe(false);
+      expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe(expected);
+      expect(drawingCursorValue('highlighter', 'pen', 1.0)).toBe(expected);
+      expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe(expected);
 
       g.window = { __VEDITOR_ELECTRON__: { isElectron: true, platform: 'win32' }, devicePixelRatio: 2 };
       expect(shouldUseFloatingToolCursor('pen', 'crosshair', true)).toBe(false);
       expect(shouldUseFloatingToolCursor('highlighter', 'pen', true)).toBe(false);
       expect(shouldUseFloatingToolCursor('eraser', 'pen', true)).toBe(false);
-      expect(isScaledWindowsPenCursor(drawingCursorValue('pen', 'crosshair', 1.0))).toBe(true);
-      expect(isScaledWindowsPenCursor(drawingCursorValue('highlighter', 'pen', 1.0))).toBe(true);
-      expect(isScaledWindowsPenCursor(drawingCursorValue('eraser', 'pen', 1.0))).toBe(true);
+      expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe(expected);
+      expect(drawingCursorValue('highlighter', 'pen', 1.0)).toBe(expected);
+      expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe(expected);
     } finally {
-      _setCrossCursorDataUrlsForTest(null, null);
       store.toolSettings.eraserCursor = prevEraserCursor;
       store.toolSettings.highlighterCursor = prevHlCursor;
       if (prevWindow === undefined) delete g.window;

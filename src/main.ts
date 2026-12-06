@@ -24,6 +24,7 @@ import { ToolbarComponent } from './ui/components/toolbar';
 import { SidePanelsComponent, sidePanelsInstance } from './ui/components/side-panels';
 import { PropertiesPanelComponent } from './ui/components/properties-panel';
 import { ViewControlsComponent } from './ui/components/view-controls';
+import { HistoryControlsComponent } from './ui/components/history-controls';
 import { ScratchpadComponent } from './ui/components/scratchpad';
 import { CommandPaletteComponent } from './ui/components/command-palette';
 import { ShortcutsModalComponent } from './ui/components/shortcuts-modal';
@@ -321,6 +322,10 @@ class VeditorApp {
     new SidePanelsComponent(document.getElementById('app-sidebar') as HTMLElement);
     new PropertiesPanelComponent(document.getElementById('app-properties-panel') as HTMLElement);
     new ViewControlsComponent(document.getElementById('app-view-controls') as HTMLElement);
+    const historyControlsEl = document.getElementById('app-history-controls');
+    if (historyControlsEl) {
+      new HistoryControlsComponent(historyControlsEl);
+    }
     new ScratchpadComponent(document.getElementById('app-scratchpad') as HTMLElement);
     new FloatingPropsBarComponent(document.getElementById('app-viewport-container') as HTMLElement);
 
@@ -332,6 +337,7 @@ class VeditorApp {
       if (tb) tb.style.display = 'none';
       const vc = document.getElementById('app-view-controls');
       if (vc) vc.style.display = 'none';
+      if (historyControlsEl) historyControlsEl.style.display = 'none';
     }
 
     const modalContainer = (document.getElementById('modal-container') || document.body) as HTMLElement;
@@ -1511,11 +1517,13 @@ class VeditorApp {
   private async handleStoreUpdate() {
     const floatingToolbar = document.getElementById('app-floating-toolbar');
     const viewControls = document.getElementById('app-view-controls');
+    const historyControls = document.getElementById('app-history-controls');
     const propertiesPanel = document.getElementById('app-properties-panel');
 
     if (!store.activeDocument) {
       if (floatingToolbar) floatingToolbar.style.display = 'none';
       if (viewControls) viewControls.style.display = 'none';
+      if (historyControls) historyControls.style.display = 'none';
       if (propertiesPanel) propertiesPanel.style.display = 'none';
 
       // This listener runs on every store change, so only rebuild the landing
@@ -4157,7 +4165,7 @@ class VeditorApp {
     // Never override normal cursors over toolbars, modals, menus, sidebars, or active text editors.
     if (
       target.closest(
-        '#app-window-bar, #app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
+        '#app-window-bar, #app-header, #app-sidebar, #app-floating-toolbar, #app-view-controls, #app-history-controls, #app-properties-panel, #app-scratchpad, .floating-props-bar, .modal-overlay, .context-menu, .inline-text-editor, .sticky-note-editor, .pdf-form-field, input, textarea, select, button'
       )
     ) {
       return false;

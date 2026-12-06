@@ -514,6 +514,10 @@ export class LandingPageComponent {
       });
 
       item.addEventListener('dragstart', (e: DragEvent) => {
+        if (this._pointerDragGhost) {
+          e.preventDefault();
+          return;
+        }
         const target = e.target as HTMLElement | null;
         if (target?.closest('[data-toggle-tree]')) {
           e.preventDefault();
@@ -2803,6 +2807,10 @@ export class LandingPageComponent {
       });
 
       el.addEventListener('dragstart', (e: DragEvent) => {
+        if (this._pointerDragGhost) {
+          e.preventDefault();
+          return;
+        }
         const target = e.target as HTMLElement | null;
         if (target?.closest('[data-folder-menu]')) {
           e.preventDefault();
@@ -3046,6 +3054,10 @@ export class LandingPageComponent {
       });
 
       el.addEventListener('dragstart', (e: DragEvent) => {
+        if (this._pointerDragGhost) {
+          e.preventDefault();
+          return;
+        }
         const target = e.target as HTMLElement | null;
         if (target?.closest('[data-toggle-star], [data-doc-menu], [data-restore-doc], [data-rename-input]')) {
           e.preventDefault();

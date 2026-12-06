@@ -146,118 +146,33 @@ export const CROSS_CURSOR_ASSET_PATH = './assets/aistudio/windows-pen-diamond-cu
 const CROSS_CURSOR_CSS_SIZE = 15;
 const CROSS_CURSOR_HOTSPOT = 7;
 
-let cachedCrossCursor1xDataUrl: string | null = null;
-let cachedCrossCursor2xDataUrl: string | null = null;
-let crossCursorAssetVersion = 0;
-let crossCursorLoadStarted = false;
-let supportsImageSetCursor: boolean | null = null;
-const crossCursorReadyListeners = new Set<() => void>();
+/**
+ * 15x15 RGBA PNG pre-downscaled directly from public/assets/aistudio/windows-pen-diamond-cursor_b0805d27.png.
+ * Embedded synchronously as a plain data:image/png URL (avoiding CSS image-set() and async Image/canvas
+ * conversions that fail on Windows WebView2/Tauri cursor planes) with exact center hotspot (7, 7).
+ */
+export const CROSS_CURSOR_PNG_15_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA8AAAAPCAYAAAA71pVKAAAA1klEQVR42rWSsQqDMBCGC3YrGklAEScfoy62D+DS7v9lEARfpEunTi5OvlZfREEtBwm0Q1tM6S0hkC//3ZdsNv8orfUOgCYifzVMRDkR3QEcnNIBZM6tK6XKIAi8VRADURRdqqqa4ji+CiG8b3Jyu2ewbdtpGIal67qZL7AdENH+RSIRaSMnk1KWnMjgOI4Lr03TTFLKM4DUnKufk30AR9syJ3Eig33fz0mS3MIw9IzEAoB4OwbPyBdwogG3q6UppU420eWdUyfQWGU5hcvfZon1Rzm/1APFw1kNDTiCygAAAABJRU5ErkJggg==';
 
 export function getCrossCursorAssetVersion(): number {
-  return crossCursorAssetVersion;
+  return 1;
 }
 
-export function onCrossCursorAssetReady(listener: () => void): () => void {
-  crossCursorReadyListeners.add(listener);
-  return () => {
-    crossCursorReadyListeners.delete(listener);
-  };
+export function onCrossCursorAssetReady(_listener: () => void): () => void {
+  return () => {};
 }
-
-/** Test-only helper to inject or reset pre-resized cross cursor PNG data URLs. */
-export function _setCrossCursorDataUrlsForTest(png1x: string | null, png2x: string | null = null): void {
-  cachedCrossCursor1xDataUrl = png1x;
-  cachedCrossCursor2xDataUrl = png2x;
-  crossCursorLoadStarted = png1x !== null;
-  crossCursorAssetVersion += 1;
-}
-
-function canUseImageSetCursor(): boolean {
-  if (supportsImageSetCursor !== null) return supportsImageSetCursor;
-  try {
-    supportsImageSetCursor =
-      typeof CSS !== 'undefined' &&
-      typeof CSS.supports === 'function' &&
-      CSS.supports(
-        'cursor',
-        'image-set(url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7") 1x) 0 0, crosshair'
-      );
-  } catch {
-    supportsImageSetCursor = false;
-  }
-  return supportsImageSetCursor;
-}
-
-function renderResizedPngDataUrl(source: CanvasImageSource, size: number): HTMLCanvasElement | null {
-  if (typeof document === 'undefined') return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.clearRect(0, 0, size, size);
-  ctx.drawImage(source, 0, 0, size, size);
-  return canvas;
-}
-
-function ensureCrossCursorAssetLoaded(): void {
-  if (crossCursorLoadStarted || cachedCrossCursor1xDataUrl) return;
-  if (typeof window === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
-    return;
-  }
-  crossCursorLoadStarted = true;
-  const img = new Image();
-  img.decoding = 'async';
-  img.onload = () => {
-    try {
-      // Progressive 2-step downscale (64 -> 30 -> 15) keeps the 1px black diamond border
-      // and 4 outer dots razor-sharp at both 1x and 2x/HiDPI display scales.
-      const canvas2x = renderResizedPngDataUrl(img, CROSS_CURSOR_CSS_SIZE * 2);
-      const canvas1x = canvas2x
-        ? renderResizedPngDataUrl(canvas2x, CROSS_CURSOR_CSS_SIZE)
-        : renderResizedPngDataUrl(img, CROSS_CURSOR_CSS_SIZE);
-      if (!canvas1x) return;
-      cachedCrossCursor1xDataUrl = canvas1x.toDataURL('image/png');
-      cachedCrossCursor2xDataUrl = canvas2x ? canvas2x.toDataURL('image/png') : null;
-      crossCursorAssetVersion += 1;
-      for (const listener of crossCursorReadyListeners) {
-        try {
-          listener();
-        } catch {
-          // Ignore listener failures
-        }
-      }
-    } catch {
-      // Keep fallback crosshair if canvas export is unavailable
-    }
-  };
-  img.src = CROSS_CURSOR_ASSET_PATH;
-}
-
-// Kick off preload immediately in browser environments so the 15x15 PNG cursor is ready before first hover.
-ensureCrossCursorAssetLoaded();
 
 function buildCrosshairSvg(): { svg: string; hotspotX: number; hotspotY: number } {
   // Render the exact Windows Pen diamond PNG asset at crisp 15x15 CSS px in the floating overlay.
-  const src = cachedCrossCursor2xDataUrl || CROSS_CURSOR_ASSET_PATH;
   const svg =
-    `<img src="${src}" width="${CROSS_CURSOR_CSS_SIZE}" height="${CROSS_CURSOR_CSS_SIZE}" alt="" draggable="false" ` +
+    `<img src="${CROSS_CURSOR_ASSET_PATH}" width="${CROSS_CURSOR_CSS_SIZE}" height="${CROSS_CURSOR_CSS_SIZE}" alt="" draggable="false" ` +
     `style="display:block;width:${CROSS_CURSOR_CSS_SIZE}px;height:${CROSS_CURSOR_CSS_SIZE}px;pointer-events:none;user-select:none;"/>`;
   return { svg, hotspotX: CROSS_CURSOR_HOTSPOT, hotspotY: CROSS_CURSOR_HOTSPOT };
 }
 
-/** Windows Pen / Windows Ink diamond-and-dots cursor backed by the local PNG asset scaled to 15x15 CSS px. */
+/** Windows Pen / Windows Ink diamond-and-dots cursor backed by the 15x15 pre-scaled PNG asset. */
 function crosshairCursor(): string {
-  ensureCrossCursorAssetLoaded();
-  if (cachedCrossCursor1xDataUrl) {
-    if (cachedCrossCursor2xDataUrl && canUseImageSetCursor()) {
-      return `image-set(url("${cachedCrossCursor1xDataUrl}") 1x, url("${cachedCrossCursor2xDataUrl}") 2x) ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
-    }
-    return `url("${cachedCrossCursor1xDataUrl}") ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
-  }
-  return 'crosshair';
+  return `url("${CROSS_CURSOR_PNG_15_DATA_URL}") ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
 }
 
 function isCrosshairOptionSelected(tool: ToolType, style: DrawingCursorType): boolean {

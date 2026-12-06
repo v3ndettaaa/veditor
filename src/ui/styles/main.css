@@ -82,53 +82,60 @@ body.focus-mode .header-hover-zone {
 }
 
 /* ==========================================================================
-   Custom Frameless Desktop Titlebar, Integrated Tabbar & Window Controls
+   Custom Frameless Desktop Window Control Appbar & Studio Tabbar
    Visible on desktop builds (Electron / Tauri) where native OS chrome is hidden.
    ========================================================================== */
+body.has-custom-titlebar {
+  --wtb-h: 42px;
+}
+
+body.has-custom-titlebar.density-compact {
+  --wtb-h: 36px;
+}
+
 .app-window-bar {
   display: none;
-  height: 38px;
+  height: var(--wtb-h, 42px);
   flex-shrink: 0;
-  align-items: stretch;
+  align-items: center;
   justify-content: space-between;
-  background: #08080b;
+  gap: 2px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-surface) 92%, #050508 8%) 0%,
+    color-mix(in srgb, var(--bg-canvas) 94%, var(--bg-surface) 6%) 100%
+  );
   border-bottom: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   user-select: none;
   -webkit-app-region: drag;
   position: relative;
   z-index: 60;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 
 body.theme-light .app-window-bar {
-  background: #e9edf3;
+  background: linear-gradient(180deg, #f4f6fa 0%, #ebeef4 100%);
   border-bottom-color: rgba(15, 23, 42, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 body.has-custom-titlebar .app-window-bar {
   display: flex;
 }
 
-body.density-compact .app-window-bar {
-  height: 34px;
-}
-
-body.is-fullscreen .app-window-bar {
+/* Streamline #app-header when custom desktop appbar + tabbar + fullscreen control are active */
+body.has-custom-titlebar .app-header .header-logo,
+body.has-custom-titlebar .app-header .document-tabs-bar.header-docs-dropdown-wrap,
+body.has-custom-titlebar .app-header #header-fullscreen-btn {
   display: none !important;
 }
 
-/* Streamline #app-header when custom desktop titlebar + tabbar are active */
-body.has-custom-titlebar .app-header .header-logo {
-  display: none;
-}
-
-.wtb-left {
-  display: flex;
-  align-items: stretch;
-  min-width: 0;
-  flex: 0 1 auto;
-  max-width: calc(100% - 170px);
-  padding-inline-start: 6px;
-  gap: 2px;
+.wtb-brand-zone {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-inline: 8px 4px;
   -webkit-app-region: no-drag;
 }
 
@@ -136,26 +143,50 @@ body.has-custom-titlebar .app-header .header-logo {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 28px;
-  margin: auto 4px auto 2px;
+  gap: 7px;
+  min-width: 30px;
+  height: 30px;
+  padding-inline: 6px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
   -webkit-app-region: no-drag;
+}
+
+body.density-compact .wtb-home-btn {
+  height: 26px;
+  min-width: 26px;
+}
+
+.wtb-home-btn.has-label,
+.wtb-home-btn.is-active {
+  padding-inline: 7px 10px;
 }
 
 .wtb-home-btn:hover {
   background: var(--bg-surface-hover);
   border-color: var(--border-subtle);
+  color: var(--text-primary);
 }
 
 .wtb-home-btn.is-active {
-  background: var(--accent-subtle);
-  border-color: var(--accent-border);
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-medium);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.24);
+}
+
+body.theme-light .wtb-home-btn.is-active {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.07);
 }
 
 .wtb-home-btn:focus-visible {
@@ -169,16 +200,50 @@ body.has-custom-titlebar .app-header .header-logo {
   border-radius: 4.5px;
   object-fit: contain;
   display: block;
+  flex-shrink: 0;
+}
+
+.wtb-home-label {
+  letter-spacing: -0.01em;
+  line-height: 1;
+}
+
+.wtb-divider {
+  width: 1px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-inline: 2px 4px;
+  background: var(--border-subtle);
+}
+
+.wtb-tabs-zone {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: calc(100% - 252px);
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.wtb-tabbar-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  border-radius: 9px;
 }
 
 .wtb-tabbar {
   display: flex;
-  align-items: flex-end;
-  gap: 3px;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-top: 5px;
+  padding: 2px;
   scrollbar-width: none;
   -webkit-app-region: no-drag;
 }
@@ -187,36 +252,71 @@ body.has-custom-titlebar .app-header .header-logo {
   display: none;
 }
 
+.wtb-tabbar-shell.has-overflow-left .wtb-tabbar {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 100%);
+}
+
+.wtb-tabbar-shell.has-overflow-right .wtb-tabbar {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+}
+
+.wtb-tabbar-shell.has-overflow-left.has-overflow-right .wtb-tabbar {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 calc(100% - 22px), transparent 100%);
+}
+
 .wtb-tab {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 33px;
-  min-width: 108px;
-  max-width: 214px;
-  padding: 0 7px 0 10px;
-  border-radius: 8px 8px 0 0;
+  height: 30px;
+  flex: 0 1 208px;
+  min-width: 112px;
+  max-width: 224px;
+  padding-inline: 9px 6px;
+  border-radius: 8px;
   border: 1px solid transparent;
-  border-bottom: none;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-display);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
   -webkit-app-region: no-drag;
 }
 
 body.density-compact .wtb-tab {
-  height: 29px;
+  height: 26px;
   font-size: 11.5px;
 }
 
+/* Subtle separator between inactive tabs; vanishes next to hovered or active tabs */
+.wtb-tab::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: -2px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.wtb-tab:last-child::after,
+.wtb-tab.is-active::after,
+.wtb-tab:hover::after,
+.wtb-tab:has(+ .wtb-tab.is-active)::after,
+.wtb-tab:has(+ .wtb-tab:hover)::after {
+  opacity: 0;
+}
+
 .wtb-tab:hover {
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
 }
 
@@ -225,28 +325,29 @@ body.theme-light .wtb-tab:hover {
 }
 
 .wtb-tab.is-active {
-  background: var(--bg-surface);
-  border-color: var(--border-subtle);
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-medium);
   color: var(--text-primary);
   font-weight: 600;
-  margin-bottom: -1px;
-  padding-bottom: 1px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 1px 4px rgba(0, 0, 0, 0.28);
 }
 
 body.theme-light .wtb-tab.is-active {
   background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.1);
-  box-shadow: 0 -1px 4px rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
+/* Crisp accent bar inside active tab bottom edge */
 .wtb-tab.is-active::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 8px;
-  right: 8px;
+  inset-inline: 12px;
+  bottom: 0;
   height: 2px;
-  border-radius: 0 0 2px 2px;
+  border-radius: 2px 2px 0 0;
   background: var(--accent);
 }
 
@@ -287,11 +388,10 @@ body.theme-light .wtb-tab.is-active {
   font-family: var(--font-mono);
   font-size: 9.5px;
   font-weight: 600;
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  letter-spacing: 0.03em;
   color: var(--warning);
-  line-height: 1.25;
+  opacity: 0.9;
+  line-height: 1;
 }
 
 .wtb-tab-dirty {
@@ -321,7 +421,7 @@ body.theme-light .wtb-tab.is-active {
 .wtb-tab.is-active .wtb-tab-close,
 .wtb-tab:hover .wtb-tab-close,
 .wtb-tab:focus-within .wtb-tab-close {
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 .wtb-tab-close:hover {
@@ -330,26 +430,25 @@ body.theme-light .wtb-tab.is-active {
   color: var(--danger);
 }
 
-.wtb-tab.is-library-tab {
-  min-width: 96px;
-  padding-inline-end: 12px;
-}
-
 .wtb-add-tab-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  margin: auto 4px;
+  width: 28px;
+  height: 28px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
   -webkit-app-region: no-drag;
+}
+
+body.density-compact .wtb-add-tab-btn {
+  width: 26px;
+  height: 26px;
 }
 
 .wtb-add-tab-btn:hover {
@@ -364,36 +463,52 @@ body.theme-light .wtb-tab.is-active {
 }
 
 .wtb-drag-spacer {
-  flex: 1 1 36px;
-  min-width: 36px;
+  flex: 1 1 32px;
+  min-width: 32px;
   height: 100%;
   -webkit-app-region: drag;
 }
 
 .wtb-window-controls {
   display: inline-flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 3px;
+  padding-inline: 4px 7px;
   flex-shrink: 0;
   -webkit-app-region: no-drag;
+}
+
+.wtb-controls-divider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 3px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .wtb-win-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 46px;
-  height: 100%;
-  border: none;
-  border-radius: 0;
+  width: 34px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
   -webkit-app-region: no-drag;
+}
+
+body.density-compact .wtb-win-btn {
+  width: 32px;
+  height: 25px;
 }
 
 .wtb-win-btn:hover {
   background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
   color: var(--text-primary);
 }
 
@@ -401,13 +516,26 @@ body.theme-light .wtb-tab.is-active {
   background: var(--bg-surface-active);
 }
 
+.wtb-win-btn.is-fullscreen.is-active {
+  background: var(--accent-subtle);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.wtb-win-btn.is-fullscreen.is-active:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
 .wtb-win-btn.is-close:hover {
-  background: #e81123;
+  background: #e11d48;
+  border-color: #e11d48;
   color: #ffffff;
 }
 
 .wtb-win-btn.is-close:active {
-  background: #c50f1f;
+  background: #be123c;
+  border-color: #be123c;
   color: #ffffff;
 }
 
@@ -1495,11 +1623,25 @@ body.density-compact .header-save-group .header-save-secondary {
 }
 
 /*
- * Fullscreen & Focus mode auto-hiding header:
- * In Fullscreen or Focus Mode (F), the compact header auto-hides upward so the
- * document canvas uses the full screen height, and smoothly slides down when
+ * Fullscreen & Focus mode auto-hiding chrome:
+ * In Fullscreen (when auto-hide is enabled) or Focus Mode (F), both the custom
+ * desktop window appbar and compact header auto-hide upward so the document
+ * canvas uses the full screen height, and smoothly slide down together when
  * hovering near the top edge of the screen.
  */
+body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .app-window-bar,
+body.has-custom-titlebar.focus-mode .app-window-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  transform: translateY(-105%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  box-shadow: var(--shadow-md);
+}
+
 body.is-fullscreen.fullscreen-autohide .app-header,
 body.focus-mode .app-header {
   position: fixed;
@@ -1514,10 +1656,29 @@ body.focus-mode .app-header {
   box-shadow: var(--shadow-md);
 }
 
+body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .app-header,
+body.has-custom-titlebar.focus-mode .app-header {
+  top: var(--wtb-h, 42px);
+  transform: translateY(calc(-100% - var(--wtb-h, 42px) - 8px));
+}
+
+body.has-custom-titlebar.is-fullscreen.fullscreen-autohide.header-peek .app-window-bar,
+body.has-custom-titlebar.focus-mode.header-peek .app-window-bar,
+body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .header-hover-zone:hover ~ .app-window-bar,
+body.has-custom-titlebar.focus-mode .header-hover-zone:hover ~ .app-window-bar,
+body.has-custom-titlebar.is-fullscreen.fullscreen-autohide .app-window-bar:hover,
+body.has-custom-titlebar.focus-mode .app-window-bar:hover {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
 body.is-fullscreen.fullscreen-autohide.header-peek .app-header,
 body.focus-mode.header-peek .app-header,
 body.is-fullscreen.fullscreen-autohide .header-hover-zone:hover ~ .app-header,
 body.focus-mode .header-hover-zone:hover ~ .app-header,
+body.is-fullscreen.fullscreen-autohide .app-window-bar:hover ~ .app-header,
+body.focus-mode .app-window-bar:hover ~ .app-header,
 body.is-fullscreen.fullscreen-autohide .app-header:hover,
 body.focus-mode .app-header:hover {
   transform: translateY(0);
@@ -1537,13 +1698,16 @@ body.focus-mode .floating-toolbar {
   transform: translateY(-12px);
 }
 
-/* The bottom-right view controls stay reachable in focus mode, receding until hovered. */
-body.focus-mode .floating-view-controls {
+/* Bottom floating capsules stay reachable in focus mode, receding until hovered. */
+body.focus-mode .floating-view-controls,
+body.focus-mode .floating-history-controls {
   opacity: 0.25;
 }
 
 body.focus-mode .floating-view-controls:hover,
-body.focus-mode .floating-view-controls:focus-within {
+body.focus-mode .floating-view-controls:focus-within,
+body.focus-mode .floating-history-controls:hover,
+body.focus-mode .floating-history-controls:focus-within {
   opacity: 1;
 }
 
@@ -3895,6 +4059,88 @@ body.writing-cursor-locked .sticky-note-editor * {
   z-index: 5;
 }
 
+/* Floating Undo / Redo Capsule (Bottom-Left) — Matches Sculpted Studio Glass */
+.floating-history-controls {
+  position: absolute;
+  bottom: 20px;
+  left: 24px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-surface-elevated) 86%, transparent) 0%,
+    color-mix(in srgb, var(--bg-surface) 94%, transparent) 100%
+  );
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-full);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 14px 36px -6px rgba(0, 0, 0, 0.52),
+    0 4px 12px -2px rgba(0, 0, 0, 0.34),
+    0 0 0 0.5px rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px;
+  z-index: 25;
+  transform-origin: left center;
+  transition:
+    opacity var(--transition-normal),
+    box-shadow 200ms ease,
+    border-color 200ms ease,
+    transform 200ms var(--ease-spring),
+    left 180ms var(--ease-spring),
+    right 180ms var(--ease-spring),
+    bottom 180ms var(--ease-spring);
+}
+
+.floating-history-controls:hover {
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 18px 42px -6px rgba(0, 0, 0, 0.58),
+    0 6px 16px -2px rgba(0, 0, 0, 0.36),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+body.theme-light .floating-history-controls {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(248, 250, 252, 0.92) 100%);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 14px 34px -8px rgba(15, 23, 42, 0.18),
+    0 4px 12px -3px rgba(15, 23, 42, 0.09),
+    0 0 0 0.5px rgba(15, 23, 42, 0.04);
+}
+
+body.theme-light .floating-history-controls:hover {
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 18px 40px -8px rgba(15, 23, 42, 0.22),
+    0 6px 14px -3px rgba(15, 23, 42, 0.11);
+}
+
+.floating-history-controls .history-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.floating-history-controls .history-capsule-sep {
+  margin: 0 2px;
+}
+
+body[data-toolbar-dock='left']:not([data-toolbar-edge-bar='true']) .floating-history-controls {
+  left: 80px;
+}
+
+body[data-toolbar-edge-bar='true'][data-toolbar-dock='left'] .floating-history-controls {
+  left: 70px;
+}
+
+body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-history-controls {
+  bottom: 64px;
+}
+
 /* Floating View Controls Capsule (Bottom-Right) — Sculpted Studio Glass */
 .floating-view-controls {
   position: absolute;
@@ -5032,6 +5278,7 @@ html.platform-linux .app-header,
 html.platform-linux .header-docs-menu,
 html.platform-linux .floating-toolbar,
 html.platform-linux .floating-view-controls,
+html.platform-linux .floating-history-controls,
 html.platform-linux .floating-props-bar .props-bar-inner,
 html.platform-linux .tool-popover,
 html.platform-linux .modal-overlay,
@@ -5042,6 +5289,7 @@ html.platform-desktop .app-header,
 html.platform-desktop .header-docs-menu,
 html.platform-desktop .floating-toolbar,
 html.platform-desktop .floating-view-controls,
+html.platform-desktop .floating-history-controls,
 html.platform-desktop .floating-props-bar .props-bar-inner,
 html.platform-desktop .tool-popover {
   backdrop-filter: none !important;
@@ -5049,11 +5297,13 @@ html.platform-desktop .tool-popover {
 }
 
 html.platform-linux .floating-view-controls,
+html.platform-linux .floating-history-controls,
 html.platform-linux .toolbar-main-row,
 html.platform-linux .toolbar-sub-row,
 html.platform-linux .floating-props-bar .props-bar-inner,
 html.platform-linux .tool-popover,
 html.platform-desktop .floating-view-controls,
+html.platform-desktop .floating-history-controls,
 html.platform-desktop .toolbar-main-row,
 html.platform-desktop .toolbar-sub-row,
 html.platform-desktop .floating-props-bar .props-bar-inner,
@@ -5069,6 +5319,7 @@ html.platform-electron .app-header,
 html.platform-electron .header-docs-menu,
 html.platform-electron .floating-toolbar,
 html.platform-electron .floating-view-controls,
+html.platform-electron .floating-history-controls,
 html.platform-electron .floating-props-bar .props-bar-inner,
 html.platform-electron .tool-popover,
 html.platform-electron .modal-overlay,

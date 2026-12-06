@@ -209,8 +209,6 @@ export class ToolbarComponent {
   private _container: HTMLElement;
   private _lastActiveTool: ToolType | null = null;
   private _lastActiveSlotId: string | null = null;
-  private _lastCanUndo: boolean = false;
-  private _lastCanRedo: boolean = false;
   private _lastSelectedCount: number = 0;
   private _lastHasDoc: boolean = false;
   private _lastLayoutKey: string = '';
@@ -265,8 +263,6 @@ export class ToolbarComponent {
     const hasDoc = store.activeDocument !== null;
     const activeTool = store.activeTool;
     const activeSlotId = store.activeToolbarSlotId;
-    const canUndo = history.canUndo;
-    const canRedo = history.canRedo;
     const selectedCount = store.selectedAnnotationIds.size;
     const layoutKey = this.getStructuralLayoutKey();
     const dock = store.appSettings.toolbarDock;
@@ -281,8 +277,6 @@ export class ToolbarComponent {
         readOnly !== this._lastReadOnly ||
         activeTool !== this._lastActiveTool ||
         activeSlotId !== this._lastActiveSlotId ||
-        canUndo !== this._lastCanUndo ||
-        canRedo !== this._lastCanRedo ||
         selectedCount !== this._lastSelectedCount ||
         layoutKey !== this._lastLayoutKey ||
         dock !== this._lastDock ||
@@ -635,8 +629,6 @@ export class ToolbarComponent {
     const activeTool = store.activeTool;
     const activeSlotId = store.activeToolbarSlotId;
     const customSlots = store.customToolbarSlots;
-    const canUndo = history.canUndo;
-    const canRedo = history.canRedo;
     const s = store.toolSettings;
     const builtinS = store.getBuiltinToolSettings();
     const selectedIds = Array.from(store.selectedAnnotationIds);
@@ -649,8 +641,6 @@ export class ToolbarComponent {
     this._lastReadOnly = readOnly;
     this._lastActiveTool = activeTool;
     this._lastActiveSlotId = activeSlotId;
-    this._lastCanUndo = canUndo;
-    this._lastCanRedo = canRedo;
     this._lastSelectedCount = selectedIds.length;
     this._lastLayoutKey = this.getStructuralLayoutKey();
     this._lastDock = dock;
@@ -1462,18 +1452,6 @@ export class ToolbarComponent {
         </div>
 
         ${customSlots.map(slot => this.renderCustomSlotWrapper(slot, customSlots, activeSlotId)).join('')}
-
-        <div class="toolbar-separator"></div>
-
-        <!-- History Group -->
-        <div class="toolbar-group">
-          <button id="toolbar-undo-btn" class="tool-btn" title="${t('undo')} (Ctrl+Z)" ${!canUndo ? 'disabled style="opacity:0.4;cursor:not-allowed;"' : ''}>
-            ${getIconSvg('undo')}
-          </button>
-          <button id="toolbar-redo-btn" class="tool-btn" title="${t('redo')} (Ctrl+Y)" ${!canRedo ? 'disabled style="opacity:0.4;cursor:not-allowed;"' : ''}>
-            ${getIconSvg('redo')}
-          </button>
-        </div>
         </div>
 
         ${isEdgeDocked ? `
@@ -1553,9 +1531,6 @@ export class ToolbarComponent {
       if (id && !byId.has(id)) byId.set(id, el);
     }
 
-    const undoBtn = scrollArea.querySelector('#toolbar-undo-btn');
-    const historyGroup = undoBtn?.parentElement ?? null;
-
     const shown = layout.filter(l => l.visible);
     const shownIds = new Set(shown.map(l => l.id));
 
@@ -1584,15 +1559,6 @@ export class ToolbarComponent {
       }
       lastFamily = fam;
       scrollArea.appendChild(el);
-    }
-
-    if (historyGroup) {
-      if (shown.length > 0) {
-        const sep = document.createElement('div');
-        sep.className = 'toolbar-separator';
-        scrollArea.appendChild(sep);
-      }
-      scrollArea.appendChild(historyGroup);
     }
   }
 
@@ -2087,21 +2053,6 @@ export class ToolbarComponent {
       const val = parseFloat(el.getAttribute('data-measure-scale') || '1');
       el.classList.toggle('active', Math.abs((s.measureScale ?? 1) - val) < 0.01);
     });
-
-    // 8. Undo / Redo buttons reactive state
-    const undoBtn = this._container.querySelector<HTMLButtonElement>('#toolbar-undo-btn');
-    if (undoBtn) {
-      undoBtn.disabled = !history.canUndo;
-      undoBtn.style.opacity = history.canUndo ? '1' : '0.4';
-      undoBtn.style.cursor = history.canUndo ? 'pointer' : 'not-allowed';
-    }
-
-    const redoBtn = this._container.querySelector<HTMLButtonElement>('#toolbar-redo-btn');
-    if (redoBtn) {
-      redoBtn.disabled = !history.canRedo;
-      redoBtn.style.opacity = history.canRedo ? '1' : '0.4';
-      redoBtn.style.cursor = history.canRedo ? 'pointer' : 'not-allowed';
-    }
   }
 
   private renderMeasurePreviewSvg(mode: string, unit: string, scale: number = 1): string {
@@ -2479,19 +2430,6 @@ export class ToolbarComponent {
           this.updateIndicators();
         }
       });
-    });
-
-    // Undo / Redo
-    this._container.querySelector('#toolbar-undo-btn')?.addEventListener('click', () => {
-      if (store.isActiveDocumentReadOnly) return;
-      history.undo();
-      store.setActivePageIndex(store.activePageIndex);
-    });
-
-    this._container.querySelector('#toolbar-redo-btn')?.addEventListener('click', () => {
-      if (store.isActiveDocumentReadOnly) return;
-      history.redo();
-      store.setActivePageIndex(store.activePageIndex);
     });
 
     // Pen listeners

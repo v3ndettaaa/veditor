@@ -17,7 +17,7 @@ function setFullscreenBodyState(active: boolean): void {
     document.body.classList.remove('header-peek');
     if (active) {
       const activeEl = document.activeElement as HTMLElement | null;
-      if (activeEl && activeEl.closest?.('#app-header')) {
+      if (activeEl && activeEl.closest?.('#app-header, #app-window-bar')) {
         activeEl.blur();
       }
     }
@@ -92,11 +92,17 @@ export function initFullscreenSync(): void {
     if (e.clientY <= 8) {
       revealHeader();
     } else if (document.body.classList.contains('header-peek')) {
+      const windowBar = document.getElementById('app-window-bar');
       const header = document.getElementById('app-header');
-      const headerBottom = header ? Math.max(48, header.getBoundingClientRect().bottom) : 48;
+      const barBottom =
+        windowBar && document.body.classList.contains('has-custom-titlebar')
+          ? windowBar.getBoundingClientRect().bottom
+          : 0;
+      const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+      const chromeBottom = Math.max(48, barBottom, headerBottom);
       const docsMenu = header?.querySelector<HTMLElement>('.header-docs-menu.is-open');
-      const menuBottom = docsMenu ? docsMenu.getBoundingClientRect().bottom : headerBottom;
-      if (e.clientY > Math.max(headerBottom, menuBottom) + 8) {
+      const menuBottom = docsMenu ? docsMenu.getBoundingClientRect().bottom : chromeBottom;
+      if (e.clientY > Math.max(chromeBottom, menuBottom) + 8) {
         scheduleHideHeader();
       } else {
         clearHideTimer();

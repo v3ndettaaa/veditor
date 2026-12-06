@@ -124,6 +124,12 @@
   transform-origin: bottom left;
 }
 
+[dir="rtl"] .floating-history-controls {
+  left: auto;
+  right: 24px;
+  transform-origin: bottom right;
+}
+
 [dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='left'] .floating-toolbar[data-edge-bar='true'] {
   order: 2;
 }
@@ -147,7 +153,23 @@
   left: 24px;
 }
 
-[dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-view-controls {
+[dir="rtl"] body[data-toolbar-dock='right']:not([data-toolbar-edge-bar='true']) .floating-history-controls {
+  left: auto;
+  right: 80px;
+}
+
+[dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='right'] .floating-history-controls {
+  left: auto;
+  right: 70px;
+}
+
+[dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='left'] .floating-history-controls {
+  left: auto;
+  right: 24px;
+}
+
+[dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-view-controls,
+[dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-history-controls {
   bottom: 64px;
 }
 
