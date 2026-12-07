@@ -43,6 +43,18 @@ export function describeAnnotationItem(ann: Annotation, lang: 'en' | 'fa' = 'en'
         color: ann.color || '#fef08a',
         category: 'text'
       };
+    case 'link': {
+      const targetSub = ann.targetType === 'page'
+        ? (fa ? `صفحه ${(ann.targetPageIndex ?? 0) + 1}` : `Page ${(ann.targetPageIndex ?? 0) + 1}`)
+        : (ann.url || 'URL');
+      return {
+        title: (ann.label || '').trim() || (fa ? 'دکمه لینک' : 'Link Button'),
+        subtitle: `${fa ? 'لینک' : 'Link'} · ${targetSub}`,
+        icon: 'link',
+        color: ann.color || '#2563eb',
+        category: 'shapes'
+      };
+    }
     case 'stamp': {
       const isCustomImg = ann.stampType === 'custom' || Boolean(ann.imageUrl);
       return {

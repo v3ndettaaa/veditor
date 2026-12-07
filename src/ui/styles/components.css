@@ -1556,8 +1556,58 @@ body.theme-light .sg-seg-btn.is-active {
 /* 1. Appearance — Miniature Theme Preview Cards */
 .sg-theme-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+.sg-theme-preview.is-system {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.sg-tp-half {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 6px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sg-tp-half.is-dark {
+  background: #08080c;
+}
+
+.sg-tp-half.is-light {
+  background: #eaeef5;
+  border-inline-start: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.sg-tp-half.is-dark .sg-tp-bar {
+  background: #16161d;
+}
+
+.sg-tp-half.is-light .sg-tp-bar {
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.sg-tp-half.is-dark .sg-tp-canvas {
+  background: #0d0d12;
+}
+
+.sg-tp-half.is-light .sg-tp-canvas {
+  background: #dfe5ef;
+}
+
+.sg-tp-half.is-dark .sg-tp-sheet {
+  background: #16161f;
+}
+
+.sg-tp-half.is-light .sg-tp-sheet {
+  background: #ffffff;
 }
 
 .sg-theme-card {

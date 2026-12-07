@@ -17,6 +17,7 @@ import { getIconSvg } from '../../utils/icons';
 import { escapeHtml } from '../../utils/html';
 import { toggleFullscreen } from '../fullscreen';
 import { t, tr } from '../i18n';
+import { resolveEffectiveTheme } from '../theme';
 
 interface PaletteCommand {
   id: string;
@@ -71,6 +72,7 @@ export class CommandPaletteComponent {
       { id: 'tool-freeform', title: tr('Freeform Shape Tool (freehand closed outline)', 'ابزار شکل آزاد (مسیر بسته)'), category: catTools, action: () => store.setActiveTool('freeform-shape') },
       { id: 'tool-text', title: tr('Text Box Tool', 'ابزار کادر متن'), category: catTools, shortcut: 'T', action: () => store.setActiveTool('text') },
       { id: 'tool-sticky-note', title: tr('Sticky Note Tool', 'ابزار یادداشت چسبان'), category: catTools, action: () => store.setActiveTool('sticky-note') },
+      { id: 'tool-link', title: tr('Insert Link Button', 'ابزار افزودن لینک'), category: catTools, action: () => store.setActiveTool('link') },
       { id: 'tool-stamp', title: tr('Vector Stamp Tool', 'ابزار مهر و تصویر'), category: catTools, shortcut: 'M', action: () => store.setActiveTool('stamp') },
       { id: 'tool-insert-image', title: tr('Insert Image from Device…', 'درج تصویر از دستگاه…'), category: catTools, action: () => window.app?.promptInsertImage?.() },
       { id: 'tool-signature', title: tr('Signature Pad', 'پد امضای دیجیتال'), category: catTools, shortcut: 'K', action: () => store.setSignatureModalOpen(true) },
@@ -144,12 +146,21 @@ export class CommandPaletteComponent {
 
       {
         id: 'theme-toggle',
-        title: store.appSettings.theme === 'dark'
+        title: resolveEffectiveTheme(store.appSettings.theme) === 'dark'
           ? tr('Switch Theme to Light Mode', 'تغییر پوسته به حالت روشن')
           : tr('Switch Theme to Dark Mode', 'تغییر پوسته به حالت تاریک'),
         category: catSettings,
         action: () => {
-          store.updateAppSettings({ theme: store.appSettings.theme === 'dark' ? 'light' : 'dark' });
+          const isDark = resolveEffectiveTheme(store.appSettings.theme) === 'dark';
+          store.updateAppSettings({ theme: isDark ? 'light' : 'dark' });
+        }
+      },
+      {
+        id: 'theme-system',
+        title: tr('Automatic (System) Theme', 'تم خودکار (همگام با سیستم)'),
+        category: catSettings,
+        action: () => {
+          store.updateAppSettings({ theme: 'system' });
         }
       },
       {

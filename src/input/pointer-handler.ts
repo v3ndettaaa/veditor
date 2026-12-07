@@ -3,7 +3,7 @@
  * Handles 120/240Hz coalesced events, stylus pressure, palm rejection, and tool dispatching.
  */
 
-import { Point, StrokePoint, ToolType, ToolOptionKey, Annotation, BoundingBox, ShapeAnnotation, TextAnnotation, StickyNoteAnnotation, StickyNoteStroke } from '../core/types';
+import { Point, StrokePoint, ToolType, ToolOptionKey, Annotation, BoundingBox, LinkAnnotation, ShapeAnnotation, TextAnnotation, StickyNoteAnnotation, StickyNoteStroke } from '../core/types';
 import { store } from '../core/store';
 import { history, AddAnnotationCommand, DeleteAnnotationsCommand, ReplaceAnnotationsCommand, BulkModifyCommand, ModifyAnnotationCommand } from '../core/history';
 import { mergeBoundingBoxes, computePointsBoundingBox, findNearestVertex, distance, distanceToSegment } from '../utils/geometry';
@@ -42,6 +42,7 @@ import {
   hitTestStickyNoteEmbeddedItem
 } from '../annotations/tools/sticky-note';
 import { stampTool } from '../annotations/tools/stamp';
+import { createLinkAnnotation } from '../annotations/tools/link';
 import { measureTool } from '../annotations/tools/measure';
 import { pdfEngine } from '../core/pdf-engine';
 import { resolveAnnotationFontFamily } from '../core/fonts';
@@ -71,6 +72,7 @@ import {
 } from '../annotations/selection';
 import { floatingPropsBar } from '../ui/components/floating-props';
 import { openInlineEditor } from '../ui/components/inline-editor';
+import { openLinkDialog } from '../ui/components/link-dialog';
 import { drawingCursorValue, isWritingCursorTool, getCrossCursorAssetVersion } from '../ui/cursor';
 import { isElectron } from '../core/platform';
 import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
@@ -190,6 +192,8 @@ export class PointerHandler {
   } | null = null;
   /** Drag-to-size or click-to-place state when creating a new Sticky Note. */
   private _stickyCreateDrag: { pageIndex: number; start: Point; current: Point } | null = null;
+  /** Drag-to-size or click-to-place state when creating a new Link button. */
+  private _linkDrag: { pageIndex: number; start: Point; current: Point } | null = null;
   /** Tracks active polygon creation inside an expanded Sticky Note mini-board. */
   private _activeStickyPolygonNoteId: string | null = null;
   /** Tracks active multi-point measure creation inside an expanded Sticky Note mini-board. */
@@ -1815,6 +1819,15 @@ export class PointerHandler {
         break;
       }
 
+      case 'link': {
+        this._linkDrag = {
+          pageIndex,
+          start: { x: pt.x, y: pt.y },
+          current: { x: pt.x, y: pt.y }
+        };
+        break;
+      }
+
       case 'stamp': {
         const stampBase = stampTool.createPresetStamp(pt, pageIndex, defaultLayerId, tSettings.stampPreset || 'APPROVED');
         const targetNote = findExpandedStickyNoteTarget(pageAnns, {
@@ -1931,6 +1944,18 @@ export class PointerHandler {
         const hitBeforeDrag = selectionManager.findAnnotationAtPoint(pt, pageAnns);
         if (hitBeforeDrag && hitBeforeDrag.type === 'sticky-note' && hitBeforeDrag.collapsed && store.selectedAnnotationIds.has(hitBeforeDrag.id)) {
           this._wasCollapsedNoteSelectedOnDown = hitBeforeDrag.id;
+        }
+        if ((e.ctrlKey || e.metaKey) && hitBeforeDrag?.type === 'link') {
+          this._isPointerDown = false;
+          this._strokeTool = null;
+          this._activePageIndex = -1;
+          this._pageScratchCanvas = null;
+          this._pageScratchCtx = null;
+          this._activeCanvasRect = null;
+          this._scratchDirtyRect = null;
+          this.restoreStylusEraserCursor(e);
+          window.app?.followLinkAnnotation?.(hitBeforeDrag as LinkAnnotation);
+          return;
         }
 
         // Ctrl/Cmd-click adds to the selection exactly like Shift-click, so it
@@ -3125,6 +3150,41 @@ export class PointerHandler {
           });
         }
         break;
+
+      case 'link':
+        if (this._linkDrag && this._linkDrag.pageIndex === pageIndex) {
+          this._linkDrag.current = { ...lastPt };
+          this.scheduleLiveInkPaint(() => {
+            if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas || !this._linkDrag) return;
+            const c = this._pageScratchCtx;
+            const cv = this._pageScratchCanvas;
+            const rs = store.zoom * this.renderDpr();
+            this.clearScratchpadDirty(c, cv);
+            const d = distance(this._linkDrag.start, this._linkDrag.current);
+            if (d > 6) {
+              const box = normalizeDragBox(this._linkDrag.start, this._linkDrag.current);
+              const color = store.toolSettings.linkColor || '#2563eb';
+              this.withScratchOffset(c, cv, () => {
+                c.save();
+                c.scale(rs, rs);
+                c.setLineDash([5, 4]);
+                c.strokeStyle = color;
+                c.fillStyle = 'rgba(37, 99, 235, 0.10)';
+                c.lineWidth = 1.5;
+                c.fillRect(box.x, box.y, Math.max(12, box.width), Math.max(12, box.height));
+                c.strokeRect(box.x, box.y, Math.max(12, box.width), Math.max(12, box.height));
+                c.restore();
+              });
+              this.setScratchpadDirtyFromPageBox({
+                x: box.x - 8,
+                y: box.y - 8,
+                width: box.width + 16,
+                height: box.height + 16
+              }, rs);
+            }
+          });
+        }
+        break;
     }
   }
 
@@ -3714,6 +3774,53 @@ export class PointerHandler {
         store.setActiveTool('select');
         this.selectCreatedAnnotation(noteAnn.id);
         onNeedRepaint();
+        break;
+      }
+
+      case 'link': {
+        const drag = this._linkDrag;
+        this._linkDrag = null;
+        const startPt = drag ? drag.start : this.getPointInPage(_e, scratchCanvas);
+        const endPt = drag ? drag.current : startPt;
+        const dist = distance(startPt, endPt);
+        const rawBox = dist > 14 ? normalizeDragBox(startPt, endPt) : null;
+        const dragBox: BoundingBox | undefined = rawBox
+          ? {
+              x: rawBox.x,
+              y: rawBox.y,
+              width: Math.max(48, rawBox.width),
+              height: Math.max(22, rawBox.height)
+            }
+          : undefined;
+        const ts = store.toolSettings;
+        const pageCount = store.activeDocument?.pageCount || 1;
+        const defaultTargetPage = Math.min(pageCount - 1, pageIndex + 1);
+        void openLinkDialog({
+          pageCount,
+          defaultPageIndex: defaultTargetPage,
+          initial: {
+            style: ts.linkStyle || 'button',
+            color: ts.linkColor || '#2563eb'
+          }
+        }).then((res) => {
+          if (!res) return;
+          store.updateToolSettings({ linkColor: res.color, linkStyle: res.style });
+          const linkAnn = createLinkAnnotation({
+            pageIndex,
+            layerId: defaultLayerId,
+            targetType: res.targetType,
+            targetPageIndex: res.targetPageIndex,
+            url: res.url,
+            label: res.label,
+            style: res.style,
+            color: res.color,
+            ...(dragBox ? { box: dragBox } : { point: startPt })
+          });
+          history.execute(new AddAnnotationCommand(pageIndex, linkAnn));
+          store.setActiveTool('select');
+          this.selectCreatedAnnotation(linkAnn.id);
+          onNeedRepaint();
+        });
         break;
       }
     }
@@ -4574,6 +4681,16 @@ export class PointerHandler {
       return;
     }
 
+    if (store.activeTool === 'hand') {
+      const hoverAnn = selectionManager.findAnnotationAtPoint(pt, pageAnns);
+      if (hoverAnn?.type === 'link') {
+        this.setCanvasCursor(canvas, 'pointer');
+        return;
+      }
+      this.setCanvasCursor(canvas, 'grab');
+      return;
+    }
+
     this.setCanvasCursor(canvas, this.getCachedDrawingCursor());
   }
 
@@ -4634,6 +4751,7 @@ export class PointerHandler {
       this.commitStickyItemDrag();
       this._marquee = null;
       this._lasso = null;
+      this._linkDrag = null;
       this._textSelectDrag = null;
       penTool.cancel();
       highlighterTool.cancel();

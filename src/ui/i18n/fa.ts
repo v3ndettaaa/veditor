@@ -50,6 +50,7 @@ export const fa = {
     freeform: 'شکل آزاد',
     text: 'جعبه متن (T)',
     stickyNote: 'یادداشت چسبان (Note)',
+    link: 'لینک (دکمه پیوند)',
     stamp: 'مهر و تصویر (M)',
     measure: 'ابزارهای اندازه‌گیری',
     distance: 'اندازه‌گیری فاصله',
@@ -138,6 +139,7 @@ export const fa = {
   settings: {
     title: 'تنظیمات برنامه',
     theme: 'ظاهر و پوسته',
+    system: 'خودکار (سیستم)',
     dark: 'حالت تاریک',
     light: 'حالت روشن',
     language: 'زبان برنامه',

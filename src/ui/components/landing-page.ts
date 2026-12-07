@@ -39,6 +39,7 @@ import { PDFFolder, RecentDocItem, NotebookSpec, ThemeMode, DocumentSession } fr
 import { NotebookDialogComponent } from './notebook-dialog';
 import { store } from '../../core/store';
 import { t, tr } from '../i18n';
+import { resolveEffectiveTheme } from '../theme';
 import { isFullscreen, toggleFullscreen } from '../fullscreen';
 import { showToast } from './toast';
 import {
@@ -130,6 +131,7 @@ export class LandingPageComponent {
   private _pointerDragGhost: HTMLElement | null = null;
   private _lastLang: 'en' | 'fa' = store.appSettings.language;
   private _lastTheme: ThemeMode = store.appSettings.theme;
+  private _lastEffectiveTheme: 'dark' | 'light' = resolveEffectiveTheme(store.appSettings.theme);
   private _hasAnimatedShelf: boolean = false;
   private _onDocKeyDownBound: (e: KeyboardEvent) => void;
   private _onDocPointerDownBound: (e: PointerEvent) => void;
@@ -175,6 +177,7 @@ export class LandingPageComponent {
       if (store.appSettings.language !== this._lastLang) {
         this._lastLang = store.appSettings.language;
         this._lastTheme = store.appSettings.theme;
+        this._lastEffectiveTheme = resolveEffectiveTheme(store.appSettings.theme);
         const host = this._container as HTMLElement & { __landingInstance?: LandingPageComponent };
         host.__landingInstance = undefined;
         if (this._container.isConnected && this._container.style.display !== 'none') {
@@ -182,8 +185,10 @@ export class LandingPageComponent {
         }
         return;
       }
-      if (store.appSettings.theme !== this._lastTheme) {
+      const nextEffectiveTheme = resolveEffectiveTheme(store.appSettings.theme);
+      if (store.appSettings.theme !== this._lastTheme || nextEffectiveTheme !== this._lastEffectiveTheme) {
         this._lastTheme = store.appSettings.theme;
+        this._lastEffectiveTheme = nextEffectiveTheme;
         if (this._container.isConnected && this._container.querySelector('#shelf-header')) {
           this.renderStageHeader();
         }
@@ -913,7 +918,7 @@ export class LandingPageComponent {
             title="${t('header.toggleTheme')}"
             aria-label="${t('header.toggleTheme')}"
           >
-            ${getIconSvg(store.appSettings.theme === 'dark' ? 'sun' : 'moon', 16, 1.85)}
+            ${getIconSvg(resolveEffectiveTheme(store.appSettings.theme) === 'dark' ? 'sun' : 'moon', 16, 1.85)}
           </button>
           <button
             type="button"
@@ -1076,9 +1081,7 @@ export class LandingPageComponent {
     });
 
     headerEl.querySelector('#shelf-theme-btn')?.addEventListener('click', () => {
-      const isDarkNow =
-        store.appSettings.theme === 'dark' ||
-        (store.appSettings.theme === 'system' && document.body.classList.contains('theme-dark'));
+      const isDarkNow = resolveEffectiveTheme(store.appSettings.theme) === 'dark';
       store.updateAppSettings({
         theme: isDarkNow ? 'light' : 'dark'
       });

@@ -50,6 +50,7 @@ export const en = {
     freeform: 'Freeform Shape',
     text: 'Text Box (T)',
     stickyNote: 'Sticky Note',
+    link: 'Link Button',
     stamp: 'Stamp / Image (M)',
     measure: 'Measurement Tools',
     distance: 'Measure Distance',
@@ -138,6 +139,7 @@ export const en = {
   settings: {
     title: 'Settings',
     theme: 'Appearance',
+    system: 'Automatic (System)',
     dark: 'Dark Mode',
     light: 'Light Mode',
     language: 'Language',

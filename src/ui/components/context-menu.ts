@@ -14,6 +14,7 @@ import {
 } from '../../core/history';
 import {
   Annotation,
+  LinkAnnotation,
   Point,
   StickyNoteAnnotation
 } from '../../core/types';
@@ -191,6 +192,33 @@ export class AnnotationContextMenu {
     }
 
     const entries: MenuEntry[] = [];
+    if (selection.length === 1 && selection[0].type === 'link') {
+      const linkAnn = selection[0] as LinkAnnotation;
+      const followLabel = linkAnn.targetType === 'page'
+        ? tr(`Go to Page ${(linkAnn.targetPageIndex ?? 0) + 1}`, `رفتن به صفحه ${(linkAnn.targetPageIndex ?? 0) + 1}`)
+        : tr('Open link', 'باز کردن لینک');
+      entries.push(
+        {
+          kind: 'action',
+          id: 'follow-link',
+          label: followLabel,
+          icon: linkAnn.targetType === 'url' ? 'externalLink' : 'link',
+          run: () => {
+            window.app?.followLinkAnnotation?.(linkAnn);
+          }
+        },
+        {
+          kind: 'action',
+          id: 'edit-link',
+          label: tr('Edit link', 'ویرایش لینک'),
+          icon: 'sliders',
+          run: () => {
+            void window.app?.editLinkAnnotation?.(linkAnn);
+          }
+        },
+        { kind: 'separator' }
+      );
+    }
     if (selection.length === 1 && selection[0].type === 'sticky-note') {
       const note = selection[0] as StickyNoteAnnotation;
       if (!note.collapsed) {

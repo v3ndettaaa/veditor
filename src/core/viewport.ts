@@ -173,6 +173,7 @@ export class ViewportManager {
   } | null = null;
   private _ignoreNextScrollAnchorReset: boolean = false;
   private _programmaticScrollUntil: number = 0;
+  private _activePageTimer: number | null = null;
 
   public setPreviewScale(scale: number): void {
     this._previewScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
@@ -234,6 +235,10 @@ export class ViewportManager {
 
   /** Drops visible-set tracking (tab switch / mode change needs a clean pass). */
   public clearVisible(): void {
+    if (this._activePageTimer !== null) {
+      clearTimeout(this._activePageTimer);
+      this._activePageTimer = null;
+    }
     this._visiblePages.clear();
     this._onScreenPages.clear();
     this._zoomAnchor = null;
@@ -248,6 +253,10 @@ export class ViewportManager {
    * Recalculates page dimensions and positions based on zoom, viewMode, and container size.
    */
   public updateLayout(force = true) {
+    if (this._activePageTimer !== null) {
+      clearTimeout(this._activePageTimer);
+      this._activePageTimer = null;
+    }
     const doc = store.activeDocument;
     if (!this._scrollContainer || !this._pagesWrapper) return;
     if (!doc) {
@@ -470,9 +479,24 @@ export class ViewportManager {
       persistDocPosition(doc);
     }
 
-    // Update active page index based on scroll position
+    // Update active page index based on scroll position (debounced on active scroll frames
+    // so crossing page boundaries mid-scroll never forces subscriber re-renders on mount frames).
     if (!store.isDocSwitching && centerPage !== store.activePageIndex && store.viewMode === 'continuous') {
-      store.setActivePageIndex(centerPage);
+      if (this._activePageTimer !== null) {
+        clearTimeout(this._activePageTimer);
+        this._activePageTimer = null;
+      }
+      if (force) {
+        store.setActivePageIndex(centerPage);
+      } else {
+        const targetPage = centerPage;
+        this._activePageTimer = setTimeout(() => {
+          this._activePageTimer = null;
+          if (!store.isDocSwitching && store.viewMode === 'continuous' && targetPage !== store.activePageIndex) {
+            store.setActivePageIndex(targetPage);
+          }
+        }, 75) as unknown as number;
+      }
     }
 
     // Check if visible or on-screen set changed

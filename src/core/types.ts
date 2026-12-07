@@ -17,6 +17,7 @@ export type ToolType =
   | 'freeform-shape'
   | 'text'
   | 'sticky-note'
+  | 'link'
   | 'stamp'
   | 'measure-distance'
   | 'measure-angle'
@@ -225,12 +226,29 @@ export interface StickyNoteAnnotation extends BaseAnnotation {
   items?: Annotation[];
 }
 
+export type LinkTargetType = 'page' | 'url';
+
+export type LinkVisualStyle = 'button' | 'subtle' | 'invisible';
+
+export interface LinkAnnotation extends BaseAnnotation {
+  type: 'link';
+  targetType: LinkTargetType;
+  targetPageIndex?: number;
+  targetOffsetYRatio?: number;
+  url?: string;
+  label: string;
+  style: LinkVisualStyle;
+  color: string;
+  fontSize: number;
+}
+
 export type Annotation =
   | PenAnnotation
   | HighlighterAnnotation
   | ShapeAnnotation
   | TextAnnotation
   | StickyNoteAnnotation
+  | LinkAnnotation
   | StampAnnotation
   | MeasurementAnnotation
   | SignatureAnnotation;
@@ -330,7 +348,7 @@ export const DEFAULT_TOOLBAR_ORDER: ToolType[] = [
   'select', 'lasso', 'hand',
   'pen', 'highlighter', 'eraser',
   'rectangle', 'ellipse', 'line', 'arrow', 'polygon',
-  'text', 'sticky-note', 'stamp', 'measure-distance', 'signature', 'scratchpad'
+  'text', 'sticky-note', 'link', 'stamp', 'measure-distance', 'signature', 'scratchpad'
 ];
 
 /** Visual family per toolbar tool; separators render between families. */
@@ -594,6 +612,8 @@ export interface ToolSettings {
   noteTextColor: string;
   noteFontSize: number;
   noteAuthor: string;
+  linkColor?: string;
+  linkStyle?: LinkVisualStyle;
   /**
    * Per-tool: constrain the tool's segments to 15° increments. Lives here (and
    * not in AppSettings) because it is a drawing option of the shape tools, so

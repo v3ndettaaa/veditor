@@ -3,10 +3,11 @@
  * Supports high-resolution annotation flattening and native vector/composite embedding.
  */
 
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, degrees } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNull, PDFNumber, PDFPage, PDFString, degrees } from 'pdf-lib';
 import { store } from '../core/store';
 import { pdfEngine } from '../core/pdf-engine';
 import { annotationEngine } from '../annotations/engine';
+import { normalizeLinkUrl } from '../annotations/tools/link';
 import { syncNativeInkAnnotations, stripNativeInkAnnotations } from '../core/native-ink';
 import { syncNativeAnnotations, stripImportedNativeAnnotations } from '../core/native-annotations';
 import { applyFormValuesToPdfLibDoc } from '../core/pdf-forms';
@@ -20,7 +21,7 @@ import {
   resolveSafeRasterScale,
   screenRectToPdfRect
 } from '../core/pdf-flatten';
-import type { Annotation, DocumentSession } from '../core/types';
+import type { Annotation, DocumentSession, LinkAnnotation } from '../core/types';
 import unicodeFontUrl from '@fontsource/vazirmatn/files/vazirmatn-arabic-400-normal.woff?url';
 
 let cachedUnicodeFontBytes: Uint8Array | null = null;
@@ -217,6 +218,7 @@ export class PDFExporter {
           a.type === 'measure-distance' ||
           a.type === 'measure-angle' ||
           a.type === 'measure-area' ||
+          a.type === 'link' ||
           (a.type === 'stamp' && a.stampType === 'custom') ||
           fallbackBakedIds.has(a.id)
       );
@@ -275,6 +277,7 @@ export class PDFExporter {
         // Typical ink/highlight/shape/signature pages execute 100% vector (<1ms, infinite DPI).
         const runs: Array<{ kind: 'vector' | 'raster'; items: Annotation[] }> = [];
         for (const ann of pageAnnotations) {
+          if (ann.type === 'link' && ann.style === 'invisible') continue;
           const kind = canVectorFlattenAnnotation(ann) ? 'vector' : 'raster';
           const prev = runs[runs.length - 1];
           if (prev && prev.kind === kind) {
@@ -324,7 +327,9 @@ export class PDFExporter {
         // Embed composite annotations (signatures, measurements, custom image stamps,
         // and any fallback items) as a removable, tight-bbox /Stamp annotation
         // (`VEditorComposite = 1`) with hash caching so unchanged pages skip PNG encoding!
-        const compositeAnns = compositeStateByPage[i] || [];
+        const compositeAnns = (compositeStateByPage[i] || []).filter(
+          (a) => !(a.type === 'link' && a.style === 'invisible')
+        );
         const existingAnnots = pdfPage.node.Annots();
         let existingCompRef: any = null;
         let existingCompHash: string | undefined;
@@ -455,6 +460,98 @@ export class PDFExporter {
       targetDoc.catalog.set(PDFName.of('VEditorState'), PDFHexString.fromText(statePayload));
     };
 
+    const syncVEditorLinkAnnotations = (
+      targetDoc: PDFDocument,
+      targetPages: PDFPage[],
+      pageIndicesInTarget: number[]
+    ) => {
+      const targetIndexByOrig = new Map<number, number>();
+      pageIndicesInTarget.forEach((origIdx, newIdx) => {
+        targetIndexByOrig.set(origIdx, newIdx);
+      });
+
+      for (let tIdx = 0; tIdx < targetPages.length; tIdx++) {
+        const origIdx = pageIndicesInTarget[tIdx];
+        const targetPage = targetPages[tIdx];
+        const existingAnnots = targetPage.node.Annots();
+        const keptAnnots: any[] = [];
+        let strippedOld = false;
+
+        if (existingAnnots instanceof PDFArray) {
+          for (let k = 0; k < existingAnnots.size(); k++) {
+            const rawItem = existingAnnots.get(k);
+            const d = targetDoc.context.lookup(rawItem);
+            if (d instanceof PDFDict && d.lookupMaybe(PDFName.of('VEditorLink'), PDFNumber)?.asNumber() === 1) {
+              strippedOld = true;
+              continue;
+            }
+            keptAnnots.push(rawItem);
+          }
+        }
+
+        const linkAnns = (doc.annotations[origIdx] || []).filter(
+          (a): a is LinkAnnotation => a.type === 'link'
+        );
+
+        if (linkAnns.length === 0) {
+          if (strippedOld) {
+            targetPage.node.set(PDFName.of('Annots'), targetDoc.context.obj(keptAnnots));
+          }
+          continue;
+        }
+
+        const metrics = getPageBoxMetrics(targetPage);
+        for (const linkAnn of linkAnns) {
+          const pdfRect = screenRectToPdfRect(linkAnn.box, metrics);
+          const rect = [pdfRect.x, pdfRect.y, pdfRect.x + pdfRect.width, pdfRect.y + pdfRect.height];
+
+          if (linkAnn.targetType === 'page' && typeof linkAnn.targetPageIndex === 'number') {
+            const mappedTargetIdx = targetIndexByOrig.get(linkAnn.targetPageIndex);
+            if (mappedTargetIdx === undefined) continue;
+            const destPage = targetPages[mappedTargetIdx];
+            if (!destPage) continue;
+            const destMetrics = getPageBoxMetrics(destPage);
+            const yRatio = Math.max(0, Math.min(1, linkAnn.targetOffsetYRatio ?? 0));
+            const destTopY = destMetrics.boxY + destMetrics.height * (1 - yRatio);
+            const linkRef = targetDoc.context.register(
+              targetDoc.context.obj({
+                Type: PDFName.of('Annot'),
+                Subtype: PDFName.of('Link'),
+                Rect: rect,
+                Border: [0, 0, 0],
+                F: PDFNumber.of(4),
+                VEditorLink: PDFNumber.of(1),
+                VEditorLinkId: PDFString.of(linkAnn.id),
+                Dest: [destPage.ref, PDFName.of('XYZ'), PDFNumber.of(0), PDFNumber.of(destTopY), PDFNull],
+              })
+            );
+            keptAnnots.push(linkRef);
+          } else if (linkAnn.targetType === 'url' && linkAnn.url) {
+            const validUrl = normalizeLinkUrl(linkAnn.url);
+            if (!validUrl) continue;
+            const linkRef = targetDoc.context.register(
+              targetDoc.context.obj({
+                Type: PDFName.of('Annot'),
+                Subtype: PDFName.of('Link'),
+                Rect: rect,
+                Border: [0, 0, 0],
+                F: PDFNumber.of(4),
+                VEditorLink: PDFNumber.of(1),
+                VEditorLinkId: PDFString.of(linkAnn.id),
+                A: targetDoc.context.obj({
+                  Type: PDFName.of('Action'),
+                  S: PDFName.of('URI'),
+                  URI: PDFString.of(validUrl),
+                }),
+              })
+            );
+            keptAnnots.push(linkRef);
+          }
+        }
+        targetPage.node.set(PDFName.of('Annots'), targetDoc.context.obj(keptAnnots));
+      }
+    };
+
     const saveOpts = {
       useObjectStreams: false,
       updateFieldAppearances: formsModified && !options.flatten
@@ -467,6 +564,7 @@ export class PDFExporter {
       const selectedDocument = await PDFDocument.create();
       const copiedPages = await selectedDocument.copyPages(pdfDoc, selectedIndices);
       copiedPages.forEach(page => selectedDocument.addPage(page));
+      syncVEditorLinkAnnotations(selectedDocument, selectedDocument.getPages(), selectedIndices);
       writeVEditorCatalogState(selectedDocument, selectedIndices);
       if (options.password) {
         return encryptAndSavePdfDocument(selectedDocument, options.password);
@@ -474,6 +572,7 @@ export class PDFExporter {
       return selectedDocument.save(saveOpts);
     }
 
+    syncVEditorLinkAnnotations(pdfDoc, pages, pages.map((_, idx) => idx));
     writeVEditorCatalogState(pdfDoc);
     if (options.password) {
       return encryptAndSavePdfDocument(pdfDoc, options.password);

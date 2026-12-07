@@ -61,6 +61,7 @@ export const TOOLBAR_ICONS: Record<string, string> = {
   polygon: 'polygon',
   text: 'text',
   'sticky-note': 'stickyNote',
+  link: 'link',
   stamp: 'stamp',
   'measure-distance': 'measure',
   signature: 'signature',
@@ -314,6 +315,50 @@ function renderAppearanceTab(app: AppSettings): string {
           <h3 class="sg-heading">${tr('Theme Atmosphere', 'پوسته و نورپردازی')}</h3>
         </div>
         <div class="sg-theme-grid">
+          <button
+            type="button"
+            class="sg-theme-card is-system ${app.theme === 'system' ? 'is-selected' : ''}"
+            data-set-theme="system"
+            aria-pressed="${app.theme === 'system'}"
+          >
+            <div class="sg-theme-preview is-system" aria-hidden="true">
+              <div class="sg-tp-half is-dark">
+                <div class="sg-tp-bar">
+                  <span class="sg-tp-dot"></span>
+                  <span class="sg-tp-dot"></span>
+                </div>
+                <div class="sg-tp-body">
+                  <div class="sg-tp-canvas">
+                    <div class="sg-tp-sheet">
+                      <span class="sg-tp-ink is-accent"></span>
+                      <span class="sg-tp-ink"></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="sg-tp-half is-light">
+                <div class="sg-tp-bar">
+                  <span class="sg-tp-pill"></span>
+                </div>
+                <div class="sg-tp-body">
+                  <div class="sg-tp-canvas">
+                    <div class="sg-tp-sheet">
+                      <span class="sg-tp-ink is-accent"></span>
+                      <span class="sg-tp-ink is-short"></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="sg-theme-foot">
+              <div class="sg-theme-meta">
+                <span class="sg-theme-name">${t('settings.system')}</span>
+                <span class="sg-theme-caption">${tr('Follows OS dark & light mode', 'هماهنگ با تم روشن و تاریک سیستم')}</span>
+              </div>
+              <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+            </div>
+          </button>
+
           <button
             type="button"
             class="sg-theme-card is-dark ${app.theme === 'dark' ? 'is-selected' : ''}"

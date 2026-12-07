@@ -8,9 +8,23 @@
  */
 
 import { store } from '../core/store';
-import { AppSettings } from '../core/types';
+import { AppSettings, ThemeMode } from '../core/types';
 
 export const DEFAULT_ACCENT = '#6366f1';
+
+let systemMediaListenerAttached = false;
+
+/**
+ * Resolves `'system'` to the active OS color scheme (`'dark'` or `'light'`),
+ * or returns explicit `'dark'` / `'light'` directly.
+ */
+export function resolveEffectiveTheme(theme: ThemeMode): 'dark' | 'light' {
+  if (theme === 'dark' || theme === 'light') return theme;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'dark';
+}
 
 /** Body classes owned by `applyAppearance`; anything else on body is preserved. */
 const OWNED_CLASSES = [
@@ -37,6 +51,7 @@ export interface AppearanceOverrides {
 function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides = {}): void {
   const root = document.documentElement;
   const body = document.body;
+  const effectiveTheme = resolveEffectiveTheme(settings.theme);
 
   root.style.setProperty('--accent', settings.accentColor || DEFAULT_ACCENT);
 
@@ -44,7 +59,7 @@ function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides =
   root.setAttribute('lang', settings.language);
 
   body.classList.remove(...OWNED_CLASSES);
-  body.classList.add(`theme-${settings.theme}`);
+  body.classList.add(`theme-${effectiveTheme}`);
   if (settings.uiDensity === 'compact') body.classList.add('density-compact');
   if (!settings.showPageShadows) body.classList.add('no-page-shadows');
   if (overrides.focusMode) body.classList.add('focus-mode');
@@ -56,15 +71,29 @@ function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides =
 }
 
 /**
- * Reflects the store onto the document once, then on every store change.
- *
- * Components therefore only have to update the store - `updateAppSettings`,
- * `toggleFocusMode` - and the presentation follows automatically.
+ * Reflects the store onto the document once, then on every store change
+ * and OS dark/light mode change when `theme === 'system'`.
  */
 export function initAppearanceSync(): void {
   const sync = () => applyAppearance(store.appSettings, { focusMode: store.focusMode });
   sync();
   store.subscribe(sync);
+
+  if (!systemMediaListenerAttached && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    systemMediaListenerAttached = true;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemChange = () => {
+      if (store.appSettings.theme === 'system') {
+        sync();
+        store.notify();
+      }
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onSystemChange);
+    } else if (typeof (mql as MediaQueryList).addListener === 'function') {
+      (mql as MediaQueryList).addListener(onSystemChange);
+    }
+  }
 }
 
 /**

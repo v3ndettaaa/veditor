@@ -128,13 +128,15 @@ class StateStore {
     noteTextColor: '#3b2f1e',
     noteFontSize: 24,
     noteAuthor: '',
+    linkColor: '#2563eb',
+    linkStyle: 'button',
     snapAngle15: {},
     connectLines: {}
   };
 
   // App Settings
   private _appSettings: AppSettings = {
-    theme: 'dark',
+    theme: 'system',
     accentColor: '#6366f1',
     language: 'en',
     backgroundPattern: 'none',
@@ -211,12 +213,6 @@ class StateStore {
   private _lastChangeHint: StoreChangeHint | null = null;
 
   constructor() {
-    // Detect system dark mode preference
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      this._appSettings.theme = prefersDark ? 'dark' : 'light';
-    }
-
     // Load persisted settings from localStorage if available
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -937,11 +933,13 @@ class StateStore {
       noteTextColor: '#3b2f1e',
       noteFontSize: 24,
       noteAuthor: '',
+      linkColor: '#2563eb',
+      linkStyle: 'button',
       snapAngle15: {},
       connectLines: {}
     };
     this._appSettings = {
-      theme: 'dark',
+      theme: 'system',
       accentColor: '#6366f1',
       language: 'en',
       backgroundPattern: 'none',

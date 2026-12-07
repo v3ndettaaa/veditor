@@ -75,8 +75,10 @@ import { signatureTool } from './annotations/tools/signature';
 import { textTool } from './annotations/tools/text';
 import { resolveAnnotationFontFamily } from './core/fonts';
 import { stickyNoteTool, findExpandedStickyNoteTarget, getStickyNoteContentRect, hitTestStickyNoteEmbeddedItem } from './annotations/tools/sticky-note';
+import { normalizeLinkUrl } from './annotations/tools/link';
+import { openLinkDialog } from './ui/components/link-dialog';
 import { duplicateSelectedAnnotations } from './annotations/duplicate';
-import { Annotation, DocumentSession, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM } from './core/types';
+import { Annotation, DocumentSession, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM } from './core/types';
 import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
@@ -147,6 +149,8 @@ class VeditorApp {
   private _chunkUpdateTimer: number | null = null;
   private _fastScrollTimer: number | null = null;
   private _isFastScrolling: boolean = false;
+  private _isScrollingActive: boolean = false;
+  private _scrollIdleTimer: number | null = null;
   private _lastScrollTop: number = 0;
   private _lastScrollLeft: number = 0;
   private _lastScrollTime: number = 0;
@@ -2087,6 +2091,16 @@ class VeditorApp {
           delete p.scratchChunkCanvas.dataset.gpuPrimed;
         }
         const wasAnnotZero = p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1;
+        if (layout && !this.pageNeedsAnnotationCanvas(pageIndex)) {
+          if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+            p.annotCanvas.width = 0;
+            p.annotCanvas.height = 0;
+          }
+          if (p.annotCanvas.style.opacity !== '') {
+            p.annotCanvas.style.opacity = '';
+          }
+          continue;
+        }
         if (layout && (!this._isFastScrolling || wasAnnotZero)) {
           const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
           const w = Math.max(1, Math.round(layout.width * dpr));
@@ -2808,7 +2822,29 @@ class VeditorApp {
     // detection pauses heavy canvas allocations so lightweight placeholder
     // pages glide by smoothly with zero black GPU tile flashes.
     this._scrollContainer.addEventListener('scroll', () => {
+      if (this._scratchPrewarmTimer !== null) {
+        window.clearTimeout(this._scratchPrewarmTimer);
+        this._scratchPrewarmTimer = null;
+      }
       if (!this._isZoomGestureActive && store.activeDocument) {
+        this._isScrollingActive = true;
+        if (this._scrollIdleTimer !== null) {
+          window.clearTimeout(this._scrollIdleTimer);
+        }
+        this._scrollIdleTimer = window.setTimeout(() => {
+          this._scrollIdleTimer = null;
+          this._isScrollingActive = false;
+          if (
+            store.activeDocument &&
+            !store.isDocSwitching &&
+            !this._isZoomGestureActive &&
+            !this._isFastScrolling &&
+            this._scrollContainer.dataset.kineticScrolling !== '1'
+          ) {
+            viewportManager.handleScroll(true);
+          }
+        }, 120);
+
         if (isElectron() && this._scrollContainer.dataset.kineticScrolling === '1') {
           this._isFastScrolling = true;
           if (this._fastScrollTimer !== null) {
@@ -3024,6 +3060,9 @@ class VeditorApp {
       }
 
       if (!pageElements) {
+        if (this._isScrollingActive && !onScreenSet.has(pageIndex)) {
+          continue;
+        }
         let container = this._pageShells.get(pageIndex);
         if (container && container.dataset.docId !== docId) {
           if (container.parentNode === this._pagesWrapper) {
@@ -3115,7 +3154,16 @@ class VeditorApp {
       }
       this.applyPageGeometry(pageIndex, p, layout, docId);
     }
-    if (mountedAnyPage) {
+    if (
+      mountedAnyPage &&
+      (this._floatingCursorVisible ||
+        shouldUseFloatingToolCursor(
+          store.activeTool,
+          store.toolSettings.drawingCursor || 'pen',
+          isElectron(),
+          store.zoom
+        ))
+    ) {
       this.syncFloatingToolCursorAppearance();
     }
 
@@ -3219,6 +3267,7 @@ class VeditorApp {
           renderGen !== this._visibleRenderGen ||
           !docStillCurrent() ||
           this._isFastScrolling ||
+          this._isScrollingActive ||
           this._isZoomGestureActive ||
           pointerHandler.isPointerDown
         ) {
@@ -3264,7 +3313,7 @@ class VeditorApp {
       ? store.activePageIndex
       : (visibleIndices.find(idx => onScreenSet.has(idx)) ?? -1);
     if (prewarmTarget >= 0) {
-      this.scheduleScratchpadPrewarm(prewarmTarget, isElectron() ? 0 : 80);
+      this.scheduleScratchpadPrewarm(prewarmTarget, 260);
     }
   }
 
@@ -3347,10 +3396,15 @@ class VeditorApp {
     const h = Math.max(1, Math.round(layout.height * dpr));
 
     if (!useChunk && (!this._isFastScrolling || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) {
-      if (p.annotCanvas.width !== w || p.annotCanvas.height !== h) {
-        p.annotCanvas.width = w;
-        p.annotCanvas.height = h;
-        p.needsRepaint = true;
+      if (this.pageNeedsAnnotationCanvas(pageIndex)) {
+        if (p.annotCanvas.width !== w || p.annotCanvas.height !== h) {
+          p.annotCanvas.width = w;
+          p.annotCanvas.height = h;
+          p.needsRepaint = true;
+        }
+      } else if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+        p.annotCanvas.width = 0;
+        p.annotCanvas.height = 0;
       }
       if (p.annotCanvas.style.opacity !== '') {
         p.annotCanvas.style.opacity = '';
@@ -3440,6 +3494,24 @@ class VeditorApp {
     return true;
   }
 
+  private pageNeedsAnnotationCanvas(pageIndex: number): boolean {
+    const doc = store.activeDocument;
+    if (!doc) return false;
+    if (!notebookController.isNotebook() && store.appSettings.backgroundPattern !== 'none') {
+      return true;
+    }
+    if ((doc.annotations?.[pageIndex]?.length ?? 0) > 0) {
+      return true;
+    }
+    if (store.textSelection?.pageIndex === pageIndex) {
+      return true;
+    }
+    if (store.searchMatches.some((m) => m.pageIndex === pageIndex)) {
+      return true;
+    }
+    return false;
+  }
+
   private repaintPageAnnotations(
     pageIndex: number,
     p: {
@@ -3456,7 +3528,23 @@ class VeditorApp {
       return;
     }
 
+    if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
+      if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+        p.annotCanvas.width = 0;
+        p.annotCanvas.height = 0;
+      }
+      if (!pointerHandler.isPointerDown) {
+        this.updateCoveredLinksOnPage(pageIndex);
+      }
+      return;
+    }
+
     const layout = viewportManager.getLayout(pageIndex);
+    if ((p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) && layout) {
+      const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+      p.annotCanvas.width = Math.max(1, Math.round(layout.width * dpr));
+      p.annotCanvas.height = Math.max(1, Math.round(layout.height * dpr));
+    }
     const cssW = layout ? layout.width : (parseFloat(p.annotCanvas.style.width) || p.annotCanvas.width);
     const baseW = cssW / Math.max(store.zoom, 0.0001);
     const scale = baseW > 0 && p.annotCanvas.width > 1
@@ -3836,6 +3924,18 @@ class VeditorApp {
           canvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
         this.endHandPan();
+        // Click (without dragging) on Hand tool follows a custom LinkAnnotation.
+        if (!finishedPan.isTouchPan && !finishedPan.moved && store.activeTool === 'hand') {
+          const point = pointerHandler.pagePointForEvent(e, canvas);
+          const hit = selectionManager.findAnnotationAtPoint(
+            point,
+            store.activeDocument?.annotations[pageIndex] || []
+          );
+          if (hit?.type === 'link') {
+            this.followLinkAnnotation(hit);
+            return;
+          }
+        }
         // Tap (without dragging) on Select tool still selects/deselects annotations cleanly.
         if (finishedPan.isTouchPan && !finishedPan.moved && store.activeTool === 'select') {
           const point = pointerHandler.pagePointForEvent(e, canvas);
@@ -3908,12 +4008,18 @@ class VeditorApp {
         return;
       }
 
-      // Double-clicking a TextAnnotation or StickyNoteAnnotation in Select, Hand, Text, or Sticky Note mode
-      if (store.activeTool === 'select' || store.activeTool === 'hand' || store.activeTool === 'text' || store.activeTool === 'sticky-note') {
+      // Double-clicking a TextAnnotation, StickyNoteAnnotation, or LinkAnnotation
+      if (store.activeTool === 'select' || store.activeTool === 'hand' || store.activeTool === 'text' || store.activeTool === 'sticky-note' || store.activeTool === 'link') {
         const point = pointerHandler.pagePointForEvent(e, canvas);
         const hit = selectionManager.findAnnotationAtPoint(
           point, store.activeDocument?.annotations[pageIndex] || []
         );
+        if (hit && hit.type === 'link' && (store.activeTool === 'select' || store.activeTool === 'link')) {
+          store.setActiveTool('select');
+          store.selectAnnotation(hit.id);
+          void this.editLinkAnnotation(hit);
+          return;
+        }
         if (hit && hit.type === 'text') {
           store.setActiveTool('select');
           store.selectAnnotation(hit.id);
@@ -5014,6 +5120,62 @@ class VeditorApp {
     store.selectAnnotation(annotation.id);
     this.repaintAllRenderedAnnotations();
     showToast(tr('Image inserted onto page', 'تصویر روی صفحه قرار گرفت'), 'success');
+  }
+
+  public followLinkAnnotation(ann: LinkAnnotation): void {
+    const doc = store.activeDocument;
+    if (!doc) return;
+    if (ann.targetType === 'page' && typeof ann.targetPageIndex === 'number') {
+      const targetIdx = Math.max(0, Math.min(doc.pageCount - 1, Math.floor(ann.targetPageIndex)));
+      viewportManager.navigateWithJumpHistory(targetIdx, {
+        offsetYRatio: ann.targetOffsetYRatio
+      });
+      return;
+    }
+    if (ann.targetType === 'url' && ann.url) {
+      const safeUrl = normalizeLinkUrl(ann.url);
+      if (!safeUrl) return;
+      const a = document.createElement('a');
+      a.href = safeUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  }
+
+  public async editLinkAnnotation(ann: LinkAnnotation): Promise<void> {
+    const doc = store.activeDocument;
+    if (!doc || doc.readOnly) return;
+    const res = await openLinkDialog({
+      pageCount: doc.pageCount,
+      defaultPageIndex: ann.targetPageIndex ?? ann.pageIndex,
+      isEdit: true,
+      initial: {
+        targetType: ann.targetType,
+        targetPageIndex: ann.targetPageIndex,
+        url: ann.url,
+        label: ann.label,
+        style: ann.style,
+        color: ann.color
+      }
+    });
+    if (!res) return;
+    store.updateToolSettings({ linkColor: res.color, linkStyle: res.style });
+    const next: LinkAnnotation = {
+      ...ann,
+      targetType: res.targetType,
+      targetPageIndex: res.targetType === 'page' ? res.targetPageIndex : undefined,
+      url: res.targetType === 'url' ? res.url : undefined,
+      label: res.label,
+      style: res.style,
+      color: res.color,
+      updatedAt: Date.now()
+    };
+    history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+    triggerAutoSave();
+    this.repaintAllRenderedAnnotations();
   }
 
   private setupGlobalShortcuts() {

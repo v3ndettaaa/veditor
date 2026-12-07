@@ -15,6 +15,7 @@ export function shapeHasOutline(ann: Pick<ShapeAnnotation, 'type' | 'outline'>):
   return ann.outline !== false;
 }
 import { store } from '../core/store';
+import { resolveEffectiveTheme } from '../ui/theme';
 import { traceRoundedPolygon, fillLineRibbon, computeArrowHeadGeometry, drawArrowHead } from '../utils/geometry';
 
 /** Default fillet radius (page pt) for shape corners; ~”a little radius”. */
@@ -22,6 +23,7 @@ export const SHAPE_CORNER_RADIUS = 0.75;
 import { renderSmoothStroke } from './spline';
 import { textTool } from './tools/text';
 import { stickyNoteTool } from './tools/sticky-note';
+import { linkTool } from './tools/link';
 import { stampTool } from './tools/stamp';
 import { measureTool } from './tools/measure';
 import { signatureTool } from './tools/signature';
@@ -45,7 +47,7 @@ export class AnnotationEngine {
     ctx.scale(scale, scale);
 
     const step = gridSize;
-    const isDark = store.appSettings.theme === 'dark';
+    const isDark = resolveEffectiveTheme(store.appSettings.theme) === 'dark';
     const strokeColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)';
 
     ctx.strokeStyle = strokeColor;
@@ -325,6 +327,10 @@ export class AnnotationEngine {
 
       case 'sticky-note':
         stickyNoteTool.renderToCanvas(ctx, ann, scale, this._editingAnnotationId === ann.id);
+        break;
+
+      case 'link':
+        linkTool.renderToCanvas(ctx, ann, scale, store.selectedAnnotationIds.has(ann.id));
         break;
 
       case 'stamp':

@@ -130,6 +130,8 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
       return ['textColor', 'textBgColor', 'fontSize', 'fontFamily', 'textAlign'];
     case 'sticky-note':
       return ['noteColor', 'noteTextColor', 'noteFontSize', 'noteAuthor', 'fontFamily'];
+    case 'link':
+      return ['linkColor', 'linkStyle'];
     case 'stamp':
       return ['stampPreset'];
     case 'measure-distance':
@@ -381,6 +383,8 @@ export function getSlotPrimaryColor(slot: CustomToolbarSlot): string | null {
       return s.textColor || null;
     case 'sticky-note':
       return s.noteColor || null;
+    case 'link':
+      return s.linkColor || null;
     default:
       return null;
   }

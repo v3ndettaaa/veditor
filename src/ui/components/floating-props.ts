@@ -10,7 +10,7 @@ import { getAnnotationSelectionBox, offsetAnnotation } from '../../annotations/s
 import { mergeBoundingBoxes } from '../../utils/geometry';
 import { viewportManager } from '../../core/viewport';
 import { getIconSvg } from '../../utils/icons';
-import { Annotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, Point } from '../../core/types';
+import { Annotation, LinkAnnotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, Point } from '../../core/types';
 import { textTool } from '../../annotations/tools/text';
 import { STICKY_NOTE_COLORS, stickyNoteTool } from '../../annotations/tools/sticky-note';
 import { pointerHandler } from '../../input/pointer-handler';
@@ -253,6 +253,7 @@ export class FloatingPropsBarComponent {
     const currentCornerRadius = Math.max(0, Math.min(48, Math.round(Number.isFinite(first.cornerRadius) ? first.cornerRadius : 0)));
     const isSingleText = selected.length === 1 && first.type === 'text';
     const isSingleSticky = selected.length === 1 && first.type === 'sticky-note';
+    const isSingleLink = selected.length === 1 && first.type === 'link';
     const isAllSticky = selected.every(a => a.type === 'sticky-note');
     const currentColor = first.color || first.strokeColor || '#4f46e5';
     const currentWidth = Math.round(Number(first.strokeWidth || first.fontSize || 3));
@@ -404,9 +405,21 @@ export class FloatingPropsBarComponent {
           </div>
         ` : ''}
 
-        <div class="props-bar-divider"></div>
+        ${isSingleLink ? `
+          <div class="props-bar-divider"></div>
+          <div class="props-bar-group">
+            <button class="props-pill-btn" id="fp-follow-link-btn" title="${(first as LinkAnnotation).targetType === 'page' ? tr(`Go to Page ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`, `رفتن به صفحه ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`) : ((first as LinkAnnotation).url || tr('Open Link', 'باز کردن لینک'))}">
+              ${(first as LinkAnnotation).targetType === 'page'
+                ? tr(`Go to Page ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`, `صفحه ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`)
+                : tr('Open Link', 'باز کردن لینک')}
+            </button>
+            <button class="props-pill-btn" id="fp-edit-link-btn" title="${tr('Edit link destination & label', 'ویرایش مقصد و متن لینک')}">
+              ${tr('Edit Link', 'ویرایش لینک')}
+            </button>
+          </div>
+        ` : ''}
 
-        <!-- Actions: Duplicate, Lock, Delete -->
+        <div class="props-bar-divider"></div>
         <div class="props-bar-group">
           <button class="props-icon-btn" id="fp-duplicate-btn" title="${tr('Duplicate (Ctrl+D)', 'تکثیر (Ctrl+D)')}">
             ${getIconSvg('plus', 14)}
@@ -730,6 +743,22 @@ export class FloatingPropsBarComponent {
       this.updatePosition();
     });
 
+    // Link Follow & Edit buttons
+    this._container.querySelector('#fp-follow-link-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const first = selected[0];
+      if (!first || first.type !== 'link') return;
+      window.app?.followLinkAnnotation?.(first);
+    });
+
+    this._container.querySelector('#fp-edit-link-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const first = selected[0];
+      if (!first || first.type !== 'link') return;
+      this.hideImmediate();
+      void window.app?.editLinkAnnotation?.(first);
+    });
+
     // Duplicate
     this._container.querySelector('#fp-duplicate-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -773,6 +802,8 @@ export class FloatingPropsBarComponent {
       if ('strokeColor' in next) next.strokeColor = color;
       if (ann.type === 'sticky-note') {
         store.updateToolSettings({ noteColor: color });
+      } else if (ann.type === 'link') {
+        store.updateToolSettings({ linkColor: color });
       }
       history.execute(new ModifyAnnotationCommand(ann.pageIndex, prev, next));
     });

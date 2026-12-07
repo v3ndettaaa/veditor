@@ -12,6 +12,7 @@ import { openPrintDialog } from './print-dialog';
 import { isFullscreen, toggleFullscreen, initFullscreenSync } from '../fullscreen';
 import { showToast } from './toast';
 import { t } from '../i18n';
+import { resolveEffectiveTheme } from '../theme';
 import { notebookController } from '../../core/notebook';
 import { NotebookDialogComponent } from './notebook-dialog';
 import { nativeConfirm } from '../../io/native-fs';
@@ -274,6 +275,7 @@ export class HeaderComponent {
     const lang = store.appSettings.language;
     const fa = lang === 'fa';
     const theme = store.appSettings.theme;
+    const effectiveTheme = resolveEffectiveTheme(theme);
     const isNotebook = notebookController.isNotebook(activeDoc);
     const fullscreen = isFullscreen();
 
@@ -304,7 +306,7 @@ export class HeaderComponent {
         const annotCount = d ? Object.values(d.annotations).reduce((sum, arr) => sum + arr.length, 0) : 0;
         return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
-      lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0, showWindowControls ? 1 : 0
+      lang, theme, effectiveTheme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0, showWindowControls ? 1 : 0
     ].join('|');
     if (renderKey === this._lastRenderKey && this._container.innerHTML !== '') return;
     this._lastRenderKey = renderKey;
@@ -495,7 +497,7 @@ export class HeaderComponent {
         </button>
 
         <button id="header-theme-btn" class="header-btn" title="${t('header.toggleTheme')}">
-          ${getIconSvg(theme === 'dark' ? 'sun' : 'moon', 16)}
+          ${getIconSvg(effectiveTheme === 'dark' ? 'sun' : 'moon', 16)}
         </button>
 
         <button id="header-settings-btn" class="header-btn" title="${t('settings.title')}">
@@ -586,7 +588,7 @@ export class HeaderComponent {
     });
 
     this._container.querySelector('#header-theme-btn')?.addEventListener('click', () => {
-      store.updateAppSettings({ theme: theme === 'dark' ? 'light' : 'dark' });
+      store.updateAppSettings({ theme: effectiveTheme === 'dark' ? 'light' : 'dark' });
     });
 
     this._container.querySelector('#header-settings-btn')?.addEventListener('click', () => {

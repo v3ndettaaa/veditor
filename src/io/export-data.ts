@@ -116,6 +116,12 @@ export class DataExporter {
           xfdf += `    </text>\n`;
         } else if (ann.type === 'stamp') {
           xfdf += `    <stamp page="${pageIndex}" rect="${rectStr}" subject="${escapeXml(ann.presetKey || 'Custom')}"${opAttr} />\n`;
+        } else if (ann.type === 'link') {
+          xfdf += `    <link page="${pageIndex}" rect="${rectStr}" color="${escapeXml(ann.color || '#2563eb')}"${opAttr}>`;
+          if (ann.targetType === 'url' && ann.url) {
+            xfdf += `<OnActivation><Action><URI Name="${escapeXml(ann.url)}" /></Action></OnActivation>`;
+          }
+          xfdf += `</link>\n`;
         }
       }
     }

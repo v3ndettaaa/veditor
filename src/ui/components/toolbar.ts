@@ -41,6 +41,7 @@ export const TOOL_SHORT_LABELS: Record<string, string> = {
   polygon: 'Polygon',
   text: 'Text',
   'sticky-note': 'Note',
+  link: 'Link',
   stamp: 'Stamp',
   'measure-distance': 'Measure',
   signature: 'Signature',
@@ -61,6 +62,7 @@ export const TOOL_SHORT_LABELS_FA: Record<string, string> = {
   polygon: 'چندضلعی',
   text: 'جعبه متن',
   'sticky-note': 'یادداشت چسبان',
+  link: 'لینک',
   stamp: 'مهر و برچسب',
   'measure-distance': 'خط‌کش و اندازه‌گیری',
   signature: 'امضا',
@@ -88,6 +90,7 @@ const TOOL_ICON_MAP: Record<string, string> = {
   polygon: 'polygon',
   text: 'text',
   'sticky-note': 'sticky-note',
+  link: 'link',
   stamp: 'stamp',
   'measure-distance': 'measure',
   signature: 'signature',
@@ -1324,6 +1327,11 @@ export class ToolbarComponent {
               </div>
             </div>
           </div>
+
+          <!-- Link Button Tool -->
+          <button class="tool-btn ${!activeSlotId && activeTool === 'link' ? 'active' : ''}" data-tool="link" title="${t('tools.link')}">
+            ${getIconSvg('link')}
+          </button>
 
           <!-- Stamp with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'stamp' ? 'is-pinned' : ''}" data-wrapper-key="stamp" data-wrapper-tool="stamp">
