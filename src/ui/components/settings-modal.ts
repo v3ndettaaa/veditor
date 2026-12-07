@@ -13,7 +13,11 @@ import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
 import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
-import { shortcutManager, type ShortcutAction } from '../../input/shortcuts';
+import {
+  shortcutManager,
+  getShortcutActionLabel,
+  type ShortcutAction,
+} from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
 import { checkLatestGitHubRelease } from '../../core/update-checker';
 import { isDesktop } from '../../core/platform';
@@ -1012,6 +1016,12 @@ export class SettingsModalComponent {
             return;
           }
 
+          if (e.key === 'Backspace' || e.key === 'Delete') {
+            shortcutManager.set(action, '');
+            refreshShortcutsPane();
+            return;
+          }
+
           if (e.ctrlKey || e.metaKey || e.altKey) {
             refreshShortcutsPane(
               tr(
@@ -1025,7 +1035,7 @@ export class SettingsModalComponent {
           const conflict = shortcutManager.set(action, e.key === ' ' ? 'space' : e.key);
           if (conflict) {
             const keyLabel = e.key === ' ' ? 'Space' : e.key.toUpperCase();
-            const conflictLabel = getToolShortLabel(conflict);
+            const conflictLabel = getShortcutActionLabel(conflict, store.appSettings.language);
             refreshShortcutsPane(
               tr(
                 `“${keyLabel}” is already assigned to ${conflictLabel}.`,

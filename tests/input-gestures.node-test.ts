@@ -26,30 +26,51 @@ function makeTouchPointer(
   } as PointerEvent;
 }
 
-test('resolveSpacebarTogglePan toggles between hand (pan) and the previous non-hand tool', () => {
+test('resolveSpacebarTogglePan toggles between hand (pan) and the previous non-hand tool or custom slot', () => {
   // Pen -> Hand (Pan) -> Pen
   const r1 = resolveSpacebarTogglePan('pen', null);
-  assert.deepEqual(r1, { nextTool: 'hand', nextPrevTool: 'pen' });
-  const r2 = resolveSpacebarTogglePan(r1.nextTool, r1.nextPrevTool);
-  assert.deepEqual(r2, { nextTool: 'pen', nextPrevTool: 'pen' });
+  assert.deepEqual(r1, { nextTool: 'hand', nextPrevTool: 'pen', nextSlotId: null, nextPrevSlotId: null });
+  const r2 = resolveSpacebarTogglePan(r1.nextTool, r1.nextPrevTool, r1.nextSlotId, r1.nextPrevSlotId);
+  assert.deepEqual(r2, { nextTool: 'pen', nextPrevTool: 'pen', nextSlotId: null, nextPrevSlotId: null });
 
   // Eraser -> Hand (Pan) -> Eraser
   const r3 = resolveSpacebarTogglePan('eraser', 'pen');
-  assert.deepEqual(r3, { nextTool: 'hand', nextPrevTool: 'eraser' });
-  const r4 = resolveSpacebarTogglePan(r3.nextTool, r3.nextPrevTool);
-  assert.deepEqual(r4, { nextTool: 'eraser', nextPrevTool: 'eraser' });
+  assert.deepEqual(r3, { nextTool: 'hand', nextPrevTool: 'eraser', nextSlotId: null, nextPrevSlotId: null });
+  const r4 = resolveSpacebarTogglePan(r3.nextTool, r3.nextPrevTool, r3.nextSlotId, r3.nextPrevSlotId);
+  assert.deepEqual(r4, { nextTool: 'eraser', nextPrevTool: 'eraser', nextSlotId: null, nextPrevSlotId: null });
+
+  // Custom slot (e.g. pen2) -> Hand (Pan) -> pen2 (restores custom slotId)
+  const rSlot1 = resolveSpacebarTogglePan('pen', null, 'slot_pen_2', null);
+  assert.deepEqual(rSlot1, {
+    nextTool: 'hand',
+    nextPrevTool: 'pen',
+    nextSlotId: null,
+    nextPrevSlotId: 'slot_pen_2'
+  });
+  const rSlot2 = resolveSpacebarTogglePan(
+    rSlot1.nextTool,
+    rSlot1.nextPrevTool,
+    rSlot1.nextSlotId,
+    rSlot1.nextPrevSlotId
+  );
+  assert.deepEqual(rSlot2, {
+    nextTool: 'pen',
+    nextPrevTool: 'pen',
+    nextSlotId: 'slot_pen_2',
+    nextPrevSlotId: 'slot_pen_2'
+  });
 
   // Rectangle -> Hand (Pan) -> Rectangle
   const r5 = resolveSpacebarTogglePan('rectangle', 'eraser');
-  assert.deepEqual(r5, { nextTool: 'hand', nextPrevTool: 'rectangle' });
-  const r6 = resolveSpacebarTogglePan(r5.nextTool, r5.nextPrevTool);
-  assert.deepEqual(r6, { nextTool: 'rectangle', nextPrevTool: 'rectangle' });
+  assert.deepEqual(r5, { nextTool: 'hand', nextPrevTool: 'rectangle', nextSlotId: null, nextPrevSlotId: null });
+  const r6 = resolveSpacebarTogglePan(r5.nextTool, r5.nextPrevTool, r5.nextSlotId, r5.nextPrevSlotId);
+  assert.deepEqual(r6, { nextTool: 'rectangle', nextPrevTool: 'rectangle', nextSlotId: null, nextPrevSlotId: null });
 
   // Starting on Hand with no prior tool falls back to Select, then back to Hand
   const r7 = resolveSpacebarTogglePan('hand', null);
-  assert.deepEqual(r7, { nextTool: 'select', nextPrevTool: 'select' });
-  const r8 = resolveSpacebarTogglePan(r7.nextTool, r7.nextPrevTool);
-  assert.deepEqual(r8, { nextTool: 'hand', nextPrevTool: 'select' });
+  assert.deepEqual(r7, { nextTool: 'select', nextPrevTool: 'select', nextSlotId: null, nextPrevSlotId: null });
+  const r8 = resolveSpacebarTogglePan(r7.nextTool, r7.nextPrevTool, r7.nextSlotId, r7.nextPrevSlotId);
+  assert.deepEqual(r8, { nextTool: 'hand', nextPrevTool: 'select', nextSlotId: null, nextPrevSlotId: null });
 });
 
 test('isStylusEraserPointerEvent detects Surface Pen tail, barrel button, and Wayland/Linux eraser pointerType', () => {

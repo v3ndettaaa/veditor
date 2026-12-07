@@ -1152,6 +1152,16 @@ export class PointerHandler {
     this._strokeTool = tool;
     this._wasCollapsedNoteSelectedOnDown = null;
 
+    if (
+      tool !== 'select' &&
+      tool !== 'lasso' &&
+      (store.selectedAnnotationIds.size > 0 || store.textSelection)
+    ) {
+      store.clearSelection();
+      store.setTextSelection(null);
+      onNeedRepaint();
+    }
+
     const defaultLayerId = 'layer-default';
     const pageAnns = store.activeDocument?.annotations[pageIndex] || [];
 
@@ -1969,7 +1979,11 @@ export class PointerHandler {
             onNeedRepaint();
           } else {
             // 3c. Empty press: rubber-band region select (tiny drag = click).
-            if (!additive) store.setTextSelection(null);
+            if (!additive && (store.selectedAnnotationIds.size > 0 || store.textSelection)) {
+              store.clearSelection();
+              store.setTextSelection(null);
+              onNeedRepaint();
+            }
             void pdfEngine.getPageTextLayout(pageIndex);
             this._marquee = {
               pageIndex,

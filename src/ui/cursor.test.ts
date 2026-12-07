@@ -56,94 +56,103 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
     expect(fOut).toBeLessThan(0.8);
   });
 
-  it('uses floating cursor ONLY for Eraser (circle/dot/icon) on non-Electron, preserving Pen/Highlighter CSS cursors', () => {
+  it('uses hardware CSS cursors for normal brush sizes on all platforms, and falls back to floating overlay only when oversized', () => {
     const prevEraserCursor = store.toolSettings.eraserCursor;
+    const prevEraserWidth = store.toolSettings.eraserWidth;
+    const prevPenWidth = store.toolSettings.penWidth;
+    const prevHlCursor = store.toolSettings.highlighterCursor;
+    const prevHlWidth = store.toolSettings.highlighterWidth;
     try {
       store.toolSettings.eraserCursor = 'circle';
-      expect(shouldUseFloatingToolCursor('eraser', 'pen', false)).toBe(true);
-      const eraserSpec = buildFloatingToolCursorSpec('eraser', 'pen', 1.5, false);
-      expect(eraserSpec).not.toBeNull();
-      expect(eraserSpec!.svg).toContain('<circle');
-      expect(eraserSpec!.sig.startsWith('eraser|circle|')).toBe(true);
-
-      store.toolSettings.eraserCursor = 'crosshair';
-      expect(shouldUseFloatingToolCursor('eraser', 'pen', false)).toBe(false);
-
-      expect(shouldUseFloatingToolCursor('pen', 'pen', false)).toBe(false);
-      expect(shouldUseFloatingToolCursor('highlighter', 'pen', false)).toBe(false);
-      expect(shouldUseFloatingToolCursor('select', 'pen', false)).toBe(false);
-      expect(shouldUseFloatingToolCursor('hand', 'pen', false)).toBe(false);
+      store.toolSettings.eraserWidth = 24;
+      store.toolSettings.penWidth = 3;
+      store.toolSettings.highlighterCursor = 'rectangle';
+      store.toolSettings.highlighterWidth = 20;
 
       withWindowElectron(false, () => {
-        store.toolSettings.eraserCursor = 'circle';
-        expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe('none');
+        // Normal sizes -> hardware CSS cursors (no floating DOM cursor lag)
+        expect(shouldUseFloatingToolCursor('eraser', 'pen', false, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('pen', 'pen', false, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('pen', 'circle', false, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('highlighter', 'pen', false, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('rectangle', 'pen', false, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('select', 'pen', false, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('hand', 'pen', false, 1.0)).toBe(false);
         expect(drawingCursorValue('pen', 'pen', 1.0).startsWith('url("data:image/svg+xml,')).toBe(true);
+        expect(drawingCursorValue('eraser', 'pen', 1.0).startsWith('url("data:image/svg+xml,')).toBe(true);
+
+        // Oversized eraser (> effectiveMaxCssCursorPx() - 6 = 58px at dpr=2) -> floating overlay
+        expect(shouldUseFloatingToolCursor('eraser', 'pen', false, 3.0)).toBe(true);
+        expect(drawingCursorValue('eraser', 'pen', 3.0)).toBe('none');
+        const eraserSpec = buildFloatingToolCursorSpec('eraser', 'pen', 3.0, false);
+        expect(eraserSpec).not.toBeNull();
+        expect(eraserSpec!.svg).toContain('<circle');
+        expect(eraserSpec!.sig.startsWith('eraser|circle|')).toBe(true);
+
+        // Crosshair eraser stays hardware even at high zoom
+        store.toolSettings.eraserCursor = 'crosshair';
+        expect(shouldUseFloatingToolCursor('eraser', 'pen', false, 3.0)).toBe(false);
       });
     } finally {
       store.toolSettings.eraserCursor = prevEraserCursor;
+      store.toolSettings.eraserWidth = prevEraserWidth;
+      store.toolSettings.penWidth = prevPenWidth;
+      store.toolSettings.highlighterCursor = prevHlCursor;
+      store.toolSettings.highlighterWidth = prevHlWidth;
     }
   });
 
-  it('uses floating GPU cursor for Pen, Highlighter, and Eraser on Electron so Wayland never reverts to OS arrow', () => {
+  it('uses hardware CSS cursors on Linux Electron for normal sizes (0ms tracking) and floating overlay when oversized', () => {
     const prevEraserCursor = store.toolSettings.eraserCursor;
+    const prevEraserWidth = store.toolSettings.eraserWidth;
+    const prevPenWidth = store.toolSettings.penWidth;
     const prevHlCursor = store.toolSettings.highlighterCursor;
+    const prevHlWidth = store.toolSettings.highlighterWidth;
     try {
       store.toolSettings.eraserCursor = 'circle';
+      store.toolSettings.eraserWidth = 24;
+      store.toolSettings.penWidth = 3;
       store.toolSettings.highlighterCursor = 'rectangle';
-
-      expect(shouldUseFloatingToolCursor('pen', 'pen', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('pen', 'circle', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('pen', 'crosshair', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('highlighter', 'pen', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('eraser', 'pen', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('rectangle', 'pen', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('text', 'pen', true)).toBe(true);
-      expect(shouldUseFloatingToolCursor('select', 'pen', true)).toBe(false);
-      expect(shouldUseFloatingToolCursor('hand', 'pen', true)).toBe(false);
-
-      const penSpec = buildFloatingToolCursorSpec('pen', 'pen', 1.0, true);
-      expect(penSpec).not.toBeNull();
-      expect(penSpec!.sig).toBe('pen|nib');
-      expect(penSpec!.hotspotX).toBe(2);
-      expect(penSpec!.hotspotY).toBe(22);
-
-      const penCrosshairSpec = buildFloatingToolCursorSpec('pen', 'crosshair', 1.0, true);
-      expect(penCrosshairSpec).not.toBeNull();
-      expect(penCrosshairSpec!.sig).toBe('pen|crosshair');
-      expect(penCrosshairSpec!.hotspotX).toBe(7);
-      expect(penCrosshairSpec!.hotspotY).toBe(7);
-      expect(penCrosshairSpec!.svg).toContain('width="15" height="15"');
-      expect(penCrosshairSpec!.svg).toContain(CROSS_CURSOR_PNG_15_DATA_URL);
-
-      const rectSpec = buildFloatingToolCursorSpec('rectangle', 'pen', 1.0, true);
-      expect(rectSpec).not.toBeNull();
-      expect(rectSpec!.sig).toBe('rectangle|crosshair');
-      expect(rectSpec!.svg).toContain('<svg');
-
-      const polySpec = buildFloatingToolCursorSpec('polygon', 'pen', 1.0, true);
-      expect(polySpec).not.toBeNull();
-      expect(polySpec!.sig).toBe('polygon|crosshair');
-      expect(polySpec!.svg).toContain('<svg');
-      expect(polySpec!.hotspotX).toBe(10.5);
-      expect(polySpec!.hotspotY).toBe(10.5);
-
-      const hlSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 1.25, true);
-      expect(hlSpec).not.toBeNull();
-      expect(hlSpec!.svg).toContain('<rect');
+      store.toolSettings.highlighterWidth = 20;
 
       withWindowElectron(true, () => {
-        expect(drawingCursorValue('pen', 'pen', 1.0)).toBe('none');
-        expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe('none');
-        expect(drawingCursorValue('highlighter', 'pen', 1.0)).toBe('none');
-        expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe('none');
-        expect(drawingCursorValue('rectangle', 'pen', 1.0)).toBe('none');
-        expect(drawingCursorValue('polygon', 'pen', 1.0)).toBe('none');
+        expect(shouldUseFloatingToolCursor('pen', 'pen', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('pen', 'circle', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('pen', 'crosshair', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('highlighter', 'pen', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('eraser', 'pen', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('rectangle', 'pen', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('text', 'pen', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('select', 'pen', true, 1.0)).toBe(false);
+        expect(shouldUseFloatingToolCursor('hand', 'pen', true, 1.0)).toBe(false);
+
+        expect(drawingCursorValue('pen', 'pen', 1.0).startsWith('url("data:image/')).toBe(true);
+        expect(drawingCursorValue('highlighter', 'pen', 1.0).startsWith('url("data:image/')).toBe(true);
+        expect(drawingCursorValue('eraser', 'pen', 1.0).startsWith('url("data:image/')).toBe(true);
+        expect(drawingCursorValue('rectangle', 'pen', 1.0).startsWith('url("data:image/')).toBe(true);
+        expect(drawingCursorValue('polygon', 'pen', 1.0).startsWith('url("data:image/')).toBe(true);
         expect(drawingCursorValue('select', 'pen', 1.0)).toBe('default');
         expect(drawingCursorValue('hand', 'pen', 1.0)).toBe('grab');
+
+        // Oversized highlighter & pen circle fall back to floating overlay
+        store.toolSettings.penWidth = 40;
+        expect(shouldUseFloatingToolCursor('pen', 'circle', true, 2.0)).toBe(true);
+        const penCircleSpec = buildFloatingToolCursorSpec('pen', 'circle', 2.0, true);
+        expect(penCircleSpec).not.toBeNull();
+        expect(penCircleSpec!.svg).toContain('<circle');
+
+        store.toolSettings.highlighterWidth = 40;
+        expect(shouldUseFloatingToolCursor('highlighter', 'pen', true, 2.0)).toBe(true);
+        const hlSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
+        expect(hlSpec).not.toBeNull();
+        expect(hlSpec!.svg).toContain('<rect');
       });
     } finally {
       store.toolSettings.eraserCursor = prevEraserCursor;
+      store.toolSettings.eraserWidth = prevEraserWidth;
+      store.toolSettings.penWidth = prevPenWidth;
       store.toolSettings.highlighterCursor = prevHlCursor;
+      store.toolSettings.highlighterWidth = prevHlWidth;
     }
   });
 

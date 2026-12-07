@@ -28,9 +28,11 @@ if (process.platform === 'linux') {
   }
   app.commandLine.appendSwitch('enable-pinch');
   app.commandLine.appendSwitch('enable-smooth-scrolling');
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  app.commandLine.appendSwitch('ignore-gpu-blocklist');
   app.commandLine.appendSwitch(
     'enable-features',
-    'UseOzonePlatform,TouchpadOverscrollHistoryNavigation'
+    'UseOzonePlatform,TouchpadOverscrollHistoryNavigation,CanvasOopRasterization'
   );
 }
 

@@ -11,29 +11,39 @@ export type SpacebarBehavior = 'toggle-pan' | 'hold-hand';
 export interface SpacebarToggleResult {
   nextTool: ToolType;
   nextPrevTool: ToolType | null;
+  nextSlotId: string | null;
+  nextPrevSlotId: string | null;
 }
 
 /**
  * Pure state transition for Spacebar "Toggle Pan" mode:
- * - When on any non-hand tool, switches to `'hand'` (Pan) and remembers that tool.
- * - When already on `'hand'`, switches back to the remembered previous tool
+ * - When on any non-hand tool, switches to `'hand'` (Pan) and remembers that tool + custom slot ID.
+ * - When already on `'hand'`, switches back to the remembered previous tool + custom slot ID
  *   (or `'select'` if the user started on `'hand'` with no prior tool yet).
  */
 export function resolveSpacebarTogglePan(
   activeTool: ToolType,
-  prevNonHandTool: ToolType | null
+  prevNonHandTool: ToolType | null,
+  activeSlotId: string | null = null,
+  prevNonHandSlotId: string | null = null
 ): SpacebarToggleResult {
   if (activeTool !== 'hand') {
     return {
       nextTool: 'hand',
-      nextPrevTool: activeTool
+      nextPrevTool: activeTool,
+      nextSlotId: null,
+      nextPrevSlotId: activeSlotId
     };
   }
   const restoreTool: ToolType =
     prevNonHandTool && prevNonHandTool !== 'hand' ? prevNonHandTool : 'select';
+  const restoreSlotId: string | null =
+    prevNonHandTool && prevNonHandTool !== 'hand' ? prevNonHandSlotId : null;
   return {
     nextTool: restoreTool,
-    nextPrevTool: restoreTool
+    nextPrevTool: restoreTool,
+    nextSlotId: restoreSlotId,
+    nextPrevSlotId: restoreSlotId
   };
 }
 

@@ -4,6 +4,12 @@
 
 import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
+import {
+  TOOL_SLOT_SHORTCUT_ACTIONS,
+  getShortcutActionLabel,
+  shortcutManager,
+} from '../../input/shortcuts';
+import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import { t, tr } from '../i18n';
 
 export class ShortcutsModalComponent {
@@ -36,38 +42,36 @@ export class ShortcutsModalComponent {
     }
     this._wasOpen = true;
 
+    const bindings = shortcutManager.all();
+    const visibleTools = store.toolbarLayout.filter((item) => item.visible);
+    const dynamicToolShortcuts = TOOL_SLOT_SHORTCUT_ACTIONS.flatMap((action, idx) => {
+      const raw = bindings[action];
+      if (!raw) return [];
+      const keyLabel = raw === 'space' ? 'Space' : (raw.length === 1 ? raw.toUpperCase() : raw);
+      const item = visibleTools[idx];
+      const slotLabel = getShortcutActionLabel(action, store.appSettings.language);
+      const itemLabel = item
+        ? item.customSlot
+          ? getCustomSlotDisplayName(item.customSlot)
+          : getToolShortLabel(item.tool)
+        : tr('Empty toolbar slot', 'اسلات خالی نوار ابزار');
+      return [{ key: keyLabel, desc: `${slotLabel} — ${itemLabel}` }];
+    });
+
     // Grouped so the reference scans by purpose rather than as one long list.
     const groups: Array<{ title: string; icon: string; items: Array<{ key: string; desc: string }> }> = [
       {
-        title: tr('Tools', 'ابزارها'),
+        title: tr('Tools (Toolbar Order)', 'ابزارها (به ترتیب نوار ابزار)'),
         icon: 'pen',
         items: [
-          { key: 'V', desc: tr('Select & transform', 'انتخاب و تغییر شکل') },
-          { key: 'Q', desc: tr('Lasso select', 'انتخاب کمند (آزاد)') },
+          ...dynamicToolShortcuts,
           { key: 'Alt + drag', desc: tr('Lasso select from any tool', 'انتخاب کمند از درون هر ابزار') },
           { key: 'Space', desc: store.toolSettings.spacebarBehavior === 'hold-hand'
             ? tr('Hand (hold) — drag to pan', 'ابزار دست (نگه‌داشتن) — جابه‌جایی صفحه')
             : tr('Toggle Pan ↔ previous tool', 'جابه‌جایی بین دست (Pan) و ابزار قبلی') },
-          { key: 'B', desc: tr('Hand — drag to pan', 'ابزار دست — جابه‌جایی صفحه') },
           { key: 'Esc', desc: tr('Cancel marquee / close dialog', 'لغو انتخاب / بستن پنجره') },
-          { key: 'P', desc: tr('Freehand pen', 'قلم آزاد') },
-          { key: 'H', desc: tr('Highlighter', 'ماژیک هایلایت') },
-          { key: 'E', desc: tr('Eraser', 'پاک‌کن') },
-          { key: 'T', desc: tr('Text box', 'کادر متن') },
-          { key: 'M', desc: tr('Stamp / image', 'مهر و تصویر') },
           { key: 'K', desc: tr('Signature', 'امضای دیجیتال') },
           { key: 'N', desc: tr('Scratchpad', 'چرک‌نویس شناور') }
-        ]
-      },
-      {
-        title: tr('Shapes', 'اشکال هندسی'),
-        icon: 'rectangle',
-        items: [
-          { key: 'R', desc: tr('Rectangle', 'مستطیل') },
-          { key: 'O', desc: tr('Ellipse', 'دایره / بیضی') },
-          { key: 'L', desc: tr('Line', 'خط صاف') },
-          { key: 'A', desc: tr('Arrow', 'پیکان (فلش)') },
-          { key: 'G', desc: tr('Polygon', 'چندضلعی') }
         ]
       },
       {

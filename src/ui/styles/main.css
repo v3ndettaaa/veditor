@@ -3614,6 +3614,9 @@ body.invert-pdf-document .pdf-ph-num {
   left: 0;
   z-index: 6;
   touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
   cursor: crosshair;
 }
 
@@ -4092,6 +4095,9 @@ body.theme-light .view-page-jump-box {
   position: absolute;
   inset: 0;
   touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
   cursor: crosshair;
 }
 
@@ -4949,6 +4955,10 @@ html.platform-electron .app-header,
 html.platform-electron .toolbar-main-row,
 html.platform-electron .toolbar-sub-row {
   background: var(--bg-surface);
+}
+
+html.platform-electron .pdf-page-container {
+  contain: layout style;
 }
 
 .fp-text-selection-bar {

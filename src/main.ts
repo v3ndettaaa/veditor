@@ -64,6 +64,7 @@ import {
   drawingCursorValue,
   buildFloatingToolCursorSpec,
   shouldUseFloatingToolCursor,
+  isWritingCursorTool,
   onCrossCursorAssetReady,
   getCrossCursorAssetVersion
 } from './ui/cursor';
@@ -81,7 +82,7 @@ import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
 import { palmRejection } from './input/palm-rejection';
 import { classifyTouchPointerDown, resolveSpacebarTogglePan } from './input/input-helpers';
-import { shortcutManager } from './input/shortcuts';
+import { getToolSlotIndex, shortcutManager } from './input/shortcuts';
 import { isDesktop, isElectron } from './core/platform';
 import {
   nativeOpenPdfDialog,
@@ -200,8 +201,17 @@ class VeditorApp {
     pageIndex?: number;
     moved?: boolean;
   } | null = null;
-  /** Remembered non-hand tool for Spacebar Toggle Pan (or held Space temporary hand). */
+  /** Remembered non-hand tool + custom slot for Spacebar Toggle Pan (or held Space temporary hand). */
   private _spacePrevTool: ToolType | null = null;
+  private _spacePrevSlotId: string | null = null;
+
+  private activateToolOrSlot(tool: ToolType, slotId: string | null): void {
+    if (slotId && store.getCustomToolbarSlot(slotId)) {
+      store.activateToolbarSlot(slotId);
+    } else {
+      store.setActiveTool(tool);
+    }
+  }
   /** Last hand-tool press, for manual double-press quick-select detection. */
   private _lastHandTap: { time: number; x: number; y: number } | null = null;
   /** Most recent pointer coordinates over a rendered PDF page canvas. */
@@ -211,6 +221,12 @@ class VeditorApp {
   /** Optional category folderId remembered while the fallback <input type="file"> picker is open. */
   private _pendingImportFolderId: string | null = null;
   private _annotationMenu = new AnnotationContextMenu();
+  /** Timestamp of recent primary stylus pen activity to suppress OS press-and-hold contextmenu. */
+  private _lastPrimaryPenAt: number = 0;
+  /** Set when pointer leaves window or window blurs so re-entry forces fresh OS cursor IPC. */
+  private _cursorNeedsReapply: boolean = false;
+  /** Generation counter to cancel stale deferred text/link/Tier-2 preload work. */
+  private _visibleRenderGen: number = 0;
 
   constructor() {
     this._scrollContainer = document.getElementById('document-scroll-container') as HTMLElement;
@@ -241,19 +257,21 @@ class VeditorApp {
     signatureTool.onImageLoaded(() => this.repaintAllRenderedAnnotations());
     window.addEventListener('blur', () => {
       store.clearInternalClipboardPreference();
+      this._cursorNeedsReapply = true;
+      this.resetCanvasCursorStyles();
       this.hideFloatingToolCursor();
     });
     window.addEventListener('focus', () => {
-      this.syncFloatingToolCursorAppearance();
+      this.forceReapplyCanvasCursors();
     });
     document.documentElement.addEventListener('mouseleave', () => {
+      this._cursorNeedsReapply = true;
+      this.resetCanvasCursorStyles();
       this.hideFloatingToolCursor();
     });
-    this._scrollContainer.addEventListener('scroll', () => {
-      if (store.activeDocument && !this._handPan && this._floatingCursorLastClient) {
-        this.syncFloatingToolCursorAppearance();
-      }
-    }, { passive: true });
+    document.documentElement.addEventListener('mouseenter', () => {
+      this.forceReapplyCanvasCursors();
+    });
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') {
         this.hideFloatingToolCursor();
@@ -368,11 +386,15 @@ class VeditorApp {
       }
     });
 
-    // Clear active PDF text selection when clicking on the outer viewport background outside pages
+    // Clear active selection / PDF text selection when clicking on the outer viewport background outside pages
     this._scrollContainer.addEventListener('pointerdown', (e) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      if ((target === this._scrollContainer || target === this._pagesWrapper) && store.textSelection) {
+      if (
+        (target === this._scrollContainer || target === this._pagesWrapper) &&
+        (store.selectedAnnotationIds.size > 0 || store.textSelection)
+      ) {
+        store.clearSelection();
         store.setTextSelection(null);
         this.repaintAllRenderedAnnotations();
       }
@@ -1152,7 +1174,7 @@ class VeditorApp {
       // Only parse native annotations on brand-new document opens, never when
       // restoring an existing session whose annotations are already persisted.
       if (!baseAnnotations) {
-        for (const { pageIndex, annotation } of await pdfEngine.extractNativeAnnotations(masterBytes, passwordAttempt)) {
+        for (const { pageIndex, annotation } of await pdfEngine.extractNativeAnnotations(masterBytes, passwordAttempt, true)) {
           const list = (importedAnnotations[pageIndex] ??= []);
           if (!list.some(a => a.id === annotation.id)) {
             list.push(annotation);
@@ -1393,6 +1415,7 @@ class VeditorApp {
   }
 
   private clearRenderedPages() {
+    this._visibleRenderGen++;
     for (const [pageIndex, p] of this._renderedPages) {
       pdfEngine.cancelPageRender(pageIndex);
       p.pdfCanvas.width = 0; p.pdfCanvas.height = 0;
@@ -2912,6 +2935,7 @@ class VeditorApp {
     // place old-doc pages at new-doc tops. The post-switch updateLayout does
     // the one true mount pass. Same for focal-anchored zoom steps.
     if (store.isDocSwitching || store.isZoomAdjusting) return;
+    const renderGen = ++this._visibleRenderGen;
     const doc = store.activeDocument;
     if (!doc) return;
     const docId = doc.id;
@@ -3108,6 +3132,7 @@ class VeditorApp {
     // 4a. Tier 1 Priority Render: Pages currently on-screen get 100% PDF.js worker
     // bandwidth before any off-screen preload pages start.
     const onScreenRenderPromises: Promise<void>[] = [];
+    const onScreenTextAndLinkPages: number[] = [];
     for (const pageIndex of visibleIndices) {
       if (!docStillCurrent()) return;
       if (!onScreenSet.has(pageIndex)) continue;
@@ -3131,24 +3156,7 @@ class VeditorApp {
           }
         }
       }
-      // Pre-warm PDF text layout and interactive links for on-screen pages.
-      // On Electron when pen/highlighter is active, defer extraction slightly so
-      // opening a PDF, scrolling, or zooming never competes with a first pen stroke.
-      if (isElectron() && (store.activeTool === 'pen' || store.activeTool === 'highlighter')) {
-        const deferTextAndLinks = () => {
-          if (!docStillCurrent() || this._isFastScrolling || this._isZoomGestureActive) return;
-          if (pointerHandler.isPointerDown) {
-            window.setTimeout(deferTextAndLinks, 220);
-            return;
-          }
-          void pdfEngine.getPageTextLayout(pageIndex);
-          void this.populatePageLinks(pageIndex, p, docId);
-        };
-        window.setTimeout(deferTextAndLinks, 250);
-      } else {
-        void pdfEngine.getPageTextLayout(pageIndex);
-        void this.populatePageLinks(pageIndex, p, docId);
-      }
+      onScreenTextAndLinkPages.push(pageIndex);
       if (p.needsRepaint) {
         p.needsRepaint = false;
         this.repaintPageAnnotations(pageIndex, p);
@@ -3156,8 +3164,8 @@ class VeditorApp {
     }
 
     // 4b. Tier 2 Preload Buffer Render: Cached preload pages blit synchronously in <1ms;
-    // uncached preload pages wait until all Tier 1 on-screen renders finish so the visible
-    // page NEVER competes with off-screen buffer pages on the single PDF.js worker.
+    // uncached preload pages wait until all Tier 1 on-screen renders finish and render
+    // sequentially one at a time so scrolling/writing never stalls on worker contention.
     const deferredTier2: number[] = [];
     for (const pageIndex of visibleIndices) {
       if (!docStillCurrent()) return;
@@ -3174,33 +3182,71 @@ class VeditorApp {
           deferredTier2.push(pageIndex);
         }
       }
-      void this.populatePageLinks(pageIndex, p, docId);
       if (p.needsRepaint) {
         p.needsRepaint = false;
         this.repaintPageAnnotations(pageIndex, p);
       }
     }
 
-    if (deferredTier2.length > 0) {
-      const renderTier2 = () => {
-        if (!docStillCurrent() || this._isFastScrolling || this._isZoomGestureActive) return;
-        if (isElectron() && pointerHandler.isPointerDown) {
-          window.setTimeout(renderTier2, 180);
+    const scheduleDeferredTextAndLinks = () => {
+      if (onScreenTextAndLinkPages.length === 0) return;
+      const runTextAndLinks = () => {
+        if (
+          renderGen !== this._visibleRenderGen ||
+          !docStillCurrent() ||
+          this._isFastScrolling ||
+          this._isZoomGestureActive
+        ) {
           return;
         }
-        for (const pageIndex of deferredTier2) {
+        if (pointerHandler.isPointerDown) {
+          window.setTimeout(runTextAndLinks, 220);
+          return;
+        }
+        for (const pageIndex of onScreenTextAndLinkPages) {
           const p = this._renderedPages.get(pageIndex);
-          if (!p || !p.needsRaster) continue;
-          p.needsRaster = false;
-          const rot = store.pageRotations[pageIndex] || 0;
-          void pdfEngine.renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot);
+          if (!p) continue;
+          void pdfEngine.getPageTextLayout(pageIndex);
+          void this.populatePageLinks(pageIndex, p, docId);
         }
       };
-      if (onScreenRenderPromises.length === 0) {
-        renderTier2();
-      } else {
-        void Promise.allSettled(onScreenRenderPromises).then(renderTier2);
+      window.setTimeout(runTextAndLinks, 180);
+    };
+
+    const runTier2Sequential = async () => {
+      for (const pageIndex of deferredTier2) {
+        if (
+          renderGen !== this._visibleRenderGen ||
+          !docStillCurrent() ||
+          this._isFastScrolling ||
+          this._isZoomGestureActive ||
+          pointerHandler.isPointerDown
+        ) {
+          return;
+        }
+        const p = this._renderedPages.get(pageIndex);
+        if (!p || !p.needsRaster) continue;
+        p.needsRaster = false;
+        const rot = store.pageRotations[pageIndex] || 0;
+        await pdfEngine.renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot);
+        if (renderGen !== this._visibleRenderGen || !docStillCurrent()) return;
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       }
+    };
+
+    if (onScreenRenderPromises.length === 0) {
+      scheduleDeferredTextAndLinks();
+      if (deferredTier2.length > 0) {
+        void runTier2Sequential();
+      }
+    } else {
+      void Promise.allSettled(onScreenRenderPromises).then(() => {
+        if (renderGen !== this._visibleRenderGen || !docStillCurrent()) return;
+        scheduleDeferredTextAndLinks();
+        if (deferredTier2.length > 0) {
+          void runTier2Sequential();
+        }
+      });
     }
 
     // 4c. Any remaining retained warm pages whose backing store was resized
@@ -3530,6 +3576,9 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
+        this._lastPrimaryPenAt = performance.now();
+      }
       // A pending zoom preview leaves the wrapper CSS-scaled, so page
       // coordinates derived from bounding rects would be wrong — flush the
       // real zoom first so draw / pan / marquee all start 1:1.
@@ -3613,6 +3662,11 @@ class VeditorApp {
           }
         }
         e.preventDefault();
+        if (store.selectedAnnotationIds.size > 0 || store.textSelection) {
+          store.clearSelection();
+          store.setTextSelection(null);
+          onRepaint();
+        }
         try {
           canvas.setPointerCapture(e.pointerId);
         } catch (_) {}
@@ -3647,12 +3701,18 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerenter', (e) => {
+      if (this._cursorNeedsReapply || e.relatedTarget === null) {
+        this.forceReapplyCanvasCursors();
+      }
       if (e.pointerType !== 'touch') {
         this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
       }
     });
 
     canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
+        this._lastPrimaryPenAt = performance.now();
+      }
       // While a two-finger gesture is active, moves only zoom/pan — never draw.
       if (e.pointerType === 'touch') {
         this.hideFloatingToolCursor();
@@ -3681,7 +3741,12 @@ class VeditorApp {
             pointerHandler.isPolygonActiveOnPage(pageIndex)
           ) {
             if (
-              shouldUseFloatingToolCursor(store.activeTool, store.toolSettings.drawingCursor || 'pen') &&
+              shouldUseFloatingToolCursor(
+                store.activeTool,
+                store.toolSettings.drawingCursor || 'pen',
+                isElectron(),
+                store.zoom
+              ) &&
               canvas.style.cursor !== 'none'
             ) {
               canvas.style.cursor = 'none';
@@ -3757,6 +3822,9 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
+        this._lastPrimaryPenAt = performance.now();
+      }
       if (e.pointerType === 'touch' && gestureEngine.isGestureActive) {
         e.preventDefault();
         return;
@@ -3805,6 +3873,9 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointercancel', (e) => {
+      if (e.pointerType === 'pen') {
+        this._lastPrimaryPenAt = performance.now();
+      }
       if (isElectron()) {
         this.cancelPendingElectronHover();
       }
@@ -3920,7 +3991,19 @@ class VeditorApp {
     });
 
     canvas.addEventListener('contextmenu', (e) => {
-      if (!store.activeDocument || pointerHandler.isPointerDown) return;
+      const pType = (e as MouseEvent & { pointerType?: string }).pointerType || '';
+      const recentPen = performance.now() - this._lastPrimaryPenAt < 800;
+      if (
+        pointerHandler.isPointerDown ||
+        pType === 'touch' ||
+        (pType === 'pen' && (e.button === 0 || recentPen || isWritingCursorTool(store.activeTool))) ||
+        recentPen
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (!store.activeDocument) return;
       // A pending zoom preview must settle first so hit-testing uses layout
       // coordinates rather than CSS-transformed visual coordinates.
       this.commitZoomPreview();
@@ -4103,6 +4186,35 @@ class VeditorApp {
         btn.removeAttribute('aria-disabled');
       }
     });
+  }
+
+  private resetCanvasCursorStyles(): void {
+    if (pointerHandler.isPointerDown) return;
+    for (const [, p] of this._renderedPages) {
+      if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
+      p.scratchCanvas.style.cursor = '';
+    }
+  }
+
+  private forceReapplyCanvasCursors(): void {
+    this._cursorNeedsReapply = false;
+    let hadNonEmpty = false;
+    for (const [, p] of this._renderedPages) {
+      if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
+      if (p.scratchCanvas.style.cursor !== '') {
+        hadNonEmpty = true;
+        p.scratchCanvas.style.cursor = 'auto';
+      }
+    }
+    if (hadNonEmpty) {
+      window.requestAnimationFrame(() => {
+        if (!pointerHandler.isPointerDown) {
+          this.updateCanvasCursors(true);
+        }
+      });
+    } else {
+      this.updateCanvasCursors(true);
+    }
   }
 
   public updateCanvasCursors(force: boolean = false): void {
@@ -4913,9 +5025,11 @@ class VeditorApp {
         this._spacePrevTool
       ) {
         const prev = this._spacePrevTool;
+        const prevSlotId = this._spacePrevSlotId;
         this._spacePrevTool = null;
+        this._spacePrevSlotId = null;
         // If the user picked another tool mid-hold, don't override it.
-        if (store.activeTool === 'hand') store.setActiveTool(prev);
+        if (store.activeTool === 'hand') this.activateToolOrSlot(prev, prevSlotId);
       }
     }, { capture: true });
 
@@ -4976,15 +5090,19 @@ class VeditorApp {
         if (store.toolSettings.spacebarBehavior === 'hold-hand') {
           if (store.activeTool !== 'hand' && this._spacePrevTool === null) {
             this._spacePrevTool = store.activeTool;
+            this._spacePrevSlotId = store.activeToolbarSlotId;
             store.setActiveTool('hand');
           }
         } else {
-          const { nextTool, nextPrevTool } = resolveSpacebarTogglePan(
+          const { nextTool, nextPrevTool, nextSlotId, nextPrevSlotId } = resolveSpacebarTogglePan(
             store.activeTool,
-            this._spacePrevTool
+            this._spacePrevTool,
+            store.activeToolbarSlotId,
+            this._spacePrevSlotId
           );
           this._spacePrevTool = nextPrevTool;
-          store.setActiveTool(nextTool);
+          this._spacePrevSlotId = nextPrevSlotId;
+          this.activateToolOrSlot(nextTool, nextSlotId);
         }
         return;
       }
@@ -5096,12 +5214,25 @@ class VeditorApp {
         return;
       }
 
-      // Tool keys resolve through the user-configurable shortcut registry (shortcutManager)
-      const shortcutTool = shortcutManager.actionForEvent(e);
-      if (shortcutTool) {
-        e.preventDefault();
-        store.setActiveTool(shortcutTool);
-        return;
+      // Tool keys resolve through the positional toolbar slot shortcut registry (shortcutManager)
+      const shortcutAction = shortcutManager.actionForEvent(e);
+      if (shortcutAction) {
+        const visibleTools = store.toolbarLayout.filter((item) => item.visible);
+        const item = visibleTools[getToolSlotIndex(shortcutAction)];
+        if (item) {
+          e.preventDefault();
+          if (item.customSlot) {
+            store.activateToolbarSlot(item.id);
+          } else if (item.tool === 'signature') {
+            store.setSignatureModalOpen(true);
+          } else if (item.tool === 'scratchpad') {
+            store.setActiveTool('scratchpad');
+            store.setScratchpadOpen(true);
+          } else {
+            store.setActiveTool(item.tool);
+          }
+          return;
+        }
       }
 
       const key = e.key.toLowerCase();

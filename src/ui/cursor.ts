@@ -25,6 +25,47 @@ const MAX_FLOATING_CURSOR_PX = 480;
 /** Below this a ring is too small to aim with, so it stops shrinking. */
 const MIN_RING_PX = 7;
 
+/** Bounded cache of synchronous offscreen-canvas PNG data URLs for hardware CSS cursors. */
+const MAX_PNG_CURSOR_CACHE = 64;
+const pngCursorCache = new Map<string, string>();
+
+function setCachedPngCursor(key: string, value: string): void {
+  if (pngCursorCache.size >= MAX_PNG_CURSOR_CACHE) {
+    const oldest = pngCursorCache.keys().next().value;
+    if (oldest !== undefined) pngCursorCache.delete(oldest);
+  }
+  pngCursorCache.set(key, value);
+}
+
+function renderPngCursor(
+  cacheKey: string,
+  width: number,
+  height: number,
+  hotspotX: number,
+  hotspotY: number,
+  draw: (ctx: CanvasRenderingContext2D) => void,
+  fallback: () => string
+): string {
+  const cached = pngCursorCache.get(cacheKey);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return fallback();
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.ceil(width));
+    canvas.height = Math.max(1, Math.ceil(height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fallback();
+    draw(ctx);
+    const dataUrl = canvas.toDataURL('image/png');
+    if (!dataUrl || !dataUrl.startsWith('data:image/png')) return fallback();
+    const css = `url("${dataUrl}") ${Math.round(hotspotX)} ${Math.round(hotspotY)}, crosshair`;
+    setCachedPngCursor(cacheKey, css);
+    return css;
+  } catch {
+    return fallback();
+  }
+}
+
 export interface FloatingCursorSpec {
   svg: string;
   hotspotX: number;
@@ -208,40 +249,308 @@ export function isWritingCursorTool(tool: ToolType): boolean {
 function ringCursor(diameter: number): string {
   const d = Math.max(MIN_RING_PX, diameter);
   if (d > effectiveMaxCssCursorPx() - 6) return 'crosshair';
-  const { svg, size } = buildRingSvg(d);
-  return svgCursor(svg, size);
+  const size = Math.ceil(d) + 6;
+  const c = size / 2;
+  const r = d / 2;
+  const key = `ring|${Math.round(d * 2)}`;
+  return renderPngCursor(
+    key,
+    size,
+    size,
+    c,
+    c,
+    (ctx) => {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(c, c, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(c, c, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(c, c, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    },
+    () => svgCursor(buildRingSvg(d).svg, size)
+  );
 }
 
 /** A filled dot at the brush's true diameter, in the ink colour. */
 function dotCursor(diameter: number, ink: string): string {
   const d = Math.max(4, diameter);
   if (d > effectiveMaxCssCursorPx() - 6) return 'crosshair';
-  const { svg, size } = buildDotSvg(d, ink);
-  return svgCursor(svg, size);
+  const size = Math.ceil(d) + 6;
+  const c = size / 2;
+  const r = d / 2;
+  const key = `dot|${Math.round(d * 2)}|${ink}`;
+  return renderPngCursor(
+    key,
+    size,
+    size,
+    c,
+    c,
+    (ctx) => {
+      ctx.save();
+      ctx.fillStyle = ink;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(c, c, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    },
+    () => svgCursor(buildDotSvg(d, ink).svg, size)
+  );
 }
 
 /** A rectangular box matching the highlighter width and text coverage. */
 function rectangleCursor(hPx: number, ink: string, alpha: number): string {
-  const { svg, sizeW } = buildRectangleSvg(hPx, ink, alpha, effectiveMaxCssCursorPx());
-  return svgCursor(svg, sizeW);
+  const maxCssPx = effectiveMaxCssCursorPx();
+  const h = Math.max(6, Math.min(maxCssPx - 8, hPx));
+  const w = Math.max(12, Math.min(maxCssPx - 8, Math.round(h * 0.8)));
+  const sizeW = Math.ceil(w) + 8;
+  const sizeH = Math.ceil(h) + 8;
+  const x = 4;
+  const y = 4;
+  const cx = sizeW / 2;
+  const cy = sizeH / 2;
+  const fillAlpha = Math.min(0.8, Math.max(0.12, alpha));
+  const key = `rect|${w}x${Math.round(h * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
+  return renderPngCursor(
+    key,
+    sizeW,
+    sizeH,
+    cx,
+    cy,
+    (ctx) => {
+      const rx = 2;
+      const traceRoundedRect = () => {
+        ctx.beginPath();
+        ctx.moveTo(x + rx, y);
+        ctx.lineTo(x + w - rx, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + rx);
+        ctx.lineTo(x + w, y + h - rx);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - rx, y + h);
+        ctx.lineTo(x + rx, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - rx);
+        ctx.lineTo(x, y + rx);
+        ctx.quadraticCurveTo(x, y, x + rx, y);
+        ctx.closePath();
+      };
+      ctx.save();
+      traceRoundedRect();
+      ctx.globalAlpha = fillAlpha;
+      ctx.fillStyle = ink;
+      ctx.fill();
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    },
+    () => svgCursor(buildRectangleSvg(hPx, ink, alpha, maxCssPx).svg, sizeW)
+  );
 }
 
 /** A slanted chisel tip marker cursor. */
 function chiselCursor(hPx: number, ink: string, alpha: number): string {
-  const { svg, sizeW } = buildChiselSvg(hPx, ink, alpha, effectiveMaxCssCursorPx());
-  return svgCursor(svg, sizeW);
+  const maxCssPx = effectiveMaxCssCursorPx();
+  const h = Math.max(8, Math.min(maxCssPx - 10, hPx));
+  const w = Math.max(8, Math.min(maxCssPx - 10, Math.round(h * 0.6)));
+  const sizeW = Math.ceil(w) + 8;
+  const sizeH = Math.ceil(h) + 8;
+  const cx = sizeW / 2;
+  const cy = sizeH / 2;
+  const fillAlpha = Math.min(0.8, Math.max(0.12, alpha));
+  const key = `chisel|${w}x${Math.round(h * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
+  return renderPngCursor(
+    key,
+    sizeW,
+    sizeH,
+    cx,
+    cy,
+    (ctx) => {
+      const traceChisel = () => {
+        ctx.beginPath();
+        ctx.moveTo(cx - w / 2, cy + h / 2);
+        ctx.lineTo(cx + w / 2, cy + h / 2 - 4);
+        ctx.lineTo(cx + w / 2, cy - h / 2);
+        ctx.lineTo(cx - w / 2, cy - h / 2 + 4);
+        ctx.closePath();
+      };
+      ctx.save();
+      traceChisel();
+      ctx.globalAlpha = fillAlpha;
+      ctx.fillStyle = ink;
+      ctx.fill();
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    },
+    () => svgCursor(buildChiselSvg(hPx, ink, alpha, maxCssPx).svg, sizeW)
+  );
 }
 
 /** Fixed-size pen nib. A nib points at the cursor, so it doesn't scale. */
 function penCursor(): string {
-  const { svg, hotspotX, hotspotY } = buildPenSvg();
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspotX} ${hotspotY}, crosshair`;
+  return renderPngCursor(
+    'pen-nib',
+    24,
+    24,
+    2,
+    22,
+    (ctx) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(2, 22);
+      ctx.lineTo(6, 21);
+      ctx.lineTo(18, 9);
+      ctx.lineTo(15, 6);
+      ctx.lineTo(3, 18);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(14, 7);
+      ctx.lineTo(17, 10);
+      ctx.stroke();
+      ctx.fillStyle = '#4f46e5';
+      ctx.beginPath();
+      ctx.arc(2.5, 21.5, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    },
+    () => {
+      const { svg, hotspotX, hotspotY } = buildPenSvg();
+      return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspotX} ${hotspotY}, crosshair`;
+    }
+  );
 }
 
 /** Fixed-size eraser icon cursor with hotspot at bottom-left erasing edge. */
 function eraserIconCursor(): string {
-  const { svg, hotspotX, hotspotY } = buildEraserIconSvg();
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspotX} ${hotspotY}, crosshair`;
+  return renderPngCursor(
+    'eraser-icon',
+    24,
+    24,
+    4,
+    19,
+    (ctx) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(7, 21);
+      ctx.lineTo(2.7, 16.7);
+      ctx.quadraticCurveTo(1.7, 15.7, 2.7, 14.7);
+      ctx.lineTo(12.3, 5.1);
+      ctx.quadraticCurveTo(13.3, 4.1, 14.3, 5.1);
+      ctx.lineTo(19.9, 10.7);
+      ctx.quadraticCurveTo(20.9, 11.7, 19.9, 12.7);
+      ctx.lineTo(13, 21);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(5, 11);
+      ctx.lineTo(14, 20);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(4, 19, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    },
+    () => {
+      const { svg, hotspotX, hotspotY } = buildEraserIconSvg();
+      return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspotX} ${hotspotY}, crosshair`;
+    }
+  );
+}
+
+/** Crisp precision crosshair cursor for shape/polygon/measure/text tools. */
+function precisionCrosshairCursor(): string {
+  return renderPngCursor(
+    'precision-crosshair',
+    21,
+    21,
+    10.5,
+    10.5,
+    (ctx) => {
+      const traceLines = () => {
+        ctx.beginPath();
+        ctx.moveTo(10.5, 2);
+        ctx.lineTo(10.5, 7.5);
+        ctx.moveTo(10.5, 13.5);
+        ctx.lineTo(10.5, 19);
+        ctx.moveTo(2, 10.5);
+        ctx.lineTo(7.5, 10.5);
+        ctx.moveTo(13.5, 10.5);
+        ctx.lineTo(19, 10.5);
+      };
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 0.92;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.2;
+      traceLines();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(10.5, 10.5, 2, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.4;
+      traceLines();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(10.5, 10.5, 1.15, 0, Math.PI * 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.restore();
+    },
+    () => {
+      const { svg, size } = buildPrecisionCrosshairSvg();
+      return svgCursor(svg, size);
+    }
+  );
 }
 
 /**
@@ -266,46 +575,46 @@ function inkColor(tool: ToolType): string {
 }
 
 /**
- * Returns true when the active tool cursor should be rendered by the 0ms GPU
- * floating DOM overlay (`#veditor-tool-cursor`) with `cursor: none` on the canvas:
- * - Eraser (`circle` / `dot` / `eraser`): enabled on ALL platforms (Chrome &
- *   Firefox/Zen extensions, Web, Tauri, Electron) so the true-size eraser circle
- *   never disappears due to Wayland SVG cursor drops or browser 128px/HiDPI caps.
- * - Pen & Highlighter custom SVG cursors: enabled ONLY on Electron so Linux
- *   Ozone/Wayland never reverts the pen/highlighter cursor to the OS arrow on
- *   PDF open or zoom, while leaving extension pen/highlighter cursors untouched.
+ * Hardware-first cursor policy:
+ * Uses OS/compositor hardware CSS PNG cursors (0ms tracking lag!) for all tools
+ * whose cursor fits within the browser hardware cursor limit (`<= effectiveMaxCssCursorPx() - 6`).
+ * Falls back to the floating DOM overlay (`#veditor-tool-cursor`) ONLY when a
+ * size-scaled brush (`pen`, `highlighter`, `eraser`) exceeds the hardware cursor cap.
  */
 export function shouldUseFloatingToolCursor(
   tool: ToolType,
   style: DrawingCursorType,
-  electron: boolean = isElectron()
+  _electron: boolean = isElectron(),
+  zoom: number = store.zoom || 1
 ): boolean {
-  if (electron) {
-    // On Windows Electron, use the hardware-composited CSS Windows Pen ("Dot (Windows)") cursor
-    // directly for the Cross option for 0ms OS pointer plane tracking.
-    if (detectUserOs() === 'windows' && isCrosshairOptionSelected(tool, style)) {
-      return false;
-    }
-    // On Linux Electron (Wayland/X11), render drawing/writing/shape tool cursors via the
-    // 0ms GPU floating overlay with `cursor: none` so Ozone/Xcursor never reverts or drops them.
-    return tool !== 'select' && tool !== 'hand';
+  const maxCssSize = effectiveMaxCssCursorPx() - 6;
+  const safeZoom = Math.max(0.1, zoom || 1);
+  const s = store.toolSettings;
+
+  if (tool === 'pen') {
+    if (style !== 'circle' && style !== 'dot') return false;
+    return (s.penWidth || 3) * safeZoom > maxCssSize;
   }
-  // On Linux Tauri (WebKitGTK on Wayland/Hyprland/X11), native/SVG cursors for shape tools
-  // like polygon can fail to display or disappear under custom cursor themes — use the
-  // floating GPU cursor overlay for non-brush drawing tools (polygon, shapes, measure, etc.).
-  if (isTauri() && detectUserOs() === 'linux' && tool !== 'select' && tool !== 'hand' && brushWidth(tool) === null) {
-    return true;
+
+  if (tool === 'highlighter') {
+    const hlCursor = s.highlighterCursor || 'rectangle';
+    if (hlCursor === 'crosshair') return false;
+    return (s.highlighterWidth || 20) * safeZoom > maxCssSize;
   }
+
   if (tool === 'eraser') {
-    const eraserCursor = store.toolSettings.eraserCursor || 'circle';
-    return eraserCursor !== 'crosshair';
+    const eraserCursor = s.eraserCursor || 'circle';
+    if (eraserCursor !== 'circle') return false;
+    return (s.eraserWidth || 24) * safeZoom > maxCssSize;
   }
+
   return false;
 }
 
 /**
- * Builds the SVG markup, hotspot, and memoization signature for the 0ms GPU
- * floating tool cursor overlay, or returns null when the native CSS cursor is used.
+ * Builds the SVG markup, hotspot, and memoization signature for the fallback
+ * floating tool cursor overlay (used when brush size exceeds OS cursor limits),
+ * or returns null when the hardware CSS cursor is used.
  */
 export function buildFloatingToolCursorSpec(
   tool: ToolType,
@@ -313,7 +622,7 @@ export function buildFloatingToolCursorSpec(
   zoom: number,
   electron: boolean = isElectron()
 ): FloatingCursorSpec | null {
-  if (!shouldUseFloatingToolCursor(tool, style, electron)) return null;
+  if (!shouldUseFloatingToolCursor(tool, style, electron, zoom)) return null;
 
   const s = store.toolSettings;
   const safeZoom = Math.max(0.1, zoom || 1);
@@ -404,14 +713,13 @@ export function drawingCursorValue(
   // Hand pans the page instead of drawing.
   if (tool === 'hand') return 'grab';
 
-  if (shouldUseFloatingToolCursor(tool, style)) {
+  if (shouldUseFloatingToolCursor(tool, style, isElectron(), zoom)) {
     return 'none';
   }
 
   const width = brushWidth(tool);
   if (width === null) {
-    const { svg, size } = buildPrecisionCrosshairSvg();
-    return svgCursor(svg, size);
+    return precisionCrosshairCursor();
   }
 
   const onScreen = width * zoom;

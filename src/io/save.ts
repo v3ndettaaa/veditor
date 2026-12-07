@@ -26,6 +26,47 @@ const fileHandles = new Map<string, any>();
 const activeSavesByDocId = new Set<string>();
 let pendingSessionPersist: Promise<void> = Promise.resolve();
 
+function showSaveLoadingOverlay(
+  filename: string,
+  statusText: string,
+  progressPct: number,
+  stepLabel: string
+): void {
+  if (typeof document === 'undefined') return;
+  const overlay = document.getElementById('pdf-loading-overlay');
+  const titleEl = document.getElementById('pdf-loading-filename');
+  const statusEl = document.getElementById('pdf-loading-status');
+  const barEl = document.getElementById('pdf-loading-progress-bar');
+  const pctEl = document.getElementById('pdf-loading-pct');
+  const stepEl = document.getElementById('pdf-loading-step-badge');
+  const clamped = Math.max(5, Math.min(100, Math.round(progressPct)));
+  if (titleEl) titleEl.textContent = filename;
+  if (statusEl) statusEl.textContent = statusText;
+  if (barEl) barEl.style.width = `${clamped}%`;
+  if (pctEl) pctEl.textContent = `${clamped}%`;
+  if (stepEl) stepEl.textContent = stepLabel;
+  if (overlay) {
+    overlay.classList.remove('is-hidden');
+  }
+}
+
+function hideSaveLoadingOverlay(): void {
+  if (typeof document === 'undefined') return;
+  const overlay = document.getElementById('pdf-loading-overlay');
+  if (overlay) {
+    overlay.classList.add('is-hidden');
+  }
+}
+
+function yieldForPaint(): Promise<void> {
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    });
+  }
+  return Promise.resolve();
+}
+
 /**
  * Waits for any in-flight background IndexedDB session persistence to finish
  * (called before desktop app close so nothing is ever lost).
@@ -275,6 +316,13 @@ export async function saveActiveDocument(): Promise<boolean> {
 
     activeSavesByDocId.add(doc.id);
     showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
+    showSaveLoadingOverlay(
+      doc.name,
+      tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),
+      35,
+      '1 / 2'
+    );
+    await yieldForPaint();
 
     // Build session bytes ONCE (un-flattened, un-rotated); if pages are rotated,
     // apply /Rotate metadata in a fast ~5ms pass instead of rebuilding everything twice.
@@ -291,6 +339,14 @@ export async function saveActiveDocument(): Promise<boolean> {
       : sessionBytes;
 
     doc.fileData = sessionBytes;
+
+    showSaveLoadingOverlay(
+      doc.name,
+      tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
+      82,
+      '2 / 2'
+    );
+    await yieldForPaint();
 
     if (isDesktop() && desktopPath) {
       const wrote = await nativeWriteFile(desktopPath, diskBytes);
@@ -339,6 +395,7 @@ export async function saveActiveDocument(): Promise<boolean> {
     showToast(tr(`Save failed: ${e.message}`, `خطا در ذخیره‌سازی: ${e.message}`), 'error');
     return false;
   } finally {
+    hideSaveLoadingOverlay();
     activeSavesByDocId.delete(doc.id);
   }
 }
@@ -351,6 +408,13 @@ async function writeExportedBytes(
   if (isDesktop()) {
     const path = await nativeSaveAsDialog(suggestedFilename);
     if (!path) return { chosenName: suggestedFilename, cancelled: true };
+    showSaveLoadingOverlay(
+      path.split(/[\\/]/).pop() || suggestedFilename,
+      tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
+      82,
+      '2 / 2'
+    );
+    await yieldForPaint();
     const wrote = await nativeWriteFile(path, bytes);
     if (!wrote) {
       showToast(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
@@ -522,6 +586,13 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           }
 
           showToast(tr('Preparing Save As…', 'در حال آماده‌سازی فایل…'), 'progress');
+          showSaveLoadingOverlay(
+            opts.filename,
+            tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),
+            35,
+            '1 / 2'
+          );
+          await yieldForPaint();
           const diskBytes = await buildSavedBytes({
             dpi: opts.dpi,
             flatten: opts.flatten,
@@ -532,6 +603,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             bakePageRotations: true,
             password: opts.password
           });
+          hideSaveLoadingOverlay();
           const result = await writeExportedBytes(diskBytes, opts.filename);
           if (result.cancelled) {
             resolve(false);
@@ -582,6 +654,8 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           console.error('Save As failed:', e);
           showToast(tr(`Save As failed: ${e.message}`, `خطا در ذخیره با نام جدید: ${e.message}`), 'error');
           resolve(false);
+        } finally {
+          hideSaveLoadingOverlay();
         }
       }
     });

@@ -33,6 +33,39 @@ function effectiveDpr(): number {
   }
 }
 
+function bytesMatchAsciiAt(bytes: Uint8Array, offset: number, token: string): boolean {
+  if (offset + token.length > bytes.length) return false;
+  for (let i = 0; i < token.length; i++) {
+    if (bytes[offset + i] !== token.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+/**
+ * Fast zero-allocation linear scan to detect whether a PDF may contain
+ * annotations (`/Annots`), forms (`/AcroForm`), `VEditor` catalog state,
+ * or compressed object streams (`/ObjStm`) that could hide them.
+ */
+export function bytesMayContainAnnotationsOrVEditorState(bytes: Uint8Array): boolean {
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0x2f /* '/' */) {
+      if (
+        bytesMatchAsciiAt(bytes, i, '/Annots') ||
+        bytesMatchAsciiAt(bytes, i, '/AcroForm') ||
+        bytesMatchAsciiAt(bytes, i, '/ObjStm')
+      ) {
+        return true;
+      }
+    } else if (b === 0x56 /* 'V' */) {
+      if (bytesMatchAsciiAt(bytes, i, 'VEditor')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export const PDF_DARK_MODE_FILTER = 'invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(1.05)';
 
 export function isPdfDarkModeActive(): boolean {
@@ -659,7 +692,16 @@ export class PDFEngine {
     return { userBookmarks, compositeAnnotations, formValues };
   }
 
-  public async extractNativeAnnotations(bytes: Uint8Array, password?: string) {
+  public async extractNativeAnnotations(
+    bytes: Uint8Array,
+    password?: string,
+    reuseLoadedDoc: boolean = false
+  ) {
+    if (!bytesMayContainAnnotationsOrVEditorState(bytes)) {
+      this._lastExtractedBookmarks = [];
+      this._lastExtractedFormValues = {};
+      return [];
+    }
     let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
     let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }> | undefined;
     const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
@@ -672,7 +714,7 @@ export class PDFEngine {
     const { userBookmarks, compositeAnnotations, formValues } = this.parseVEditorStateFromDoc(pdfDoc);
     this._lastExtractedBookmarks = userBookmarks;
     this._lastExtractedFormValues = formValues;
-    const inkStrokes = await this.extractNativeInkStrokes(bytes, toolMap, metaMap, password);
+    const inkStrokes = await this.extractNativeInkStrokes(bytes, toolMap, metaMap, password, reuseLoadedDoc);
     return [...inkStrokes, ...importNativeAnnotations(pdfDoc), ...compositeAnnotations];
   }
 
@@ -680,23 +722,29 @@ export class PDFEngine {
     bytes: Uint8Array,
     toolMap?: Map<string, 'pen' | 'highlighter'>,
     metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }>,
-    password?: string
+    password?: string,
+    reuseLoadedDoc: boolean = false
   ): Promise<Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }>> {
     if (!bytesMayContainInkAnnotations(bytes)) return [];
     const results: Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }> = [];
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
-      await ensurePdfWorkerReady();
-      const localBase = resolveAssetUrl('');
-      loadingTask = pdfjsLib.getDocument({
-        data: bytes.slice(0),
-        ...(password ? { password } : {}),
-        cMapUrl: `${localBase}cmaps/`,
-        cMapPacked: true,
-        standardFontDataUrl: `${localBase}standard_fonts/`,
-        verbosity: 0
-      });
-      const doc = await loadingTask.promise;
+      let doc: pdfjsLib.PDFDocumentProxy;
+      if (reuseLoadedDoc && this._pdfDoc) {
+        doc = this._pdfDoc;
+      } else {
+        await ensurePdfWorkerReady();
+        const localBase = resolveAssetUrl('');
+        loadingTask = pdfjsLib.getDocument({
+          data: bytes.slice(0),
+          ...(password ? { password } : {}),
+          cMapUrl: `${localBase}cmaps/`,
+          cMapPacked: true,
+          standardFontDataUrl: `${localBase}standard_fonts/`,
+          verbosity: 0
+        });
+        doc = await loadingTask.promise;
+      }
 
       for (let n = 1; n <= doc.numPages; n++) {
         const page = await doc.getPage(n);

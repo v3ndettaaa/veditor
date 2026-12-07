@@ -12,7 +12,11 @@ import { AppSettings, ToolSettings, ToolType } from '../../core/types';
 import { DEFAULT_ACCENT } from '../theme';
 import { resolveRenderDpr, clampRenderMultiplier } from '../../utils/dpi';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
-import { type ShortcutAction } from '../../input/shortcuts';
+import {
+  TOOL_SLOT_SHORTCUT_ACTIONS,
+  getShortcutActionLabel,
+  type ShortcutAction,
+} from '../../input/shortcuts';
 import { detectUserOs, isDesktop } from '../../core/platform';
 import {
   CONFIGURABLE_CUSTOM_TOOLS,
@@ -260,7 +264,7 @@ export function renderTabPane(
     case 'input':
       return renderInputTab(tools);
     case 'shortcuts':
-      return renderShortcutsTab(bindings, tools);
+      return renderShortcutsTab(bindings, tools, toolbarLayout);
     case 'viewer':
       return renderViewerTab(app);
     case 'performance':
@@ -1083,61 +1087,37 @@ function renderInputTab(tools: ToolSettings): string {
 /* --------------------------------------------------------------------------
  * 4. KEYBOARD SHORTCUTS
  * -------------------------------------------------------------------------- */
-function renderShortcutsTab(bindings: Record<ShortcutAction, string>, tools?: ToolSettings): string {
+function renderShortcutsTab(
+  bindings: Record<ShortcutAction, string>,
+  tools?: ToolSettings,
+  toolbarLayout: ToolbarLayoutEntry[] = []
+): string {
   const formatKeycap = (raw: string) => {
+    if (!raw) return '—';
     if (raw === 'space') return 'Space';
     return raw.length === 1 ? raw.toUpperCase() : raw;
   };
 
-  const actionMeta: Record<ShortcutAction, { descEn: string; descFa: string }> = {
-    select: { descEn: 'Select, move & resize', descFa: 'انتخاب و تغییر اندازه' },
-    hand: { descEn: 'Pan across pages', descFa: 'جابه‌جایی آزاد صفحه' },
-    lasso: { descEn: 'Freehand lasso select', descFa: 'انتخاب کمندی آزاد' },
-    pen: { descEn: 'Pressure ink stylus', descFa: 'قلم رسم حساس به فشار' },
-    highlighter: { descEn: 'Translucent marker', descFa: 'ماژیک هایلایت شفاف' },
-    eraser: { descEn: 'Stroke & point eraser', descFa: 'پاک‌کن خطی یا نقطه‌ای' },
-    rectangle: { descEn: 'Box & rounded frame', descFa: 'مستطیل و کادر' },
-    ellipse: { descEn: 'Circle or oval shape', descFa: 'دایره و بیضی' },
-    line: { descEn: 'Straight segment', descFa: 'خط مستقیم' },
-    arrow: { descEn: 'Directional pointer', descFa: 'پیکان جهت‌دار' },
-    polygon: { descEn: 'Multi-point shape', descFa: 'چندضلعی دلخواه' },
-    text: { descEn: 'Editable text box', descFa: 'افزودن کادر متن' },
-    stamp: { descEn: 'Stamps & custom image', descFa: 'مهر آماده و تصویر' },
-  };
+  const visibleTools = toolbarLayout.filter((item) => item.visible);
 
-  const groups: { titleEn: string; titleFa: string; icon: string; items: ShortcutAction[] }[] = [
-    {
-      titleEn: 'Navigation & Selection',
-      titleFa: 'پیمایش و انتخاب',
-      icon: 'select',
-      items: ['select', 'hand', 'lasso'],
-    },
-    {
-      titleEn: 'Ink & Erasing',
-      titleFa: 'نگارش و پاک‌کردن',
-      icon: 'pen',
-      items: ['pen', 'highlighter', 'eraser'],
-    },
-    {
-      titleEn: 'Shapes, Text & Markup',
-      titleFa: 'اشکال، متن و نشانه‌گذاری',
-      icon: 'rectangle',
-      items: ['rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'text', 'stamp'],
-    },
-  ];
-
-  const renderRow = (action: ShortcutAction) => {
-    const raw = bindings[action];
+  const renderRow = (action: ShortcutAction, idx: number) => {
+    const raw = bindings[action] || '';
     const keyLabel = formatKeycap(raw);
     const isSpace = raw === 'space';
-    const meta = actionMeta[action];
-    const iconName = TOOLBAR_ICONS[action] ?? 'pen';
+    const slotTitle = getShortcutActionLabel(action, tools ? (document.documentElement.dir === 'rtl' ? 'fa' : 'en') : 'en');
+    const item = visibleTools[idx];
+    const iconName = item ? (TOOLBAR_ICONS[item.tool] ?? 'pen') : 'pen';
+    const itemLabel = item
+      ? item.customSlot
+        ? getCustomSlotDisplayName(item.customSlot)
+        : getToolShortLabel(item.tool)
+      : tr('Empty toolbar slot', 'اسلات خالی نوار ابزار');
     return `
-      <button type="button" class="sc-row" data-rebind="${action}" aria-label="${getToolShortLabel(action)} (${keyLabel})">
+      <button type="button" class="sc-row" data-rebind="${action}" aria-label="${slotTitle} — ${itemLabel} (${keyLabel})">
         <span class="sc-row-icon">${getIconSvg(iconName, 15)}</span>
         <span class="sc-row-info">
-          <span class="sc-row-title">${getToolShortLabel(action)}</span>
-          <span class="sc-row-desc">${tr(meta.descEn, meta.descFa)}</span>
+          <span class="sc-row-title">${slotTitle}</span>
+          <span class="sc-row-desc">${itemLabel}</span>
         </span>
         <span class="sc-row-key">
           <kbd class="sc-keycap ${isSpace ? 'is-wide' : ''}">${keyLabel}</kbd>
@@ -1168,21 +1148,15 @@ function renderShortcutsTab(bindings: Record<ShortcutAction, string>, tools?: To
       <div class="sc-conflict-banner" id="shortcut-conflict" role="status" aria-live="polite"></div>
 
       <div class="sc-groups" id="shortcut-rows">
-        ${groups
-          .map(
-            (group) => `
-          <section class="sc-group">
-            <div class="sc-group-header">
-              <span class="sc-group-icon">${getIconSvg(group.icon, 13)}</span>
-              <span class="sc-group-title">${tr(group.titleEn, group.titleFa)}</span>
-            </div>
-            <div class="sc-grid">
-              ${group.items.map(renderRow).join('')}
-            </div>
-          </section>
-        `
-          )
-          .join('')}
+        <section class="sc-group">
+          <div class="sc-group-header">
+            <span class="sc-group-icon">${getIconSvg('pen', 13)}</span>
+            <span class="sc-group-title">${tr('Toolbar Tools (By Order)', 'ابزارهای نوار ابزار (به ترتیب)')}</span>
+          </div>
+          <div class="sc-grid">
+            ${TOOL_SLOT_SHORTCUT_ACTIONS.map((action, idx) => renderRow(action, idx)).join('')}
+          </div>
+        </section>
 
         <section class="sc-group sc-group-ref">
           <div class="sc-group-header">
