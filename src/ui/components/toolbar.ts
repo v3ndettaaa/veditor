@@ -2371,6 +2371,7 @@ export class ToolbarComponent {
 
         const now = performance.now();
         const wasPinned = this._pinnedKey === wrapperKey;
+        const singleClickOpensPopover = store.appSettings.toolbarPopoverTrigger === 'single-click';
         const hasPopover =
           tool !== 'signature' &&
           tool !== 'scratchpad' &&
@@ -2386,7 +2387,11 @@ export class ToolbarComponent {
         if (wasPinned) {
           // Single-clicking an already-open popover button cleanly dismisses it
           this._lastToolClick = null;
-        } else if (isDoubleClick && hasPopover && !store.isActiveDocumentReadOnly) {
+        } else if (
+          hasPopover &&
+          !store.isActiveDocumentReadOnly &&
+          (singleClickOpensPopover || isDoubleClick)
+        ) {
           this._lastToolClick = null;
           this._pinnedKey = wrapperKey;
         } else {

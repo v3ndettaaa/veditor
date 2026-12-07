@@ -3700,7 +3700,6 @@ export class PointerHandler {
         store.setActiveTool('select');
         this.selectCreatedAnnotation(noteAnn.id);
         onNeedRepaint();
-        this.editExistingStickyNote(noteAnn, pageIndex, scratchCanvas, onNeedRepaint);
         break;
       }
     }
@@ -4467,9 +4466,15 @@ export class PointerHandler {
       return;
     }
 
-    // While actively writing, highlighting, or erasing, keep the writing cursor
-    // locked unconditionally over the PDF canvas (never revert to move/resize/pointer).
-    if (isWritingCursorTool(store.activeTool)) {
+    // While actively writing, highlighting, erasing, or placing polygon/measurement vertices,
+    // keep the tool cursor locked unconditionally over the PDF canvas.
+    if (
+      isWritingCursorTool(store.activeTool) ||
+      ((store.activeTool === 'polygon' ||
+        store.activeTool === 'measure-area' ||
+        store.activeTool === 'measure-angle') &&
+        this.isPolygonActiveOnPage(pageIndex))
+    ) {
       floatingPropsBar?.setHoverState(false);
       this.setCanvasCursor(canvas, this.getCachedDrawingCursor());
       return;

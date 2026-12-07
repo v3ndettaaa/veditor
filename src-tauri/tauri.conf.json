@@ -5,7 +5,7 @@
   "identifier": "com.v3ndettaaa.veditor",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:5173",
+    "devUrl": "http://localhost:3000",
     "beforeBuildCommand": "npm run build:desktop",
     "frontendDist": "../dist/desktop"
   },

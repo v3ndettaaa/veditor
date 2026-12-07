@@ -7,8 +7,10 @@
 import {
   getElectronBridge,
   isDesktop,
+  registerDesktopCloseRequestHandler,
   type DefaultPdfOpenerResult
 } from '../core/platform';
+import { showAppConfirm } from '../ui/components/app-dialog';
 
 export interface FileNode {
   id: string;
@@ -140,22 +142,22 @@ export async function nativeSaveAsDialog(suggestedName: string): Promise<string 
   return path ?? null;
 }
 
-export async function nativeConfirm(message: string, title = 'veditor'): Promise<boolean> {
-  const electron = getElectronBridge();
-  if (electron) {
-    try {
-      return await electron.confirmDialog(message, title);
-    } catch {
-      return window.confirm(message);
-    }
+export async function nativeConfirm(
+  message: string,
+  title = 'veditor',
+  options?: { confirmLabel?: string; cancelLabel?: string; danger?: boolean; tone?: 'warning' | 'danger' | 'info' }
+): Promise<boolean> {
+  if (typeof document !== 'undefined' && document.body) {
+    return await showAppConfirm({
+      title,
+      message,
+      confirmLabel: options?.confirmLabel,
+      cancelLabel: options?.cancelLabel,
+      danger: options?.danger,
+      tone: options?.tone
+    });
   }
-  if (!isDesktop()) return window.confirm(message);
-  try {
-    const { confirm } = await import('@tauri-apps/plugin-dialog');
-    return await confirm(message, { title });
-  } catch {
-    return window.confirm(message);
-  }
+  return false;
 }
 
 export async function nativePickDirectory(): Promise<string | null> {
@@ -337,19 +339,56 @@ export function onNativeOpenFilePath(handler: (path: string) => void): void {
   });
 }
 
+async function forceCloseTauriWindow(): Promise<void> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('force_close_window');
+    return;
+  } catch {
+    // Fallback if running against an older Tauri binary without force_close_window
+  }
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().destroy();
+  } catch (e) {
+    console.warn('Could not destroy Tauri window:', e);
+  }
+}
+
 export async function onWindowCloseRequested(handler: () => Promise<boolean>): Promise<void> {
   const electron = getElectronBridge();
+
+  // Route our custom header Close button directly through the app close handler
+  // so it always displays our custom themed modal with zero OS fallback.
+  registerDesktopCloseRequestHandler(async () => {
+    const canClose = await handler();
+    if (!canClose) return;
+    if (electron) {
+      await electron.forceCloseWindow();
+    } else {
+      await forceCloseTauriWindow();
+    }
+  });
+
   if (electron) {
     electron.onCloseRequested(handler);
     return;
   }
   if (!isDesktop()) return;
-  const { getCurrentWindow } = await import('@tauri-apps/api/window');
-  const win = getCurrentWindow();
-  await win.onCloseRequested(async (event) => {
-    const canClose = await handler();
-    if (!canClose) event.preventDefault();
-  });
+
+  // Listen to Rust's synchronous WindowEvent::CloseRequested interception
+  // (catches Alt+F4, taskbar close, and OS-level close requests on Windows & Linux).
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    await listen('veditor://close-requested', async () => {
+      const canClose = await handler();
+      if (canClose) {
+        await forceCloseTauriWindow();
+      }
+    });
+  } catch (e) {
+    console.warn('Failed to attach Tauri close listener:', e);
+  }
 }
 
 export async function nativeCloseWindow(): Promise<void> {

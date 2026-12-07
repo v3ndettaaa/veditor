@@ -486,6 +486,33 @@ function renderAppearanceTab(app: AppSettings): string {
               'برای نمایش مجدد نوار بالا در حالت تمام‌صفحه کافی است نشانگر ماوس را به لبه بالایی ببرید یا کلید Esc را فشار دهید.'
             ),
           })}
+
+          <div class="sg-row">
+            <div class="sg-row-body">
+              <div class="sg-row-title">${tr('Window Controls (Desktop)', 'دکمه‌های پنجره (دسکتاپ)')}</div>
+              <div class="sg-row-desc">${tr('Show or hide Minimize, Maximize, and Close buttons in the top bar. Auto hides them on Hyprland and tiling window managers while keeping them on Windows and standard Linux desktops.', 'نمایش یا مخفی‌سازی دکمه‌های کوچک‌کردن، بزرگ‌کردن و بستن در نوار بالا. حالت خودکار در Hyprland و مدیرپنجره‌های کاشی‌کاری آن‌ها را مخفی و در ویندوز و دسکتاپ‌های استاندارد لینوکس نمایش می‌دهد.')}</div>
+            </div>
+            <div class="sg-segmented" role="group" aria-label="${tr('Window Controls', 'دکمه‌های پنجره')}">
+              <button
+                type="button"
+                class="sg-seg-btn ${(app.windowControlsMode || 'auto') === 'auto' ? 'is-active' : ''}"
+                data-set-window-controls="auto"
+                aria-pressed="${(app.windowControlsMode || 'auto') === 'auto'}"
+              >${tr('Auto', 'خودکار')}</button>
+              <button
+                type="button"
+                class="sg-seg-btn ${app.windowControlsMode === 'show' ? 'is-active' : ''}"
+                data-set-window-controls="show"
+                aria-pressed="${app.windowControlsMode === 'show'}"
+              >${tr('Show', 'نمایش')}</button>
+              <button
+                type="button"
+                class="sg-seg-btn ${app.windowControlsMode === 'hide' ? 'is-active' : ''}"
+                data-set-window-controls="hide"
+                aria-pressed="${app.windowControlsMode === 'hide'}"
+              >${tr('Hide', 'مخفی')}</button>
+            </div>
+          </div>
         </div>
       </section>
     </div>
@@ -581,6 +608,35 @@ function renderToolbarTab(
               </div>
             `
         }
+      </section>
+
+      <!-- Tool Popover Opening Behavior -->
+      <section class="sg-section">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Tool Popover Behavior', 'باز شدن پنجره تنظیمات ابزار')}</h3>
+        </div>
+        <div class="sg-group">
+          <div class="sg-row">
+            <div class="sg-row-body">
+              <div class="sg-row-title">${tr('Open Tool Popovers On', 'باز کردن تنظیمات ابزار با')}</div>
+              <div class="sg-row-desc">${tr('Choose whether selecting a tool opens its color and thickness popover on double-click (distraction-free) or immediately on single-click.', 'انتخاب کنید پنجره رنگ و ضخامت ابزار با دابل‌کلیک (بدون مزاحمت حین نوشتن) باز شود یا بلافاصله با تک‌کلیک.')}</div>
+            </div>
+            <div class="sg-segmented" role="group" aria-label="${tr('Open Tool Popovers On', 'باز کردن تنظیمات ابزار با')}">
+              <button
+                type="button"
+                class="sg-seg-btn ${(app.toolbarPopoverTrigger || 'double-click') === 'double-click' ? 'is-active' : ''}"
+                data-set-popover-trigger="double-click"
+                aria-pressed="${(app.toolbarPopoverTrigger || 'double-click') === 'double-click'}"
+              >${tr('Double-Click', 'دابل‌کلیک')}</button>
+              <button
+                type="button"
+                class="sg-seg-btn ${app.toolbarPopoverTrigger === 'single-click' ? 'is-active' : ''}"
+                data-set-popover-trigger="single-click"
+                aria-pressed="${app.toolbarPopoverTrigger === 'single-click'}"
+              >${tr('Single-Click', 'تک‌کلیک')}</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Unlimited Custom Tool Slots Picker (opens exact toolbar popover modal) -->

@@ -1,0 +1,394 @@
+/**
+ * Custom App-Themed Modal Dialogs (Confirm, Unsaved Changes, Prompt, Alert)
+ * Replaces native OS/browser popup boxes on Windows, Linux, and Web with
+ * crisp modals matching veditor's dark/light theme, accent color, and RTL layout.
+ */
+
+import { escapeHtml } from '../../utils/html';
+import { getIconSvg } from '../../utils/icons';
+import { tr } from '../i18n';
+
+export type AppDialogTone = 'warning' | 'danger' | 'info';
+
+export interface AppConfirmOptions {
+  title?: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: AppDialogTone;
+  danger?: boolean;
+}
+
+export interface AppAlertOptions {
+  title?: string;
+  message: string;
+  okLabel?: string;
+  tone?: AppDialogTone;
+}
+
+export interface AppPromptOptions {
+  title?: string;
+  message?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+}
+
+export type UnsavedCloseChoice = 'save' | 'discard' | 'cancel';
+
+let activeDialogOverlay: HTMLElement | null = null;
+
+function renderToneIcon(tone: AppDialogTone): string {
+  if (tone === 'danger') {
+    return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`;
+  }
+  if (tone === 'warning') {
+    return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+  }
+  return getIconSvg('info', 20);
+}
+
+function mountDialog<T>(
+  cancelValue: T,
+  buildHtml: () => string,
+  wire: (
+    overlay: HTMLElement,
+    finish: (value: T) => void
+  ) => { focusSelector?: string; onEnter?: () => void }
+): Promise<T> {
+  if (typeof document === 'undefined' || !document.body) {
+    return Promise.resolve(cancelValue);
+  }
+
+  // If a dialog is already open, focus it instead of stacking duplicates.
+  if (activeDialogOverlay && activeDialogOverlay.isConnected) {
+    const existingBtn = activeDialogOverlay.querySelector<HTMLElement>('button, input');
+    existingBtn?.focus();
+    return Promise.resolve(cancelValue);
+  }
+
+  const prevFocused = document.activeElement as HTMLElement | null;
+
+  return new Promise<T>((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay app-dialog-overlay';
+    overlay.innerHTML = buildHtml();
+    document.body.appendChild(overlay);
+    activeDialogOverlay = overlay;
+
+    let settled = false;
+    const finish = (value: T) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (activeDialogOverlay === overlay) {
+        activeDialogOverlay = null;
+      }
+      overlay.classList.add('is-closing');
+      window.setTimeout(() => {
+        overlay.remove();
+        if (prevFocused && prevFocused.isConnected) {
+          try {
+            prevFocused.focus();
+          } catch {
+            // Ignore focus restore failure
+          }
+        }
+      }, 135);
+      resolve(value);
+    };
+
+    const { focusSelector, onEnter } = wire(overlay, finish);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(cancelValue);
+      } else if (e.key === 'Enter') {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && overlay.contains(active) && active.tagName === 'BUTTON') {
+          return; // Let the focused button handle Enter natively
+        }
+        if (onEnter) {
+          e.preventDefault();
+          e.stopPropagation();
+          onEnter();
+        }
+      } else if (e.key === 'Tab') {
+        const focusables = Array.from(
+          overlay.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    overlay.addEventListener('pointerdown', (e) => {
+      if (e.target === overlay) {
+        finish(cancelValue);
+      }
+    });
+
+    window.addEventListener('keydown', onKeyDown, true);
+
+    requestAnimationFrame(() => {
+      const target = focusSelector
+        ? overlay.querySelector<HTMLElement>(focusSelector)
+        : overlay.querySelector<HTMLElement>('.app-dialog-btn.is-primary, .app-dialog-btn.is-danger, button');
+      target?.focus();
+      if (target instanceof HTMLInputElement) {
+        target.select();
+      }
+    });
+  });
+}
+
+export function showAppConfirm(options: AppConfirmOptions): Promise<boolean> {
+  if (typeof document === 'undefined' || !document.body) {
+    return Promise.resolve(false);
+  }
+  const tone: AppDialogTone = options.tone ?? (options.danger ? 'danger' : 'warning');
+  const title = options.title || tr('Confirm Action', 'تأیید عملیات');
+  const confirmLabel = options.confirmLabel || tr('Continue', 'ادامه');
+  const cancelLabel = options.cancelLabel || tr('Cancel', 'انصراف');
+  const confirmClass = options.danger || tone === 'danger' ? 'is-danger' : 'is-primary';
+
+  return mountDialog<boolean>(
+    false,
+    () => `
+      <div class="modal-dialog app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+        <div class="app-dialog-header">
+          <div class="app-dialog-icon is-${tone}">${renderToneIcon(tone)}</div>
+          <div class="app-dialog-copy">
+            <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
+            <p id="app-dialog-desc" class="app-dialog-message">${escapeHtml(options.message)}</p>
+          </div>
+          <button type="button" class="app-dialog-close" data-dialog-action="cancel" aria-label="${escapeHtml(cancelLabel)}" title="${escapeHtml(cancelLabel)}">
+            ${getIconSvg('close', 14)}
+          </button>
+        </div>
+        <div class="app-dialog-actions">
+          <button type="button" class="app-dialog-btn is-secondary" data-dialog-action="cancel">
+            ${escapeHtml(cancelLabel)}
+          </button>
+          <button type="button" class="app-dialog-btn ${confirmClass}" data-dialog-action="confirm">
+            ${escapeHtml(confirmLabel)}
+          </button>
+        </div>
+      </div>
+    `,
+    (overlay: HTMLElement, finish: (val: boolean) => void) => {
+      overlay.querySelectorAll('[data-dialog-action="cancel"]').forEach((btn: Element) => {
+        btn.addEventListener('click', () => finish(false));
+      });
+      overlay.querySelector('[data-dialog-action="confirm"]')?.addEventListener('click', () => finish(true));
+      return {
+        focusSelector: '[data-dialog-action="confirm"]',
+        onEnter: () => finish(true)
+      };
+    }
+  );
+}
+
+export function showAppAlert(options: AppAlertOptions): Promise<void> {
+  if (typeof document === 'undefined' || !document.body) {
+    return Promise.resolve();
+  }
+  const tone: AppDialogTone = options.tone ?? 'info';
+  const title = options.title || tr('Notice', 'اطلاع‌رسانی');
+  const okLabel = options.okLabel || tr('OK', 'باشه');
+
+  return mountDialog<void>(
+    undefined,
+    () => `
+      <div class="modal-dialog app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+        <div class="app-dialog-header">
+          <div class="app-dialog-icon is-${tone}">${renderToneIcon(tone)}</div>
+          <div class="app-dialog-copy">
+            <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
+            <p id="app-dialog-desc" class="app-dialog-message">${escapeHtml(options.message)}</p>
+          </div>
+          <button type="button" class="app-dialog-close" data-dialog-action="ok" aria-label="${escapeHtml(okLabel)}">
+            ${getIconSvg('close', 14)}
+          </button>
+        </div>
+        <div class="app-dialog-actions">
+          <button type="button" class="app-dialog-btn is-primary" data-dialog-action="ok">
+            ${escapeHtml(okLabel)}
+          </button>
+        </div>
+      </div>
+    `,
+    (overlay: HTMLElement, finish: (val: void) => void) => {
+      overlay.querySelectorAll('[data-dialog-action="ok"]').forEach((btn: Element) => {
+        btn.addEventListener('click', () => finish(undefined));
+      });
+      return {
+        focusSelector: '[data-dialog-action="ok"]',
+        onEnter: () => finish(undefined)
+      };
+    }
+  );
+}
+
+export function showAppPrompt(options: AppPromptOptions): Promise<string | null> {
+  if (typeof document === 'undefined' || !document.body) {
+    return Promise.resolve(null);
+  }
+  const title = options.title || tr('Rename', 'تغییر نام');
+  const confirmLabel = options.confirmLabel || tr('Save', 'ذخیره');
+  const cancelLabel = options.cancelLabel || tr('Cancel', 'انصراف');
+
+  return mountDialog<string | null>(
+    null,
+    () => `
+      <div class="modal-dialog app-dialog" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title">
+        <div class="app-dialog-header">
+          <div class="app-dialog-icon is-info">${getIconSvg('edit', 18)}</div>
+          <div class="app-dialog-copy">
+            <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
+            ${options.message ? `<p class="app-dialog-message">${escapeHtml(options.message)}</p>` : ''}
+          </div>
+          <button type="button" class="app-dialog-close" data-dialog-action="cancel" aria-label="${escapeHtml(cancelLabel)}">
+            ${getIconSvg('close', 14)}
+          </button>
+        </div>
+        <div class="app-dialog-body">
+          <input
+            type="text"
+            class="app-dialog-input"
+            id="app-dialog-prompt-input"
+            value="${escapeHtml(options.defaultValue || '')}"
+            placeholder="${escapeHtml(options.placeholder || '')}"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <div class="app-dialog-actions">
+          <button type="button" class="app-dialog-btn is-secondary" data-dialog-action="cancel">
+            ${escapeHtml(cancelLabel)}
+          </button>
+          <button type="button" class="app-dialog-btn is-primary" data-dialog-action="confirm">
+            ${escapeHtml(confirmLabel)}
+          </button>
+        </div>
+      </div>
+    `,
+    (overlay: HTMLElement, finish: (val: string | null) => void) => {
+      const input = overlay.querySelector<HTMLInputElement>('#app-dialog-prompt-input');
+      const submit = () => {
+        const val = (input?.value || '').trim();
+        finish(val ? val : null);
+      };
+      overlay.querySelectorAll('[data-dialog-action="cancel"]').forEach((btn: Element) => {
+        btn.addEventListener('click', () => finish(null));
+      });
+      overlay.querySelector('[data-dialog-action="confirm"]')?.addEventListener('click', submit);
+      return {
+        focusSelector: '#app-dialog-prompt-input',
+        onEnter: submit
+      };
+    }
+  );
+}
+
+/**
+ * Custom app-themed dialog shown when closing veditor (or closing dirty tabs)
+ * while one or more documents have unsaved edits.
+ */
+export function showUnsavedCloseDialog(docNames: string[]): Promise<UnsavedCloseChoice> {
+  if (typeof document === 'undefined' || !document.body) {
+    return Promise.resolve('cancel');
+  }
+  const multiple = docNames.length > 1;
+  const title = tr('Unsaved Changes', 'تغییرات ذخیره‌نشده');
+  const message = multiple
+    ? tr(
+        `You have unsaved changes in ${docNames.length} open documents. Save before closing?`,
+        `در ${docNames.length} سند باز تغییرات ذخیره‌نشده وجود دارد. پیش از بستن ذخیره شوند؟`
+      )
+    : tr(
+        'Do you want to save your changes before closing veditor?',
+        'آیا می‌خواهید پیش از بستن برنامه تغییرات خود را ذخیره کنید؟'
+      );
+
+  const visibleNames = docNames.slice(0, 4);
+  const extraCount = docNames.length - visibleNames.length;
+
+  return mountDialog<UnsavedCloseChoice>(
+    'cancel',
+    () => `
+      <div class="modal-dialog app-dialog is-unsaved" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+        <div class="app-dialog-header">
+          <div class="app-dialog-icon is-warning">${renderToneIcon('warning')}</div>
+          <div class="app-dialog-copy">
+            <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
+            <p id="app-dialog-desc" class="app-dialog-message">${escapeHtml(message)}</p>
+          </div>
+          <button type="button" class="app-dialog-close" data-dialog-action="cancel" aria-label="${escapeHtml(tr('Cancel', 'انصراف'))}">
+            ${getIconSvg('close', 14)}
+          </button>
+        </div>
+
+        ${visibleNames.length > 0 ? `
+          <div class="app-dialog-files">
+            ${visibleNames
+              .map(
+                (name) => `
+                  <div class="app-dialog-file-item">
+                    <span class="app-dialog-file-icon" aria-hidden="true">${getIconSvg('fileText', 13)}</span>
+                    <span class="app-dialog-file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+                    <span class="app-dialog-file-dot" aria-hidden="true"></span>
+                  </div>
+                `
+              )
+              .join('')}
+            ${extraCount > 0 ? `
+              <div class="app-dialog-file-more">
+                ${escapeHtml(tr(`+${extraCount} more unsaved document${extraCount > 1 ? 's' : ''}`, `+${extraCount} سند ذخیره‌نشده دیگر`))}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+
+        <div class="app-dialog-actions is-split">
+          <button type="button" class="app-dialog-btn is-danger-ghost" data-dialog-action="discard">
+            ${escapeHtml(tr("Don't Save", 'بدون ذخیره ببند'))}
+          </button>
+          <div class="app-dialog-actions-right">
+            <button type="button" class="app-dialog-btn is-secondary" data-dialog-action="cancel">
+              ${escapeHtml(tr('Cancel', 'انصراف'))}
+            </button>
+            <button type="button" class="app-dialog-btn is-primary" data-dialog-action="save">
+              ${getIconSvg('save', 14)}
+              <span>${escapeHtml(tr('Save & Close', 'ذخیره و بستن'))}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `,
+    (overlay: HTMLElement, finish: (val: UnsavedCloseChoice) => void) => {
+      overlay.querySelectorAll('[data-dialog-action="cancel"]').forEach((btn: Element) => {
+        btn.addEventListener('click', () => finish('cancel'));
+      });
+      overlay.querySelector('[data-dialog-action="discard"]')?.addEventListener('click', () => finish('discard'));
+      overlay.querySelector('[data-dialog-action="save"]')?.addEventListener('click', () => finish('save'));
+      return {
+        focusSelector: '[data-dialog-action="save"]',
+        onEnter: () => finish('save')
+      };
+    }
+  );
+}

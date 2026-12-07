@@ -19,6 +19,7 @@ import { openContextMenu, type MenuEntry } from './context-menu';
 import {
   isDesktop,
   isTauri,
+  detectTilingWM,
   minimizeDesktopWindow,
   toggleMaximizeDesktopWindow,
   closeDesktopWindow,
@@ -36,6 +37,7 @@ export class HeaderComponent {
   private _isFullscreen = false;
   private _dropdownOpen = false;
   private _isDesktop = false;
+  private _isTilingWM = false;
   private _isMaximized = false;
   private _unsubMaximized: (() => void) | null = null;
 
@@ -117,6 +119,12 @@ export class HeaderComponent {
     document.body.classList.toggle('has-custom-titlebar', this._isDesktop);
 
     if (this._isDesktop) {
+      void detectTilingWM().then((tiling) => {
+        if (this._isTilingWM !== tiling) {
+          this._isTilingWM = tiling;
+          this.render();
+        }
+      });
       void isDesktopWindowMaximized().then((max) => {
         this.setMaximizedState(max);
       });
@@ -269,7 +277,17 @@ export class HeaderComponent {
     const isNotebook = notebookController.isNotebook(activeDoc);
     const fullscreen = isFullscreen();
 
-    const isUnifiedLanding = !this._isDesktop && !activeDoc && tabs.length === 0;
+    const winControlsMode = store.appSettings.windowControlsMode || 'auto';
+    const showWindowControls =
+      this._isDesktop &&
+      (winControlsMode === 'show'
+        ? true
+        : winControlsMode === 'hide'
+          ? false
+          : !this._isTilingWM);
+    document.body.classList.toggle('has-window-controls', showWindowControls);
+
+    const isUnifiedLanding = !showWindowControls && !activeDoc && tabs.length === 0;
     document.body.classList.toggle('is-landing-unified-header', isUnifiedLanding);
 
     if (tabs.length === 0 && this._dropdownOpen) {
@@ -286,7 +304,7 @@ export class HeaderComponent {
         const annotCount = d ? Object.values(d.annotations).reduce((sum, arr) => sum + arr.length, 0) : 0;
         return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
-      lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0
+      lang, theme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0, showWindowControls ? 1 : 0
     ].join('|');
     if (renderKey === this._lastRenderKey && this._container.innerHTML !== '') return;
     this._lastRenderKey = renderKey;
@@ -484,7 +502,7 @@ export class HeaderComponent {
           ${getIconSvg('settings', 16)}
         </button>
 
-        ${this._isDesktop ? `
+        ${showWindowControls ? `
           <span class="header-win-divider" aria-hidden="true"></span>
           <div class="header-win-controls" role="group" aria-label="${fa ? 'کنترل‌های پنجره' : 'Window controls'}">
             <button type="button" id="header-win-min-btn" class="header-win-btn is-minimize" title="${fa ? 'کوچک‌کردن' : 'Minimize'}" aria-label="${fa ? 'کوچک‌کردن' : 'Minimize'}">
@@ -575,7 +593,7 @@ export class HeaderComponent {
       store.setSettingsModalOpen(true);
     });
 
-    if (this._isDesktop) {
+    if (showWindowControls) {
       this._container.querySelector('#header-win-min-btn')?.addEventListener('click', () => {
         void minimizeDesktopWindow();
       });

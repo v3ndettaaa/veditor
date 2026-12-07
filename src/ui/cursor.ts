@@ -13,7 +13,7 @@
 
 import { store } from '../core/store';
 import { DrawingCursorType, ToolType } from '../core/types';
-import { isElectron, detectUserOs } from '../core/platform';
+import { isElectron, isTauri, detectUserOs } from '../core/platform';
 import { getDevicePixelRatio } from '../utils/dpi';
 
 /** Largest cursor image a browser will accept, in physical px. */
@@ -163,11 +163,25 @@ export function onCrossCursorAssetReady(_listener: () => void): () => void {
 }
 
 function buildCrosshairSvg(): { svg: string; hotspotX: number; hotspotY: number } {
-  // Render the exact Windows Pen diamond PNG asset at crisp 15x15 CSS px in the floating overlay.
+  // Render the exact Windows Pen diamond PNG asset synchronously from inline data URL at 15x15 CSS px.
   const svg =
-    `<img src="${CROSS_CURSOR_ASSET_PATH}" width="${CROSS_CURSOR_CSS_SIZE}" height="${CROSS_CURSOR_CSS_SIZE}" alt="" draggable="false" ` +
+    `<img src="${CROSS_CURSOR_PNG_15_DATA_URL}" width="${CROSS_CURSOR_CSS_SIZE}" height="${CROSS_CURSOR_CSS_SIZE}" alt="" draggable="false" ` +
     `style="display:block;width:${CROSS_CURSOR_CSS_SIZE}px;height:${CROSS_CURSOR_CSS_SIZE}px;pointer-events:none;user-select:none;"/>`;
   return { svg, hotspotX: CROSS_CURSOR_HOTSPOT, hotspotY: CROSS_CURSOR_HOTSPOT };
+}
+
+/** Crisp inline vector crosshair for polygon/shape/measurement tools (visible on both light and dark PDFs). */
+function buildPrecisionCrosshairSvg(): { svg: string; size: number; hotspotX: number; hotspotY: number } {
+  const size = 21;
+  const c = 10.5;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" fill="none">` +
+    `<path d="M10.5 2V7.5M10.5 13.5V19M2 10.5H7.5M13.5 10.5H19" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" opacity="0.92"/>` +
+    `<path d="M10.5 2V7.5M10.5 13.5V19M2 10.5H7.5M13.5 10.5H19" stroke="#0f172a" stroke-width="1.4" stroke-linecap="round"/>` +
+    `<circle cx="${c}" cy="${c}" r="2" fill="#ffffff" opacity="0.92"/>` +
+    `<circle cx="${c}" cy="${c}" r="1.15" fill="#0f172a"/>` +
+    `</svg>`;
+  return { svg, size, hotspotX: c, hotspotY: c };
 }
 
 /** Windows Pen / Windows Ink diamond-and-dots cursor backed by the 15x15 pre-scaled PNG asset. */
@@ -272,9 +286,15 @@ export function shouldUseFloatingToolCursor(
     if (detectUserOs() === 'windows' && isCrosshairOptionSelected(tool, style)) {
       return false;
     }
-    // On Linux Electron (Wayland/X11), render drawing/writing tool cursors via the
-    // 0ms GPU floating overlay with `cursor: none` so Ozone/Xcursor never reverts them.
+    // On Linux Electron (Wayland/X11), render drawing/writing/shape tool cursors via the
+    // 0ms GPU floating overlay with `cursor: none` so Ozone/Xcursor never reverts or drops them.
     return tool !== 'select' && tool !== 'hand';
+  }
+  // On Linux Tauri (WebKitGTK on Wayland/Hyprland/X11), native/SVG cursors for shape tools
+  // like polygon can fail to display or disappear under custom cursor themes — use the
+  // floating GPU cursor overlay for non-brush drawing tools (polygon, shapes, measure, etc.).
+  if (isTauri() && detectUserOs() === 'linux' && tool !== 'select' && tool !== 'hand' && brushWidth(tool) === null) {
+    return true;
   }
   if (tool === 'eraser') {
     const eraserCursor = store.toolSettings.eraserCursor || 'circle';
@@ -364,8 +384,9 @@ export function buildFloatingToolCursorSpec(
     return { svg, hotspotX, hotspotY, sig: 'pen|nib' };
   }
 
-  // Shapes, text, stamp, signature, measure, and lasso tools use a crisp vector crosshair on Electron.
-  const { svg, hotspotX, hotspotY } = buildCrosshairSvg();
+  // Shapes (polygon, rectangle, ellipse, line, arrow), text, stamp, signature, measure,
+  // and lasso tools use a crisp inline vector crosshair so it always renders synchronously on Linux.
+  const { svg, hotspotX, hotspotY } = buildPrecisionCrosshairSvg();
   return { svg, hotspotX, hotspotY, sig: `${tool}|crosshair` };
 }
 
@@ -388,7 +409,10 @@ export function drawingCursorValue(
   }
 
   const width = brushWidth(tool);
-  if (width === null) return 'crosshair';
+  if (width === null) {
+    const { svg, size } = buildPrecisionCrosshairSvg();
+    return svgCursor(svg, size);
+  }
 
   const onScreen = width * zoom;
 

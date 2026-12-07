@@ -371,6 +371,16 @@ export class SettingsModalComponent {
       });
     });
 
+    // Desktop window controls visibility mode (Auto / Show / Hide)
+    this._container.querySelectorAll<HTMLElement>('[data-set-window-controls]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-set-window-controls') as AppSettings['windowControlsMode'] | null;
+        if (mode === 'auto' || mode === 'show' || mode === 'hide') {
+          store.updateAppSettings({ windowControlsMode: mode });
+        }
+      });
+    });
+
     // Custom Toolbar Tool Picker — opens the exact Goodnotes-style tool popover modal
     this._container.querySelectorAll<HTMLElement>('[data-composer-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -557,6 +567,16 @@ export class SettingsModalComponent {
     toolbarEdgeBarToggle?.addEventListener('change', () => {
       store.updateAppSettings({ toolbarEdgeBar: toolbarEdgeBarToggle.checked });
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    });
+
+    // Tool popover click trigger (double-click vs single-click)
+    this._container.querySelectorAll<HTMLElement>('[data-set-popover-trigger]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const trigger = btn.getAttribute('data-set-popover-trigger') as AppSettings['toolbarPopoverTrigger'] | null;
+        if (trigger === 'double-click' || trigger === 'single-click') {
+          store.updateAppSettings({ toolbarPopoverTrigger: trigger });
+        }
+      });
     });
 
     // Pen & Input switches

@@ -270,6 +270,53 @@ function registerIpcHandlers() {
     return first;
   });
 
+  ipcMain.handle('system:is-tiling-wm', () => {
+    if (process.platform !== 'linux') return false;
+    const env = process.env;
+    if (
+      env.HYPRLAND_INSTANCE_SIGNATURE ||
+      env.SWAYSOCK ||
+      env.I3SOCK ||
+      env.NIRI_SOCKET ||
+      env.RIVER_SOCKET ||
+      env.BSPWM_SOCKET
+    ) {
+      return true;
+    }
+    const rawDesktop = [
+      env.XDG_CURRENT_DESKTOP,
+      env.XDG_SESSION_DESKTOP,
+      env.DESKTOP_SESSION,
+      env.GDMSESSION,
+      env.WINDOWMANAGER
+    ]
+      .filter(Boolean)
+      .join(':')
+      .toLowerCase();
+    const tilingKeywords = [
+      'hyprland',
+      'sway',
+      'i3',
+      'niri',
+      'river',
+      'bspwm',
+      'awesome',
+      'dwm',
+      'qtile',
+      'xmonad',
+      'herbstluftwm',
+      'leftwm',
+      'wayfire',
+      'labwc',
+      'spectrwm',
+      'stumpwm',
+      'ratpoison',
+      'dwl',
+      'mango'
+    ];
+    return tilingKeywords.some((kw) => rawDesktop.split(/[:\s/,-]+/).includes(kw));
+  });
+
   ipcMain.handle('system:set-default-pdf-opener', async () => {
     try {
       return await registerDefaultPdfOpener({

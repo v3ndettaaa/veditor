@@ -60,7 +60,14 @@ import { t, tr } from './ui/i18n';
 import { LandingPageComponent } from './ui/components/landing-page';
 import { isExternalFileDragTypes } from './ui/library-state';
 import { initAppearanceSync } from './ui/theme';
-import { drawingCursorValue, buildFloatingToolCursorSpec, onCrossCursorAssetReady, getCrossCursorAssetVersion } from './ui/cursor';
+import {
+  drawingCursorValue,
+  buildFloatingToolCursorSpec,
+  shouldUseFloatingToolCursor,
+  onCrossCursorAssetReady,
+  getCrossCursorAssetVersion
+} from './ui/cursor';
+import { showUnsavedCloseDialog } from './ui/components/app-dialog';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
 import { stampTool } from './annotations/tools/stamp';
 import { signatureTool } from './annotations/tools/signature';
@@ -427,16 +434,18 @@ class VeditorApp {
     // 6b. Paste images copied outside the editor straight onto the page.
     this.setupClipboardImagePaste();
 
-    // 7. Check URL parameters
-    await this.checkUrlParams();
-
-    // 7b. Desktop-only native integration: confirm before the OS actually
-    // closes the window, resume a file double-clicked via the registered
-    // file association, and open whatever file this process was launched
-    // with (or that a second launch forwarded through single-instance).
+    // 7a. Register desktop close guard BEFORE awaiting URL/session restore so
+    //     clicking Close or Alt+F4 immediately after launch always uses our custom dialog.
     if (isDesktop()) {
       void onWindowCloseRequested(() => this.confirmAppClose());
       onNativeOpenFilePath((path) => { void this.openNativeFile(path); });
+    }
+
+    // 7. Check URL parameters
+    await this.checkUrlParams();
+
+    // 7b. Resume a file double-clicked via the registered file association
+    if (isDesktop()) {
       void takeStartupFilePath().then((path) => {
         if (path && !store.activeDocument) void this.openNativeFile(path);
       });
@@ -3671,6 +3680,13 @@ class VeditorApp {
             (store.activeTool === 'polygon' || store.activeTool === 'measure-area' || store.activeTool === 'measure-angle') &&
             pointerHandler.isPolygonActiveOnPage(pageIndex)
           ) {
+            if (
+              shouldUseFloatingToolCursor(store.activeTool, store.toolSettings.drawingCursor || 'pen') &&
+              canvas.style.cursor !== 'none'
+            ) {
+              canvas.style.cursor = 'none';
+              this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
+            }
             const p = this._renderedPages.get(pageIndex);
             const scratchReady = Boolean(
               p && (p.scratchCanvas.width > 1 || (p.scratchChunkCanvas && p.scratchChunkCanvas.width > 1))
@@ -4243,6 +4259,7 @@ class VeditorApp {
 
   private syncFloatingCursorVisibilityForCanvas(canvas: HTMLCanvasElement): void {
     if (canvas.style.cursor !== 'none') {
+      document.body.classList.remove('writing-cursor-locked');
       this.hideFloatingToolCursor();
       return;
     }
@@ -5151,25 +5168,42 @@ class VeditorApp {
    * position, then asks before quitting if anything is unsaved. Returning
    * false cancels the OS close request.
    */
+  private _closeConfirmInFlight = false;
+
   private async confirmAppClose(): Promise<boolean> {
-    await flushAutoSave();
-    await flushPendingSessionSave();
-    for (const doc of store.openDocuments.values()) {
-      await flushDocPosition(doc);
+    if (this._closeConfirmInFlight) return false;
+    this._closeConfirmInFlight = true;
+    try {
+      await flushAutoSave();
+      await flushPendingSessionSave();
+      for (const doc of store.openDocuments.values()) {
+        await flushDocPosition(doc);
+      }
+      const dirty = [...store.openDocuments.values()].filter(doc => isDocumentDirty(doc.id));
+      if (dirty.length === 0) return true;
+
+      const choice = await showUnsavedCloseDialog(dirty.map(d => d.name));
+      if (choice === 'cancel') return false;
+      if (choice === 'discard') return true;
+
+      // Save each dirty document before closing; cancel close if the user cancels a save dialog or saving fails.
+      const prevActiveId = store.activeDocument?.id ?? null;
+      for (const doc of dirty) {
+        if (store.activeDocument?.id !== doc.id) {
+          store.switchDocumentTab(doc.id);
+        }
+        await saveActiveDocument();
+        if (isDocumentDirty(doc.id)) {
+          if (prevActiveId && store.openDocuments.has(prevActiveId) && store.activeDocument?.id !== prevActiveId) {
+            store.switchDocumentTab(prevActiveId);
+          }
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      this._closeConfirmInFlight = false;
     }
-    const dirty = [...store.openDocuments.values()].filter(doc => isDocumentDirty(doc.id));
-    if (dirty.length === 0) return true;
-    const names = dirty.map(d => d.name).join(', ');
-    const message = dirty.length > 1
-      ? tr(
-          `You have unsaved changes in ${dirty.length} documents (${names}). Quit without saving?`,
-          `تغییرات ذخیره‌نشده در ${dirty.length} سند (${names}) وجود دارد. بدون ذخیره خارج می‌شوید؟`
-        )
-      : tr(
-          `"${names}" has unsaved changes. Quit without saving?`,
-          `سند «${names}» تغییرات ذخیره‌نشده دارد. بدون ذخیره خارج می‌شوید؟`
-        );
-    return nativeConfirm(message, tr('Unsaved changes', 'تغییرات ذخیره‌نشده'));
   }
 
   private resolveWebPdfUrl(rawUrl: string): string {

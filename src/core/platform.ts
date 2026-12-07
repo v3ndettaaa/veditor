@@ -185,7 +185,17 @@ export async function isDesktopWindowMaximized(): Promise<boolean> {
   return false;
 }
 
+let _desktopCloseRequestHandler: (() => Promise<void>) | null = null;
+
+export function registerDesktopCloseRequestHandler(handler: () => Promise<void>): void {
+  _desktopCloseRequestHandler = handler;
+}
+
 export async function closeDesktopWindow(): Promise<void> {
+  if (_desktopCloseRequestHandler) {
+    await _desktopCloseRequestHandler();
+    return;
+  }
   const electron = getElectronBridge();
   if (electron) {
     await electron.closeWindow();

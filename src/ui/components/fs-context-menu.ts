@@ -8,6 +8,8 @@
 import { getElectronBridge } from '../../core/platform';
 import { nativeRenameFile, nativeRemoveFile, FileNode } from '../../io/native-fs';
 import { showToast } from './toast';
+import { showAppConfirm, showAppPrompt } from './app-dialog';
+import { tr } from '../i18n';
 
 export function escapeHtml(str: string): string {
   return str
@@ -91,7 +93,12 @@ export class FSContextMenu {
 
     menu.querySelector('#ctx-action-rename')?.addEventListener('click', async () => {
       this.dismiss();
-      const newName = window.prompt('Enter new filename:', node.name);
+      const newName = await showAppPrompt({
+        title: tr('Rename File', 'تغییر نام فایل'),
+        message: tr('Enter a new name for this item:', 'نام جدید را وارد کنید:'),
+        defaultValue: node.name,
+        confirmLabel: tr('Rename', 'تغییر نام')
+      });
       if (!newName || newName === node.name) return;
 
       const parentDir = node.path.substring(0, Math.max(node.path.lastIndexOf('/'), node.path.lastIndexOf('\\')));
@@ -99,24 +106,33 @@ export class FSContextMenu {
 
       const renamed = await nativeRenameFile(node.path, newPath);
       if (renamed) {
-        showToast(`Renamed to ${newName}`, 'success');
+        showToast(tr(`Renamed to ${newName}`, `نام فایل به ${newName} تغییر یافت`), 'success');
         if (options.onReloadNeeded) options.onReloadNeeded();
       } else {
-        showToast('Could not rename file', 'error');
+        showToast(tr('Could not rename file', 'تغییر نام فایل انجام نشد'), 'error');
       }
     });
 
     menu.querySelector('#ctx-action-delete')?.addEventListener('click', async () => {
       this.dismiss();
-      const confirmed = window.confirm(`Are you sure you want to delete "${node.name}"?`);
+      const confirmed = await showAppConfirm({
+        title: tr('Delete File', 'حذف فایل'),
+        message: tr(
+          `Are you sure you want to permanently delete "${node.name}"?`,
+          `آیا مطمئن هستید که می‌خواهید «${node.name}» را برای همیشه حذف کنید؟`
+        ),
+        confirmLabel: tr('Delete', 'حذف'),
+        tone: 'danger',
+        danger: true
+      });
       if (!confirmed) return;
 
       const removed = await nativeRemoveFile(node.path);
       if (removed) {
-        showToast(`Deleted ${node.name}`, 'success');
+        showToast(tr(`Deleted ${node.name}`, `فایل ${node.name} حذف شد`), 'success');
         if (options.onReloadNeeded) options.onReloadNeeded();
       } else {
-        showToast('Could not delete file', 'error');
+        showToast(tr('Could not delete file', 'حذف فایل انجام نشد'), 'error');
       }
     });
 

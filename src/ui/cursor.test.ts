@@ -4,7 +4,6 @@ import {
   shouldUseFloatingToolCursor,
   buildFloatingToolCursorSpec,
   drawingCursorValue,
-  CROSS_CURSOR_ASSET_PATH,
   CROSS_CURSOR_PNG_15_DATA_URL
 } from './cursor';
 import { store } from '../core/store';
@@ -114,11 +113,19 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
       expect(penCrosshairSpec!.hotspotX).toBe(7);
       expect(penCrosshairSpec!.hotspotY).toBe(7);
       expect(penCrosshairSpec!.svg).toContain('width="15" height="15"');
-      expect(penCrosshairSpec!.svg).toContain(CROSS_CURSOR_ASSET_PATH);
+      expect(penCrosshairSpec!.svg).toContain(CROSS_CURSOR_PNG_15_DATA_URL);
 
       const rectSpec = buildFloatingToolCursorSpec('rectangle', 'pen', 1.0, true);
       expect(rectSpec).not.toBeNull();
       expect(rectSpec!.sig).toBe('rectangle|crosshair');
+      expect(rectSpec!.svg).toContain('<svg');
+
+      const polySpec = buildFloatingToolCursorSpec('polygon', 'pen', 1.0, true);
+      expect(polySpec).not.toBeNull();
+      expect(polySpec!.sig).toBe('polygon|crosshair');
+      expect(polySpec!.svg).toContain('<svg');
+      expect(polySpec!.hotspotX).toBe(10.5);
+      expect(polySpec!.hotspotY).toBe(10.5);
 
       const hlSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 1.25, true);
       expect(hlSpec).not.toBeNull();
@@ -130,6 +137,7 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
         expect(drawingCursorValue('highlighter', 'pen', 1.0)).toBe('none');
         expect(drawingCursorValue('eraser', 'pen', 1.0)).toBe('none');
         expect(drawingCursorValue('rectangle', 'pen', 1.0)).toBe('none');
+        expect(drawingCursorValue('polygon', 'pen', 1.0)).toBe('none');
         expect(drawingCursorValue('select', 'pen', 1.0)).toBe('default');
         expect(drawingCursorValue('hand', 'pen', 1.0)).toBe('grab');
       });

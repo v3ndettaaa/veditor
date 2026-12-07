@@ -1,12 +1,17 @@
 use serde::Serialize;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use tauri::{Emitter, Manager};
 
 /// First `.pdf` (or any existing file) path passed on the command line that
 /// launched this process, e.g. via a double-clicked file association.
 /// Read once by the frontend on startup through [`take_startup_file`].
 struct StartupFile(std::sync::Mutex<Option<String>>);
+
+/// Set to true right before programmatically closing the main window after the
+/// frontend custom unsaved-changes dialog approves the close.
+struct AllowClose(AtomicBool);
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -201,6 +206,17 @@ async fn set_default_pdf_opener() -> Result<DefaultPdfResult, String> {
 #[tauri::command]
 fn take_startup_file(state: tauri::State<StartupFile>) -> Option<String> {
     state.0.lock().unwrap().take()
+}
+
+/// Closes the main window immediately after the frontend custom dialog approves exit.
+#[tauri::command]
+fn force_close_window(app: tauri::AppHandle, state: tauri::State<AllowClose>) {
+    state.0.store(true, AtomicOrdering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.destroy();
+    } else {
+        app.exit(0);
+    }
 }
 
 /// Returns true on Linux when running under Hyprland or another tiling WM where
@@ -409,10 +425,27 @@ pub fn run() {
             std::env::args(),
             std::env::current_dir().ok().as_deref(),
         ))))
+        .manage(AllowClose(AtomicBool::new(false)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let allow = window
+                        .app_handle()
+                        .state::<AllowClose>()
+                        .0
+                        .load(AtomicOrdering::SeqCst);
+                    if !allow {
+                        api.prevent_close();
+                        let _ = window.emit("veditor://close-requested", ());
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             take_startup_file,
+            force_close_window,
             is_tiling_wm,
             native_read_pdf_fast,
             native_write_pdf_fast,
