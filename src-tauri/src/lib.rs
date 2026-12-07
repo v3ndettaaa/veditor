@@ -203,6 +203,72 @@ fn take_startup_file(state: tauri::State<StartupFile>) -> Option<String> {
     state.0.lock().unwrap().take()
 }
 
+/// Returns true on Linux when running under Hyprland or another tiling WM where
+/// traditional Minimize/Maximize/Close window controls are redundant.
+#[tauri::command]
+fn is_tiling_wm() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        for var in [
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "SWAYSOCK",
+            "I3SOCK",
+            "NIRI_SOCKET",
+            "RIVER_SOCKET",
+            "BSPWM_SOCKET",
+        ] {
+            if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+                return true;
+            }
+        }
+        let mut combined = String::new();
+        for var in [
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_DESKTOP",
+            "DESKTOP_SESSION",
+            "GDMSESSION",
+            "WINDOWMANAGER",
+        ] {
+            if let Ok(val) = std::env::var(var) {
+                if !combined.is_empty() {
+                    combined.push(':');
+                }
+                combined.push_str(&val.to_ascii_lowercase());
+            }
+        }
+        let tokens: Vec<&str> = combined
+            .split(|c: char| matches!(c, ':' | ' ' | '/' | ',' | '-'))
+            .filter(|t| !t.is_empty())
+            .collect();
+        const TILING_WMS: &[&str] = &[
+            "hyprland",
+            "sway",
+            "i3",
+            "niri",
+            "river",
+            "bspwm",
+            "awesome",
+            "dwm",
+            "qtile",
+            "xmonad",
+            "herbstluftwm",
+            "leftwm",
+            "wayfire",
+            "labwc",
+            "spectrwm",
+            "stumpwm",
+            "ratpoison",
+            "dwl",
+            "mango",
+        ];
+        return tokens.iter().any(|tok| TILING_WMS.contains(tok));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Fast zero-JSON-overhead binary PDF reader executed on a native worker thread.
 #[tauri::command]
 async fn native_read_pdf_fast(path: String) -> Result<tauri::ipc::Response, String> {
@@ -347,6 +413,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             take_startup_file,
+            is_tiling_wm,
             native_read_pdf_fast,
             native_write_pdf_fast,
             native_build_file_tree,

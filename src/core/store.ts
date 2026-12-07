@@ -151,6 +151,8 @@ class StateStore {
     targetDPI: 150,
     toolbarDock: 'top',
     toolbarEdgeBar: false,
+    toolbarPopoverTrigger: 'double-click',
+    windowControlsMode: 'auto',
     customPalette: [],
     removedDefaultColors: [],
     checkUpdatesOnStartup: true
@@ -956,6 +958,8 @@ class StateStore {
       targetDPI: 150,
       toolbarDock: 'top',
       toolbarFloatPos: undefined,
+      toolbarPopoverTrigger: 'double-click',
+      windowControlsMode: 'auto',
       customPalette: [],
       removedDefaultColors: [],
       checkUpdatesOnStartup: true

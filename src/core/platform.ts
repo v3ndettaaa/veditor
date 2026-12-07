@@ -34,6 +34,7 @@ export interface ElectronBridge {
   getVersion(): Promise<string>;
   takeStartupFile(): Promise<string | null>;
   setDefaultPdfOpener?(): Promise<DefaultPdfOpenerResult>;
+  isTilingWM?(): Promise<boolean>;
   openPdfDialog(): Promise<{ path: string; bytes: Uint8Array } | null>;
   savePdfDialog(suggestedName: string): Promise<string | null>;
   confirmDialog(message: string, title?: string): Promise<boolean>;
@@ -95,6 +96,39 @@ export function detectUserOs(): UserOsType {
     if (raw.includes('linux') || raw.includes('x11')) return 'linux';
   }
   return 'unknown';
+}
+
+let _tilingWmPromise: Promise<boolean> | null = null;
+
+/**
+ * Detects whether the desktop app is running inside a Linux tiling window
+ * manager (Hyprland, Sway, i3, Niri, River, bspwm, Awesome, dwm, etc.) where
+ * traditional Min/Max/Close window buttons are redundant.
+ * Always resolves to `false` on Windows, macOS, and Web/Extension builds.
+ */
+export function detectTilingWM(): Promise<boolean> {
+  if (_tilingWmPromise) return _tilingWmPromise;
+  _tilingWmPromise = (async () => {
+    if (detectUserOs() !== 'linux') return false;
+    const electron = getElectronBridge();
+    if (electron?.isTilingWM) {
+      try {
+        return Boolean(await electron.isTilingWM());
+      } catch {
+        return false;
+      }
+    }
+    if (isTauri()) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        return Boolean(await invoke<boolean>('is_tiling_wm'));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  })();
+  return _tilingWmPromise;
 }
 
 export async function minimizeDesktopWindow(): Promise<void> {

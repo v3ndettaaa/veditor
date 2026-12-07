@@ -632,6 +632,10 @@ export interface AppSettings {
   toolbarEdgeBar?: boolean;
   /** Saved viewport coordinates when toolbarDock === 'float'. */
   toolbarFloatPos?: ToolbarFloatPos;
+  /** Whether clicking a toolbar tool opens its settings popover on double-click (default) or single-click. */
+  toolbarPopoverTrigger?: 'double-click' | 'single-click';
+  /** Desktop window control buttons (Min/Max/Close) visibility: 'auto' hides on Hyprland & tiling WMs. */
+  windowControlsMode?: 'auto' | 'show' | 'hide';
   /**
    * User-added colors, offered as extra swatches after the built-in set on
    * every pen/highlighter/shape/text color picker so a personal palette
