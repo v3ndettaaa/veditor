@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { store } from '../src/core/store';
 import { DEFAULT_TOOLBAR_ORDER, classifyToolbarDock, toolbarFamily, ToolType } from '../src/core/types';
 import {
+  ALL_TOOLBAR_DROP_TARGETS,
+  detectToolbarDropTarget,
   isToolbarEdgeDocked,
   isToolbarEdgeBarActive,
   resolveToolbarStateAfterDrag
@@ -77,5 +79,29 @@ describe('Toolbar layout customization', () => {
       toolbarEdgeBar: false,
       toolbarFloatPos: { x: 320, y: 180 }
     });
+
+    // Dropping on an integrated full-edge bar target preserves edgeBar: true
+    expect(resolveToolbarStateAfterDrag('left', { x: 10, y: 200 }, true)).toEqual({
+      toolbarDock: 'left',
+      toolbarEdgeBar: true,
+      toolbarFloatPos: undefined
+    });
+  });
+
+  it('exposes 8 paired edge drop targets and detects outer edge-bar vs inner capsule bands', () => {
+    expect(ALL_TOOLBAR_DROP_TARGETS).toHaveLength(8);
+    expect(ALL_TOOLBAR_DROP_TARGETS.filter(t => t.edgeBar)).toHaveLength(4);
+    expect(ALL_TOOLBAR_DROP_TARGETS.filter(t => !t.edgeBar)).toHaveLength(4);
+
+    // Outer left strip -> full-edge bar
+    expect(detectToolbarDropTarget(12, 400, 1280, 800, 52)).toEqual({ edge: 'left', edgeBar: true });
+    // Inner left band -> floating capsule
+    expect(detectToolbarDropTarget(70, 400, 1280, 800, 52)).toEqual({ edge: 'left', edgeBar: false });
+    // Outer top strip below header -> full-edge bar
+    expect(detectToolbarDropTarget(640, 68, 1280, 800, 52)).toEqual({ edge: 'top', edgeBar: true });
+    // Inner top band -> floating capsule
+    expect(detectToolbarDropTarget(640, 120, 1280, 800, 52)).toEqual({ edge: 'top', edgeBar: false });
+    // Open workspace -> free float (null)
+    expect(detectToolbarDropTarget(640, 400, 1280, 800, 52)).toBeNull();
   });
 });

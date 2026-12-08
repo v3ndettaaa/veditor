@@ -35,6 +35,10 @@ describe('Shift-constrained regular shapes', () => {
     const c = constrainShapePoint('ellipse', { x: 0, y: 0 }, { x: 30, y: 10 });
     expect(c.x).toBe(30);
     expect(c.y).toBe(30);
+    // Pure horizontal drag still yields equal non-zero width and height
+    const horiz = constrainShapePoint('ellipse', { x: 10, y: 20 }, { x: 50, y: 20 });
+    expect(Math.abs(horiz.x - 10)).toBe(40);
+    expect(Math.abs(horiz.y - 20)).toBe(40);
   });
 
   it('snaps lines to 15-degree increments preserving length', () => {

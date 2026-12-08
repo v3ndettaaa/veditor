@@ -7,12 +7,15 @@
 
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
-import { getIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
+import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
 import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
 import {
-  detectToolbarSnapEdge,
+  ALL_TOOLBAR_DROP_TARGETS,
+  TOOLBAR_DRAG_THRESHOLD_PX,
+  ToolbarDropTarget,
+  detectToolbarDropTarget,
   clampToolbarFloatPos,
   isToolbarEdgeDocked,
   isToolbarEdgeBarActive,
@@ -23,7 +26,6 @@ import {
   CustomToolbarSlot,
   getSlotMicroBadge,
   getSlotPrimaryColor,
-  resolveToolbarItemFamily,
 } from '../../core/toolbar-slots';
 
 /** Short labels for tools, reused by Settings → Toolbar. */
@@ -227,6 +229,9 @@ export class ToolbarComponent {
   private static readonly POPOVER_DBLCLICK_MS = 400;
   private _renderSeq: number = 0;
   private _hostedPopover: { card: HTMLElement; wrapper: HTMLElement; homeParent: HTMLElement } | null = null;
+  private _scrollResizeObserver: ResizeObserver | null = null;
+  private _scrollAnchorRaf: number | null = null;
+  private _settleTimer: number | null = null;
 
   constructor(container: HTMLElement) {
     this._container = container;
@@ -246,6 +251,7 @@ export class ToolbarComponent {
       if (store.appSettings.toolbarDock === 'float') {
         this.applyFloatingPosition();
       }
+      this.scheduleScrollAnchorSync();
       if (this._pinnedKey) {
         const wrapper = this._container.querySelector<HTMLElement>(`.tool-btn-wrapper[data-wrapper-key="${this._pinnedKey}"]`);
         if (wrapper) this.positionPopover(wrapper);
@@ -592,16 +598,19 @@ export class ToolbarComponent {
     const displayName = getCustomSlotDisplayName(slot, allSlots);
     const iconName = TOOL_ICON_MAP[slot.tool] ?? 'pen';
     const isShape = isShapeTool(slot.tool);
+    const isInk = slot.tool === 'pen' || slot.tool === 'highlighter';
+    const primaryColor = isShape ? null : getSlotPrimaryColor(slot);
     const iconHtml = isShape
       ? renderShapeToolIconSvg(slot.tool as ShapeToolType, store.getEffectiveShapeSettings(slot.tool as ShapeToolType, slot.id), 18)
-      : getIconSvg(iconName);
-    const primaryColor = isShape ? null : getSlotPrimaryColor(slot);
+      : isInk
+        ? renderInkToolIconSvg(slot.tool as 'pen' | 'highlighter', primaryColor ?? undefined, 18)
+        : getIconSvg(iconName);
+    const showColorDot = !isShape && !isInk && Boolean(primaryColor);
     const badge = getSlotMicroBadge(slot);
     const hasPopover = POPOVER_TOOLS.has(slot.tool);
-    const dotOpacity = slot.tool === 'highlighter' ? (slot.settings.highlighterOpacity ?? 0.45) : 1;
 
     return `
-      <div class="tool-btn-wrapper is-custom-slot ${isPinned ? 'is-pinned' : ''}"
+      <div class="tool-btn-wrapper is-custom-slot ${isInk ? 'is-ink-slot' : ''} ${isPinned ? 'is-pinned' : ''}"
            data-wrapper-key="${slot.id}"
            data-wrapper-tool="${slot.tool}"
            data-slot-id="${slot.id}">
@@ -611,8 +620,8 @@ export class ToolbarComponent {
                 title="${escapeHtmlAttr(displayName)}"
                 aria-label="${escapeHtmlAttr(displayName)}">
           ${iconHtml}
-          ${primaryColor ? `<span class="tool-color-dot custom-slot-dot" style="background-color:${primaryColor}; opacity:${dotOpacity};"></span>` : ''}
-          ${badge ? `<span class="tool-slot-badge">${escapeHtmlAttr(badge)}</span>` : ''}
+          ${showColorDot ? `<span class="tool-color-dot custom-slot-dot" style="background-color:${primaryColor};"></span>` : ''}
+          ${badge ? `<span class="tool-slot-badge ${isInk ? 'is-ink-badge' : ''}">${escapeHtmlAttr(badge)}</span>` : ''}
           ${hasPopover ? `<span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>` : ''}
         </button>
       </div>
@@ -662,24 +671,13 @@ export class ToolbarComponent {
       : '';
     this._lastLang = store.appSettings.language;
 
-    const edgeToggleIcon = isEdgeBar
-      ? dock === 'left'
-        ? 'panelUndockLeft'
-        : dock === 'right'
-          ? 'panelUndockRight'
-          : dock === 'bottom'
-            ? 'panelUndockBottom'
-            : 'panelUndockTop'
-      : dock === 'left'
-        ? 'panelDockLeft'
-        : dock === 'right'
-          ? 'panelDockRight'
-          : dock === 'bottom'
-            ? 'panelDockBottom'
-            : 'panelDockTop';
-    const edgeToggleTitle = isEdgeBar
-      ? tr('Detach back to floating capsule', 'جداسازی و بازگشت به حالت کپسولی')
-      : tr('Attach toolbar to screen edge', 'چسباندن کامل نوار ابزار به لبه صفحه');
+    const handleTitle = isEdgeDocked
+      ? (isEdgeBar
+          ? tr('Drag to reposition · Click to detach to floating capsule', 'بکشید برای جابه‌جایی · کلیک برای بازگشت به حالت کپسولی')
+          : tr('Drag to reposition · Click to attach as full-edge bar', 'بکشید برای جابه‌جایی · کلیک برای چسباندن به لبه صفحه'))
+      : tr('Drag to move anywhere or drop on an edge target', 'بکشید تا نوار ابزار را جابه‌جا کنید یا به لبه‌ها بچسبانید');
+    const scrollStartTitle = tr('Scroll to beginning of toolbar', 'رفتن به ابتدای نوار ابزار');
+    const scrollEndTitle = tr('Scroll to end of toolbar', 'رفتن به انتهای نوار ابزار');
 
     const penColors = ['#000000', '#ffffff', '#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
     const penWidths = [1, 2, 4, 8, 14];
@@ -697,8 +695,25 @@ export class ToolbarComponent {
 
     this._container.innerHTML = `
       <div class="toolbar-main-row">
-        <button type="button" class="toolbar-drag-handle" title="${tr('Drag to move anywhere or snap to Top, Bottom, Left, or Right edge', 'بکشید تا نوار ابزار را هر جایی قرار دهید یا به لبه‌های صفحه قفل کنید')}" aria-label="${tr('Drag toolbar', 'جابه‌جایی نوار ابزار')}">
+        <button type="button" class="toolbar-drag-handle ${isEdgeBar ? 'is-edge-active' : ''}" title="${escapeHtmlAttr(handleTitle)}" aria-label="${escapeHtmlAttr(handleTitle)}" ${isEdgeDocked ? `aria-pressed="${isEdgeBar}"` : ''}>
           ${getIconSvg('moreVertical', 14)}
+        </button>
+
+        <div class="toolbar-fixed-nav" role="group" aria-label="${tr('Navigation tools', 'ابزارهای ناوبری')}"></div>
+
+        <button type="button"
+                class="toolbar-separator toolbar-scroll-anchor"
+                data-scroll-anchor="start"
+                data-anchor-active="false"
+                tabindex="-1"
+                aria-hidden="true"
+                disabled
+                title="${escapeHtmlAttr(scrollStartTitle)}"
+                aria-label="${escapeHtmlAttr(scrollStartTitle)}">
+          <span class="toolbar-anchor-hinge" aria-hidden="true">
+            <span class="toolbar-anchor-arm toolbar-anchor-arm-a"></span>
+            <span class="toolbar-anchor-arm toolbar-anchor-arm-b"></span>
+          </span>
         </button>
 
         <div class="toolbar-scroll-area">
@@ -739,8 +754,7 @@ export class ToolbarComponent {
           <!-- Pen with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'pen' ? 'is-pinned' : ''}" data-wrapper-key="pen" data-wrapper-tool="pen">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'pen' ? 'active' : ''}" data-tool="pen" title="${t('tools.pen')}">
-              ${getIconSvg('pen')}
-              <span class="tool-color-dot pen-dot" style="background-color:${builtinS.penColor};"></span>
+              ${renderInkToolIconSvg('pen', builtinS.penColor, 18)}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="pen">
@@ -835,8 +849,7 @@ export class ToolbarComponent {
           <!-- Highlighter with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'highlighter' ? 'is-pinned' : ''}" data-wrapper-key="highlighter" data-wrapper-tool="highlighter">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'highlighter' ? 'active' : ''}" data-tool="highlighter" title="${t('tools.highlighter')}">
-              ${getIconSvg('highlighter')}
-              <span class="tool-color-dot hl-dot" style="background-color:${builtinS.highlighterColor}; opacity:${builtinS.highlighterOpacity ?? 0.45};"></span>
+              ${renderInkToolIconSvg('highlighter', builtinS.highlighterColor, 18)}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="highlighter">
@@ -1431,21 +1444,20 @@ export class ToolbarComponent {
         ${customSlots.map(slot => this.renderCustomSlotWrapper(slot, customSlots, activeSlotId)).join('')}
         </div>
 
-        ${isEdgeDocked ? `
-          <div class="toolbar-edge-toggle-wrap ${isEdgeBar ? 'is-edge-bar' : 'is-capsule-docked'}">
-            <div class="toolbar-separator toolbar-edge-toggle-sep"></div>
-            <button
-              type="button"
-              id="toolbar-edge-bar-toggle-btn"
-              class="tool-btn toolbar-edge-toggle-btn ${isEdgeBar ? 'is-edge-active' : ''}"
-              title="${edgeToggleTitle}"
-              aria-label="${edgeToggleTitle}"
-              aria-pressed="${isEdgeBar}"
-            >
-              ${getIconSvg(edgeToggleIcon, 16)}
-            </button>
-          </div>
-        ` : ''}
+        <button type="button"
+                class="toolbar-separator toolbar-scroll-anchor"
+                data-scroll-anchor="end"
+                data-anchor-active="false"
+                tabindex="-1"
+                aria-hidden="true"
+                disabled
+                title="${escapeHtmlAttr(scrollEndTitle)}"
+                aria-label="${escapeHtmlAttr(scrollEndTitle)}">
+          <span class="toolbar-anchor-hinge" aria-hidden="true">
+            <span class="toolbar-anchor-arm toolbar-anchor-arm-a"></span>
+            <span class="toolbar-anchor-arm toolbar-anchor-arm-b"></span>
+          </span>
+        </button>
       </div>
       <div class="toolbar-popover-layer"></div>
       <div class="toolbar-popover-bank" hidden></div>
@@ -1488,19 +1500,17 @@ export class ToolbarComponent {
 
   /**
    * Reorders / hides toolbar buttons per the user's saved layout WITHOUT
-   * re-templating: elements (and their bound listeners) are moved in place
-   * and family separators rebuilt.
+   * re-templating: navigation tools (Select, Hand, Lasso) stay fixed before
+   * the first dynamic separator/scroll anchor, while all remaining tools flow
+   * inside `.toolbar-scroll-area` with no intermediate dividers.
    */
   private applyCustomLayout(): void {
     const row = this._container.querySelector('.toolbar-main-row');
+    const fixedNav = row?.querySelector<HTMLElement>('.toolbar-fixed-nav');
     const scrollArea = row?.querySelector<HTMLElement>('.toolbar-scroll-area');
     const bank = this._container.querySelector<HTMLElement>('.toolbar-popover-bank');
     if (!row || !scrollArea) return;
     const layout = store.toolbarLayout;
-    const slotMap = new Map<string, CustomToolbarSlot>();
-    for (const item of layout) {
-      if (item.customSlot) slotMap.set(item.id, item.customSlot);
-    }
 
     const byId = new Map<string, HTMLElement>();
     for (const el of this.toolElements()) {
@@ -1522,20 +1532,113 @@ export class ToolbarComponent {
       }
     }
 
+    if (fixedNav) fixedNav.innerHTML = '';
     scrollArea.innerHTML = '';
 
-    let lastFamily: string | null = null;
+    const FIXED_NAV_IDS = new Set<string>(['select', 'hand', 'lasso']);
+    let fixedCount = 0;
+
     for (const item of shown) {
       const el = byId.get(item.id);
       if (!el) continue;
-      const fam = resolveToolbarItemFamily(item.id, slotMap);
-      if (lastFamily !== null && fam !== lastFamily) {
-        const sep = document.createElement('div');
-        sep.className = 'toolbar-separator';
-        scrollArea.appendChild(sep);
+      if (fixedNav && !item.customSlot && FIXED_NAV_IDS.has(item.id)) {
+        fixedNav.appendChild(el);
+        fixedCount++;
+      } else {
+        scrollArea.appendChild(el);
       }
-      lastFamily = fam;
-      scrollArea.appendChild(el);
+    }
+
+    if (fixedNav) {
+      fixedNav.hidden = fixedCount === 0;
+    }
+
+    this.scheduleScrollAnchorSync();
+  }
+
+  private scheduleScrollAnchorSync(): void {
+    if (this._scrollAnchorRaf !== null) {
+      cancelAnimationFrame(this._scrollAnchorRaf);
+    }
+    this._scrollAnchorRaf = requestAnimationFrame(() => {
+      this._scrollAnchorRaf = null;
+      this.syncScrollAnchors();
+    });
+  }
+
+  private syncScrollAnchors(): void {
+    const scrollArea = this._container.querySelector<HTMLElement>('.toolbar-scroll-area');
+    const startBtn = this._container.querySelector<HTMLButtonElement>('[data-scroll-anchor="start"]');
+    const endBtn = this._container.querySelector<HTMLButtonElement>('[data-scroll-anchor="end"]');
+    const fixedNav = this._container.querySelector<HTMLElement>('.toolbar-fixed-nav');
+    if (!scrollArea || !startBtn || !endBtn) return;
+
+    const dock = this._container.dataset.dock || store.appSettings.toolbarDock;
+    const isVertical = dock === 'left' || dock === 'right';
+    const EPS = 2;
+
+    let canScrollStart = false;
+    let canScrollEnd = false;
+    let hasOverflow = false;
+
+    if (isVertical) {
+      const maxScroll = Math.max(0, scrollArea.scrollHeight - scrollArea.clientHeight);
+      hasOverflow = maxScroll > EPS;
+      if (hasOverflow) {
+        canScrollStart = scrollArea.scrollTop > EPS;
+        canScrollEnd = scrollArea.scrollTop < maxScroll - EPS;
+      }
+    } else {
+      const maxScroll = Math.max(0, scrollArea.scrollWidth - scrollArea.clientWidth);
+      hasOverflow = maxScroll > EPS;
+      if (hasOverflow) {
+        const offset = Math.abs(scrollArea.scrollLeft);
+        canScrollStart = offset > EPS;
+        canScrollEnd = offset < maxScroll - EPS;
+      }
+    }
+
+    const applyAnchorState = (btn: HTMLButtonElement, active: boolean) => {
+      const prev = btn.dataset.anchorActive === 'true';
+      if (prev !== active) {
+        btn.dataset.anchorActive = active ? 'true' : 'false';
+      }
+      btn.disabled = !active;
+      btn.tabIndex = active ? 0 : -1;
+      btn.setAttribute('aria-hidden', active ? 'false' : 'true');
+    };
+
+    const hasFixedNav = Boolean(fixedNav && !fixedNav.hidden);
+    startBtn.classList.toggle('is-leading-empty', !hasFixedNav && !canScrollStart);
+    this._container.classList.toggle('has-scroll-overflow', hasOverflow);
+
+    applyAnchorState(startBtn, canScrollStart);
+    applyAnchorState(endBtn, canScrollEnd);
+  }
+
+  private triggerLayoutSettle(): void {
+    if (this._settleTimer !== null) {
+      window.clearTimeout(this._settleTimer);
+      this._settleTimer = null;
+    }
+    this._container.classList.remove('is-layout-settling');
+    void this._container.offsetWidth;
+    this._container.classList.add('is-layout-settling');
+    this._settleTimer = window.setTimeout(() => {
+      this._settleTimer = null;
+      this._container.classList.remove('is-layout-settling');
+    }, 320);
+  }
+
+  private updateInkIconElement(
+    btn: HTMLElement | null,
+    tool: 'pen' | 'highlighter',
+    color: string | undefined
+  ): void {
+    if (!btn) return;
+    const oldSvg = btn.querySelector<SVGElement>(':scope > svg');
+    if (oldSvg) {
+      oldSvg.outerHTML = renderInkToolIconSvg(tool, color, 18);
     }
   }
 
@@ -1579,14 +1682,15 @@ export class ToolbarComponent {
           slot.tool,
           store.getEffectiveShapeSettings(slot.tool, slot.id)
         );
+      } else if (slot.tool === 'pen' || slot.tool === 'highlighter') {
+        const btn = slotWrapper.querySelector<HTMLElement>(':scope > .tool-btn');
+        this.updateInkIconElement(btn, slot.tool, getSlotPrimaryColor(slot) ?? undefined);
       } else if (store.activeToolbarSlotId === slot.id) {
         const slotDot = slotWrapper.querySelector<HTMLElement>('.custom-slot-dot');
         const primaryColor = getSlotPrimaryColor(slot);
         if (slotDot && primaryColor) {
           slotDot.style.backgroundColor = primaryColor;
-          slotDot.style.opacity = slot.tool === 'highlighter'
-            ? String(slot.settings.highlighterOpacity ?? 0.45)
-            : '1';
+          slotDot.style.opacity = '1';
         }
       }
       if (store.activeToolbarSlotId === slot.id) {
@@ -1599,8 +1703,8 @@ export class ToolbarComponent {
     });
 
     // 1. Pen Indicators + Live SVG Preview
-    const penDot = this._container.querySelector<HTMLElement>('.pen-dot');
-    if (penDot) penDot.style.backgroundColor = builtinS.penColor;
+    const penBtn = this._container.querySelector<HTMLElement>('.tool-btn-wrapper[data-wrapper-key="pen"] > .tool-btn');
+    this.updateInkIconElement(penBtn, 'pen', builtinS.penColor);
 
     const penMeta = this._container.querySelector<HTMLElement>('.pen-meta-badge');
     if (penMeta) penMeta.textContent = `${s.penWidth}px`;
@@ -1643,11 +1747,8 @@ export class ToolbarComponent {
     });
 
     // 2. Highlighter Indicators + Live SVG Preview
-    const hlDot = this._container.querySelector<HTMLElement>('.hl-dot');
-    if (hlDot) {
-      hlDot.style.backgroundColor = builtinS.highlighterColor;
-      hlDot.style.opacity = String(builtinS.highlighterOpacity ?? 0.45);
-    }
+    const hlBtn = this._container.querySelector<HTMLElement>('.tool-btn-wrapper[data-wrapper-key="highlighter"] > .tool-btn');
+    this.updateInkIconElement(hlBtn, 'highlighter', builtinS.highlighterColor);
 
     const hlOpPct = Math.round((s.highlighterOpacity ?? 0.45) * 100);
     const hlMeta = this._container.querySelector<HTMLElement>('.hl-meta-badge');
@@ -2023,11 +2124,23 @@ export class ToolbarComponent {
       if (kind === 'rectangle') {
         el.setAttribute('rx', String(Math.min(20, cornerRad)));
       }
+      if (kind === 'ellipse') {
+        const isCircle = Boolean(s.ellipseCircleMode);
+        el.setAttribute('rx', isCircle ? '22' : '60');
+        el.setAttribute('ry', isCircle ? '22' : '21');
+      }
       el.setAttribute('stroke-width', String(previewSw));
       el.setAttribute('stroke-linecap', 'round');
       el.setAttribute('stroke-linejoin', (kind === 'rectangle' || kind === 'polygon') && cornerRad === 0 ? 'miter' : 'round');
       if (dashArr === 'none') el.removeAttribute('stroke-dasharray');
       else el.setAttribute('stroke-dasharray', dashArr);
+    });
+
+    card.querySelectorAll<HTMLElement>('[data-ellipse-mode]').forEach(el => {
+      const isCircle = Boolean(s.ellipseCircleMode);
+      const active = el.getAttribute('data-ellipse-mode') === (isCircle ? 'circle' : 'ellipse');
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-pressed', String(active));
     });
 
     card.querySelectorAll<SVGElement>('.gn-shape-preview-arrow-head').forEach(el => {
@@ -2163,10 +2276,11 @@ export class ToolbarComponent {
       `;
     }
     if (shapeType === 'ellipse') {
+      const isCircle = Boolean(s.ellipseCircleMode);
       return `
         <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-          <ellipse class="gn-shape-preview-el" data-preview-shape="ellipse"
-                   cx="130" cy="33" rx="60" ry="21"
+          <ellipse class="gn-shape-preview-el gn-ellipse-preview-el" data-preview-shape="ellipse"
+                   cx="130" cy="33" rx="${isCircle ? 22 : 60}" ry="${isCircle ? 22 : 21}"
                    stroke="${strokeCol}" fill="${fillCol}" fill-opacity="${fillOp}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" ${dashAttr}/>
         </svg>
       `;
@@ -2223,6 +2337,22 @@ export class ToolbarComponent {
       <div class="gn-preview-stage">
         ${this.renderShapePreviewSvg(s, shapeType)}
       </div>
+
+      ${shapeType === 'ellipse' ? `
+        <div class="gn-section">
+          <div class="gn-tile-grid cols-2" role="group" aria-label="${tr('Shape mode', 'حالت شکل')}">
+            <button type="button" class="gn-icon-tile mode-toggle-btn ${!s.ellipseCircleMode ? 'active' : ''}" data-ellipse-mode="ellipse" aria-pressed="${!s.ellipseCircleMode}" title="${tr('Free ellipse proportions', 'بیضی با ابعاد آزاد')}">
+              <span class="gn-tile-icon">${getIconSvg('ellipseOval', 20)}</span>
+              <span class="gn-tile-label">${tr('Ellipse', 'بیضی')}</span>
+            </button>
+            <button type="button" class="gn-icon-tile mode-toggle-btn ${s.ellipseCircleMode ? 'active' : ''}" data-ellipse-mode="circle" aria-pressed="${Boolean(s.ellipseCircleMode)}" title="${tr('Constrain width and height to a perfect circle while drawing', 'قفل نسبت ۱:۱ برای رسم دایره کامل')}">
+              <span class="gn-tile-icon">${getIconSvg('ellipseCircle', 20)}</span>
+              <span class="gn-tile-label">${tr('Circle', 'دایره')}</span>
+            </button>
+          </div>
+        </div>
+        <div class="gn-divider"></div>
+      ` : ''}
 
       <!-- Line Style Visual Icon Cards -->
       <div class="gn-section">
@@ -2392,13 +2522,64 @@ export class ToolbarComponent {
   }
 
   private bindEvents(s: typeof store.toolSettings) {
-    // Keep hosted popovers aligned when scrolling an overflowing side/edge toolbar
+    // Keep hosted popovers aligned & dynamic scroll anchors synced
+    const mainRow = this._container.querySelector<HTMLElement>('.toolbar-main-row');
     const scrollArea = this._container.querySelector<HTMLElement>('.toolbar-scroll-area');
     scrollArea?.addEventListener('scroll', () => {
+      this.syncScrollAnchors();
       if (!this._pinnedKey) return;
       const wrapper = this._container.querySelector<HTMLElement>(`.tool-btn-wrapper[data-wrapper-key="${this._pinnedKey}"]`);
       if (wrapper) this.positionPopover(wrapper);
     }, { passive: true });
+
+    if (this._scrollResizeObserver) {
+      this._scrollResizeObserver.disconnect();
+      this._scrollResizeObserver = null;
+    }
+    if (scrollArea && typeof ResizeObserver !== 'undefined') {
+      this._scrollResizeObserver = new ResizeObserver(() => this.scheduleScrollAnchorSync());
+      this._scrollResizeObserver.observe(scrollArea);
+      if (mainRow) this._scrollResizeObserver.observe(mainRow);
+    }
+
+    this._container.querySelectorAll<HTMLButtonElement>('.toolbar-scroll-anchor').forEach(anchorBtn => {
+      anchorBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!scrollArea || anchorBtn.dataset.anchorActive !== 'true') return;
+        const dir = anchorBtn.dataset.scrollAnchor;
+        const dock = this._container.dataset.dock || store.appSettings.toolbarDock;
+        const isVertical = dock === 'left' || dock === 'right';
+        const scrollToEdge = (behavior: ScrollBehavior) => {
+          if (isVertical) {
+            const maxY = Math.max(0, scrollArea.scrollHeight - scrollArea.clientHeight);
+            scrollArea.scrollTo({ top: dir === 'start' ? 0 : maxY, behavior });
+          } else {
+            const isRtl = getComputedStyle(scrollArea).direction === 'rtl';
+            const maxX = Math.max(0, scrollArea.scrollWidth - scrollArea.clientWidth);
+            scrollArea.scrollTo({ left: dir === 'start' ? 0 : (isRtl ? -maxX : maxX), behavior });
+          }
+        };
+        scrollToEdge('smooth');
+        scrollArea.addEventListener('scrollend', () => {
+          if (dir === 'end') {
+            if (isVertical) {
+              const maxY = Math.max(0, scrollArea.scrollHeight - scrollArea.clientHeight);
+              if (maxY - scrollArea.scrollTop > 0.5 && maxY - scrollArea.scrollTop <= 24) {
+                scrollArea.scrollTop = maxY;
+              }
+            } else {
+              const maxX = Math.max(0, scrollArea.scrollWidth - scrollArea.clientWidth);
+              const offset = Math.abs(scrollArea.scrollLeft);
+              if (maxX - offset > 0.5 && maxX - offset <= 24) {
+                const isRtl = getComputedStyle(scrollArea).direction === 'rtl';
+                scrollArea.scrollLeft = isRtl ? -maxX : maxX;
+              }
+            }
+          }
+          this.syncScrollAnchors();
+        }, { once: true });
+      });
+    });
 
     // Tool buttons: single-click switches tools cleanly without interrupting immersion;
     // double-click (mouse, touch, or stylus) opens the tool's configuration popover.
@@ -3012,6 +3193,17 @@ export class ToolbarComponent {
       });
     });
 
+    this._container.querySelectorAll('[data-ellipse-mode]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = el.getAttribute('data-ellipse-mode');
+        const target = this.resolveShapeCardTarget(el);
+        if (!target || target.shapeTool !== 'ellipse') return;
+        store.updateShapeToolSettings('ellipse', { ellipseCircleMode: mode === 'circle' }, target.slotId);
+        this.updateIndicators();
+      });
+    });
+
     this._container.querySelectorAll('[data-shape-style]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -3353,27 +3545,20 @@ export class ToolbarComponent {
       });
     });
 
-    // Edge-bar integrated mode toggle (only rendered when docked to top/bottom/left/right)
-    this._container.querySelector<HTMLButtonElement>('#toolbar-edge-bar-toggle-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.unpinAll();
-      const dock = store.appSettings.toolbarDock;
-      if (!isToolbarEdgeDocked(dock)) return;
-      const next = !isToolbarEdgeBarActive(dock, store.appSettings.toolbarEdgeBar);
-      store.updateAppSettings({ toolbarEdgeBar: next });
-      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
-    });
-
     enhanceRangeSliders(this._container);
     this.applyFloatingPosition();
     this.bindDockDrag();
   }
 
   /**
-   * Free-drag & magnetic 4-edge snap handle:
-   * - Dragging follows pointer frame-for-frame anywhere across the viewport.
-   * - Entering top, bottom, left, or right edge snap threshold previews the dock target.
-   * - Dropping inside an edge snaps into that dock; dropping in open canvas keeps free-floating.
+   * Unified three-dot handle controller:
+   * - Simple click (movement < TOOLBAR_DRAG_THRESHOLD_PX): toggles the existing
+   *   `toolbarEdgeBar` presentation between Integrated Full-Edge Bar and Floating Capsule
+   *   when docked to Top, Bottom, Left, or Right.
+   * - Drag (movement >= TOOLBAR_DRAG_THRESHOLD_PX): follows the pointer 1:1 and reveals
+   *   all 8 visual drop targets (4 flush Full-Edge Bar targets + 4 inset Floating Capsule
+   *   targets on Top, Bottom, Left, and Right). Dropping outside all 8 targets preserves
+   *   the existing free-floating positioning and coordinate logic.
    */
   private bindDockDrag(): void {
     const handle = this._container.querySelector<HTMLElement>('.toolbar-drag-handle');
@@ -3386,37 +3571,73 @@ export class ToolbarComponent {
       e.preventDefault();
       e.stopPropagation();
 
-      this.unpinAll();
+      const startX = e.clientX;
+      const startY = e.clientY;
       const startDock = store.appSettings.toolbarDock;
       const startEdgeBar = isToolbarEdgeBarActive(startDock, store.appSettings.toolbarEdgeBar);
       const startFloatPos = store.appSettings.toolbarFloatPos;
       const headerHeight = headerEl?.getBoundingClientRect().bottom || 52;
       const startRect = this._container.getBoundingClientRect();
 
-      // Switch immediately to fixed free-float visuals under the cursor so movement is 1:1
-      let grabOffsetX = e.clientX - startRect.left;
-      let grabOffsetY = e.clientY - startRect.top;
-      this._container.dataset.edgeBar = 'false';
-      document.body.dataset.toolbarEdgeBar = 'false';
-      if (startDock === 'left' || startDock === 'right' || startEdgeBar) {
-        // Horizontal capsule bar has different geometry from vertical/full-edge bars; anchor onto handle center
-        this._container.dataset.dock = 'float';
-        const newRect = this._container.getBoundingClientRect();
-        const handleRect = handle.getBoundingClientRect();
-        grabOffsetX = (handleRect.left - newRect.left) + handleRect.width / 2;
-        grabOffsetY = (handleRect.top - newRect.top) + handleRect.height / 2;
-      } else {
-        this._container.dataset.dock = 'float';
-      }
+      let dragging = false;
+      let grabOffsetX = startX - startRect.left;
+      let grabOffsetY = startY - startRect.top;
+      let overlay: HTMLElement | null = null;
+      let targetEls: HTMLElement[] = [];
 
-      this._container.classList.add('is-dragging');
-      document.body.classList.add('is-toolbar-dragging');
+      const beginDrag = () => {
+        if (dragging) return;
+        dragging = true;
+        this.unpinAll();
 
-      const guide = document.createElement('div');
-      guide.id = 'toolbar-snap-guide';
-      guide.className = 'toolbar-snap-guide';
-      guide.setAttribute('aria-hidden', 'true');
-      document.body.appendChild(guide);
+        this._container.dataset.edgeBar = 'false';
+        document.body.dataset.toolbarEdgeBar = 'false';
+        if (startDock === 'left' || startDock === 'right' || startEdgeBar) {
+          this._container.dataset.dock = 'float';
+          const newRect = this._container.getBoundingClientRect();
+          const handleRect = handle.getBoundingClientRect();
+          grabOffsetX = (handleRect.left - newRect.left) + handleRect.width / 2;
+          grabOffsetY = (handleRect.top - newRect.top) + handleRect.height / 2;
+        } else {
+          this._container.dataset.dock = 'float';
+        }
+
+        this._container.classList.add('is-dragging');
+        document.body.classList.add('is-toolbar-dragging');
+
+        overlay = document.createElement('div');
+        overlay.id = 'toolbar-drop-overlay';
+        overlay.className = 'toolbar-drop-overlay';
+        overlay.style.setProperty('--toolbar-header-bottom', `${Math.round(headerHeight)}px`);
+        overlay.setAttribute('aria-hidden', 'true');
+        overlay.innerHTML = ALL_TOOLBAR_DROP_TARGETS.map(tSpec => `
+          <div class="toolbar-drop-target is-${tSpec.edgeBar ? 'edge-bar' : 'capsule'}"
+               data-edge="${tSpec.edge}"
+               data-edge-bar="${tSpec.edgeBar ? 'true' : 'false'}"></div>
+        `).join('');
+        document.body.appendChild(overlay);
+        targetEls = Array.from(overlay.querySelectorAll<HTMLElement>('.toolbar-drop-target'));
+        requestAnimationFrame(() => overlay?.classList.add('is-visible'));
+      };
+
+      const hitTestTarget = (clientX: number, clientY: number): ToolbarDropTarget | null => {
+        for (const el of targetEls) {
+          const r = el.getBoundingClientRect();
+          if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+            return {
+              edge: el.dataset.edge as ToolbarDropTarget['edge'],
+              edgeBar: el.dataset.edgeBar === 'true',
+            };
+          }
+        }
+        return detectToolbarDropTarget(
+          clientX,
+          clientY,
+          window.innerWidth,
+          window.innerHeight,
+          headerHeight
+        );
+      };
 
       const moveBarTo = (clientX: number, clientY: number) => {
         const bw = this._container.offsetWidth || 620;
@@ -3437,24 +3658,26 @@ export class ToolbarComponent {
         this._container.style.bottom = 'auto';
         this._container.style.transform = 'none';
 
-        const snapEdge = detectToolbarSnapEdge(
-          clientX,
-          clientY,
-          window.innerWidth,
-          window.innerHeight,
-          headerHeight
-        );
-        if (snapEdge) {
-          guide.dataset.edge = snapEdge;
-          guide.classList.add('is-active');
-        } else {
-          delete guide.dataset.edge;
-          guide.classList.remove('is-active');
+        const activeTarget = hitTestTarget(clientX, clientY);
+        for (const el of targetEls) {
+          const isMatch = Boolean(
+            activeTarget &&
+            el.dataset.edge === activeTarget.edge &&
+            (el.dataset.edgeBar === 'true') === activeTarget.edgeBar
+          );
+          el.classList.toggle('is-active', isMatch);
         }
-        return { clamped, snapEdge };
+        return { clamped, activeTarget };
       };
 
-      moveBarTo(e.clientX, e.clientY);
+      const dismissOverlay = () => {
+        const el = overlay;
+        overlay = null;
+        targetEls = [];
+        if (!el) return;
+        el.classList.remove('is-visible');
+        window.setTimeout(() => el.remove(), 180);
+      };
 
       try {
         handle.setPointerCapture(e.pointerId);
@@ -3462,7 +3685,20 @@ export class ToolbarComponent {
 
       const onMove = (ev: PointerEvent) => {
         if (ev.pointerId !== e.pointerId && ev.pointerType !== 'mouse') return;
+        if (!dragging) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < TOOLBAR_DRAG_THRESHOLD_PX) {
+            return;
+          }
+          beginDrag();
+        }
         moveBarTo(ev.clientX, ev.clientY);
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          finish(null, false);
+        }
       };
 
       let finished = false;
@@ -3475,23 +3711,44 @@ export class ToolbarComponent {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('keydown', onKeyDown, true);
         try {
           if (handle.hasPointerCapture?.(e.pointerId)) {
             handle.releasePointerCapture(e.pointerId);
           }
         } catch (_) {}
 
+        if (!dragging) {
+          // Simple click below drag threshold: execute the exact existing edge-bar toggle when docked.
+          if (commit && isToolbarEdgeDocked(startDock)) {
+            this.unpinAll();
+            const next = !isToolbarEdgeBarActive(startDock, store.appSettings.toolbarEdgeBar);
+            this.triggerLayoutSettle();
+            store.updateAppSettings({ toolbarEdgeBar: next });
+            requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+          }
+          return;
+        }
+
         this._container.classList.remove('is-dragging');
         document.body.classList.remove('is-toolbar-dragging');
-        guide.remove();
 
         if (commit && ev) {
-          const { clamped, snapEdge } = moveBarTo(ev.clientX, ev.clientY);
-          store.updateAppSettings(resolveToolbarStateAfterDrag(snapEdge, clamped));
+          const { clamped, activeTarget } = moveBarTo(ev.clientX, ev.clientY);
+          dismissOverlay();
+          this.triggerLayoutSettle();
+          store.updateAppSettings(
+            resolveToolbarStateAfterDrag(
+              activeTarget?.edge ?? null,
+              clamped,
+              activeTarget?.edgeBar ?? false
+            )
+          );
           requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
           return;
         }
 
+        dismissOverlay();
         // Cancelled: revert cleanly
         this._container.dataset.dock = startDock;
         this._container.dataset.edgeBar = startEdgeBar ? 'true' : 'false';
@@ -3505,6 +3762,7 @@ export class ToolbarComponent {
           this._container.style.bottom = '';
           this._container.style.transform = '';
         }
+        this.scheduleScrollAnchorSync();
       };
 
       const onUp = (ev: PointerEvent) => finish(ev, true);
@@ -3516,6 +3774,7 @@ export class ToolbarComponent {
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('keydown', onKeyDown, true);
     });
   }
 }

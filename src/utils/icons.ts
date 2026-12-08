@@ -11,6 +11,51 @@ function sanitizeSvgColorAttr(raw: string | undefined, fallback: string): string
   return s;
 }
 
+/** Computes WCAG relative luminance (0..1) for #rgb or #rrggbb hex colors, or null if non-hex. */
+function getHexRelativeLuminance(color: string): number | null {
+  let h = color.trim();
+  if (!h.startsWith('#')) return null;
+  if (/^#[0-9a-fA-F]{3}$/.test(h)) {
+    h = '#' + h.slice(1).split('').map(c => c + c).join('');
+  }
+  if (!/^#[0-9a-fA-F]{6}$/.test(h)) return null;
+  const r = parseInt(h.slice(1, 3), 16) / 255;
+  const g = parseInt(h.slice(3, 5), 16) / 255;
+  const b = parseInt(h.slice(5, 7), 16) / 255;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/**
+ * Renders the pen or highlighter SVG icon directly colored with its selected stroke color.
+ * Adds a subtle contrast outline behind light colors (e.g. yellow highlighter, white pen)
+ * and marks very dark colors so dark-theme glass surfaces keep crisp edge definition.
+ */
+export function renderInkToolIconSvg(
+  tool: 'pen' | 'highlighter',
+  color: string | undefined,
+  size: number = 18,
+  strokeWidth: number = 2
+): string {
+  const fallback = tool === 'highlighter' ? '#fef08a' : '#4f46e5';
+  const safeColor = sanitizeSvgColorAttr(color, fallback);
+  const lum = getHexRelativeLuminance(safeColor);
+  const isLight = lum !== null && lum >= 0.62;
+  const isDark = lum !== null && lum <= 0.06;
+  const contrastClass = isLight ? ' is-light-ink' : isDark ? ' is-dark-ink' : '';
+  const body = tool === 'pen'
+    ? '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/>'
+    : '<path d="m9 11-6 6v3h3l6-6"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>';
+
+  const outlineLayer = isLight
+    ? `<g class="ink-icon-contrast-outline" stroke="rgba(15,23,42,0.42)" stroke-width="${(strokeWidth + 1.15).toFixed(2)}" fill="none">${body}</g>`
+    : isDark
+      ? `<g class="ink-icon-contrast-outline ink-icon-contrast-dark" stroke-width="${(strokeWidth + 0.95).toFixed(2)}" fill="none">${body}</g>`
+      : '';
+
+  return `<svg class="tool-ink-icon tool-ink-icon-${tool}${contrastClass}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${outlineLayer}<g stroke="${safeColor}" stroke-width="${strokeWidth}">${body}</g></svg>`;
+}
+
 /**
  * Renders a crisp SVG icon for a shape tool directly displaying its configured
  * stroke color, stroke style, fill color, fill opacity, outline toggle, and
@@ -66,6 +111,9 @@ export function renderShapeToolIconSvg(
   }
 
   if (tool === 'ellipse') {
+    if (style.ellipseCircleMode) {
+      return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2" ${fillAttr} ${strokeAttrs}/></svg>`;
+    }
     return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9" ry="7.2" ${fillAttr} ${strokeAttrs}/></svg>`;
   }
 
@@ -167,7 +215,10 @@ export function getIconSvg(name: string, size = 18, strokeWidth = 2): string {
     arrowDown: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>`,
     chevronUp: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
     chevronDown: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+    chevronLeft: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
     chevronRight: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+    ellipseOval: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9.2" ry="6.2"/></svg>`,
+    ellipseCircle: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/></svg>`,
     bookmark: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
     bookmarkFilled: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
     bookmarkPlus: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>`,

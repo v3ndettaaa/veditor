@@ -62,6 +62,7 @@ const DEFAULT_SHAPE_TOOL_SETTINGS: ShapeToolSettings = {
   shapeOutline: true,
   shapeStyle: 'solid',
   shapeCornerRadius: 0,
+  ellipseCircleMode: false,
 };
 
 const SHAPE_SETTING_KEYS: ReadonlyArray<keyof ShapeToolSettings> = [
@@ -72,6 +73,7 @@ const SHAPE_SETTING_KEYS: ReadonlyArray<keyof ShapeToolSettings> = [
   'shapeOutline',
   'shapeStyle',
   'shapeCornerRadius',
+  'ellipseCircleMode',
 ];
 
 function extractShapePatch(source: Partial<ToolSettings> | undefined): Partial<ShapeToolSettings> {
@@ -151,6 +153,7 @@ class StateStore {
     shapeOutline: true,
     shapeStyle: 'solid',
     shapeCornerRadius: 0,
+    ellipseCircleMode: false,
     shapeToolSettings: createDefaultShapeToolSettingsMap(),
     textColor: '#111827',
     textBgColor: 'transparent',
@@ -1111,6 +1114,7 @@ class StateStore {
       shapeOutline: true,
       shapeStyle: 'solid',
       shapeCornerRadius: 0,
+      ellipseCircleMode: false,
       shapeToolSettings: createDefaultShapeToolSettingsMap(),
       textColor: '#111827',
       textBgColor: 'transparent',

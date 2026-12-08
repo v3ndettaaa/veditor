@@ -61,6 +61,8 @@ export interface ShapeToolSettings {
   shapeOutline: boolean;
   shapeStyle: 'solid' | 'dashed' | 'dotted';
   shapeCornerRadius: number;
+  /** When true on the ellipse tool, constrains drawn shapes to a 1:1 circle. */
+  ellipseCircleMode?: boolean;
 }
 
 export type EraserMode = 'stroke' | 'object' | 'pixel';
@@ -664,6 +666,8 @@ export interface ToolSettings {
   shapeOutline: boolean;
   shapeStyle: 'solid' | 'dashed' | 'dotted';
   shapeCornerRadius: number;
+  /** When true on the ellipse tool, constrains drawn shapes to a 1:1 circle. */
+  ellipseCircleMode?: boolean;
   /** Independent persisted settings for each shape tool (rectangle, ellipse, line, arrow, polygon, freeform-shape). */
   shapeToolSettings?: Partial<Record<ShapeToolType, Partial<ShapeToolSettings>>>;
   textColor: string;

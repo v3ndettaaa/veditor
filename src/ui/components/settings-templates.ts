@@ -5,7 +5,7 @@
  * diagrams, and practical switch notes across English (LTR) and Persian (RTL).
  */
 
-import { getIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
+import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { store } from '../../core/store';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
@@ -772,7 +772,15 @@ function renderToolbarTab(
                               : store.getShapeToolSettings(item.tool),
                             15
                           )
-                        : `${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}`
+                        : (item.tool === 'pen' || item.tool === 'highlighter')
+                          ? renderInkToolIconSvg(
+                              item.tool,
+                              slot
+                                ? (slotColor ?? undefined)
+                                : (item.tool === 'pen' ? store.getBuiltinToolSettings().penColor : store.getBuiltinToolSettings().highlighterColor),
+                              15
+                            )
+                          : `${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}`
                     }
                   </span>
 

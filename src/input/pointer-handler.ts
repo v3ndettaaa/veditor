@@ -2464,8 +2464,11 @@ export class PointerHandler {
         } else if (s.mode === 'shape' && s.shapeTool) {
           if (s.shapeTool !== 'polygon') {
             const snapAngle = shiftKey || this.toolOpt(s.shapeTool, 'snapAngle15');
+            const circleConstrain = s.shapeTool === 'ellipse' && Boolean(
+              store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
+            );
             const clamped = stickyNoteTool.clampPointToNote(currentNote, lastPt, Math.max(2, s.strokeWidth / 2));
-            shapesTool.move(clamped, shiftKey, snapAngle);
+            shapesTool.move(clamped, shiftKey || circleConstrain, snapAngle);
           }
           this.scheduleLiveInkPaint(() => {
             if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;
@@ -3157,6 +3160,9 @@ export class PointerHandler {
       case 'polygon':
       case 'freeform-shape': {
         const snapAngle = shiftKey || this.toolOpt(tool, 'snapAngle15');
+        const circleConstrain = tool === 'ellipse' && Boolean(
+          store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
+        );
         const magnetic = tool === 'line' || tool === 'arrow' ||
           tool === 'polygon' || tool === 'freeform-shape';
         this._snapTarget = null;
@@ -3167,7 +3173,7 @@ export class PointerHandler {
           }
         } else {
           const p = magnetic ? this.snapToVertex(lastPt, pageIndex) : lastPt;
-          shapesTool.move(p, shiftKey, snapAngle);
+          shapesTool.move(p, shiftKey || circleConstrain, snapAngle);
         }
         this.scheduleLiveInkPaint(() => {
           if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;

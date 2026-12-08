@@ -29,9 +29,11 @@ export function constrainShapePoint(
   if (type === 'rectangle' || type === 'ellipse') {
     if (dx === 0 && dy === 0) return { ...current };
     const side = Math.max(Math.abs(dx), Math.abs(dy));
+    const sx = dx === 0 ? (type === 'ellipse' ? 1 : 0) : Math.sign(dx);
+    const sy = dy === 0 ? (type === 'ellipse' ? 1 : 0) : Math.sign(dy);
     return {
-      x: start.x + (dx === 0 ? 0 : Math.sign(dx) * side),
-      y: start.y + (dy === 0 ? 0 : Math.sign(dy) * side)
+      x: start.x + sx * side,
+      y: start.y + sy * side
     };
   }
 

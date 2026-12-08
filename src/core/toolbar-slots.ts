@@ -112,6 +112,7 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
         'shapeWidth',
         'shapeOutline',
         'shapeStyle',
+        'ellipseCircleMode',
       ];
     case 'line':
     case 'arrow':
@@ -144,6 +145,7 @@ export function getGroupSettingKeys(group: string): Array<keyof ToolSettings> {
       'shapeOutline',
       'shapeStyle',
       'shapeCornerRadius',
+      'ellipseCircleMode',
     ];
   }
   if (group === 'measure') {
@@ -446,6 +448,9 @@ export function formatSlotSummary(
     case 'arrow':
     case 'polygon':
     case 'freeform-shape':
+      if (slot.tool === 'ellipse' && s.ellipseCircleMode) {
+        parts.push(lang === 'fa' ? 'دایره' : 'Circle');
+      }
       if (s.shapeWidth !== undefined) parts.push(`${s.shapeWidth}px`);
       if (s.shapeStyle && s.shapeStyle !== 'solid') {
         parts.push(
