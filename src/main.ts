@@ -17,7 +17,7 @@ import {
   ZoomGestureTransformState
 } from './core/viewport';
 import { annotationEngine } from './annotations/engine';
-import { getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
+import { getAnalyticalAA2DContext, getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
 import { pointerHandler } from './input/pointer-handler';
 import { HeaderComponent } from './ui/components/header';
 import { ToolbarComponent } from './ui/components/toolbar';
@@ -2741,7 +2741,7 @@ class VeditorApp {
     const ox = parseFloat(chunk.dataset.offsetX || '0');
     const oy = parseFloat(chunk.dataset.offsetY || '0');
 
-    const ctx = chunk.getContext('2d');
+    const ctx = getAnalyticalAA2DContext(chunk);
     if (!ctx) return;
 
     const dragIds = pointerHandler.getSelectDragExcludedIds(pageIndex);
@@ -3704,7 +3704,7 @@ class VeditorApp {
       const scale = baseZoom * dpr;
       const ox = parseFloat(chunk.dataset.offsetX || '0');
       const oy = parseFloat(chunk.dataset.offsetY || '0');
-      const ctx = chunk.getContext('2d');
+      const ctx = getAnalyticalAA2DContext(chunk);
       if (!ctx) return false;
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3719,7 +3719,7 @@ class VeditorApp {
         const cssW = layout ? layout.width : (parseFloat(p.annotCanvas.style.width) || p.annotCanvas.width);
         const basePageW = cssW / Math.max(store.zoom, 0.0001);
         const baseScale = basePageW > 0 ? p.annotCanvas.width / basePageW : scale;
-        const baseCtx = p.annotCanvas.getContext('2d');
+        const baseCtx = getAnalyticalAA2DContext(p.annotCanvas);
         if (baseCtx) {
           baseCtx.save();
           baseCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3741,7 +3741,7 @@ class VeditorApp {
       ? p.annotCanvas.width / baseW
       : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height);
 
-    const annCtx = p.annotCanvas.getContext('2d');
+    const annCtx = getAnalyticalAA2DContext(p.annotCanvas);
     if (!annCtx) return false;
     annCtx.save();
     annCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3807,7 +3807,7 @@ class VeditorApp {
       ? p.annotCanvas.width / baseW
       : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height);
 
-    const annCtx = p.annotCanvas.getContext('2d');
+    const annCtx = getAnalyticalAA2DContext(p.annotCanvas);
     if (annCtx && p.annotCanvas.width > 1 && p.annotCanvas.height > 1) {
       const dragIds = pointerHandler.getSelectDragExcludedIds(pageIndex);
 

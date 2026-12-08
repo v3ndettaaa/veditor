@@ -23,6 +23,7 @@ import {
 } from '../utils/shape-guides';
 import { renderLiveStroke, calculateStrokeWidth } from '../annotations/spline';
 import {
+  getAnalyticalAA2DContext,
   getLowLatency2DContext,
   OneEuroStrokeFilter,
   StreamingInkRenderer,
@@ -420,7 +421,7 @@ export class PointerHandler {
     const off = document.createElement('canvas');
     off.width = pixelW;
     off.height = pixelH;
-    const ctx = off.getContext('2d');
+    const ctx = getAnalyticalAA2DContext(off);
     if (!ctx) return;
 
     const spriteScale = (pixelW / cssW) * zoom;
@@ -479,7 +480,7 @@ export class PointerHandler {
     overlay.style.width = `${cssW}px`;
     overlay.style.height = `${cssH}px`;
 
-    const ctx = overlay.getContext('2d');
+    const ctx = getAnalyticalAA2DContext(overlay);
     if (!ctx) return false;
 
     const spriteScale = (pixelW / cssW) * zoom;

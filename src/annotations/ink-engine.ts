@@ -441,6 +441,28 @@ export function getLowLatency2DContext(canvas: HTMLCanvasElement): CanvasRenderi
   return ctx;
 }
 
+const analyticalCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+
+/**
+ * Returns a cached 2D canvas context backed by Skia's 256-level analytical
+ * sub-pixel anti-aliasing rasterizer (`willReadFrequently: true`).
+ * On Windows WebView2 (Tauri), Electron, and GPU-accelerated Chromium, default
+ * GPU Canvas2D uses coarse 4x hardware MSAA (only 3 intermediate alpha levels:
+ * 25%, 50%, 75%), leaving visible staircasing on diagonals and smooth curves.
+ * Committed annotation layers and drag sprites only repaint on commit/zoom/edit,
+ * so analytical AA delivers Illustrator/PDF-grade edges with zero live-ink lag.
+ */
+export function getAnalyticalAA2DContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  const existing = analyticalCtxCache.get(canvas);
+  if (existing) return existing;
+
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (ctx) {
+    analyticalCtxCache.set(canvas, ctx);
+  }
+  return ctx;
+}
+
 export type WidthCalcFn = (
   baseWidth: number,
   pressure: number,

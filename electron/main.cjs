@@ -12,6 +12,11 @@ const {
 
 app.setName('veditor');
 
+// Raise GPU Canvas2D MSAA above Chromium's coarse 4x default so live scratchpad
+// curves and diagonals have smooth multi-level anti-aliasing on all desktop GPUs.
+app.commandLine.appendSwitch('canvas-msaa-sample-count', '16');
+app.commandLine.appendSwitch('gpu-rasterization-msaa-sample-count', '16');
+
 // Enable native Wayland (when active) and touchpad pinch / smooth scrolling on Linux.
 if (process.platform === 'linux') {
   const hasExplicitOzone = process.argv.some((arg) => arg.startsWith('--ozone-platform'));

@@ -21,7 +21,8 @@
         "decorations": false,
         "dragDropEnabled": false,
         "fullscreen": false,
-        "center": true
+        "center": true,
+        "additionalBrowserArgs": "--canvas-msaa-sample-count=16 --gpu-rasterization-msaa-sample-count=16"
       }
     ],
     "security": {
