@@ -3677,8 +3677,8 @@ body.writing-cursor-locked .sticky-note-editor * {
 /* Floating Undo / Redo Capsule (Bottom-Left) — Matches Sculpted Studio Glass */
 .floating-history-controls {
   position: absolute;
-  bottom: 20px;
-  left: 24px;
+  bottom: 16px;
+  left: 14px;
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--bg-surface-elevated) 86%, transparent) 0%,
@@ -3756,15 +3756,32 @@ body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-history
   bottom: 64px;
 }
 
-/* Floating View Controls — Page Settings Popover (Bottom-Right) */
+/* Floating View Controls Anchor Wrapper (Bottom-Right)
+   Hosts the persistent trigger pill (.vc-trigger-pill) and the floating
+   Page Settings popover (.vc-popover) directly above it. */
 .floating-view-controls {
   --vc-tile-bg: color-mix(in srgb, var(--bg-surface-elevated) 55%, var(--bg-surface));
   --vc-tile-hover-bg: color-mix(in srgb, var(--bg-surface-hover) 82%, transparent);
   --vc-tile-active-bg: color-mix(in srgb, var(--bg-app) 82%, #000000);
   --vc-tile-border: color-mix(in srgb, var(--border-medium) 85%, transparent);
   position: absolute;
-  bottom: 20px;
-  right: 24px;
+  bottom: 16px;
+  right: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  z-index: 25;
+  pointer-events: none;
+  transition:
+    opacity var(--transition-normal),
+    right 180ms var(--ease-spring),
+    left 180ms var(--ease-spring),
+    bottom 180ms var(--ease-spring);
+}
+
+.vc-popover {
+  position: relative;
   width: 284px;
   background: color-mix(in srgb, var(--bg-surface) 96%, var(--bg-surface-elevated));
   backdrop-filter: blur(26px) saturate(180%);
@@ -3780,19 +3797,30 @@ body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-history
   align-items: stretch;
   gap: 12px;
   padding: 15px 15px 14px;
-  z-index: 25;
+  pointer-events: auto;
   transform-origin: bottom right;
-  transition:
-    opacity var(--transition-normal),
-    box-shadow 180ms ease,
-    border-color 180ms ease,
-    transform 180ms var(--ease-spring),
-    right 180ms var(--ease-spring),
-    left 180ms var(--ease-spring),
-    bottom 180ms var(--ease-spring);
+  transition: border-color 180ms ease;
 }
 
-.floating-view-controls:hover {
+.vc-popover[hidden] {
+  display: none;
+}
+
+.vc-popover::after {
+  content: '';
+  position: absolute;
+  bottom: -6px;
+  right: 26px;
+  width: 10px;
+  height: 10px;
+  background: color-mix(in srgb, var(--bg-surface) 96%, var(--bg-surface-elevated));
+  border-right: 1px solid var(--border-medium);
+  border-bottom: 1px solid var(--border-medium);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.vc-popover:hover {
   border-color: var(--border-strong);
 }
 
@@ -3801,6 +3829,9 @@ body.theme-light .floating-view-controls {
   --vc-tile-hover-bg: rgba(15, 23, 42, 0.055);
   --vc-tile-active-bg: #ffffff;
   --vc-tile-border: rgba(15, 23, 42, 0.11);
+}
+
+body.theme-light .vc-popover {
   background: rgba(250, 251, 253, 0.96);
   border-color: rgba(15, 23, 42, 0.12);
   box-shadow:
@@ -3809,16 +3840,28 @@ body.theme-light .floating-view-controls {
     0 6px 16px -4px rgba(15, 23, 42, 0.09);
 }
 
-body.theme-light .floating-view-controls:hover {
+body.theme-light .vc-popover::after {
+  background: rgba(250, 251, 253, 0.96);
+  border-right-color: rgba(15, 23, 42, 0.12);
+  border-bottom-color: rgba(15, 23, 42, 0.12);
+}
+
+body.theme-light .vc-popover:hover {
   border-color: rgba(15, 23, 42, 0.18);
 }
 
+/* Shift view controls (both trigger pill and popover) clear of
+   right- or bottom-docked toolbars so they never overlap. */
 body[data-toolbar-dock='right']:not([data-toolbar-edge-bar='true']) .floating-view-controls {
-  right: 80px;
+  right: 78px;
 }
 
 body[data-toolbar-edge-bar='true'][data-toolbar-dock='right'] .floating-view-controls {
-  right: 70px;
+  right: 68px;
+}
+
+body[data-toolbar-dock='bottom']:not([data-toolbar-edge-bar='true']) .floating-view-controls .vc-popover {
+  margin-bottom: 18px;
 }
 
 body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-view-controls {
@@ -4218,10 +4261,12 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   cursor: grab;
 }
 
-.floating-view-controls .view-zoom-input {
-  width: 46px;
+.floating-view-controls input.view-zoom-input {
+  box-sizing: border-box;
+  width: 52px;
   height: 24px;
   padding: 0 4px;
+  margin: 0;
   border-radius: 6px;
   border: 1px solid var(--vc-tile-border);
   background: var(--vc-tile-bg);
@@ -4229,13 +4274,14 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
   text-align: center;
   outline: none;
   flex-shrink: 0;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.floating-view-controls .view-zoom-input:focus {
+.floating-view-controls input.view-zoom-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-subtle);
 }
@@ -4294,13 +4340,15 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   box-shadow: 0 0 0 2px var(--accent-subtle);
 }
 
-.view-page-input {
-  height: 18px;
+.floating-view-controls input.view-page-input {
+  box-sizing: border-box;
+  height: 20px;
   padding: 0 1px;
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 700;
-  line-height: 1;
+  line-height: 20px;
   text-align: center;
   border: none;
   background: transparent;
@@ -4359,85 +4407,63 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   pointer-events: none;
 }
 
-.vc-progress-track {
-  width: 100%;
-  height: 2px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--border-medium) 55%, transparent);
-  overflow: hidden;
-  margin-top: -5px;
-}
-
-.vc-progress-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 180ms var(--ease-spring);
-}
-
-/* Footer: Set as default settings button */
-.vc-footer {
-  display: flex;
-  justify-content: center;
-  padding-top: 2px;
-}
-
-.vc-default-btn {
-  appearance: none;
-  width: 100%;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: transparent;
-  color: var(--text-primary);
-  font-family: var(--font-family);
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease,
-    transform 120ms ease;
-}
-
-.vc-default-btn:hover {
-  background: var(--vc-tile-hover-bg);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.vc-default-btn:active {
-  transform: scale(0.98);
-}
-
-/* Collapsed Corner Trigger Pill */
-.floating-view-controls.is-collapsed {
-  width: auto;
-  padding: 4px;
-  gap: 0;
-  border-radius: var(--radius-full);
-}
-
-.floating-view-controls.is-collapsed:hover {
-  border-color: var(--border-strong);
-}
-
-.floating-view-controls.is-collapsed #view-expand-btn {
+/* Always-Visible Corner Trigger Pill */
+.floating-view-controls .vc-trigger-pill {
+  pointer-events: auto;
   display: inline-flex;
   flex-direction: row;
   align-items: center;
   justify-content: center;
   gap: 6px;
   width: auto;
-  min-width: 68px;
-  height: 30px;
-  padding: 0 12px 0 9px;
+  min-width: 74px;
+  height: 38px;
+  padding: 0 13px 0 10px;
   border-radius: var(--radius-full);
-  background: transparent;
+  background: color-mix(in srgb, var(--bg-surface) 95%, var(--bg-surface-elevated));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--border-medium);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 10px 26px -6px rgba(0, 0, 0, 0.52),
+    0 4px 10px -3px rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 120ms ease;
+}
+
+.floating-view-controls .vc-trigger-pill:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 92%, var(--bg-surface));
+}
+
+.floating-view-controls .vc-trigger-pill.is-open {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--border-medium));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 2px var(--accent-subtle),
+    0 10px 24px -6px rgba(0, 0, 0, 0.48);
+}
+
+body.theme-light .floating-view-controls .vc-trigger-pill {
+  background: rgba(250, 251, 253, 0.96);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 10px 24px -6px rgba(15, 23, 42, 0.16),
+    0 3px 8px -2px rgba(15, 23, 42, 0.08);
+}
+
+body.theme-light .floating-view-controls .vc-trigger-pill:hover {
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
 .view-expand-chevron {
@@ -4445,11 +4471,12 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   align-items: center;
   justify-content: center;
   color: var(--accent);
-  transition: transform 160ms var(--ease-spring);
+  transform: rotate(0deg);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.view-expand-pill-btn:hover .view-expand-chevron {
-  transform: translateY(-1px);
+.vc-trigger-pill.is-open .view-expand-chevron {
+  transform: rotate(180deg);
 }
 
 .view-expand-icon {
@@ -4460,7 +4487,8 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   transition: color 140ms ease;
 }
 
-.view-expand-pill-btn:hover .view-expand-icon {
+.vc-trigger-pill:hover .view-expand-icon,
+.vc-trigger-pill.is-open .view-expand-icon {
   color: var(--text-primary);
 }
 
@@ -4472,34 +4500,36 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   color: var(--text-primary);
 }
 
-/* Open / Close Motion */
-.floating-view-controls.is-expanding {
-  animation: viewCapsuleExpand 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+/* Popover Open / Close Motion */
+@keyframes vcPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
-.floating-view-controls.is-expanding > * {
-  animation: viewCapsuleItemIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes vcPopoverOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
 }
 
-.floating-view-controls.is-expanding > :nth-child(2) {
-  animation-delay: 20ms;
+.vc-popover.is-opening {
+  animation: vcPopoverIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.floating-view-controls.is-expanding > :nth-child(3) {
-  animation-delay: 40ms;
-}
-
-.floating-view-controls.is-expanding > :nth-child(4) {
-  animation-delay: 60ms;
-}
-
-.floating-view-controls.is-collapsing {
-  animation: viewCapsuleCollapse 150ms var(--ease-exit) forwards;
+.vc-popover.is-closing {
+  animation: vcPopoverOut 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
   pointer-events: none;
-}
-
-.floating-view-controls.is-pill-settling {
-  animation: viewPillSettle 210ms var(--ease-spring-pop);
 }
 
 /* Floating Scratchpad / Draft Overlay */
@@ -5400,7 +5430,8 @@ html.platform-linux .scratch-chunk-canvas {
 html.platform-linux .app-header,
 html.platform-linux .header-docs-menu,
 html.platform-linux .floating-toolbar,
-html.platform-linux .floating-view-controls,
+html.platform-linux .vc-popover,
+html.platform-linux .vc-trigger-pill,
 html.platform-linux .floating-history-controls,
 html.platform-linux .floating-props-bar .props-bar-inner,
 html.platform-linux .tool-popover,
@@ -5411,7 +5442,8 @@ html.platform-linux .toast-item,
 html.platform-desktop .app-header,
 html.platform-desktop .header-docs-menu,
 html.platform-desktop .floating-toolbar,
-html.platform-desktop .floating-view-controls,
+html.platform-desktop .vc-popover,
+html.platform-desktop .vc-trigger-pill,
 html.platform-desktop .floating-history-controls,
 html.platform-desktop .floating-props-bar .props-bar-inner,
 html.platform-desktop .tool-popover {
@@ -5420,14 +5452,16 @@ html.platform-desktop .tool-popover {
 }
 
 html.platform-linux .app-header,
-html.platform-linux .floating-view-controls,
+html.platform-linux .vc-popover,
+html.platform-linux .vc-trigger-pill,
 html.platform-linux .floating-history-controls,
 html.platform-linux .toolbar-main-row,
 html.platform-linux .toolbar-sub-row,
 html.platform-linux .floating-props-bar .props-bar-inner,
 html.platform-linux .tool-popover,
 html.platform-desktop .app-header,
-html.platform-desktop .floating-view-controls,
+html.platform-desktop .vc-popover,
+html.platform-desktop .vc-trigger-pill,
 html.platform-desktop .floating-history-controls,
 html.platform-desktop .toolbar-main-row,
 html.platform-desktop .toolbar-sub-row,
@@ -5443,7 +5477,8 @@ html.platform-electron .toolbar-sub-row,
 html.platform-electron .app-header,
 html.platform-electron .header-docs-menu,
 html.platform-electron .floating-toolbar,
-html.platform-electron .floating-view-controls,
+html.platform-electron .vc-popover,
+html.platform-electron .vc-trigger-pill,
 html.platform-electron .floating-history-controls,
 html.platform-electron .floating-props-bar .props-bar-inner,
 html.platform-electron .tool-popover,

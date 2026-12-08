@@ -3,15 +3,17 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 describe('Bottom-right Page Settings view controls panel', () => {
-  it('uses a compact vertical rectangular container in main.css', () => {
+  it('uses a compact vertical rectangular popover above a persistent trigger pill in main.css', () => {
     const mainCss = readFileSync(resolve(process.cwd(), 'src/ui/styles/main.css'), 'utf8');
-    const blockMatch = mainCss.match(/\.floating-view-controls\s*\{[^}]*\}/);
+    const blockMatch = mainCss.match(/\.vc-popover\s*\{[^}]*\}/);
     expect(blockMatch).not.toBeNull();
     const block = blockMatch![0];
     expect(block).toContain('flex-direction: column');
     expect(block).toContain('width: 284px');
     expect(block).toContain('border-radius: 16px');
     expect(block).not.toContain('border-radius: var(--radius-full)');
+    expect(mainCss).toContain('.vc-trigger-pill.is-open .view-expand-chevron');
+    expect(mainCss).toContain('transform: rotate(180deg)');
   });
 
   it('starts collapsed by default in store.ts', () => {
@@ -51,11 +53,12 @@ describe('Bottom-right Page Settings view controls panel', () => {
       'view-rotate-badge',
       'view-invert-doc',
       'view-reset-btn',
-      'view-set-default-btn',
       'view-collapse-btn'
     ];
     for (const id of requiredIds) {
       expect(src).toContain(`id="${id}"`);
     }
+    expect(src).not.toContain('id="view-set-default-btn"');
+    expect(src).not.toContain('id="view-progress-fill"');
   });
 });

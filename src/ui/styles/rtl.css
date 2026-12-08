@@ -120,13 +120,23 @@
 
 [dir="rtl"] .floating-view-controls {
   right: auto;
-  left: 24px;
+  left: 14px;
+  bottom: 16px;
+}
+
+[dir="rtl"] .vc-popover {
   transform-origin: bottom left;
+}
+
+[dir="rtl"] .vc-popover::after {
+  right: auto;
+  left: 26px;
 }
 
 [dir="rtl"] .floating-history-controls {
   left: auto;
-  right: 24px;
+  right: 14px;
+  bottom: 16px;
   transform-origin: bottom right;
 }
 
@@ -140,17 +150,17 @@
 
 [dir="rtl"] body[data-toolbar-dock='left']:not([data-toolbar-edge-bar='true']) .floating-view-controls {
   right: auto;
-  left: 80px;
+  left: 78px;
 }
 
 [dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='left'] .floating-view-controls {
   right: auto;
-  left: 70px;
+  left: 68px;
 }
 
 [dir="rtl"] body[data-toolbar-edge-bar='true'][data-toolbar-dock='right'] .floating-view-controls {
   right: auto;
-  left: 24px;
+  left: 12px;
 }
 
 [dir="rtl"] body[data-toolbar-dock='right']:not([data-toolbar-edge-bar='true']) .floating-history-controls {

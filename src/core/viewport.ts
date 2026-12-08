@@ -222,6 +222,7 @@ export class ViewportManager {
   } | null = null;
   private _ignoreNextScrollAnchorReset: boolean = false;
   private _programmaticScrollUntil: number = 0;
+  private _programmaticPageLock: { pageIndex: number; expiresAt: number } | null = null;
   private _activePageTimer: number | null = null;
 
   public setPreviewScale(scale: number): void {
@@ -250,6 +251,12 @@ export class ViewportManager {
     this._scrollContainer = scrollContainer;
     this._pagesWrapper = pagesWrapper;
     this._onVisiblePagesChange = onVisiblePagesChange;
+
+    const clearPageLock = () => {
+      this._programmaticPageLock = null;
+    };
+    this._scrollContainer.addEventListener('wheel', clearPageLock, { passive: true });
+    this._scrollContainer.addEventListener('touchstart', clearPageLock, { passive: true });
 
     this._scrollContainer.addEventListener('scroll', () => {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -530,7 +537,16 @@ export class ViewportManager {
 
     // Update active page index based on scroll position (debounced on active scroll frames
     // so crossing page boundaries mid-scroll never forces subscriber re-renders on mount frames).
-    if (!store.isDocSwitching && centerPage !== store.activePageIndex && store.viewMode === 'continuous') {
+    // While a programmatic smooth scrollToPage() is animating, hold the target page active
+    // so Next/Prev buttons and the page input don't flicker backward through intermediate pages.
+    if (this._programmaticPageLock) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (centerPage === this._programmaticPageLock.pageIndex || now >= this._programmaticPageLock.expiresAt) {
+        this._programmaticPageLock = null;
+      }
+    }
+    const isPageLocked = this._programmaticPageLock !== null;
+    if (!store.isDocSwitching && !isPageLocked && centerPage !== store.activePageIndex && store.viewMode === 'continuous') {
       if (this._activePageTimer !== null) {
         clearTimeout(this._activePageTimer);
         this._activePageTimer = null;
@@ -541,6 +557,7 @@ export class ViewportManager {
         const targetPage = centerPage;
         this._activePageTimer = setTimeout(() => {
           this._activePageTimer = null;
+          if (this._programmaticPageLock) return;
           if (!store.isDocSwitching && store.viewMode === 'continuous' && targetPage !== store.activePageIndex) {
             store.setActivePageIndex(targetPage);
           }
@@ -726,6 +743,15 @@ export class ViewportManager {
       const offsetPx = opts?.offsetYRatio && Number.isFinite(opts.offsetYRatio)
         ? Math.max(0, Math.min(layout.height - 40, opts.offsetYRatio * layout.height))
         : 0;
+      if (this._activePageTimer !== null) {
+        clearTimeout(this._activePageTimer);
+        this._activePageTimer = null;
+      }
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this._programmaticPageLock = {
+        pageIndex,
+        expiresAt: now + (behavior === 'smooth' ? 950 : 220)
+      };
       this._scrollContainer.scrollTo({
         top: Math.max(0, layout.top + offsetPx - 20),
         behavior
