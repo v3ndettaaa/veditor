@@ -110,7 +110,7 @@ export class ViewControlsComponent {
     const totalPages = doc.pageCount;
     const currentRot = store.pageRotations[store.activePageIndex] || 0;
 
-    // Collapsed: compact loupe button showing live zoom; tap to expand.
+    // Collapsed: ultra-clean pill showing only the live zoom percentage; tap to expand.
     if (store.viewControlsCollapsed) {
       this._container.classList.add('is-collapsed');
       if (this._collapsedRendered && this._isInitialized) {
@@ -119,12 +119,8 @@ export class ViewControlsComponent {
         return;
       }
       this._container.innerHTML = `
-        <button id="view-expand-btn" class="view-btn view-expand-pill-btn" aria-expanded="false" title="${tr('Expand zoom & page controls', 'باز کردن کنترل‌های بزرگ‌نمایی و صفحات')}">
-          <span class="view-expand-icon">${getIconSvg('zoomIn', 14)}</span>
+        <button id="view-expand-btn" class="view-btn view-expand-pill-btn" aria-expanded="false" title="${tr('Expand view controls', 'باز کردن کنترل‌های نمایش')}">
           <span id="view-expand-label" class="view-expand-label tabular-nums">${zoomPct}%</span>
-          <span class="view-expand-chevron" aria-hidden="true">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
-          </span>
         </button>
       `;
       if (this._pendingPillSettleAnim) {
@@ -159,93 +155,116 @@ export class ViewControlsComponent {
     }
     this._collapsedRendered = false;
 
-    const inputWidth = Math.max(30, (String(totalPages).length + 1) * 8 + 8);
+    const pageInputWidth = Math.min(36, Math.max(18, String(currentPage).length * 7.5 + 4));
+    const pagePct = totalPages > 1 ? Math.round(((currentPage - 1) / (totalPages - 1)) * 100) : 100;
+    const clampedSliderZoom = Math.max(25, Math.min(400, zoomPct));
+    const zoomSliderPct = Math.round(((clampedSliderZoom - 25) / (400 - 25)) * 100);
 
     this._container.innerHTML = `
-      <div class="view-capsule-group view-capsule-nav">
-        <button id="view-prev-page" class="view-btn" ${currentPage <= 1 ? 'disabled' : ''} title="${tr('Previous Page', 'صفحه قبل')}">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-        </button>
+      <div class="vc-top-bar">
+        <span class="vc-top-spacer" aria-hidden="true"></span>
 
-        <div class="view-page-jump-box">
-          <input
-            id="view-page-input"
-            class="view-page-input tabular-nums"
-            type="text"
-            inputmode="numeric"
-            pattern="[0-9]*"
-            value="${currentPage}"
-            title="${tr(`Type page number and press Enter to jump (1-${totalPages})`, `شماره صفحه را وارد کرده و کلید Enter را بزنید (۱ تا ${totalPages})`)}"
-            aria-label="${tr('Current page number', 'شماره صفحه فعلی')}"
-            style="width: ${inputWidth}px;"
-          />
-          <span class="view-page-slash" aria-hidden="true">/</span>
-          <span id="view-total-pages" class="view-total-pages tabular-nums">${totalPages}</span>
+        <div class="vc-page-cluster" dir="ltr">
+          <button id="view-prev-page" class="view-btn vc-icon-btn" ${currentPage <= 1 ? 'disabled' : ''} title="${tr('Previous Page', 'صفحه قبل')}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+
+          <div class="view-page-jump-box" dir="ltr">
+            <input
+              id="view-page-input"
+              class="view-page-input tabular-nums"
+              type="text"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              value="${currentPage}"
+              title="${tr(`Type page number and press Enter to jump (1-${totalPages})`, `شماره صفحه را وارد کرده و کلید Enter را بزنید (۱ تا ${totalPages})`)}"
+              aria-label="${tr('Current page number', 'شماره صفحه فعلی')}"
+              style="width: ${pageInputWidth}px;"
+            />
+            <span class="view-page-slash" aria-hidden="true">/</span>
+            <span id="view-total-pages" class="view-total-pages tabular-nums">${totalPages}</span>
+          </div>
+
+          <button id="view-next-page" class="view-btn vc-icon-btn" ${currentPage >= totalPages ? 'disabled' : ''} title="${tr('Next Page', 'صفحه بعد')}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
         </div>
 
-        <button id="view-next-page" class="view-btn" ${currentPage >= totalPages ? 'disabled' : ''} title="${tr('Next Page', 'صفحه بعد')}">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        <button id="view-collapse-btn" class="view-btn view-collapse-btn vc-min-btn" title="${tr('Minimize', 'کوچک کردن')}" aria-label="${tr('Minimize view controls', 'کوچک کردن کنترل‌های نمایش')}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
       </div>
 
-      <div class="view-capsule-sep" aria-hidden="true"></div>
-
-      <div class="view-capsule-group view-capsule-zoom">
-        <button id="view-zoom-out" class="view-btn" title="${tr('Zoom Out (Ctrl -)', 'کوچک‌نمایی (Ctrl -)')}">
-          ${getIconSvg('zoomOut', 15)}
-        </button>
-
-        <input
-          id="view-zoom-input"
-          class="view-zoom-text view-zoom-input tabular-nums"
-          type="text"
-          inputmode="decimal"
-          value="${zoomPct}%"
-          title="${tr('Type zoom % (20-800) and press Enter', 'درصد بزرگ‌نمایی (۲۰ تا ۸۰۰) را وارد کرده و Enter بزنید')}"
-          aria-label="${tr('Zoom percent', 'درصد بزرگ‌نمایی')}"
-        />
-
-        <button id="view-zoom-in" class="view-btn" title="${tr('Zoom In (Ctrl +)', 'بزرگ‌نمایی (Ctrl +)')}">
-          ${getIconSvg('zoomIn', 15)}
-        </button>
+      <div class="vc-progress-track" aria-hidden="true">
+        <span id="view-progress-fill" class="vc-progress-fill" style="width: ${pagePct}%;"></span>
       </div>
 
-      <div class="view-capsule-sep" aria-hidden="true"></div>
+      <div class="vc-zoom-block">
+        <div class="vc-zoom-head">
+          <span class="vc-section-label">${tr('Zoom', 'بزرگ‌نمایی')}</span>
+          <input
+            id="view-zoom-input"
+            class="view-zoom-text view-zoom-input tabular-nums"
+            type="text"
+            inputmode="decimal"
+            value="${zoomPct}%"
+            title="${tr('Type zoom % (20-800) and press Enter', 'درصد بزرگ‌نمایی (۲۰ تا ۸۰۰) را وارد کرده و Enter بزنید')}"
+            aria-label="${tr('Zoom percent', 'درصد بزرگ‌نمایی')}"
+          />
+        </div>
 
-      <div class="view-capsule-group">
-        <button id="view-fit-width" class="view-btn" title="${t('view.fitWidth')} (0)">
-          ${getIconSvg('fitWidth', 15)}
-        </button>
+        <div class="vc-zoom-slider-row" dir="ltr">
+          <button id="view-zoom-out" class="view-btn vc-step-btn" title="${tr('Zoom Out (Ctrl -)', 'کوچک‌نمایی (Ctrl -)')}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
 
-        <button id="view-fit-page" class="view-btn" title="${t('view.fitPage')}">
-          ${getIconSvg('fitPage', 15)}
-        </button>
+          <input
+            id="view-zoom-slider"
+            class="vc-zoom-slider"
+            type="range"
+            min="25"
+            max="400"
+            step="5"
+            value="${clampedSliderZoom}"
+            style="--slider-pct: ${zoomSliderPct}%;"
+            aria-label="${tr('Zoom level', 'میزان بزرگ‌نمایی')}"
+          />
+
+          <button id="view-zoom-in" class="view-btn vc-step-btn" title="${tr('Zoom In (Ctrl +)', 'بزرگ‌نمایی (Ctrl +)')}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+
+        <div class="vc-fit-row">
+          <button id="view-fit-width" class="view-btn vc-pill-btn" title="${t('view.fitWidth')} (0)">
+            ${getIconSvg('fitWidth', 13)}
+            <span>${tr('Fit Width', 'عرض صفحه')}</span>
+          </button>
+
+          <button id="view-fit-page" class="view-btn vc-pill-btn" title="${t('view.fitPage')}">
+            ${getIconSvg('fitPage', 13)}
+            <span>${tr('Fit Page', 'کل صفحه')}</span>
+          </button>
+        </div>
       </div>
 
-      <div class="view-capsule-sep" aria-hidden="true"></div>
+      <div class="vc-bottom-row">
+        <div class="vc-rot-pair" dir="ltr">
+          <button id="view-rotate-ccw" class="view-btn vc-tool-btn" title="${tr('Rotate 90° Counter-Clockwise', 'چرخش ۹۰ درجه پادساعت‌گرد')}">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          </button>
 
-      <div class="view-capsule-group">
-        <button id="view-rotate-ccw" class="view-btn" title="${tr('Rotate 90° Counter-Clockwise', 'چرخش ۹۰ درجه پادساعت‌گرد')}">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-        </button>
+          <button id="view-rotate-cw" class="view-btn vc-tool-btn" title="${tr('Rotate 90° Clockwise (Shift+Click to rotate all)', 'چرخش ۹۰ درجه ساعت‌گرد (Shift+کلیک برای چرخش همه صفحات)')}">
+            ${getIconSvg('rotate', 14)}
+            <span id="view-rotate-badge" class="view-rotate-badge" style="${currentRot === 0 ? 'display:none;' : ''}">${currentRot}°</span>
+          </button>
+        </div>
 
-        <button id="view-rotate-cw" class="view-btn" title="${tr('Rotate 90° Clockwise (Shift+Click to rotate all)', 'چرخش ۹۰ درجه ساعت‌گرد (Shift+کلیک برای چرخش همه صفحات)')}">
-          ${getIconSvg('rotate', 15)}
-          <span id="view-rotate-badge" class="view-rotate-badge" style="${currentRot === 0 ? 'display:none;' : ''}">${currentRot}°</span>
+        <button id="view-invert-doc" class="view-btn view-invert-btn vc-dark-btn ${this._invertDocument ? 'active' : ''}" title="${tr('Toggle Dark OLED Document Reading Mode', 'حالت مطالعه تاریک OLED برای صفحات سند')}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>
+          <span>${tr('Dark Page', 'صفحه تاریک')}</span>
         </button>
       </div>
-
-      <div class="view-capsule-sep" aria-hidden="true"></div>
-
-      <button id="view-invert-doc" class="view-btn view-invert-btn ${this._invertDocument ? 'active' : ''}" title="${tr('Toggle Dark OLED Document Reading Mode', 'حالت مطالعه تاریک OLED برای صفحات سند')}">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor" stroke="none"/></svg>
-      </button>
-
-      <div class="view-capsule-sep" aria-hidden="true"></div>
-
-      <button id="view-collapse-btn" class="view-btn view-collapse-btn" title="${tr('Collapse zoom controls', 'جمع کردن کنترل‌های بزرگ‌نمایی')}">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-      </button>
     `;
 
     this.bindEvents();
@@ -261,7 +280,7 @@ export class ViewControlsComponent {
       this._animTimer = window.setTimeout(() => {
         this._animTimer = null;
         this._container.classList.remove('is-expanding');
-      }, 240);
+      }, 340);
     }
   }
 
@@ -276,12 +295,18 @@ export class ViewControlsComponent {
     // Only update input value if user is not actively typing/focused in it
     if (pageInput && document.activeElement !== pageInput) {
       pageInput.value = String(currentPage);
-      const inputWidth = Math.max(30, (String(totalPages).length + 1) * 8 + 8);
-      pageInput.style.width = `${inputWidth}px`;
+      const pageInputWidth = Math.min(36, Math.max(18, String(currentPage).length * 7.5 + 4));
+      pageInput.style.width = `${pageInputWidth}px`;
     }
 
     if (totalPagesSpan) {
       totalPagesSpan.textContent = String(totalPages);
+    }
+
+    const progressFill = this._container.querySelector<HTMLElement>('#view-progress-fill');
+    if (progressFill) {
+      const pagePct = totalPages > 1 ? Math.round(((currentPage - 1) / (totalPages - 1)) * 100) : 100;
+      progressFill.style.width = `${pagePct}%`;
     }
 
     if (prevBtn) {
@@ -295,6 +320,14 @@ export class ViewControlsComponent {
     const zoomInput = this._container.querySelector<HTMLInputElement>('#view-zoom-input');
     if (zoomInput && document.activeElement !== zoomInput) {
       zoomInput.value = `${zoomPct}%`;
+    }
+
+    const zoomSlider = this._container.querySelector<HTMLInputElement>('#view-zoom-slider');
+    if (zoomSlider) {
+      const clamped = Math.max(25, Math.min(400, zoomPct));
+      zoomSlider.value = String(clamped);
+      const sliderPct = Math.round(((clamped - 25) / (400 - 25)) * 100);
+      zoomSlider.style.setProperty('--slider-pct', `${sliderPct}%`);
     }
 
     if (rotBadge) {
@@ -427,6 +460,19 @@ export class ViewControlsComponent {
         viewportManager.scrollToPage(store.activePageIndex + 1);
       }
     });
+
+    const zoomSlider = this._container.querySelector<HTMLInputElement>('#view-zoom-slider');
+    if (zoomSlider) {
+      zoomSlider.addEventListener('input', () => {
+        const val = Math.max(25, Math.min(400, parseFloat(zoomSlider.value) || 100));
+        const sliderPct = Math.round(((val - 25) / (400 - 25)) * 100);
+        zoomSlider.style.setProperty('--slider-pct', `${sliderPct}%`);
+        if (zoomInput && document.activeElement !== zoomInput) {
+          zoomInput.value = `${Math.round(val)}%`;
+        }
+        store.setZoom(val / 100);
+      });
+    }
 
     this._container.querySelector('#view-zoom-in')?.addEventListener('click', () => {
       // Anchored to the viewport center so the visible content doesn't drift.

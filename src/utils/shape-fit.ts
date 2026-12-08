@@ -29,25 +29,20 @@ export type FittedShape =
 export type HoldAdjustHandle =
   | { kind: 'line-end'; moving: 'p0' | 'p1'; anchor: Point }
   | { kind: 'arrow-end'; moving: 'p0' | 'p1'; anchor: Point }
-  | { kind: 'rect-corner'; anchor: Point; wasSquare: boolean; baseBox: BoundingBox; cornerIndex: number }
+  | {
+      kind: 'polygon-vertex';
+      vertexIndex: number;
+      basePoints: Point[];
+      fromRectangle?: boolean;
+    }
   | {
       kind: 'ellipse-rim';
+      anchorOpposite: Point;
       cx: number;
       cy: number;
       baseRx: number;
       baseRy: number;
-      baseDist: number;
-      baseAngle: number;
-      baseRotation: number;
       wasCircle: boolean;
-    }
-  | {
-      kind: 'polygon-vertex';
-      vertexIndex: number;
-      pivot: Point;
-      basePoints: Point[];
-      baseDist: number;
-      baseAngle: number;
     };
 
 export interface HoldAdjustOptions {
@@ -544,17 +539,6 @@ export function fitStroke(raw: Point[]): FittedShape | null {
   return null;
 }
 
-function computeCentroid(points: readonly Point[]): Point {
-  if (points.length === 0) return { x: 0, y: 0 };
-  let sx = 0;
-  let sy = 0;
-  for (let i = 0; i < points.length; i++) {
-    sx += points[i].x;
-    sy += points[i].y;
-  }
-  return { x: sx / points.length, y: sy / points.length };
-}
-
 function normalizeAngleRad(a: number): number {
   let out = a;
   while (out > Math.PI) out -= Math.PI * 2;
@@ -566,22 +550,122 @@ function angleDiffRad(a: number, b: number): number {
   return normalizeAngleRad(a - b);
 }
 
-function rotateOffset(dx: number, dy: number, rad: number): Point {
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return { x: dx * c - dy * s, y: dx * s + dy * c };
+function signedPolygonArea(points: readonly Point[]): number {
+  const n = points.length;
+  if (n < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum * 0.5;
 }
 
-function formatDegLabel(rad: number): string {
-  const deg = Math.round(((rad * 180) / Math.PI + 360) % 360);
-  const display = deg === 360 ? 0 : deg;
-  return `${display}°`;
+function isPointInPolygon(pt: Point, points: readonly Point[]): boolean {
+  const n = points.length;
+  if (n < 3) return false;
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = points[i].x;
+    const yi = points[i].y;
+    const xj = points[j].x;
+    const yj = points[j].y;
+    const intersects = ((yi > pt.y) !== (yj > pt.y)) &&
+      (pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi);
+    if (intersects) inside = !inside;
+  }
+  return inside;
 }
 
-function collectPolygonRightAngles(points: readonly Point[], tolDeg: number = 2.5): RightAngleMarker[] {
+function reflectPointAcrossLine(pt: Point, a: Point, b: Point): Point {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-8) return { ...pt };
+  const t = ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq;
+  const projX = a.x + dx * t;
+  const projY = a.y + dy * t;
+  return { x: 2 * projX - pt.x, y: 2 * projY - pt.y };
+}
+
+function reflectPointAcrossPerpBisector(pt: Point, segA: Point, segB: Point): Point {
+  const mid = { x: (segA.x + segB.x) * 0.5, y: (segA.y + segB.y) * 0.5 };
+  const dx = segB.x - segA.x;
+  const dy = segB.y - segA.y;
+  const b2 = { x: mid.x - dy, y: mid.y + dx };
+  return reflectPointAcrossLine(pt, mid, b2);
+}
+
+function distanceToInfiniteLine(pt: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return distance(pt, a);
+  return Math.abs(dy * pt.x - dx * pt.y + b.x * a.y - b.y * a.x) / len;
+}
+
+function projectPointOntoLine(pt: Point, origin: Point, dir: Point): Point {
+  const t = (pt.x - origin.x) * dir.x + (pt.y - origin.y) * dir.y;
+  return { x: origin.x + dir.x * t, y: origin.y + dir.y * t };
+}
+
+function intersectLines(p1: Point, d1: Point, p2: Point, d2: Point): Point | null {
+  const denom = d1.x * d2.y - d1.y * d2.x;
+  if (Math.abs(denom) < 1e-5) return null;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const t = (dx * d2.y - dy * d2.x) / denom;
+  return { x: p1.x + d1.x * t, y: p1.y + d1.y * t };
+}
+
+function extendGuideSegment(a: Point, b: Point, ext: number): { from: Point; to: Point } {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-5) return { from: { ...a }, to: { ...b } };
+  const ux = dx / len;
+  const uy = dy / len;
+  return {
+    from: { x: a.x - ux * ext, y: a.y - uy * ext },
+    to: { x: b.x + ux * ext, y: b.y + uy * ext }
+  };
+}
+
+function isAxisAlignedRectangle(points: readonly Point[], tol: number = 0.35): boolean {
+  if (points.length !== 4) return false;
+  const box = computePointsBoundingBox([...points]);
+  if (box.width < 4 || box.height < 4) return false;
+  for (let i = 0; i < 4; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % 4];
+    const horiz = Math.abs(a.y - b.y) <= tol && Math.abs(a.x - b.x) >= 3;
+    const vert = Math.abs(a.x - b.x) <= tol && Math.abs(a.y - b.y) >= 3;
+    if (!horiz && !vert) return false;
+  }
+  // Ensure consecutive edges alternate orientation (true 90° corners)
+  const e0Horiz = Math.abs(points[0].y - points[1].y) <= tol;
+  const e1Horiz = Math.abs(points[1].y - points[2].y) <= tol;
+  return e0Horiz !== e1Horiz;
+}
+
+/**
+ * Detects interior 90° right-angle corners on a polygon, ensuring every marker
+ * points INSIDE the shape (never on exterior reflex corners). Only emits markers
+ * for vertices participating in the active drag (or all 4 corners when all form
+ * a full rectangle/square).
+ */
+function collectInteriorRightAngles(
+  points: readonly Point[],
+  activeIndices: ReadonlySet<number>,
+  tolDeg: number = 1.2
+): RightAngleMarker[] {
   const n = points.length;
   if (n < 3) return [];
-  const markers: RightAngleMarker[] = [];
+  const area = signedPolygonArea(points);
+  if (Math.abs(area) < 1e-2) return [];
+
+  const allMatches: Array<{ idx: number; marker: RightAngleMarker }> = [];
   for (let i = 0; i < n; i++) {
     const prev = points[(i - 1 + n) % n];
     const curr = points[i];
@@ -595,21 +679,162 @@ function collectPolygonRightAngles(points: readonly Point[], tolDeg: number = 2.
     if (lu < 12 || lv < 12) continue;
     const dot = Math.max(-1, Math.min(1, (ux * vx + uy * vy) / (lu * lv)));
     const angleDeg = (Math.acos(dot) * 180) / Math.PI;
-    if (Math.abs(angleDeg - 90) <= tolDeg) {
-      markers.push({
+    if (Math.abs(angleDeg - 90) > tolDeg) continue;
+
+    // Verify convex interior corner via winding turn + point-in-polygon probe
+    const e1x = curr.x - prev.x;
+    const e1y = curr.y - prev.y;
+    const e2x = next.x - curr.x;
+    const e2y = next.y - curr.y;
+    const turn = e1x * e2y - e1y * e2x;
+    if (turn * area <= 0) continue;
+
+    const dirA = { x: ux / lu, y: uy / lu };
+    const dirB = { x: vx / lv, y: vy / lv };
+    const probeDist = Math.min(4, Math.min(lu, lv) * 0.15);
+    const probe = {
+      x: curr.x + (dirA.x + dirB.x) * probeDist,
+      y: curr.y + (dirA.y + dirB.y) * probeDist
+    };
+    if (!isPointInPolygon(probe, points)) continue;
+
+    allMatches.push({
+      idx: i,
+      marker: {
         vertex: { ...curr },
-        dirA: { x: ux / lu, y: uy / lu },
-        dirB: { x: vx / lv, y: vy / lv },
+        dirA,
+        dirB,
         sizePx: 9
-      });
+      }
+    });
+  }
+
+  const allCornersRight = allMatches.length === n;
+  const out: RightAngleMarker[] = [];
+  for (let i = 0; i < allMatches.length; i++) {
+    const entry = allMatches[i];
+    if (allCornersRight || activeIndices.has(entry.idx)) {
+      out.push(entry.marker);
     }
   }
-  return markers;
+  return out;
 }
 
 /**
- * Determines which tip/corner/vertex of a freshly snapped shape corresponds to the
- * user's held pen tip so continuing to drag while held dynamically transforms the whole shape.
+ * Checks if reflecting every vertex of `points` across the axis `a -> b` maps
+ * the polygon onto itself within `tol` page points.
+ */
+function isPolygonSymmetricAcrossAxis(
+  points: readonly Point[],
+  a: Point,
+  b: Point,
+  tol: number
+): boolean {
+  const n = points.length;
+  if (n < 3 || distance(a, b) < 1e-4) return false;
+  for (let i = 0; i < n; i++) {
+    const refl = reflectPointAcrossLine(points[i], a, b);
+    let best = Infinity;
+    for (let j = 0; j < n; j++) {
+      const d = distance(refl, points[j]);
+      if (d < best) best = d;
+    }
+    if (best > tol) return false;
+  }
+  return true;
+}
+
+function collectPolygonSymmetryAxes(
+  points: readonly Point[],
+  zoom: number
+): ShapeGuideLine[] {
+  const n = points.length;
+  if (n < 3) return [];
+  const tol = 1.8 / zoom;
+  const ext = 16 / zoom;
+  const axes: ShapeGuideLine[] = [];
+
+  const pushAxisIfUnique = (a: Point, b: Point) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 6) return;
+    const angle = ((Math.atan2(dy, dx) % Math.PI) + Math.PI) % Math.PI;
+    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    for (let i = 0; i < axes.length; i++) {
+      const existing = axes[i];
+      const edx = existing.to.x - existing.from.x;
+      const edy = existing.to.y - existing.from.y;
+      const eAngle = ((Math.atan2(edy, edx) % Math.PI) + Math.PI) % Math.PI;
+      const diff = Math.min(Math.abs(angle - eAngle), Math.PI - Math.abs(angle - eAngle));
+      if (diff < 0.04 && distanceToInfiniteLine(mid, existing.from, existing.to) < 3 / zoom) {
+        return;
+      }
+    }
+    const seg = extendGuideSegment(a, b, ext);
+    axes.push({ from: seg.from, to: seg.to, kind: 'symmetry' });
+  };
+
+  if (n === 3) {
+    for (let i = 0; i < 3; i++) {
+      const v = points[i];
+      const oppA = points[(i + 1) % 3];
+      const oppB = points[(i + 2) % 3];
+      const oppMid = { x: (oppA.x + oppB.x) * 0.5, y: (oppA.y + oppB.y) * 0.5 };
+      if (isPolygonSymmetricAcrossAxis(points, v, oppMid, tol)) {
+        pushAxisIfUnique(v, oppMid);
+      }
+    }
+    return axes;
+  }
+
+  if (n === 4) {
+    // Midline axes (rectangles, squares, isosceles trapezoids)
+    const m01 = { x: (points[0].x + points[1].x) * 0.5, y: (points[0].y + points[1].y) * 0.5 };
+    const m23 = { x: (points[2].x + points[3].x) * 0.5, y: (points[2].y + points[3].y) * 0.5 };
+    const m12 = { x: (points[1].x + points[2].x) * 0.5, y: (points[1].y + points[2].y) * 0.5 };
+    const m30 = { x: (points[3].x + points[0].x) * 0.5, y: (points[3].y + points[0].y) * 0.5 };
+    if (isPolygonSymmetricAcrossAxis(points, m01, m23, tol)) {
+      pushAxisIfUnique(m01, m23);
+    }
+    if (isPolygonSymmetricAcrossAxis(points, m12, m30, tol)) {
+      pushAxisIfUnique(m12, m30);
+    }
+    // Diagonal axes (kites, rhombuses, squares) — skip diagonals if already showing 2 rectangle midlines
+    if (axes.length < 2) {
+      if (isPolygonSymmetricAcrossAxis(points, points[0], points[2], tol)) {
+        pushAxisIfUnique(points[0], points[2]);
+      }
+      if (isPolygonSymmetricAcrossAxis(points, points[1], points[3], tol)) {
+        pushAxisIfUnique(points[1], points[3]);
+      }
+    }
+    return axes;
+  }
+
+  // General polygons (n >= 5): test axes through centroid and each vertex / edge midpoint
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < n; i++) {
+    cx += points[i].x;
+    cy += points[i].y;
+  }
+  const centroid = { x: cx / n, y: cy / n };
+  for (let i = 0; i < n; i++) {
+    const v = points[i];
+    if (isPolygonSymmetricAcrossAxis(points, centroid, v, tol)) {
+      const opp = { x: 2 * centroid.x - v.x, y: 2 * centroid.y - v.y };
+      pushAxisIfUnique(opp, v);
+      if (axes.length >= 2) break;
+    }
+  }
+  return axes;
+}
+
+/**
+ * Determines which endpoint / last vertex of a freshly snapped shape corresponds
+ * to the user's held stylus tip so dragging repositions that specific vertex
+ * individually while keeping all other vertices fixed.
  */
 export function resolveHoldAdjustHandle(shape: FittedShape, tipPt: Point): HoldAdjustHandle {
   if (shape.kind === 'line') {
@@ -639,35 +864,37 @@ export function resolveHoldAdjustHandle(shape: FittedShape, tipPt: Point): HoldA
         bestIdx = i;
       }
     }
-    const opposite = corners[(bestIdx + 2) % 4];
-    const wasSquare = Math.abs(b.width - b.height) <= Math.max(1.5, Math.max(b.width, b.height) * 0.02);
     return {
-      kind: 'rect-corner',
-      anchor: { ...opposite },
-      wasSquare,
-      baseBox: { ...b },
-      cornerIndex: bestIdx
+      kind: 'polygon-vertex',
+      vertexIndex: bestIdx,
+      basePoints: corners,
+      fromRectangle: true
     };
   }
   if (shape.kind === 'ellipse') {
     const dx = tipPt.x - shape.cx;
     const dy = tipPt.y - shape.cy;
-    const baseDist = Math.max(4, Math.hypot(dx, dy));
-    const baseAngle = baseDist > 1e-3 ? Math.atan2(dy, dx) : 0;
+    const ang = Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dy, dx) : 0;
+    const rimPt = {
+      x: shape.cx + Math.cos(ang) * shape.rx,
+      y: shape.cy + Math.sin(ang) * shape.ry
+    };
+    const anchorOpposite = {
+      x: 2 * shape.cx - rimPt.x,
+      y: 2 * shape.cy - rimPt.y
+    };
     const wasCircle = Math.abs(shape.rx - shape.ry) <= Math.max(1.5, Math.max(shape.rx, shape.ry) * 0.02);
     return {
       kind: 'ellipse-rim',
+      anchorOpposite,
       cx: shape.cx,
       cy: shape.cy,
       baseRx: shape.rx,
       baseRy: shape.ry,
-      baseDist,
-      baseAngle,
-      baseRotation: shape.rotation ?? 0,
       wasCircle
     };
   }
-  // Polygon (triangles, diamonds, quads, pentagons, hexagons)
+  // Polygon (triangles, quads, diamonds, pentagons, hexagons)
   let bestIdx = shape.points.length - 1;
   let bestDist = Infinity;
   for (let i = 0; i < shape.points.length; i++) {
@@ -677,21 +904,14 @@ export function resolveHoldAdjustHandle(shape: FittedShape, tipPt: Point): HoldA
       bestIdx = i;
     }
   }
-  const pivot = computeCentroid(shape.points);
-  const activePt = shape.points[bestIdx] ?? tipPt;
-  const baseDx = activePt.x - pivot.x;
-  const baseDy = activePt.y - pivot.y;
   return {
     kind: 'polygon-vertex',
     vertexIndex: bestIdx,
-    pivot,
-    basePoints: shape.points.map(p => ({ ...p })),
-    baseDist: Math.max(6, Math.hypot(baseDx, baseDy)),
-    baseAngle: Math.atan2(baseDy, baseDx)
+    basePoints: shape.points.map(p => ({ ...p }))
   };
 }
 
-/** Returns the current coordinate of the active tip controlled by `handle`. */
+/** Returns the current coordinate of the active held vertex controlled by `handle`. */
 export function getFittedShapeActiveTip(shape: FittedShape, handle: HoldAdjustHandle): Point {
   if (shape.kind === 'line' && handle.kind === 'line-end') {
     return handle.moving === 'p1' ? { ...shape.p1 } : { ...shape.p0 };
@@ -699,68 +919,44 @@ export function getFittedShapeActiveTip(shape: FittedShape, handle: HoldAdjustHa
   if (shape.kind === 'arrow' && handle.kind === 'arrow-end') {
     return handle.moving === 'p1' ? { ...shape.p1 } : { ...shape.p0 };
   }
-  if (shape.kind === 'rectangle' && handle.kind === 'rect-corner') {
-    const b = shape.box;
-    const x = Math.abs(handle.anchor.x - b.x) < Math.abs(handle.anchor.x - (b.x + b.width))
-      ? b.x + b.width
-      : b.x;
-    const y = Math.abs(handle.anchor.y - b.y) < Math.abs(handle.anchor.y - (b.y + b.height))
-      ? b.y + b.height
-      : b.y;
-    return { x, y };
+  if (handle.kind === 'polygon-vertex') {
+    if (shape.kind === 'polygon') {
+      const pt = shape.points[handle.vertexIndex] ?? shape.points[shape.points.length - 1];
+      return { ...pt };
+    }
+    if (shape.kind === 'rectangle') {
+      const b = shape.box;
+      const corners: Point[] = [
+        { x: b.x, y: b.y },
+        { x: b.x + b.width, y: b.y },
+        { x: b.x + b.width, y: b.y + b.height },
+        { x: b.x, y: b.y + b.height }
+      ];
+      return { ...(corners[handle.vertexIndex] ?? corners[2]) };
+    }
   }
   if (shape.kind === 'ellipse' && handle.kind === 'ellipse-rim') {
-    const rot = shape.rotation ?? 0;
-    const localAngle = handle.baseAngle - handle.baseRotation;
-    const lx = Math.cos(localAngle) * shape.rx;
-    const ly = Math.sin(localAngle) * shape.ry;
-    const world = rotateOffset(lx, ly, rot);
-    return { x: shape.cx + world.x, y: shape.cy + world.y };
-  }
-  if (shape.kind === 'polygon' && handle.kind === 'polygon-vertex') {
-    const pt = shape.points[handle.vertexIndex] ?? shape.points[shape.points.length - 1];
-    return { ...pt };
+    return {
+      x: 2 * shape.cx - handle.anchorOpposite.x,
+      y: 2 * shape.cy - handle.anchorOpposite.y
+    };
   }
   return { x: 0, y: 0 };
 }
 
-/** Builds clean initial guides right when draw-and-hold snaps a stroke to a shape. */
-export function buildInitialHoldGuides(shape: FittedShape, handle: HoldAdjustHandle): ShapeAdjustmentGuides {
-  const guides = emptyShapeGuides();
-  const activeTip = getFittedShapeActiveTip(shape, handle);
-  guides.activeVertex = activeTip;
-
-  if (shape.kind === 'line' || shape.kind === 'arrow') {
-    guides.vertices = [{ ...shape.p0 }, { ...shape.p1 }];
-    return guides;
-  }
-  if (shape.kind === 'rectangle') {
-    const b = shape.box;
-    guides.vertices = [
-      { x: b.x, y: b.y },
-      { x: b.x + b.width, y: b.y },
-      { x: b.x + b.width, y: b.y + b.height },
-      { x: b.x, y: b.y + b.height }
-    ];
-    guides.pivot = { x: b.x + b.width * 0.5, y: b.y + b.height * 0.5 };
-    return guides;
-  }
-  if (shape.kind === 'ellipse') {
-    guides.pivot = { x: shape.cx, y: shape.cy };
-    return guides;
-  }
-  guides.vertices = shape.points.map(p => ({ ...p }));
-  if (handle.kind === 'polygon-vertex') {
-    guides.pivot = { ...handle.pivot };
-  }
-  guides.rightAngles = collectPolygonRightAngles(shape.points);
-  return guides;
+/**
+ * Returns empty initial guides when hold recognition fires so no permanent
+ * indicators clutter the shape before a geometric condition is triggered.
+ */
+export function buildInitialHoldGuides(_shape: FittedShape, _handle: HoldAdjustHandle): ShapeAdjustmentGuides {
+  return emptyShapeGuides();
 }
 
 /**
- * Dynamically transforms the entire recognized shape as the user drags the held
- * vertex/tip, computing intelligent perpendicular (90°), symmetry, alignment,
- * and angle indicator visual guides plus magnetic snapping assistance.
+ * Dynamically updates the recognized shape by repositioning ONLY the held last
+ * vertex while keeping all other vertices fixed, and emits minimal contextual
+ * visual guides (straight-line alignment, symmetry axes, and interior 90°
+ * right-angle markers) ONLY when their geometric conditions are satisfied.
  */
 export function adjustFittedShapeWithGuides(
   shape: FittedShape,
@@ -769,7 +965,7 @@ export function adjustFittedShapeWithGuides(
   opts: HoldAdjustOptions = {}
 ): HoldAdjustResult {
   const zoom = Math.max(0.25, opts.zoom ?? 1);
-  const alignTol = 6 / zoom;
+  const alignTol = 5.5 / zoom;
   const refEdges = opts.referenceEdges ?? [];
   const refVerts = opts.referenceVertices ?? [];
   const guides = emptyShapeGuides();
@@ -783,17 +979,17 @@ export function adjustFittedShapeWithGuides(
     const len = Math.hypot(rawDx, rawDy);
     const rawAngle = Math.atan2(rawDy, rawDx);
 
-    let snappedKind: 'none' | 'perp-edge' | 'parallel-edge' | 'cardinal' | 'diag45' | 'step15' = 'none';
+    let snappedKind: 'none' | 'perp-edge' | 'collinear-edge' | 'cardinal' | 'step15' = 'none';
     let refEdgeHit: ReferenceEdge | null = null;
     let refEdgeAngle = 0;
 
-    if (len >= 6) {
+    if (len >= 8) {
       if (opts.snapAngle15) {
         next = snapEndpoint15Deg(anchor, next);
         snappedKind = 'step15';
       } else if (opts.gentleAxisSnap) {
-        // Priority 1: Perpendicular (90°) or parallel snap to a reference edge near/touching the anchor
-        const perpTolRad = (4.5 * Math.PI) / 180;
+        // Priority 1: Perpendicular (90°) to a reference edge near/touching the anchor
+        const perpTolRad = (4.0 * Math.PI) / 180;
         const nearEdgeTol = Math.max(18 / zoom, 10);
         let bestPerpDiff = perpTolRad;
         let bestPerpAngle = 0;
@@ -804,8 +1000,7 @@ export function adjustFittedShapeWithGuides(
           const edy = edge.b.y - edge.a.y;
           const elen = Math.hypot(edx, edy);
           if (elen < 8) continue;
-          const dAnchor = distanceToSegment(anchor, edge.a, edge.b);
-          if (dAnchor > nearEdgeTol) continue;
+          if (distanceToSegment(anchor, edge.a, edge.b) > nearEdgeTol) continue;
           const eAngle = Math.atan2(edy, edx);
           for (const offset of [Math.PI / 2, -Math.PI / 2]) {
             const cand = normalizeAngleRad(eAngle + offset);
@@ -826,28 +1021,50 @@ export function adjustFittedShapeWithGuides(
           };
           snappedKind = 'perp-edge';
         } else {
-          // Priority 2: Cardinal (0°/90°/180°/270°) or 45° diagonal magnetic snap
-          const cardinalAngle = Math.round(rawAngle / (Math.PI / 2)) * (Math.PI / 2);
-          const diagAngle = Math.round(rawAngle / (Math.PI / 4)) * (Math.PI / 4);
-          const cardDiffDeg = (Math.abs(angleDiffRad(rawAngle, cardinalAngle)) * 180) / Math.PI;
-          const diagDiffDeg = (Math.abs(angleDiffRad(rawAngle, diagAngle)) * 180) / Math.PI;
+          // Priority 2: Collinear alignment with an existing reference edge
+          const colTolRad = (3.5 * Math.PI) / 180;
+          let bestColDiff = colTolRad;
+          let bestColAngle = 0;
+          for (let i = 0; i < refEdges.length; i++) {
+            const edge = refEdges[i];
+            const edx = edge.b.x - edge.a.x;
+            const edy = edge.b.y - edge.a.y;
+            const elen = Math.hypot(edx, edy);
+            if (elen < 8) continue;
+            if (distanceToInfiniteLine(anchor, edge.a, edge.b) > 6 / zoom) continue;
+            const eAngle = Math.atan2(edy, edx);
+            for (const cand of [eAngle, normalizeAngleRad(eAngle + Math.PI)]) {
+              const diff = Math.abs(angleDiffRad(rawAngle, cand));
+              if (diff < bestColDiff) {
+                bestColDiff = diff;
+                bestColAngle = cand;
+                refEdgeHit = edge;
+                refEdgeAngle = eAngle;
+              }
+            }
+          }
 
-          if (cardDiffDeg <= 4.0) {
+          if (refEdgeHit) {
             next = {
-              x: anchor.x + Math.cos(cardinalAngle) * len,
-              y: anchor.y + Math.sin(cardinalAngle) * len
+              x: anchor.x + Math.cos(bestColAngle) * len,
+              y: anchor.y + Math.sin(bestColAngle) * len
             };
-            snappedKind = 'cardinal';
-          } else if (diagDiffDeg <= 3.0) {
-            next = {
-              x: anchor.x + Math.cos(diagAngle) * len,
-              y: anchor.y + Math.sin(diagAngle) * len
-            };
-            snappedKind = 'diag45';
+            snappedKind = 'collinear-edge';
+          } else {
+            // Priority 3: Perfectly horizontal or vertical straight-line snap
+            const cardinalAngle = Math.round(rawAngle / (Math.PI / 2)) * (Math.PI / 2);
+            const cardDiffDeg = (Math.abs(angleDiffRad(rawAngle, cardinalAngle)) * 180) / Math.PI;
+            if (cardDiffDeg <= 3.8) {
+              const isHoriz = Math.abs(Math.sin(cardinalAngle)) < 0.5;
+              next = isHoriz
+                ? { x: anchor.x + (rawDx >= 0 ? len : -len), y: anchor.y }
+                : { x: anchor.x, y: anchor.y + (rawDy >= 0 ? len : -len) };
+              snappedKind = 'cardinal';
+            }
           }
         }
 
-        // Priority 3: Horizontal/vertical alignment with existing page vertices (if not already angle-locked)
+        // Priority 4: Horizontal/vertical alignment with existing page vertices
         if (snappedKind === 'none' && refVerts.length > 0) {
           let bestAlignX: Point | null = null;
           let bestAlignY: Point | null = null;
@@ -869,11 +1086,11 @@ export function adjustFittedShapeWithGuides(
           }
           if (bestAlignX) {
             next.x = bestAlignX.x;
-            guides.lines.push({ from: { x: bestAlignX.x, y: bestAlignX.y }, to: { x: next.x, y: next.y }, kind: 'alignment' });
+            guides.lines.push({ from: { ...bestAlignX }, to: { ...next }, kind: 'alignment' });
           }
           if (bestAlignY) {
             next.y = bestAlignY.y;
-            guides.lines.push({ from: { x: bestAlignY.x, y: bestAlignY.y }, to: { x: next.x, y: next.y }, kind: 'alignment' });
+            guides.lines.push({ from: { ...bestAlignY }, to: { ...next }, kind: 'alignment' });
           }
         }
       }
@@ -882,507 +1099,354 @@ export function adjustFittedShapeWithGuides(
     const finalDx = next.x - anchor.x;
     const finalDy = next.y - anchor.y;
     const finalLen = Math.hypot(finalDx, finalDy);
-    const finalAngle = Math.atan2(finalDy, finalDx);
 
     if (finalLen >= 8) {
-      const ext = Math.max(26 / zoom, finalLen * 0.28);
+      const ext = Math.max(22 / zoom, finalLen * 0.22);
       if (snappedKind === 'perp-edge' && refEdgeHit) {
         const dirRef = { x: Math.cos(refEdgeAngle), y: Math.sin(refEdgeAngle) };
         const dirLine = { x: finalDx / finalLen, y: finalDy / finalLen };
-        guides.lines.push({
-          from: { x: anchor.x - dirRef.x * ext, y: anchor.y - dirRef.y * ext },
-          to: { x: anchor.x + dirRef.x * ext, y: anchor.y + dirRef.y * ext },
-          kind: 'perpendicular'
-        });
         guides.rightAngles.push({
           vertex: { ...anchor },
           dirA: dirRef,
           dirB: dirLine,
-          sizePx: 11
+          sizePx: 10
         });
-        guides.angleIndicator = {
-          center: { ...anchor },
-          startAngle: refEdgeAngle,
-          endAngle: finalAngle,
-          label: '90°',
-          snapped: true
-        };
-      } else {
-        // Horizontal reference ray at anchor for intuitive angle readout
-        const refRayAngle = Math.abs(finalDx) >= 1e-3 && finalDx < 0 ? Math.PI : 0;
-        const relDeg = Math.round((Math.abs(angleDiffRad(finalAngle, 0)) * 180) / Math.PI);
-        const displayDeg = relDeg > 90 ? 180 - relDeg : relDeg;
-        const isRightCardinal = snappedKind === 'cardinal' && displayDeg === 90;
-
-        if (snappedKind === 'cardinal') {
-          const ux = finalDx / finalLen;
-          const uy = finalDy / finalLen;
-          guides.lines.push({
-            from: { x: anchor.x - ux * ext * 0.5, y: anchor.y - uy * ext * 0.5 },
-            to: { x: next.x + ux * ext * 0.6, y: next.y + uy * ext * 0.6 },
-            kind: isRightCardinal ? 'perpendicular' : 'alignment'
-          });
-          if (isRightCardinal) {
-            guides.lines.push({
-              from: { x: anchor.x - ext * 0.7, y: anchor.y },
-              to: { x: anchor.x + ext * 0.7, y: anchor.y },
-              kind: 'axis'
-            });
-            guides.rightAngles.push({
-              vertex: { ...anchor },
-              dirA: { x: 1, y: 0 },
-              dirB: { x: 0, y: finalDy >= 0 ? 1 : -1 },
-              sizePx: 10
-            });
-          }
-        } else if (snappedKind === 'diag45' || snappedKind === 'step15') {
-          guides.lines.push({
-            from: { x: anchor.x, y: anchor.y },
-            to: { x: anchor.x + Math.cos(refRayAngle) * Math.min(finalLen, 42 / zoom), y: anchor.y },
-            kind: 'axis'
-          });
-        }
-
-        guides.angleIndicator = {
-          center: { ...anchor },
-          startAngle: refRayAngle,
-          endAngle: finalAngle,
-          label: `${displayDeg}°`,
-          snapped: snappedKind !== 'none'
-        };
+      } else if (snappedKind === 'collinear-edge' && refEdgeHit) {
+        const seg = extendGuideSegment(anchor, next, ext);
+        guides.lines.push({ from: seg.from, to: seg.to, kind: 'alignment' });
+      } else if (snappedKind === 'cardinal' || (snappedKind === 'step15' && (Math.abs(finalDx) <= 0.25 || Math.abs(finalDy) <= 0.25))) {
+        const seg = extendGuideSegment(anchor, next, ext);
+        guides.lines.push({ from: seg.from, to: seg.to, kind: 'alignment' });
       }
     }
 
     const p0 = handle.moving === 'p0' ? next : { ...anchor };
     const p1 = handle.moving === 'p1' ? next : { ...anchor };
-    guides.activeVertex = { ...next };
-    guides.vertices = [p0, p1];
-
     return {
       shape: shape.kind === 'arrow' ? { kind: 'arrow', p0, p1 } : { kind: 'line', p0, p1 },
       guides
     };
   }
 
-  // --- 2. Rectangle & Square ---
-  if (shape.kind === 'rectangle' && handle.kind === 'rect-corner') {
-    let dx = targetPt.x - handle.anchor.x;
-    let dy = targetPt.y - handle.anchor.y;
-    let isSquareLocked = false;
-
-    const absDx = Math.abs(dx);
-    const absDy = Math.abs(dy);
-    const maxDim = Math.max(absDx, absDy);
-
-    if (opts.keepAspect) {
-      const side = Math.max(4, maxDim);
-      dx = (dx >= 0 ? 1 : -1) * side;
-      dy = (dy >= 0 ? 1 : -1) * side;
-      isSquareLocked = true;
-    } else if (opts.gentleAxisSnap && maxDim >= 12 && Math.abs(absDx - absDy) / maxDim <= 0.06) {
-      // Soft magnetic snap to exact 1:1 square
-      const side = (absDx + absDy) * 0.5;
-      dx = (dx >= 0 ? 1 : -1) * side;
-      dy = (dy >= 0 ? 1 : -1) * side;
-      isSquareLocked = true;
-    }
-
-    let x2 = handle.anchor.x + dx;
-    let y2 = handle.anchor.y + dy;
-
-    // Optional alignment to existing page vertices when not square-locked
-    if (!isSquareLocked && opts.gentleAxisSnap && refVerts.length > 0) {
-      let bestX: Point | null = null;
-      let bestY: Point | null = null;
-      let bestDx = alignTol;
-      let bestDy = alignTol;
-      for (let i = 0; i < refVerts.length; i++) {
-        const rv = refVerts[i];
-        if (distance(rv, handle.anchor) < 4) continue;
-        if (Math.abs(x2 - rv.x) < bestDx) {
-          bestDx = Math.abs(x2 - rv.x);
-          bestX = rv;
-        }
-        if (Math.abs(y2 - rv.y) < bestDy) {
-          bestDy = Math.abs(y2 - rv.y);
-          bestY = rv;
-        }
-      }
-      if (bestX) {
-        x2 = bestX.x;
-        guides.lines.push({ from: { x: bestX.x, y: bestX.y }, to: { x: x2, y: y2 }, kind: 'alignment' });
-      }
-      if (bestY) {
-        y2 = bestY.y;
-        guides.lines.push({ from: { x: bestY.x, y: bestY.y }, to: { x: x2, y: y2 }, kind: 'alignment' });
-      }
-    }
-
-    const x1 = handle.anchor.x;
-    const y1 = handle.anchor.y;
-    const box: BoundingBox = {
-      x: Math.min(x1, x2),
-      y: Math.min(y1, y2),
-      width: Math.max(4, Math.abs(x2 - x1)),
-      height: Math.max(4, Math.abs(y2 - y1))
-    };
-
-    const cx = box.x + box.width * 0.5;
-    const cy = box.y + box.height * 0.5;
-    const sx = x2 >= x1 ? 1 : -1;
-    const sy = y2 >= y1 ? 1 : -1;
-
-    // Center symmetry crosshair guides
-    guides.lines.push(
-      { from: { x: box.x, y: cy }, to: { x: box.x + box.width, y: cy }, kind: 'symmetry' },
-      { from: { x: cx, y: box.y }, to: { x: cx, y: box.y + box.height }, kind: 'symmetry' }
-    );
-
-    // 90° right-angle markers at the anchor corner and dragged corner
-    if (box.width >= 20 / zoom && box.height >= 20 / zoom) {
-      guides.rightAngles.push(
-        {
-          vertex: { x: x1, y: y1 },
-          dirA: { x: sx, y: 0 },
-          dirB: { x: 0, y: sy },
-          sizePx: 9
-        },
-        {
-          vertex: { x: x2, y: y2 },
-          dirA: { x: -sx, y: 0 },
-          dirB: { x: 0, y: -sy },
-          sizePx: 9
-        }
-      );
-    }
-
-    if (isSquareLocked) {
-      // Diagonal 45° symmetry guide + crisp 1:1 badge
-      guides.lines.push({
-        from: { x: x1, y: y1 },
-        to: { x: x2, y: y2 },
-        kind: 'symmetry'
-      });
-      guides.badge = {
-        pos: { x: cx, y: cy - 14 / zoom },
-        text: '1:1 · 90°',
-        accent: 'symmetry'
-      };
-    }
-
-    guides.pivot = { x: cx, y: cy };
-    guides.activeVertex = { x: x2, y: y2 };
-    guides.vertices = [
-      { x: box.x, y: box.y },
-      { x: box.x + box.width, y: box.y },
-      { x: box.x + box.width, y: box.y + box.height },
-      { x: box.x, y: box.y + box.height }
-    ];
-
-    return {
-      shape: { kind: 'rectangle', box },
-      guides
-    };
-  }
-
-  // --- 3. Circle & Ellipse ---
-  if (shape.kind === 'ellipse' && handle.kind === 'ellipse-rim') {
-    const center = { x: handle.cx, y: handle.cy };
-    const dx = targetPt.x - center.x;
-    const dy = targetPt.y - center.y;
-    const dist = Math.max(4, Math.hypot(dx, dy));
-    const rawAngle = Math.atan2(dy, dx);
-
-    if (handle.wasCircle || opts.keepAspect) {
-      let snappedAngle = rawAngle;
-      let isSnapped = false;
-      if (opts.snapAngle15) {
-        const step = Math.PI / 12;
-        snappedAngle = Math.round(rawAngle / step) * step;
-        isSnapped = true;
-      } else if (opts.gentleAxisSnap) {
-        const step45 = Math.PI / 4;
-        const nearest45 = Math.round(rawAngle / step45) * step45;
-        if ((Math.abs(angleDiffRad(rawAngle, nearest45)) * 180) / Math.PI <= 4.0) {
-          snappedAngle = nearest45;
-          isSnapped = true;
-        }
-      }
-
-      const rimPt = {
-        x: center.x + Math.cos(snappedAngle) * dist,
-        y: center.y + Math.sin(snappedAngle) * dist
-      };
-      guides.lines.push(
-        { from: { x: center.x - dist, y: center.y }, to: { x: center.x + dist, y: center.y }, kind: 'symmetry' },
-        { from: { x: center.x, y: center.y - dist }, to: { x: center.x, y: center.y + dist }, kind: 'symmetry' },
-        { from: center, to: rimPt, kind: 'radius' }
-      );
-      if (dist >= 18 / zoom) {
-        guides.rightAngles.push({
-          vertex: center,
-          dirA: { x: 1, y: 0 },
-          dirB: { x: 0, y: -1 },
-          sizePx: 8
-        });
-      }
-      guides.angleIndicator = {
-        center,
-        startAngle: 0,
-        endAngle: snappedAngle,
-        label: formatDegLabel(snappedAngle),
-        snapped: isSnapped
-      };
-      guides.badge = {
-        pos: { x: center.x, y: center.y - dist - 14 / zoom },
-        text: '1:1',
-        accent: 'symmetry'
-      };
-      guides.pivot = center;
-      guides.activeVertex = rimPt;
-
-      return {
-        shape: { kind: 'ellipse', cx: center.x, cy: center.y, rx: dist, ry: dist, rotation: 0 },
-        guides
-      };
-    }
-
-    // Non-circular ellipse: scale & rotate the entire ellipse smoothly around its center
-    const scale = dist / Math.max(4, handle.baseDist);
-    const rx = Math.max(4, handle.baseRx * scale);
-    const ry = Math.max(4, handle.baseRy * scale);
-    let rotation = normalizeAngleRad(handle.baseRotation + angleDiffRad(rawAngle, handle.baseAngle));
-    let isSnapped = false;
-
-    if (opts.snapAngle15) {
-      const step = Math.PI / 12;
-      rotation = Math.round(rotation / step) * step;
-      isSnapped = true;
-    } else if (opts.gentleAxisSnap) {
-      const step45 = Math.PI / 4;
-      const nearest45 = Math.round(rotation / step45) * step45;
-      if ((Math.abs(angleDiffRad(rotation, nearest45)) * 180) / Math.PI <= 4.5) {
-        rotation = nearest45;
-        isSnapped = true;
-      }
-    }
-
-    const ux = Math.cos(rotation);
-    const uy = Math.sin(rotation);
-    const vx = -uy;
-    const vy = ux;
-
-    guides.lines.push(
-      {
-        from: { x: center.x - ux * rx, y: center.y - uy * rx },
-        to: { x: center.x + ux * rx, y: center.y + uy * rx },
-        kind: 'symmetry'
-      },
-      {
-        from: { x: center.x - vx * ry, y: center.y - vy * ry },
-        to: { x: center.x + vx * ry, y: center.y + vy * ry },
-        kind: 'symmetry'
-      }
-    );
-    if (Math.min(rx, ry) >= 16 / zoom) {
-      guides.rightAngles.push({
-        vertex: center,
-        dirA: { x: ux, y: uy },
-        dirB: { x: vx, y: vy },
-        sizePx: 8
-      });
-    }
-
-    const nextShape: FittedShape = { kind: 'ellipse', cx: center.x, cy: center.y, rx, ry, rotation };
-    const activeRim = getFittedShapeActiveTip(nextShape, handle);
-    guides.lines.push({ from: center, to: activeRim, kind: 'radius' });
-    guides.angleIndicator = {
-      center,
-      startAngle: 0,
-      endAngle: rotation,
-      label: formatDegLabel(rotation),
-      snapped: isSnapped
-    };
-    guides.pivot = center;
-    guides.activeVertex = activeRim;
-
-    return { shape: nextShape, guides };
-  }
-
-  // --- 4. Polygon (Triangles, Diamonds, Quads, Pentagons, Hexagons) ---
-  // Dynamically scales and rotates the ENTIRE polygon around its geometric centroid
-  // while keeping the held vertex tracked to the stylus tip, with smart snapping & guides.
-  if (shape.kind === 'polygon' && handle.kind === 'polygon-vertex') {
-    const pivot = handle.pivot;
+  // --- 2. Polygon / Triangle / Rectangle / Square (Single-Vertex Manipulation) ---
+  // Reposition ONLY the held vertex `points[k]` while keeping every other vertex fixed.
+  if (handle.kind === 'polygon-vertex') {
     const basePts = handle.basePoints;
     const n = basePts.length;
     if (n < 3) return { shape, guides };
 
-    const rawDx = targetPt.x - pivot.x;
-    const rawDy = targetPt.y - pivot.y;
-    const curDist = Math.max(8, Math.hypot(rawDx, rawDy));
-    const curAngle = Math.atan2(rawDy, rawDx);
-    const scale = curDist / Math.max(6, handle.baseDist);
-    let dTheta = angleDiffRad(curAngle, handle.baseAngle);
+    const k = Math.max(0, Math.min(n - 1, handle.vertexIndex));
+    const points = basePts.map(p => ({ ...p }));
+    const prevIdx = (k - 1 + n) % n;
+    const nextIdx = (k + 1) % n;
+    const P = points[prevIdx];
+    const N = points[nextIdx];
 
-    let snappedKind: 'none' | 'edge-cardinal' | 'edge-perp' | 'symmetry-axis' | 'step15' = 'none';
-    let snappedEdgeIndex = -1;
-    let snappedSymAxisAngle = 0;
+    let V: Point = { ...targetPt };
+    let alignedRefX: Point | null = null;
+    let alignedRefY: Point | null = null;
 
     if (opts.snapAngle15) {
-      const step = Math.PI / 12;
-      dTheta = Math.round(dTheta / step) * step;
-      snappedKind = 'step15';
+      V = snapEndpoint15Deg(P, V);
     } else if (opts.gentleAxisSnap) {
-      const snapTolRad = (4.5 * Math.PI) / 180;
-      let bestDiff = snapTolRad;
-      let bestDelta = dTheta;
+      let lockedX = false;
+      let lockedY = false;
 
-      // A. Snap when ANY polygon edge aligns horizontally (0°/180°) or vertically (90°/270°)
-      for (let i = 0; i < n; i++) {
-        const a = basePts[i];
-        const b = basePts[(i + 1) % n];
-        const baseEdgeAngle = Math.atan2(b.y - a.y, b.x - a.x);
-        const rotEdgeAngle = normalizeAngleRad(baseEdgeAngle + dTheta);
-        const nearestCardinal = Math.round(rotEdgeAngle / (Math.PI / 2)) * (Math.PI / 2);
-        const diff = Math.abs(angleDiffRad(rotEdgeAngle, nearestCardinal));
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestDelta = normalizeAngleRad(dTheta + angleDiffRad(nearestCardinal, rotEdgeAngle));
-          snappedKind = 'edge-cardinal';
-          snappedEdgeIndex = i;
+      // A. Horizontal / vertical straight-line snap on incident edges (P -> V and N -> V)
+      const tryCardinalTo = (refPt: Point) => {
+        const dx = V.x - refPt.x;
+        const dy = V.y - refPt.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 10 / zoom) return;
+        const angDeg = (Math.abs(Math.atan2(dy, dx)) * 180) / Math.PI;
+        if (!lockedY && (angDeg <= 3.8 || Math.abs(angDeg - 180) <= 3.8 || Math.abs(dy) <= alignTol)) {
+          V.y = refPt.y;
+          lockedY = true;
         }
-      }
+        if (!lockedX && (Math.abs(angDeg - 90) <= 3.8 || Math.abs(dx) <= alignTol)) {
+          V.x = refPt.x;
+          lockedX = true;
+        }
+      };
 
-      // B. Snap when a symmetry axis (centroid -> held vertex, or triangle apex -> base midpoint)
-      // becomes vertical (90°/-90°) or horizontal (0°/180°)
-      const symAngle = normalizeAngleRad(handle.baseAngle + dTheta);
-      const nearestSymCardinal = Math.round(symAngle / (Math.PI / 2)) * (Math.PI / 2);
-      const symDiff = Math.abs(angleDiffRad(symAngle, nearestSymCardinal));
-      if (symDiff < bestDiff) {
-        bestDiff = symDiff;
-        bestDelta = normalizeAngleRad(dTheta + angleDiffRad(nearestSymCardinal, symAngle));
-        snappedKind = 'symmetry-axis';
-        snappedSymAxisAngle = nearestSymCardinal;
-      }
+      tryCardinalTo(P);
+      tryCardinalTo(N);
 
-      // C. Snap when an edge becomes perpendicular (90°) to a nearby page reference edge
-      if (snappedKind === 'none' && refEdges.length > 0) {
-        for (let i = 0; i < n; i++) {
-          const a = basePts[i];
-          const b = basePts[(i + 1) % n];
-          const rotEdgeAngle = normalizeAngleRad(Math.atan2(b.y - a.y, b.x - a.x) + dTheta);
-          for (let j = 0; j < refEdges.length; j++) {
-            const re = refEdges[j];
-            const reAngle = Math.atan2(re.b.y - re.a.y, re.b.x - re.a.x);
-            for (const offset of [Math.PI / 2, -Math.PI / 2]) {
-              const targetA = normalizeAngleRad(reAngle + offset);
-              const diff = Math.abs(angleDiffRad(rotEdgeAngle, targetA));
-              if (diff < bestDiff) {
-                bestDiff = diff;
-                bestDelta = normalizeAngleRad(dTheta + angleDiffRad(targetA, rotEdgeAngle));
-                snappedKind = 'edge-perp';
-                snappedEdgeIndex = i;
+      // B. Symmetry snap (triangles & quadrilaterals)
+      if (!(lockedX && lockedY)) {
+        if (n === 3) {
+          const baseDx = N.x - P.x;
+          const baseDy = N.y - P.y;
+          const baseLen = Math.hypot(baseDx, baseDy);
+          if (baseLen >= 12) {
+            const u = { x: baseDx / baseLen, y: baseDy / baseLen };
+            const nrm = { x: -u.y, y: u.x };
+            const mid = { x: (P.x + N.x) * 0.5, y: (P.y + N.y) * 0.5 };
+            const offAlongBase = (V.x - mid.x) * u.x + (V.y - mid.y) * u.y;
+            const symTol = Math.max(6 / zoom, baseLen * 0.045);
+            if (Math.abs(offAlongBase) <= symTol) {
+              let proj = (V.x - mid.x) * nrm.x + (V.y - mid.y) * nrm.y;
+              const eqH = (Math.sqrt(3) * 0.5) * baseLen;
+              if (Math.abs(Math.abs(proj) - eqH) <= 6 / zoom) {
+                proj = (proj >= 0 ? 1 : -1) * eqH;
+              }
+              V = { x: mid.x + nrm.x * proj, y: mid.y + nrm.y * proj };
+              lockedX = true;
+              lockedY = true;
+            } else {
+              // Secondary isosceles leg-length symmetry: |V - P| == |N - P| or |V - N| == |P - N|
+              const dVP = distance(V, P);
+              const dVN = distance(V, N);
+              const legTol = 5.5 / zoom;
+              if (dVP >= 12 && Math.abs(dVP - baseLen) <= legTol) {
+                const s = baseLen / dVP;
+                V = { x: P.x + (V.x - P.x) * s, y: P.y + (V.y - P.y) * s };
+                lockedX = true;
+                lockedY = true;
+              } else if (dVN >= 12 && Math.abs(dVN - baseLen) <= legTol) {
+                const s = baseLen / dVN;
+                V = { x: N.x + (V.x - N.x) * s, y: N.y + (V.y - N.y) * s };
+                lockedX = true;
+                lockedY = true;
+              }
+            }
+          }
+        } else if (n === 4) {
+          const O = points[(k + 2) % 4];
+          const symPtTol = 7 / zoom;
+          // Midline reflection symmetry across perpendicular bisector of N..O or P..O
+          // (completes exact rectangles, squares, and isosceles trapezoids)
+          const candMid1 = reflectPointAcrossPerpBisector(P, N, O);
+          const candMid2 = reflectPointAcrossPerpBisector(N, P, O);
+          if (distance(V, candMid1) <= symPtTol) {
+            V = candMid1;
+            lockedX = true;
+            lockedY = true;
+          } else if (distance(V, candMid2) <= symPtTol) {
+            V = candMid2;
+            lockedX = true;
+            lockedY = true;
+          } else {
+            // Diagonal / kite / rhombus symmetry when O lies on perpendicular bisector of P..N
+            const pnLen = distance(P, N);
+            if (pnLen >= 12) {
+              const u = { x: (N.x - P.x) / pnLen, y: (N.y - P.y) / pnLen };
+              const nrm = { x: -u.y, y: u.x };
+              const midPN = { x: (P.x + N.x) * 0.5, y: (P.y + N.y) * 0.5 };
+              const oOff = Math.abs((O.x - midPN.x) * u.x + (O.y - midPN.y) * u.y);
+              if (oOff <= 3.5 / zoom) {
+                const vOff = Math.abs((V.x - midPN.x) * u.x + (V.y - midPN.y) * u.y);
+                if (vOff <= 6 / zoom) {
+                  const proj = (V.x - midPN.x) * nrm.x + (V.y - midPN.y) * nrm.y;
+                  V = { x: midPN.x + nrm.x * proj, y: midPN.y + nrm.y * proj };
+                  lockedX = true;
+                  lockedY = true;
+                }
               }
             }
           }
         }
       }
 
-      dTheta = bestDelta;
-    }
+      // C. 90° Right-angle snap at P, N, or V itself (Thales circle)
+      if (!(lockedX && lockedY)) {
+        const rightTolDeg = 3.5;
+        const PPrev = points[(prevIdx - 1 + n) % n];
+        const NNext = points[(nextIdx + 1) % n];
 
-    // Apply unified similarity transform (scale + rotation around centroid) to ALL vertices
-    const points: Point[] = new Array(n);
-    for (let i = 0; i < n; i++) {
-      const off = rotateOffset((basePts[i].x - pivot.x) * scale, (basePts[i].y - pivot.y) * scale, dTheta);
-      points[i] = { x: pivot.x + off.x, y: pivot.y + off.y };
-    }
+        let perpLineP: { origin: Point; dir: Point } | null = null;
+        const ppDx = PPrev.x - P.x;
+        const ppDy = PPrev.y - P.y;
+        const ppLen = Math.hypot(ppDx, ppDy);
+        const vpLen = distance(V, P);
+        if (ppLen >= 12 && vpLen >= 14 / zoom) {
+          const dotP = ((V.x - P.x) * ppDx + (V.y - P.y) * ppDy) / (vpLen * ppLen);
+          const degP = (Math.acos(Math.max(-1, Math.min(1, dotP))) * 180) / Math.PI;
+          if (Math.abs(degP - 90) <= rightTolDeg) {
+            perpLineP = { origin: P, dir: { x: -ppDy / ppLen, y: ppDx / ppLen } };
+          }
+        }
 
-    const activePt = points[handle.vertexIndex] ?? points[0];
-    const radiusExtent = Math.max(24 / zoom, curDist * 1.18);
+        let perpLineN: { origin: Point; dir: Point } | null = null;
+        const nnDx = NNext.x - N.x;
+        const nnDy = NNext.y - N.y;
+        const nnLen = Math.hypot(nnDx, nnDy);
+        const vnLen = distance(V, N);
+        if (nnLen >= 12 && vnLen >= 14 / zoom) {
+          const dotN = ((V.x - N.x) * nnDx + (V.y - N.y) * nnDy) / (vnLen * nnLen);
+          const degN = (Math.acos(Math.max(-1, Math.min(1, dotN))) * 180) / Math.PI;
+          if (Math.abs(degN - 90) <= rightTolDeg) {
+            perpLineN = { origin: N, dir: { x: -nnDy / nnLen, y: nnDx / nnLen } };
+          }
+        }
 
-    // Emit intelligent guides
-    guides.lines.push({ from: pivot, to: activePt, kind: 'radius' });
-
-    if (snappedKind === 'edge-cardinal' && snappedEdgeIndex >= 0) {
-      const ea = points[snappedEdgeIndex];
-      const eb = points[(snappedEdgeIndex + 1) % n];
-      const edx = eb.x - ea.x;
-      const edy = eb.y - ea.y;
-      const elen = Math.hypot(edx, edy);
-      if (elen > 1e-3) {
-        const ext = 24 / zoom;
-        const ux = edx / elen;
-        const uy = edy / elen;
-        guides.lines.push({
-          from: { x: ea.x - ux * ext, y: ea.y - uy * ext },
-          to: { x: eb.x + ux * ext, y: eb.y + uy * ext },
-          kind: 'alignment'
-        });
-        // Perpendicular symmetry bisector through edge midpoint & centroid
-        const mid = { x: (ea.x + eb.x) * 0.5, y: (ea.y + eb.y) * 0.5 };
-        const nx = -uy;
-        const ny = ux;
-        guides.lines.push({
-          from: { x: mid.x - nx * radiusExtent * 0.6, y: mid.y - ny * radiusExtent * 0.6 },
-          to: { x: mid.x + nx * radiusExtent * 1.1, y: mid.y + ny * radiusExtent * 1.1 },
-          kind: 'symmetry'
-        });
-        guides.rightAngles.push({
-          vertex: mid,
-          dirA: { x: ux, y: uy },
-          dirB: { x: nx, y: ny },
-          sizePx: 8
-        });
+        if (perpLineP && perpLineN) {
+          const hit = intersectLines(perpLineP.origin, perpLineP.dir, perpLineN.origin, perpLineN.dir);
+          if (hit && distance(hit, V) <= 24 / zoom) {
+            V = hit;
+            lockedX = true;
+            lockedY = true;
+          }
+        } else if (perpLineP) {
+          V = projectPointOntoLine(V, perpLineP.origin, perpLineP.dir);
+          lockedX = true;
+          lockedY = true;
+        } else if (perpLineN) {
+          V = projectPointOntoLine(V, perpLineN.origin, perpLineN.dir);
+          lockedX = true;
+          lockedY = true;
+        } else if (vpLen >= 14 / zoom && vnLen >= 14 / zoom) {
+          // Angle at dragged vertex V itself (∠(P, V, N) == 90° -> Thales circle)
+          const dotV = ((P.x - V.x) * (N.x - V.x) + (P.y - V.y) * (N.y - V.y)) / (vpLen * vnLen);
+          const degV = (Math.acos(Math.max(-1, Math.min(1, dotV))) * 180) / Math.PI;
+          if (Math.abs(degV - 90) <= rightTolDeg) {
+            const midPN = { x: (P.x + N.x) * 0.5, y: (P.y + N.y) * 0.5 };
+            const r = distance(P, N) * 0.5;
+            const dFromMid = distance(V, midPN);
+            if (r >= 8 && dFromMid > 1e-3) {
+              V = {
+                x: midPN.x + ((V.x - midPN.x) / dFromMid) * r,
+                y: midPN.y + ((V.y - midPN.y) / dFromMid) * r
+              };
+              lockedX = true;
+              lockedY = true;
+            }
+          }
+        }
       }
-    } else if (snappedKind === 'symmetry-axis') {
-      const ux = Math.cos(snappedSymAxisAngle);
-      const uy = Math.sin(snappedSymAxisAngle);
-      guides.lines.push({
-        from: { x: pivot.x - ux * radiusExtent, y: pivot.y - uy * radiusExtent },
-        to: { x: pivot.x + ux * radiusExtent, y: pivot.y + uy * radiusExtent },
-        kind: 'symmetry'
-      });
-    } else if (snappedKind === 'edge-perp' && snappedEdgeIndex >= 0) {
-      const ea = points[snappedEdgeIndex];
-      const eb = points[(snappedEdgeIndex + 1) % n];
-      const edx = eb.x - ea.x;
-      const edy = eb.y - ea.y;
-      const elen = Math.hypot(edx, edy);
-      if (elen > 1e-3) {
-        const ext = 24 / zoom;
-        const ux = edx / elen;
-        const uy = edy / elen;
-        guides.lines.push({
-          from: { x: ea.x - ux * ext, y: ea.y - uy * ext },
-          to: { x: eb.x + ux * ext, y: eb.y + uy * ext },
-          kind: 'perpendicular'
-        });
+
+      // D. Alignment with non-adjacent polygon vertices or existing page vertices
+      if (!lockedX || !lockedY) {
+        const candidates: Point[] = [];
+        for (let i = 0; i < n; i++) {
+          if (i !== k && i !== prevIdx && i !== nextIdx) candidates.push(points[i]);
+        }
+        for (let i = 0; i < refVerts.length; i++) candidates.push(refVerts[i]);
+
+        let bestDx = alignTol;
+        let bestDy = alignTol;
+        for (let i = 0; i < candidates.length; i++) {
+          const rv = candidates[i];
+          if (!lockedX && Math.abs(V.x - rv.x) < bestDx) {
+            bestDx = Math.abs(V.x - rv.x);
+            alignedRefX = rv;
+          }
+          if (!lockedY && Math.abs(V.y - rv.y) < bestDy) {
+            bestDy = Math.abs(V.y - rv.y);
+            alignedRefY = rv;
+          }
+        }
+        if (alignedRefX) V.x = alignedRefX.x;
+        if (alignedRefY) V.y = alignedRefY.y;
       }
     }
 
-    // Detect any 90° interior polygon corners (e.g. right triangles / square corners)
-    const rightMarkers = collectPolygonRightAngles(points);
+    points[k] = V;
+
+    // Emit ONLY contextual guides for conditions actually satisfied on `points`:
+    const edgeExt = 18 / zoom;
+
+    // 1. Straight-line alignment guides on incident edges (P -> V, N -> V)
+    const incidentRefs = [P, N];
+    for (let i = 0; i < incidentRefs.length; i++) {
+      const refPt = incidentRefs[i];
+      const len = distance(refPt, V);
+      if (len < 10 / zoom) continue;
+      if (Math.abs(V.y - refPt.y) <= 0.3 || Math.abs(V.x - refPt.x) <= 0.3) {
+        const seg = extendGuideSegment(refPt, V, edgeExt);
+        guides.lines.push({ from: seg.from, to: seg.to, kind: 'alignment' });
+      }
+    }
+    if (alignedRefX) {
+      guides.lines.push({ from: { ...alignedRefX }, to: { ...V }, kind: 'alignment' });
+    }
+    if (alignedRefY) {
+      guides.lines.push({ from: { ...alignedRefY }, to: { ...V }, kind: 'alignment' });
+    }
+
+    // 2. Symmetry axis guide lines when shape is symmetrical
+    const symAxes = collectPolygonSymmetryAxes(points, zoom);
+    for (let i = 0; i < symAxes.length; i++) {
+      guides.lines.push(symAxes[i]);
+    }
+
+    // 3. Interior 90° right-angle indicators directly at right-angle vertices
+    const activeSet = new Set<number>([prevIdx, k, nextIdx]);
+    const rightMarkers = collectInteriorRightAngles(points, activeSet, 1.2);
     for (let i = 0; i < rightMarkers.length; i++) {
       guides.rightAngles.push(rightMarkers[i]);
     }
 
-    const totalRotDeg = Math.round(((dTheta * 180) / Math.PI + 360) % 360);
-    const displayDeg = totalRotDeg === 360 ? 0 : totalRotDeg;
-    guides.angleIndicator = {
-      center: pivot,
-      startAngle: handle.baseAngle,
-      endAngle: handle.baseAngle + dTheta,
-      label: snappedKind === 'edge-perp' ? '90°' : `${displayDeg}°`,
-      snapped: snappedKind !== 'none'
-    };
-    guides.pivot = pivot;
-    guides.activeVertex = activePt;
-    guides.vertices = points;
+    if (handle.fromRectangle && isAxisAlignedRectangle(points)) {
+      return {
+        shape: { kind: 'rectangle', box: computePointsBoundingBox(points) },
+        guides
+      };
+    }
 
     return {
       shape: { kind: 'polygon', points },
+      guides
+    };
+  }
+
+  // --- 3. Circle & Ellipse (Opposite rim anchored, dragged endpoint adjusts span) ---
+  if (shape.kind === 'ellipse' && handle.kind === 'ellipse-rim') {
+    const anchor = handle.anchorOpposite;
+    let tip = { ...targetPt };
+    const dx = tip.x - anchor.x;
+    const dy = tip.y - anchor.y;
+    const dist = Math.max(8, Math.hypot(dx, dy));
+
+    if (handle.wasCircle || opts.keepAspect) {
+      // Gentle horizontal/vertical diameter alignment
+      let alignedAxis = false;
+      if (opts.gentleAxisSnap) {
+        const angDeg = (Math.abs(Math.atan2(dy, dx)) * 180) / Math.PI;
+        if (angDeg <= 3.8 || Math.abs(angDeg - 180) <= 3.8) {
+          tip = { x: anchor.x + (dx >= 0 ? dist : -dist), y: anchor.y };
+          alignedAxis = true;
+        } else if (Math.abs(angDeg - 90) <= 3.8) {
+          tip = { x: anchor.x, y: anchor.y + (dy >= 0 ? dist : -dist) };
+          alignedAxis = true;
+        }
+      }
+      const cx = (anchor.x + tip.x) * 0.5;
+      const cy = (anchor.y + tip.y) * 0.5;
+      const r = dist * 0.5;
+      if (alignedAxis) {
+        const ext = 14 / zoom;
+        const seg = extendGuideSegment(anchor, tip, ext);
+        guides.lines.push({ from: seg.from, to: seg.to, kind: 'symmetry' });
+      }
+      return {
+        shape: { kind: 'ellipse', cx, cy, rx: r, ry: r },
+        guides
+      };
+    }
+
+    // General ellipse: keep opposite rim anchor fixed and update radii from span
+    const cx = (anchor.x + tip.x) * 0.5;
+    const cy = (anchor.y + tip.y) * 0.5;
+    const baseRatio = handle.baseRx / Math.max(4, handle.baseRy);
+    let rx = Math.max(4, Math.abs(tip.x - anchor.x) * 0.5);
+    let ry = Math.max(4, Math.abs(tip.y - anchor.y) * 0.5);
+    if (rx < 6 && ry >= 6) rx = Math.max(4, ry * baseRatio);
+    if (ry < 6 && rx >= 6) ry = Math.max(4, rx / Math.max(0.2, baseRatio));
+
+    const maxR = Math.max(rx, ry);
+    if (opts.gentleAxisSnap && maxR >= 10 && Math.abs(rx - ry) / maxR <= 0.05) {
+      const r = (rx + ry) * 0.5;
+      rx = r;
+      ry = r;
+      guides.lines.push(
+        { from: { x: cx - r, y: cy }, to: { x: cx + r, y: cy }, kind: 'symmetry' },
+        { from: { x: cx, y: cy - r }, to: { x: cx, y: cy + r }, kind: 'symmetry' }
+      );
+    }
+
+    return {
+      shape: { kind: 'ellipse', cx, cy, rx, ry },
       guides
     };
   }
@@ -1392,7 +1456,7 @@ export function adjustFittedShapeWithGuides(
 
 /**
  * Updates a recognized shape in real time while the user keeps the pen down and drags
- * the active vertex/tip to a new position.
+ * the active held vertex to a new position.
  */
 export function adjustFittedShapeTip(
   shape: FittedShape,

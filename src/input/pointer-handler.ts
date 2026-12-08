@@ -268,6 +268,8 @@ export class PointerHandler {
   private _holdShape: FittedShape | null = null;
   private _holdAdjustHandle: HoldAdjustHandle | null = null;
   private _holdGuides: ShapeAdjustmentGuides | null = null;
+  private _holdFireTip: Point | null = null;
+  private _holdDragEngaged: boolean = false;
   private _hoverCursorSig: string = '';
   private _hoverCursorValue: string = '';
   /** Tracks a scratch canvas whose cursor was temporarily switched to the eraser circle for stylus barrel/inverted erasing. */
@@ -949,6 +951,8 @@ export class PointerHandler {
     this._holdFired = true;
     this._holdShape = fit;
     this._holdAdjustHandle = handle;
+    this._holdFireTip = { ...tipPt };
+    this._holdDragEngaged = false;
     const canvas = this._pageScratchCanvas;
     const ctx = this._pageScratchCtx;
     if (!ctx || !canvas) return;
@@ -2525,16 +2529,23 @@ export class PointerHandler {
           if (s.mode === 'pen') {
             const clampedLast = stickyNoteTool.clampPointToNote(currentNote, lastPt, 2);
             if (this._holdFired && this._holdShape && this._holdAdjustHandle) {
-              this._morphHandle?.cancel();
-              this._morphHandle = null;
-              const adj = adjustFittedShapeWithGuides(
-                this._holdShape,
-                this._holdAdjustHandle,
-                { x: clampedLast.x, y: clampedLast.y },
-                { keepAspect: shiftKey, snapAngle15: shiftKey, gentleAxisSnap: true, zoom: store.zoom }
-              );
-              this._holdShape = adj.shape;
-              this._holdGuides = adj.guides;
+              const deadzonePage = 3.5 / Math.max(store.zoom, 0.25);
+              if (!this._holdDragEngaged && this._holdFireTip &&
+                  Math.hypot(clampedLast.x - this._holdFireTip.x, clampedLast.y - this._holdFireTip.y) <= deadzonePage) {
+                // Ignore tiny stylus micro-tremor right after shape recognition snap
+              } else {
+                this._holdDragEngaged = true;
+                this._morphHandle?.cancel();
+                this._morphHandle = null;
+                const adj = adjustFittedShapeWithGuides(
+                  this._holdShape,
+                  this._holdAdjustHandle,
+                  { x: clampedLast.x, y: clampedLast.y },
+                  { keepAspect: shiftKey, snapAngle15: shiftKey, gentleAxisSnap: true, zoom: store.zoom }
+                );
+                this._holdShape = adj.shape;
+                this._holdGuides = adj.guides;
+              }
             } else {
               const holdRadiusPage = PointerHandler.HOLD_RADIUS / Math.max(store.zoom, 0.25);
               if (this._holdAnchor && Math.hypot(clampedLast.x - this._holdAnchor.x, clampedLast.y - this._holdAnchor.y) > holdRadiusPage) {
@@ -2542,6 +2553,8 @@ export class PointerHandler {
                 this._holdShape = null;
                 this._holdAdjustHandle = null;
                 this._holdGuides = null;
+                this._holdFireTip = null;
+                this._holdDragEngaged = false;
                 this._morphHandle?.cancel();
                 this._morphHandle = null;
                 this.startHoldTimer({ x: clampedLast.x, y: clampedLast.y });
@@ -2645,6 +2658,12 @@ export class PointerHandler {
       // and move its active tip wherever the still-held pen moves, with magnetic
       // Connect Lines snapping to nearby shape vertices and edges.
       if (this._holdFired && this._holdShape && this._holdAdjustHandle) {
+        const deadzonePage = 3.5 / Math.max(zoom, 0.25);
+        if (!this._holdDragEngaged && this._holdFireTip &&
+            Math.hypot(lastPt.x - this._holdFireTip.x, lastPt.y - this._holdFireTip.y) <= deadzonePage) {
+          return;
+        }
+        this._holdDragEngaged = true;
         this._morphHandle?.cancel();
         this._morphHandle = null;
         const snappedPt = this.snapToVertex(lastPt, pageIndex);
@@ -2672,6 +2691,8 @@ export class PointerHandler {
         this._holdShape = null;
         this._holdAdjustHandle = null;
         this._holdGuides = null;
+        this._holdFireTip = null;
+        this._holdDragEngaged = false;
         this._snapTarget = null;
         this._snapTargetKind = null;
         this._morphHandle?.cancel();
@@ -3418,6 +3439,8 @@ export class PointerHandler {
       this._holdShape = null;
       this._holdAdjustHandle = null;
       this._holdGuides = null;
+      this._holdFireTip = null;
+      this._holdDragEngaged = false;
       this._snapTarget = null;
       this._snapTargetKind = null;
       this._cachedShapeEdges = null;
@@ -3686,6 +3709,8 @@ export class PointerHandler {
           this._holdShape = null;
           this._holdAdjustHandle = null;
           this._holdGuides = null;
+          this._holdFireTip = null;
+          this._holdDragEngaged = false;
           this._snapTarget = null;
           this._snapTargetKind = null;
           this._cachedShapeVertices = null;
@@ -4888,6 +4913,8 @@ export class PointerHandler {
     this._holdShape = null;
     this._holdAdjustHandle = null;
     this._holdGuides = null;
+    this._holdFireTip = null;
+    this._holdDragEngaged = false;
     this._snapTarget = null;
     this._snapTargetKind = null;
     this._cachedShapeEdges = null;
