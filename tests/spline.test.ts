@@ -267,5 +267,69 @@ describe('Spline & Pressure Engine', () => {
     expect(quadSpy.mock.calls.length + lineToSpy.mock.calls.length).toBe(199);
     expect(strokeSpy.mock.calls.length).toBeLessThanOrEqual(200);
   });
+
+  it('renders variable-pressure stylus ink as unified analytical filled capsules without fragmented strokes', () => {
+    const clearRectSpy = vi.fn();
+    const strokeSpy = vi.fn();
+    const fillSpy = vi.fn();
+    const arcSpy = vi.fn();
+    const mockCanvas = { width: 1600, height: 1200 } as unknown as HTMLCanvasElement;
+    const mockCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      setTransform: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      clearRect: clearRectSpy,
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: arcSpy,
+      closePath: vi.fn(),
+      fill: fillSpy,
+      stroke: strokeSpy,
+      lineCap: 'round',
+      lineJoin: 'round',
+      strokeStyle: '#000',
+      fillStyle: '#000',
+      lineWidth: 1,
+      imageSmoothingEnabled: true
+    } as unknown as CanvasRenderingContext2D;
+
+    const renderer = new StreamingInkRenderer();
+    const points: Array<{ x: number; y: number; pressure: number }> = [];
+
+    for (let i = 0; i < 40; i++) {
+      points.push({
+        x: 20 + i * 3.5,
+        y: 60 + Math.sin(i * 0.25) * 14,
+        pressure: 0.15 + 0.75 * (0.5 + 0.5 * Math.sin(i * 0.3))
+      });
+      renderer.render(
+        mockCtx,
+        mockCanvas,
+        points,
+        '#111827',
+        2.5,
+        'linear',
+        true,
+        'balanced',
+        2.0,
+        0,
+        0,
+        calculateStrokeWidth
+      );
+    }
+
+    expect(clearRectSpy).not.toHaveBeenCalled();
+    // Variable-pressure stylus ink fills analytical bitangent capsules instead of fragmented micro-strokes
+    expect(strokeSpy).not.toHaveBeenCalled();
+    expect(fillSpy).toHaveBeenCalledTimes(40);
+    expect(arcSpy.mock.calls.length).toBeGreaterThan(40);
+
+    // Light stylus touches stay optically solid (never sub-pixel chalky)
+    expect(calculateStrokeWidth(2.0, 0.08, 'linear', true, 'balanced')).toBeGreaterThanOrEqual(1.1);
+  });
 });
 

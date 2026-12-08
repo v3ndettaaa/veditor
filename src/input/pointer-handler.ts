@@ -11,11 +11,16 @@ import { resolveAdaptiveCanvasDpr } from '../utils/dpi';
 import {
   fitStroke,
   resolveHoldAdjustHandle,
-  adjustFittedShapeTip,
+  adjustFittedShapeWithGuides,
+  buildInitialHoldGuides,
   getFittedShapeActiveTip,
   type FittedShape,
   type HoldAdjustHandle
 } from '../utils/shape-fit';
+import {
+  renderShapeAdjustmentGuides,
+  type ShapeAdjustmentGuides
+} from '../utils/shape-guides';
 import { renderLiveStroke, calculateStrokeWidth } from '../annotations/spline';
 import {
   getLowLatency2DContext,
@@ -255,6 +260,7 @@ export class PointerHandler {
   private _holdFired: boolean = false;
   private _holdShape: FittedShape | null = null;
   private _holdAdjustHandle: HoldAdjustHandle | null = null;
+  private _holdGuides: ShapeAdjustmentGuides | null = null;
   private _hoverCursorSig: string = '';
   private _hoverCursorValue: string = '';
   /** Tracks a scratch canvas whose cursor was temporarily switched to the eraser circle for stylus barrel/inverted erasing. */
@@ -312,6 +318,7 @@ export class PointerHandler {
       if (preview) {
         this.withScratchOffset(c, cv, () => {
           annotationEngine.renderSingleAnnotation(c, preview, rs);
+          renderShapeAdjustmentGuides(c, this._holdGuides, rs, store.zoom);
           this.renderSnapTarget(c, rs);
         });
       }
@@ -916,11 +923,20 @@ export class PointerHandler {
       const activeTip = getFittedShapeActiveTip(fit, handle);
       const snappedTip = this.snapToVertex(activeTip, this._activePageIndex);
       if (this._snapTarget) {
-        fit = adjustFittedShapeTip(fit, handle, snappedTip);
+        const res = adjustFittedShapeWithGuides(fit, handle, snappedTip, {
+          zoom: store.zoom,
+          referenceEdges: this._cachedShapeEdges ?? undefined,
+          referenceVertices: this._cachedShapeVertices ?? undefined
+        });
+        fit = res.shape;
+        this._holdGuides = res.guides;
+      } else {
+        this._holdGuides = buildInitialHoldGuides(fit, handle);
       }
     } else {
       this._snapTarget = null;
       this._snapTargetKind = null;
+      this._holdGuides = buildInitialHoldGuides(fit, handle);
     }
 
     this._holdFired = true;
@@ -984,6 +1000,7 @@ export class PointerHandler {
           annotationEngine.renderSingleAnnotation(c, preview, 1);
           c.restore();
           if (!stickyNote) {
+            renderShapeAdjustmentGuides(c, this._holdGuides, renderScale, store.zoom);
             this.renderSnapTarget(c, renderScale);
           }
         };
@@ -1007,9 +1024,11 @@ export class PointerHandler {
           if (stickyNote) {
             stickyNoteTool.withNoteClip(c, stickyNote, renderScale, () => {
               annotationEngine.renderSingleAnnotation(c, preview, renderScale);
+              renderShapeAdjustmentGuides(c, this._holdGuides, renderScale, store.zoom);
             });
           } else {
             annotationEngine.renderSingleAnnotation(c, preview, renderScale);
+            renderShapeAdjustmentGuides(c, this._holdGuides, renderScale, store.zoom);
             this.renderSnapTarget(c, renderScale);
           }
         });
@@ -1050,12 +1069,23 @@ export class PointerHandler {
       };
     }
     if (fit.kind === 'rectangle') {
-      return { ...base, type: 'rectangle', box: { ...fit.box }, cornerRadius: s.shapeCornerRadius ?? 0 };
+      return {
+        ...base,
+        type: 'rectangle',
+        box: { ...fit.box },
+        cornerRadius: s.shapeCornerRadius ?? 0,
+        ...(fit.rotation ? { rotation: fit.rotation } : {})
+      };
     }
     if (fit.kind === 'ellipse') {
       const w = Math.max(4, fit.rx * 2);
       const h = Math.max(4, fit.ry * 2);
-      return { ...base, type: 'ellipse', box: { x: fit.cx - w / 2, y: fit.cy - h / 2, width: w, height: h } };
+      return {
+        ...base,
+        type: 'ellipse',
+        box: { x: fit.cx - w / 2, y: fit.cy - h / 2, width: w, height: h },
+        ...(fit.rotation ? { rotation: fit.rotation } : {})
+      };
     }
     if (fit.points.length < 3) return null;
     return {
@@ -2463,18 +2493,21 @@ export class PointerHandler {
             if (this._holdFired && this._holdShape && this._holdAdjustHandle) {
               this._morphHandle?.cancel();
               this._morphHandle = null;
-              this._holdShape = adjustFittedShapeTip(
+              const adj = adjustFittedShapeWithGuides(
                 this._holdShape,
                 this._holdAdjustHandle,
                 { x: clampedLast.x, y: clampedLast.y },
-                { keepAspect: shiftKey, snapAngle15: shiftKey }
+                { keepAspect: shiftKey, snapAngle15: shiftKey, gentleAxisSnap: true, zoom: store.zoom }
               );
+              this._holdShape = adj.shape;
+              this._holdGuides = adj.guides;
             } else {
               const holdRadiusPage = PointerHandler.HOLD_RADIUS / Math.max(store.zoom, 0.25);
               if (this._holdAnchor && Math.hypot(clampedLast.x - this._holdAnchor.x, clampedLast.y - this._holdAnchor.y) > holdRadiusPage) {
                 this._holdFired = false;
                 this._holdShape = null;
                 this._holdAdjustHandle = null;
+                this._holdGuides = null;
                 this._morphHandle?.cancel();
                 this._morphHandle = null;
                 this.startHoldTimer({ x: clampedLast.x, y: clampedLast.y });
@@ -2498,6 +2531,7 @@ export class PointerHandler {
                 this.withScratchOffset(c, cv, () => {
                   stickyNoteTool.withNoteClip(c, currentNote, rs, () => {
                     annotationEngine.renderSingleAnnotation(c, preview, rs);
+                    renderShapeAdjustmentGuides(c, this._holdGuides, rs, store.zoom);
                   });
                 });
               }
@@ -2582,11 +2616,16 @@ export class PointerHandler {
         const snappedPt = this.snapToVertex(lastPt, pageIndex);
         const isConnected = this._snapTarget !== null;
         const snapAngle15 = !isConnected && (shiftKey || this.toolOpt('line', 'snapAngle15'));
-        this._holdShape = adjustFittedShapeTip(this._holdShape, this._holdAdjustHandle, snappedPt, {
+        const adj = adjustFittedShapeWithGuides(this._holdShape, this._holdAdjustHandle, snappedPt, {
           keepAspect: shiftKey,
           snapAngle15,
-          gentleAxisSnap: !isConnected
+          gentleAxisSnap: !isConnected,
+          referenceEdges: this._cachedShapeEdges ?? undefined,
+          referenceVertices: this._cachedShapeVertices ?? undefined,
+          zoom
         });
+        this._holdShape = adj.shape;
+        this._holdGuides = adj.guides;
         this.scheduleLiveInkPaint(this._livePenPaintFn);
         return;
       }
@@ -2598,6 +2637,7 @@ export class PointerHandler {
         this._holdFired = false;
         this._holdShape = null;
         this._holdAdjustHandle = null;
+        this._holdGuides = null;
         this._snapTarget = null;
         this._snapTargetKind = null;
         this._morphHandle?.cancel();
@@ -3343,6 +3383,7 @@ export class PointerHandler {
       this._holdFired = false;
       this._holdShape = null;
       this._holdAdjustHandle = null;
+      this._holdGuides = null;
       this._snapTarget = null;
       this._snapTargetKind = null;
       this._cachedShapeEdges = null;
@@ -3577,6 +3618,7 @@ export class PointerHandler {
           this._holdFired = false;
           this._holdShape = null;
           this._holdAdjustHandle = null;
+          this._holdGuides = null;
           this._snapTarget = null;
           this._snapTargetKind = null;
           this._cachedShapeVertices = null;
@@ -4730,6 +4772,7 @@ export class PointerHandler {
     this._holdFired = false;
     this._holdShape = null;
     this._holdAdjustHandle = null;
+    this._holdGuides = null;
     this._snapTarget = null;
     this._snapTargetKind = null;
     this._cachedShapeEdges = null;
@@ -5389,14 +5432,22 @@ export class PointerHandler {
     const rawY = (e.clientY - rect.top) / zoom;
 
     const tSettings = store.toolSettings;
-    const now = performance.now();
+    const rawTs = typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp > 0
+      ? e.timeStamp
+      : performance.now();
+    const prevTs = this._lastPointerTime || 0;
+    // Preserve genuine hardware timestamps across coalesced events while guaranteeing
+    // strict monotonic progression so velocity and One-Euro dt never collapse to 0.
+    const now = this._isPointerDown && prevTs > 0
+      ? (rawTs > prevTs ? rawTs : prevTs + 2)
+      : rawTs;
 
-    const dt = Math.max(4, now - (this._lastPointerTime || now));
+    const dt = Math.max(2, now - (prevTs || now));
     const dist = Math.hypot(e.clientX - (this._lastPointerX || e.clientX), e.clientY - (this._lastPointerY || e.clientY));
     const speed = dist / dt; // screen pixels per ms
 
     if (e.pointerType === 'mouse' && tSettings.mousePressureSimulation) {
-      // Silky fountain-pen velocity flow: slow curves pool richer ink, fast flicks taper delicately
+      // Smooth velocity-simulated pressure for mouse drawing
       const targetP = Math.max(0.32, Math.min(0.80, 0.78 - speed * 0.22));
       this._simulatedVelocityPressure = this._simulatedVelocityPressure * 0.76 + targetP * 0.24;
     } else {
@@ -5407,10 +5458,11 @@ export class PointerHandler {
     this._lastPointerX = e.clientX;
     this._lastPointerY = e.clientY;
 
-    // Preserve light stylus pressure down to 0.05 so feather-light pen strokes render thin,
-    // and detect Linux/WebKitGTK stylus events that report pointerType='mouse' with real hardware pressure/tilt.
+    // Keep feather-light stylus contact above 0.08 so initial touch-down renders solid and
+    // cohesive rather than dropping to faint sub-pixel hairlines, and detect Linux/WebKitGTK
+    // stylus events that report pointerType='mouse' with real hardware pressure or tilt.
     const clampedRaw = (e.pressure !== undefined && e.pressure > 0)
-      ? Math.max(0.05, Math.min(1.0, e.pressure))
+      ? Math.max(0.08, Math.min(1.0, e.pressure))
       : e.pressure;
 
     const hasRealHardwarePressure =
@@ -5423,7 +5475,7 @@ export class PointerHandler {
       ? 'pen'
       : e.pointerType;
 
-    let mappedPressure = PressureEngine.mapPressure(
+    const mappedPressure = PressureEngine.mapPressure(
       clampedRaw,
       'linear',
       tSettings.pressureSensitivityEnabled !== false,
@@ -5431,12 +5483,6 @@ export class PointerHandler {
       tSettings.mousePressureSimulation === true,
       this._simulatedVelocityPressure
     );
-
-    // Subtle fountain-pen ink flow for real stylus: slow curves gain slight richness while fast flicks taper cleanly
-    if (effectivePointerType === 'pen' && tSettings.pressureSensitivityEnabled !== false && this._isPointerDown) {
-      const flowMod = Math.max(0.86, Math.min(1.10, 1.08 - speed * 0.11));
-      mappedPressure = Math.max(0.04, Math.min(1.0, mappedPressure * flowMod));
-    }
 
     return {
       x: rawX,

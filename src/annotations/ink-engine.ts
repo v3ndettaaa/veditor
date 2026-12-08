@@ -24,10 +24,10 @@ import { StrokePoint, BoundingBox } from '../core/types';
  * Width floor (in page points) so fine hairlines keep crisp optical weight
  * without sub-pixel scanline dropout on HiDPI canvases.
  */
-export const INK_MIN_WIDTH = 0.42;
+export const INK_MIN_WIDTH = 0.55;
 
 /** Diameter floor (in page points) for single-point taps / micro-dots. */
-export const INK_MIN_DOT_WIDTH = 0.65;
+export const INK_MIN_DOT_WIDTH = 0.75;
 
 export type SmoothingPreset = 'none' | 'subtle' | 'medium' | 'high';
 
@@ -126,10 +126,10 @@ export class OneEuroStrokeFilter {
     const rawDy = (y - this._y) * effZoom;
     const rawDistPage = Math.hypot(x - this._x, y - this._y);
 
-    // Liquid fountain-pen pressure low-pass with arc-length slope damping to prevent chalky width jitter
-    const pAlpha = smoothingAlpha(9.5, dtSec);
+    // Smooth liquid pressure low-pass with gentle arc-length slope damping to prevent chalky width jitter
+    const pAlpha = smoothingAlpha(6.2, dtSec);
     let nextP = this._pressure + pAlpha * (safePressure - this._pressure);
-    const maxPDelta = Math.max(0.028, rawDistPage * 0.14);
+    const maxPDelta = Math.max(0.018, rawDistPage * 0.11);
     if (nextP > this._pressure + maxPDelta) nextP = this._pressure + maxPDelta;
     else if (nextP < this._pressure - maxPDelta) nextP = this._pressure - maxPDelta;
     this._pressure = nextP;
@@ -262,7 +262,62 @@ export function addTangentCapsuleToPath(
   path.moveTo(startX, startY);
   path.arc(x1, y1, rad1, aTop, aBot, false);
   path.arc(x0, y0, rad0, aBot, aTop, false);
-  path.closePath();
+  if (typeof path.closePath === 'function') {
+    path.closePath();
+  }
+}
+
+/**
+ * Emits adaptively subdivided, exact Two-Circle Bitangent Capsules along a
+ * C1-continuous quadratic B-spline span `(a -> control c -> b)` with C1-continuous
+ * quadratic radius interpolation `(aR -> cR -> bR)`.
+ * Produces silky, solid, bead-free variable-width ink in a single `'nonzero'` fill pass.
+ */
+export function emitMidpointQuadCapsules(
+  path: CanvasPath,
+  aX: number,
+  aY: number,
+  aR: number,
+  cX: number,
+  cY: number,
+  cR: number,
+  bX: number,
+  bY: number,
+  bR: number
+): void {
+  const chord = Math.hypot(bX - aX, bY - aY);
+  const midX = (aX + bX) * 0.5;
+  const midY = (aY + bY) * 0.5;
+  const sagitta = Math.hypot(cX - midX, cY - midY) * 0.5;
+  const radSwing = Math.abs(cR - aR) + Math.abs(bR - cR);
+
+  const stepsCurv = sagitta > 0.01 ? Math.ceil(Math.sqrt(sagitta / 0.035)) : 1;
+  const stepsLen = chord > 3.5 ? Math.ceil(chord / 3.5) : 1;
+  const stepsRad = radSwing > 0.06 ? Math.ceil(radSwing / 0.08) : 1;
+  const steps = Math.max(1, Math.min(10, Math.max(stepsCurv, stepsLen, stepsRad)));
+
+  if (steps === 1) {
+    addTangentCapsuleToPath(path, aX, aY, aR, bX, bY, bR);
+    return;
+  }
+
+  let px = aX;
+  let py = aY;
+  let pr = aR;
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const it = 1 - t;
+    const it2 = it * it;
+    const twoItT = 2 * it * t;
+    const t2 = t * t;
+    const nx = it2 * aX + twoItT * cX + t2 * bX;
+    const ny = it2 * aY + twoItT * cY + t2 * bY;
+    const nr = it2 * aR + twoItT * cR + t2 * bR;
+    addTangentCapsuleToPath(path, px, py, pr, nx, ny, nr);
+    px = nx;
+    py = ny;
+    pr = nr;
+  }
 }
 
 /**
@@ -458,8 +513,13 @@ export function computeStreamingQuadControl(
 
 /**
  * Incremental Path2D builder shared verbatim by both `StreamingInkRenderer` (live)
- * and `buildUnifiedPenPathPlan` (committed). Appending points 1-by-1 across 60 frames
- * yields the exact same `fillPath` and `batches` as building the whole stroke in one pass.
+ * and `buildUnifiedPenPathPlan` (committed). Uses a strictly causal C1-continuous
+ * Midpoint Quadratic B-Spline for both position and radius:
+ * - Uniform-width strokes (`!pressureEnabled`): 1 single continuous `Path2D` stroked once.
+ * - Variable-width stylus strokes (`pressureEnabled`): 1 single closed analytical
+ *   Two-Circle Bitangent Capsule `Path2D` filled once with `'nonzero'` — eliminating
+ *   chopped micro-strokes, width-step beading, and overlapping anti-aliasing seams.
+ * Appending points 1-by-1 across frames yields the exact same plan as building in one pass.
  */
 export class UnifiedPenPlanBuilder {
   public fillPath: Path2D | null = null;
@@ -467,6 +527,10 @@ export class UnifiedPenPlanBuilder {
   private _activeBatchW = -1;
   private _activePath: Path2D | null = null;
   private _appendedCount = 0;
+  private _tailClosed = false;
+  private _lastTailStart: { x: number; y: number; r: number } | null = null;
+  private _lastEndPoint: { x: number; y: number; r: number } | null = null;
+  private _pressureEnabled = false;
 
   public reset(): void {
     this.fillPath = null;
@@ -474,6 +538,10 @@ export class UnifiedPenPlanBuilder {
     this._activeBatchW = -1;
     this._activePath = null;
     this._appendedCount = 0;
+    this._tailClosed = false;
+    this._lastTailStart = null;
+    this._lastEndPoint = null;
+    this._pressureEnabled = false;
   }
 
   public get appendedCount(): number {
@@ -491,6 +559,7 @@ export class UnifiedPenPlanBuilder {
     const n = points.length;
     if (n === 0 || n <= this._appendedCount) return;
 
+    this._pressureEnabled = pressureEnabled;
     const widthAt = (pt: StrokePoint): number =>
       Math.max(
         INK_MIN_WIDTH,
@@ -501,9 +570,11 @@ export class UnifiedPenPlanBuilder {
       const p0 = points[0];
       const r0 = Math.max(INK_MIN_DOT_WIDTH * 0.5, widthAt(p0) * 0.5);
       const dotPath = new Path2D();
+      dotPath.moveTo(p0.x + r0, p0.y);
       dotPath.arc(p0.x, p0.y, r0, 0, Math.PI * 2, false);
       this.fillPath = dotPath;
       this._appendedCount = 1;
+      this._lastEndPoint = { x: p0.x, y: p0.y, r: r0 };
     }
 
     if (n <= 1) return;
@@ -519,75 +590,82 @@ export class UnifiedPenPlanBuilder {
         this.batches.push({ width: strokeW, path: this._activePath });
       }
       for (let i = startIdx; i < n; i++) {
-        const p2 = points[i];
-        const q = computeStreamingQuadControl(points, i);
-        if (q.useQuad) {
-          this._activePath.quadraticCurveTo(q.cpx, q.cpy, p2.x, p2.y);
+        const prev = points[i - 1];
+        const curr = points[i];
+        const mx = (prev.x + curr.x) * 0.5;
+        const my = (prev.y + curr.y) * 0.5;
+        if (i === 1) {
+          this._activePath.lineTo(mx, my);
         } else {
-          this._activePath.lineTo(p2.x, p2.y);
+          this._activePath.quadraticCurveTo(prev.x, prev.y, mx, my);
         }
+        this._lastTailStart = { x: mx, y: my, r: strokeW * 0.5 };
+        this._lastEndPoint = { x: curr.x, y: curr.y, r: strokeW * 0.5 };
       }
       this._appendedCount = n;
       return;
     }
 
-    const widthTol = Math.max(0.035, baseWidth * 0.02);
+    if (!this.fillPath) {
+      this.fillPath = new Path2D();
+    }
 
     for (let i = startIdx; i < n; i++) {
-      const p1 = points[i - 1];
-      const p2 = points[i];
-      const w1 = widthAt(p1);
-      const w2 = widthAt(p2);
-      const dw = Math.abs(w2 - w1);
-      const dx = p2.x - p1.x;
-      const dy = p2.y - p1.y;
-      const q = computeStreamingQuadControl(points, i);
+      const prev = points[i - 1];
+      const curr = points[i];
+      const rPrev = widthAt(prev) * 0.5;
+      const rCurr = widthAt(curr) * 0.5;
+      const mx = (prev.x + curr.x) * 0.5;
+      const my = (prev.y + curr.y) * 0.5;
+      const mr = (rPrev + rCurr) * 0.5;
 
-      if (dw <= widthTol) {
-        const qW = quantizePenSegmentWidth(w1, w2, baseWidth);
-        if (!this._activePath || Math.abs(qW - this._activeBatchW) > 1e-6) {
-          this._activeBatchW = qW;
-          this._activePath = new Path2D();
-          this._activePath.moveTo(p1.x, p1.y);
-          this.batches.push({ width: qW, path: this._activePath });
-        }
-        if (q.useQuad) {
-          this._activePath.quadraticCurveTo(q.cpx, q.cpy, p2.x, p2.y);
-        } else {
-          this._activePath.lineTo(p2.x, p2.y);
-        }
+      if (i === 1) {
+        addTangentCapsuleToPath(this.fillPath, prev.x, prev.y, rPrev, mx, my, mr);
       } else {
-        this._activePath = null;
-        this._activeBatchW = -1;
-        const steps = Math.min(7, Math.max(3, Math.ceil(dw / Math.max(0.09, baseWidth * 0.05))));
-        let prevX = p1.x;
-        let prevY = p1.y;
-        for (let s = 1; s <= steps; s++) {
-          const t = s / steps;
-          const it = 1 - t;
-          const nx = q.useQuad
-            ? it * it * p1.x + 2 * it * t * q.cpx + t * t * p2.x
-            : p1.x + dx * t;
-          const ny = q.useQuad
-            ? it * it * p1.y + 2 * it * t * q.cpy + t * t * p2.y
-            : p1.y + dy * t;
-          const midT = (s - 0.5) / steps;
-          const smoothT = midT * midT * (3 - 2 * midT);
-          const sw = Math.max(INK_MIN_WIDTH, w1 + (w2 - w1) * smoothT);
-          const segPath = new Path2D();
-          segPath.moveTo(prevX, prevY);
-          segPath.lineTo(nx, ny);
-          this.batches.push({ width: sw, path: segPath });
-          prevX = nx;
-          prevY = ny;
-        }
+        const pPrev2 = points[i - 2];
+        const rPrev2 = widthAt(pPrev2) * 0.5;
+        const startX = (pPrev2.x + prev.x) * 0.5;
+        const startY = (pPrev2.y + prev.y) * 0.5;
+        const startR = (rPrev2 + rPrev) * 0.5;
+        emitMidpointQuadCapsules(
+          this.fillPath,
+          startX,
+          startY,
+          startR,
+          prev.x,
+          prev.y,
+          rPrev,
+          mx,
+          my,
+          mr
+        );
       }
+
+      this._lastTailStart = { x: mx, y: my, r: mr };
+      this._lastEndPoint = { x: curr.x, y: curr.y, r: rCurr };
     }
 
     this._appendedCount = n;
   }
 
   public toPlan(): UnifiedPenPathPlan {
+    // Close the final half-segment (last midpoint -> exact pen-lift endpoint) once
+    if (!this._tailClosed && this._lastTailStart && this._lastEndPoint) {
+      this._tailClosed = true;
+      if (!this._pressureEnabled && this._activePath) {
+        this._activePath.lineTo(this._lastEndPoint.x, this._lastEndPoint.y);
+      } else if (this._pressureEnabled && this.fillPath) {
+        addTangentCapsuleToPath(
+          this.fillPath,
+          this._lastTailStart.x,
+          this._lastTailStart.y,
+          this._lastTailStart.r,
+          this._lastEndPoint.x,
+          this._lastEndPoint.y,
+          this._lastEndPoint.r
+        );
+      }
+    }
     return {
       fillPath: this.fillPath,
       batches: this.batches
@@ -807,113 +885,138 @@ export class StreamingInkRenderer {
 
     if (hasNativeStroke) {
       targetCtx.strokeStyle = color;
+      targetCtx.fillStyle = color;
       targetCtx.lineCap = 'round';
       targetCtx.lineJoin = 'round';
       targetCtx.imageSmoothingEnabled = true;
 
-      if (!pressureEnabled) {
-        const strokeW = Math.max(INK_MIN_WIDTH, baseWidth);
-        const pad = strokeW * 0.5 + 2;
-        targetCtx.lineWidth = strokeW;
+      // Determine whether this incremental batch has constant width across all new segments
+      // (uniform mouse stroke or steady stylus pressure) so we can take the 1-draw-call
+      // C1 quadratic stroke path, vs analytical C1 bitangent capsules for variable-pressure stylus ink.
+      let batchIsUniform = !pressureEnabled;
+      let uniformWidth = Math.max(INK_MIN_WIDTH, baseWidth);
+      if (pressureEnabled) {
+        const refW = widthAt(points[Math.max(0, startIdx - 2)]);
+        let minW = refW;
+        let maxW = refW;
+        for (let i = Math.max(0, startIdx - 1); i < n; i++) {
+          const wi = widthAt(points[i]);
+          if (wi < minW) minW = wi;
+          if (wi > maxW) maxW = wi;
+        }
+        if (maxW - minW <= 0.008) {
+          batchIsUniform = true;
+          uniformWidth = (minW + maxW) * 0.5;
+        }
+      }
+
+      if (batchIsUniform) {
+        const pad = uniformWidth * 0.5 + 2;
+        targetCtx.lineWidth = uniformWidth;
         targetCtx.beginPath();
-        const anchor = points[startIdx - 1];
-        targetCtx.moveTo(anchor.x, anchor.y);
-        this.expandDirtyPx(anchor.x, anchor.y, pad, scale, offsetPxX, offsetPxY);
+
+        if (startIdx === 1) {
+          targetCtx.moveTo(points[0].x, points[0].y);
+          this.expandDirtyPx(points[0].x, points[0].y, pad, scale, offsetPxX, offsetPxY);
+        } else {
+          const prev2 = points[startIdx - 2];
+          const prev1 = points[startIdx - 1];
+          const smx = (prev2.x + prev1.x) * 0.5;
+          const smy = (prev2.y + prev1.y) * 0.5;
+          targetCtx.moveTo(smx, smy);
+          this.expandDirtyPx(smx, smy, pad, scale, offsetPxX, offsetPxY);
+        }
 
         for (let i = startIdx; i < n; i++) {
-          const p2 = points[i];
-          const q = hasQuad ? computeStreamingQuadControl(points, i) : { useQuad: false, cpx: 0, cpy: 0 };
-          if (q.useQuad) {
-            targetCtx.quadraticCurveTo(q.cpx, q.cpy, p2.x, p2.y);
+          const prev = points[i - 1];
+          const curr = points[i];
+          const mx = (prev.x + curr.x) * 0.5;
+          const my = (prev.y + curr.y) * 0.5;
+          if (i === 1 || !hasQuad) {
+            targetCtx.lineTo(mx, my);
           } else {
-            targetCtx.lineTo(p2.x, p2.y);
+            targetCtx.quadraticCurveTo(prev.x, prev.y, mx, my);
           }
-          this.expandDirtyPx(p2.x, p2.y, pad, scale, offsetPxX, offsetPxY);
+          this.expandDirtyPx(prev.x, prev.y, pad, scale, offsetPxX, offsetPxY);
+          this.expandDirtyPx(mx, my, pad, scale, offsetPxX, offsetPxY);
         }
         targetCtx.stroke();
       } else {
-        let activeBatchW = -1;
-        let pathOpen = false;
-        const widthTol = Math.max(0.035, baseWidth * 0.02);
-
-        const flushBatch = () => {
-          if (pathOpen) {
-            targetCtx.stroke();
-            pathOpen = false;
-          }
-        };
-
+        // Variable-pressure stylus ink: emit exact C1 Midpoint Quadratic B-Spline
+        // Two-Circle Bitangent Capsules in ONE single `fill('nonzero')` call per frame!
+        targetCtx.beginPath();
         for (let i = startIdx; i < n; i++) {
-          const p1 = points[i - 1];
-          const p2 = points[i];
-          const w1 = widthAt(p1);
-          const w2 = widthAt(p2);
-          const pad = Math.max(w1, w2) * 0.5 + 2;
-          this.expandDirtyPx(p1.x, p1.y, pad, scale, offsetPxX, offsetPxY);
-          this.expandDirtyPx(p2.x, p2.y, pad, scale, offsetPxX, offsetPxY);
+          const prev = points[i - 1];
+          const curr = points[i];
+          const rPrev = widthAt(prev) * 0.5;
+          const rCurr = widthAt(curr) * 0.5;
+          const mx = (prev.x + curr.x) * 0.5;
+          const my = (prev.y + curr.y) * 0.5;
+          const mr = (rPrev + rCurr) * 0.5;
+          const pad = Math.max(rPrev, rCurr) + 2;
 
-          const dw = Math.abs(w2 - w1);
-          const dx = p2.x - p1.x;
-          const dy = p2.y - p1.y;
-          const q = hasQuad ? computeStreamingQuadControl(points, i) : { useQuad: false, cpx: 0, cpy: 0 };
-
-          if (dw <= widthTol) {
-            const qW = quantizePenSegmentWidth(w1, w2, baseWidth);
-            if (!pathOpen || Math.abs(qW - activeBatchW) > 1e-6) {
-              flushBatch();
-              activeBatchW = qW;
-              targetCtx.lineWidth = qW;
-              targetCtx.beginPath();
-              targetCtx.moveTo(p1.x, p1.y);
-              pathOpen = true;
-            }
-            if (q.useQuad) {
-              targetCtx.quadraticCurveTo(q.cpx, q.cpy, p2.x, p2.y);
-            } else {
-              targetCtx.lineTo(p2.x, p2.y);
-            }
+          if (i === 1) {
+            addTangentCapsuleToPath(targetCtx, prev.x, prev.y, rPrev, mx, my, mr);
+            this.expandDirtyPx(prev.x, prev.y, pad, scale, offsetPxX, offsetPxY);
+            this.expandDirtyPx(mx, my, pad, scale, offsetPxX, offsetPxY);
           } else {
-            flushBatch();
-            const steps = Math.min(7, Math.max(3, Math.ceil(dw / Math.max(0.09, baseWidth * 0.05))));
-            let prevX = p1.x;
-            let prevY = p1.y;
-            for (let s = 1; s <= steps; s++) {
-              const t = s / steps;
-              const it = 1 - t;
-              const nx = q.useQuad
-                ? it * it * p1.x + 2 * it * t * q.cpx + t * t * p2.x
-                : p1.x + dx * t;
-              const ny = q.useQuad
-                ? it * it * p1.y + 2 * it * t * q.cpy + t * t * p2.y
-                : p1.y + dy * t;
-              const midT = (s - 0.5) / steps;
-              const smoothT = midT * midT * (3 - 2 * midT);
-              const sw = Math.max(INK_MIN_WIDTH, w1 + (w2 - w1) * smoothT);
-              targetCtx.lineWidth = sw;
-              targetCtx.beginPath();
-              targetCtx.moveTo(prevX, prevY);
-              targetCtx.lineTo(nx, ny);
-              targetCtx.stroke();
-              prevX = nx;
-              prevY = ny;
-            }
-            activeBatchW = -1;
+            const pPrev2 = points[i - 2];
+            const rPrev2 = widthAt(pPrev2) * 0.5;
+            const startX = (pPrev2.x + prev.x) * 0.5;
+            const startY = (pPrev2.y + prev.y) * 0.5;
+            const startR = (rPrev2 + rPrev) * 0.5;
+            emitMidpointQuadCapsules(
+              targetCtx,
+              startX,
+              startY,
+              startR,
+              prev.x,
+              prev.y,
+              rPrev,
+              mx,
+              my,
+              mr
+            );
+            const segPad = Math.max(startR, rPrev, mr) + 2;
+            this.expandDirtyPx(startX, startY, segPad, scale, offsetPxX, offsetPxY);
+            this.expandDirtyPx(prev.x, prev.y, segPad, scale, offsetPxX, offsetPxY);
+            this.expandDirtyPx(mx, my, segPad, scale, offsetPxX, offsetPxY);
           }
         }
-        flushBatch();
+        targetCtx.fill('nonzero');
       }
     } else {
       targetCtx.fillStyle = color;
       targetCtx.beginPath();
       for (let i = startIdx; i < n; i++) {
-        const p1 = points[i - 1];
-        const p2 = points[i];
-        const r1 = widthAt(p1) * 0.5;
-        const r2 = widthAt(p2) * 0.5;
-        addTangentCapsuleToPath(targetCtx, p1.x, p1.y, r1, p2.x, p2.y, r2);
-        const pad = Math.max(r1, r2) + 2;
-        this.expandDirtyPx(p1.x, p1.y, pad, scale, offsetPxX, offsetPxY);
-        this.expandDirtyPx(p2.x, p2.y, pad, scale, offsetPxX, offsetPxY);
+        const prev = points[i - 1];
+        const curr = points[i];
+        const rPrev = widthAt(prev) * 0.5;
+        const rCurr = widthAt(curr) * 0.5;
+        const mx = (prev.x + curr.x) * 0.5;
+        const my = (prev.y + curr.y) * 0.5;
+        const mr = (rPrev + rCurr) * 0.5;
+        if (i === 1) {
+          addTangentCapsuleToPath(targetCtx, prev.x, prev.y, rPrev, mx, my, mr);
+        } else {
+          const pPrev2 = points[i - 2];
+          const rPrev2 = widthAt(pPrev2) * 0.5;
+          emitMidpointQuadCapsules(
+            targetCtx,
+            (pPrev2.x + prev.x) * 0.5,
+            (pPrev2.y + prev.y) * 0.5,
+            (rPrev2 + rPrev) * 0.5,
+            prev.x,
+            prev.y,
+            rPrev,
+            mx,
+            my,
+            mr
+          );
+        }
+        const pad = Math.max(rPrev, rCurr) + 2;
+        this.expandDirtyPx(prev.x, prev.y, pad, scale, offsetPxX, offsetPxY);
+        this.expandDirtyPx(curr.x, curr.y, pad, scale, offsetPxX, offsetPxY);
       }
       targetCtx.fill('nonzero');
     }

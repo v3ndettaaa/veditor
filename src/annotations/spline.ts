@@ -8,8 +8,13 @@ import {
   buildAnalyticalRibbonPath2D,
   buildUnifiedPenPathPlan,
   StreamingInkRenderer,
+  INK_MIN_WIDTH,
+  INK_MIN_DOT_WIDTH,
   type RibbonSample
 } from './ink-engine';
+
+const MIN_INK_WIDTH = INK_MIN_WIDTH;
+const MIN_DOT_WIDTH = INK_MIN_DOT_WIDTH;
 
 export interface CurveSegment {
   p0: StrokePoint;
@@ -43,18 +48,18 @@ export function calculateStrokeWidth(
     mappedPressure = Math.pow(pressure, 3);
   }
 
-  let minFactor = 0.35;
-  let maxFactor = 1.65;
+  let minFactor = 0.56;
+  let maxFactor = 1.42;
   if (strength === 'light') {
-    minFactor = 0.55;
-    maxFactor = 1.35;
+    minFactor = 0.74;
+    maxFactor = 1.22;
   } else if (strength === 'strong') {
-    minFactor = 0.22;
-    maxFactor = 1.95;
+    minFactor = 0.34;
+    maxFactor = 1.70;
   }
 
   const factor = minFactor + (maxFactor - minFactor) * mappedPressure;
-  const floorWidth = Math.min(baseWidth * minFactor, Math.max(0.35, baseWidth * 0.22));
+  const floorWidth = Math.max(MIN_INK_WIDTH, baseWidth * minFactor);
   return Math.max(floorWidth, baseWidth * factor);
 }
 
@@ -387,17 +392,6 @@ export function generateSmoothSegments(
 
   return segments;
 }
-
-/**
- * Width floor for ink strokes so fine hairlines keep delicate tapers without
- * sub-pixel scanline dropout on 2.5x–3.0x supersampled annotation canvases.
- */
-const MIN_INK_WIDTH = 0.42;
-
-/**
- * Diameter floor for a single point tap or micro-dot so taps always stamp a crisp round dot.
- */
-const MIN_DOT_WIDTH = 0.65;
 
 export interface SampledSplinePoint {
   x: number;

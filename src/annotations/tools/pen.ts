@@ -70,7 +70,7 @@ export class PenTool {
 
     const prev = this._activePoints[len - 1];
     const effZoom = Math.max(0.25, zoom);
-    const minDist = Math.min(0.18, 0.24 / Math.max(1, effZoom));
+    const minDist = Math.min(0.42, Math.max(0.16, 0.42 / Math.max(1, effZoom)));
     const rawDist = Math.hypot(point.x - prev.x, point.y - prev.y);
     if (rawDist < minDist) {
       // Keep already-rendered settled points strictly immutable so lifting the pen
