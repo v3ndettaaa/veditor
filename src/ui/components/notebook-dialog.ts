@@ -262,6 +262,7 @@ export class NotebookDialogComponent {
                 <input type="text"
                        id="nb-title"
                        class="field nb-title-input"
+                       dir="auto"
                        value="${escapeAttr(this._title)}"
                        placeholder="${escapeAttr(t('notebook.untitledPlaceholder'))}"
                        maxlength="80"
@@ -629,6 +630,7 @@ export class NotebookDialogComponent {
               ${isRenaming ? `
                 <input type="text"
                        class="nb-pdf-rename-input"
+                       dir="auto"
                        data-nb-custom-cover-rename-input="${escapeAttr(cov.id)}"
                        value="${escapeAttr(cov.name)}"
                        maxlength="48"
@@ -915,6 +917,7 @@ export class NotebookDialogComponent {
               ${isRenaming ? `
                 <input type="text"
                        class="nb-pdf-rename-input"
+                       dir="auto"
                        data-nb-pdf-rename-input="${escapeAttr(tpl.id)}"
                        value="${escapeAttr(tpl.name)}"
                        maxlength="64"

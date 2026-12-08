@@ -173,10 +173,6 @@
   bottom: 64px;
 }
 
-[dir="rtl"] .header-left {
-  flex-direction: row-reverse;
-}
-
 [dir="rtl"] .gn-switch-thumb {
   left: auto;
   right: 2px;
@@ -230,4 +226,22 @@
     rgba(148, 163, 184, 0.28) var(--slider-pct, 100%),
     rgba(148, 163, 184, 0.28) 100%
   );
+}
+
+/* Auto-detected RTL text while UI language is English (LTR) */
+.doc-tab-title:dir(rtl),
+.pdf-loading-title:dir(rtl),
+.pdf-loading-subtitle:dir(rtl),
+.shelf-caption-title:dir(rtl),
+.shelf-list-title:dir(rtl),
+.app-dialog-file-name:dir(rtl),
+.toast-label:dir(rtl),
+.bookmark-item-title:dir(rtl),
+.bookmark-note-preview:dir(rtl),
+.annot-card-title:dir(rtl),
+.annot-card-sub:dir(rtl),
+.search-result-snippet:dir(rtl),
+.recent-name:dir(rtl) {
+  font-family: var(--font-fa);
+  letter-spacing: 0;
 }

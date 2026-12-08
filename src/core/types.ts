@@ -240,7 +240,18 @@ export type LinkIconType =
   | 'home'
   | 'info'
   | 'globe'
-  | 'play';
+  | 'play'
+  | 'file'
+  | 'pin'
+  | 'check'
+  | 'mail'
+  | 'heart'
+  | 'book'
+  | 'link'
+  | 'bolt'
+  | 'target'
+  | 'bulb'
+  | 'custom';
 
 export type LinkBorderStyle = 'solid' | 'dashed' | 'dotted';
 
@@ -264,6 +275,8 @@ export interface LinkAnnotation extends BaseAnnotation {
   textAlign?: 'left' | 'center' | 'right';
   icon?: LinkIconType;
   iconPosition?: 'left' | 'right';
+  customIconEmoji?: string;
+  customIconDataUrl?: string;
   shadow?: boolean;
   subtitle?: string;
 }
@@ -650,6 +663,8 @@ export interface ToolSettings {
   linkTextAlign?: 'left' | 'center' | 'right';
   linkIcon?: LinkIconType;
   linkIconPosition?: 'left' | 'right';
+  linkCustomIconEmoji?: string;
+  linkCustomIconDataUrl?: string;
   linkShadow?: boolean;
   /**
    * Per-tool: constrain the tool's segments to 15° increments. Lives here (and

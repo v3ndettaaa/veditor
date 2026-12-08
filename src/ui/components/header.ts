@@ -344,7 +344,7 @@ export class HeaderComponent {
               <span class="doc-tab-icon ${isNotebook ? 'is-notebook' : ''}"${isNotebook && activeCoverBg ? ` style="--nb-bg:${activeCoverBg};--nb-ink:${activeCoverInk};"` : ''}>
                 ${getIconSvg(isNotebook ? 'book' : 'fileText', 13, 1.95)}
               </span>
-              <span class="doc-tab-title">${escapeHtml(activeTabName)}</span>
+              <span class="doc-tab-title" dir="auto">${escapeHtml(activeTabName)}</span>
               ${activeReadOnly ? `<span class="header-readonly-badge" title="${fa ? 'نمای فقط‌خواندنی (ابزارهای ویرایش غیرفعال هستند)' : 'Read-Only view (editing tools disabled)'}">${fa ? 'فقط‌خواندنی' : 'Read-Only'}</span>` : ''}
               ${activeDirty ? `<span class="doc-tab-dirty" title="${t('header.unsavedChanges')}" aria-label="${t('header.unsavedChanges')}"></span>` : ''}
               <span class="header-docs-count" title="${tabs.length} ${fa ? 'پی‌دی‌اف باز' : `open document${tabs.length === 1 ? '' : 's'}`}">${tabs.length}</span>
@@ -367,6 +367,7 @@ export class HeaderComponent {
                 <input type="search"
                        id="header-docs-filter"
                        class="header-docs-search-input"
+                       dir="auto"
                        placeholder="${fa ? 'جستجو در اسناد باز…' : 'Filter open documents…'}"
                        autocomplete="off"
                        spellcheck="false">
@@ -420,7 +421,7 @@ export class HeaderComponent {
                     </span>
                     <div class="header-docs-item-info">
                       <div class="header-docs-item-title-row">
-                        <span class="doc-tab-title">${escapeHtml(tab.name)}</span>
+                        <span class="doc-tab-title" dir="auto">${escapeHtml(tab.name)}</span>
                         ${docSession?.readOnly ? `<span class="header-readonly-badge is-compact">${fa ? 'فقط‌خواندنی' : 'Read-Only'}</span>` : ''}
                         ${dirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}">${fa ? 'ذخیره‌نشده' : 'Unsaved'}</span>` : ''}
                       </div>

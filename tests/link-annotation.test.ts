@@ -136,10 +136,11 @@ describe('Link tool model, normalization, and native PDF export', () => {
     expect(extractedLinks.map((e) => e.annotation.id)).toEqual(['link_page_1', 'link_url_1']);
   });
 
-  it('supports all 6 styles, 10 icons, contrast text color, and round-trips full link customization', async () => {
+  it('supports all 6 styles, 20 vector icons, custom image icons, contrast text color, and round-trips full link customization', async () => {
     expect(contrastTextColor('#0f172a')).toBe('#ffffff');
     expect(contrastTextColor('#2563eb')).toBe('#ffffff');
     expect(contrastTextColor('#fef08a')).toBe('#0f172a');
+    expect(LINK_ICONS.length).toBe(20);
 
     const mockCtx = {
       save: vi.fn(),
@@ -151,14 +152,18 @@ describe('Link tool model, normalization, and native PDF export', () => {
       moveTo: vi.fn(),
       lineTo: vi.fn(),
       quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      rect: vi.fn(),
       arc: vi.fn(),
       ellipse: vi.fn(),
       closePath: vi.fn(),
       fill: vi.fn(),
       stroke: vi.fn(),
+      drawImage: vi.fn(),
       setLineDash: vi.fn(),
       measureText: vi.fn((t: string) => ({ width: t.length * 6 })),
       fillText: vi.fn(),
+      direction: 'ltr',
       shadowColor: '',
       shadowBlur: 0,
       shadowOffsetX: 0,
@@ -196,7 +201,30 @@ describe('Link tool model, normalization, and native PDF export', () => {
       }
     }
 
-    // Export + extract round-trip of all customization fields
+    // Custom emoji and uploaded image icons render without throwing
+    const emojiAnn = createLinkAnnotation({
+      pageIndex: 0,
+      targetType: 'page',
+      targetPageIndex: 1,
+      label: 'Pinned Note',
+      icon: 'custom',
+      customIconEmoji: '📌',
+    });
+    expect(() => linkTool.renderToCanvas(mockCtx, emojiAnn, 1.5, false)).not.toThrow();
+
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const imageIconAnn = createLinkAnnotation({
+      pageIndex: 0,
+      targetType: 'url',
+      url: 'https://example.com',
+      label: 'Brand Link',
+      icon: 'custom',
+      customIconDataUrl: tinyPngDataUrl,
+    });
+    expect(() => linkTool.renderToCanvas(mockCtx, imageIconAnn, 1.5, false)).not.toThrow();
+
+    // Export + extract round-trip of all customization fields including custom icons
     const srcDoc = await PDFDocument.create();
     srcDoc.addPage([612, 792]);
     srcDoc.addPage([612, 792]);
@@ -220,8 +248,10 @@ describe('Link tool model, normalization, and native PDF export', () => {
       fontSize: 15,
       fontWeight: 'bold',
       textAlign: 'center',
-      icon: 'bookmark',
+      icon: 'custom',
       iconPosition: 'right',
+      customIconEmoji: '📌',
+      customIconDataUrl: tinyPngDataUrl,
       shadow: true,
       box: { x: 80, y: 120, width: 220, height: 48 },
     });
@@ -258,8 +288,10 @@ describe('Link tool model, normalization, and native PDF export', () => {
     expect(rt.fontSize).toBe(15);
     expect(rt.fontWeight).toBe('bold');
     expect(rt.textAlign).toBe('center');
-    expect(rt.icon).toBe('bookmark');
+    expect(rt.icon).toBe('custom');
     expect(rt.iconPosition).toBe('right');
+    expect(rt.customIconEmoji).toBe('📌');
+    expect(rt.customIconDataUrl).toBe(tinyPngDataUrl);
     expect(rt.shadow).toBe(true);
     expect(rt.subtitle).toBe('Scroll to middle');
     expect(rt.targetOffsetYRatio).toBe(0.5);

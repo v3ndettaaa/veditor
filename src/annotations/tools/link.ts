@@ -1,3 +1,5 @@
+import { resolveAnnotationFontCss } from '../../core/fonts';
+import { containsRtl } from '../../utils/bidi';
 import {
   BoundingBox,
   LinkAnnotation,
@@ -30,7 +32,7 @@ export const LINK_STYLES: readonly LinkVisualStyle[] = [
   'invisible',
 ];
 
-export const LINK_ICONS: readonly LinkIconType[] = [
+export const LINK_ICONS: readonly Exclude<LinkIconType, 'custom'>[] = [
   'auto',
   'none',
   'arrow-right',
@@ -41,7 +43,32 @@ export const LINK_ICONS: readonly LinkIconType[] = [
   'info',
   'globe',
   'play',
+  'file',
+  'pin',
+  'check',
+  'mail',
+  'heart',
+  'book',
+  'link',
+  'bolt',
+  'target',
+  'bulb',
 ];
+
+const customIconImageCache = new Map<string, HTMLImageElement>();
+
+function getCachedCustomIconImage(dataUrl: string): HTMLImageElement | null {
+  if (!dataUrl || typeof Image === 'undefined') return null;
+  const cached = customIconImageCache.get(dataUrl);
+  if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  const img = new Image();
+  img.onload = () => {
+    window.app?.repaintAllRenderedAnnotations?.();
+  };
+  img.src = dataUrl;
+  customIconImageCache.set(dataUrl, img);
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
 
 function hexToRgbTuple(color: string): [number, number, number] {
   const clean = (color || '').trim();
@@ -141,6 +168,8 @@ export interface CreateLinkAnnotationOptions {
   textAlign?: 'left' | 'center' | 'right';
   icon?: LinkIconType;
   iconPosition?: 'left' | 'right';
+  customIconEmoji?: string;
+  customIconDataUrl?: string;
   shadow?: boolean;
   subtitle?: string;
   box?: BoundingBox;
@@ -159,7 +188,10 @@ export function createLinkAnnotation(opts: CreateLinkAnnotationOptions): LinkAnn
   const label =
     (opts.label ?? '').trim() || defaultLinkLabel(opts.targetType, targetPageIndex, normalizedUrl);
   const cleanSubtitle = opts.subtitle?.trim() || undefined;
-  const icon: LinkIconType = opts.icon || 'auto';
+  const cleanEmoji = opts.customIconEmoji?.trim() || undefined;
+  const cleanDataUrl = opts.customIconDataUrl?.trim() || undefined;
+  const icon: LinkIconType =
+    opts.icon || (cleanEmoji || cleanDataUrl ? 'custom' : 'auto');
   const hasIcon = icon !== 'none';
 
   let box: BoundingBox;
@@ -212,8 +244,10 @@ export function createLinkAnnotation(opts: CreateLinkAnnotationOptions): LinkAnn
     ...(opts.cornerRadius !== undefined ? { cornerRadius: Math.max(0, Math.min(24, opts.cornerRadius)) } : {}),
     ...(opts.fontWeight ? { fontWeight: opts.fontWeight } : {}),
     ...(opts.textAlign ? { textAlign: opts.textAlign } : {}),
-    ...(opts.icon ? { icon: opts.icon } : {}),
+    ...(opts.icon ? { icon: opts.icon } : cleanEmoji || cleanDataUrl ? { icon: 'custom' as const } : {}),
     ...(opts.iconPosition ? { iconPosition: opts.iconPosition } : {}),
+    ...(cleanEmoji ? { customIconEmoji: cleanEmoji } : {}),
+    ...(cleanDataUrl ? { customIconDataUrl: cleanDataUrl } : {}),
     ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
     ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
   };
@@ -363,6 +397,141 @@ function drawLinkVectorIcon(
       ctx.fill();
       break;
     }
+    case 'file': {
+      const w = size * 0.62;
+      const h = size * 0.78;
+      const lx = cx - w * 0.5;
+      const ty = cy - h * 0.5;
+      const fold = w * 0.35;
+      ctx.moveTo(lx, ty);
+      ctx.lineTo(lx + w - fold, ty);
+      ctx.lineTo(lx + w, ty + fold);
+      ctx.lineTo(lx + w, ty + h);
+      ctx.lineTo(lx, ty + h);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(lx + w - fold, ty);
+      ctx.lineTo(lx + w - fold, ty + fold);
+      ctx.lineTo(lx + w, ty + fold);
+      ctx.stroke();
+      break;
+    }
+    case 'pin': {
+      const r = size * 0.28;
+      ctx.arc(cx, cy - size * 0.12, r, Math.PI * 0.85, Math.PI * 0.15, false);
+      ctx.lineTo(cx, cy + size * 0.44);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy - size * 0.12, r * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'check': {
+      const s = size * 0.4;
+      ctx.moveTo(cx - s, cy + s * 0.05);
+      ctx.lineTo(cx - s * 0.2, cy + s * 0.75);
+      ctx.lineTo(cx + s, cy - s * 0.65);
+      ctx.stroke();
+      break;
+    }
+    case 'mail': {
+      const w = size * 0.8;
+      const h = size * 0.58;
+      const lx = cx - w * 0.5;
+      const ty = cy - h * 0.5;
+      ctx.rect(lx, ty, w, h);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(lx, ty + h * 0.1);
+      ctx.lineTo(cx, cy + h * 0.08);
+      ctx.lineTo(lx + w, ty + h * 0.1);
+      ctx.stroke();
+      break;
+    }
+    case 'heart': {
+      const s = size * 0.42;
+      ctx.moveTo(cx, cy + s * 0.88);
+      ctx.bezierCurveTo(cx - s * 1.25, cy + s * 0.1, cx - s * 1.15, cy - s * 0.95, cx, cy - s * 0.28);
+      ctx.bezierCurveTo(cx + s * 1.15, cy - s * 0.95, cx + s * 1.25, cy + s * 0.1, cx, cy + s * 0.88);
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+    case 'book': {
+      const w = size * 0.42;
+      const h = size * 0.34;
+      ctx.moveTo(cx, cy - h * 0.65);
+      ctx.quadraticCurveTo(cx - w * 0.45, cy - h, cx - w, cy - h * 0.8);
+      ctx.lineTo(cx - w, cy + h * 0.8);
+      ctx.quadraticCurveTo(cx - w * 0.45, cy + h * 0.6, cx, cy + h);
+      ctx.quadraticCurveTo(cx + w * 0.45, cy + h * 0.6, cx + w, cy + h * 0.8);
+      ctx.lineTo(cx + w, cy - h * 0.8);
+      ctx.quadraticCurveTo(cx + w * 0.45, cy - h, cx, cy - h * 0.65);
+      ctx.moveTo(cx, cy - h * 0.65);
+      ctx.lineTo(cx, cy + h);
+      ctx.stroke();
+      break;
+    }
+    case 'link': {
+      const rx = size * 0.22;
+      const ry = size * 0.14;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-Math.PI / 4);
+      ctx.beginPath();
+      ctx.arc(-rx * 0.55, 0, ry, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.lineTo(0, -ry);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(rx * 0.55, 0, ry, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.lineTo(0, ry);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-rx * 0.25, 0);
+      ctx.lineTo(rx * 0.25, 0);
+      ctx.stroke();
+      ctx.restore();
+      break;
+    }
+    case 'bolt': {
+      const s = size * 0.42;
+      ctx.moveTo(cx + s * 0.12, cy - s);
+      ctx.lineTo(cx - s * 0.55, cy + s * 0.1);
+      ctx.lineTo(cx + s * 0.05, cy + s * 0.1);
+      ctx.lineTo(cx - s * 0.12, cy + s);
+      ctx.lineTo(cx + s * 0.55, cy - s * 0.1);
+      ctx.lineTo(cx - s * 0.05, cy - s * 0.1);
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+    case 'target': {
+      const rOuter = size * 0.38;
+      ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOuter * 0.56, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOuter * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'bulb': {
+      const r = size * 0.28;
+      ctx.arc(cx, cy - size * 0.08, r, Math.PI * 0.78, Math.PI * 0.22, false);
+      ctx.lineTo(cx + r * 0.48, cy + size * 0.26);
+      ctx.lineTo(cx - r * 0.48, cy + size * 0.26);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.42, cy + size * 0.4);
+      ctx.lineTo(cx + r * 0.42, cy + size * 0.4);
+      ctx.stroke();
+      break;
+    }
     case 'arrow-right':
     default: {
       const s = size * 0.34;
@@ -455,9 +624,10 @@ function renderLinkContent(
   const subtitleText = (ann.subtitle || '').trim();
   const hasSubtitle = Boolean(subtitleText && height >= 32);
 
-  const labelFont = `${weightNum} ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const linkFontCss = resolveAnnotationFontCss('Manrope');
+  const labelFont = `${weightNum} ${fontSize}px ${linkFontCss}`;
   const subFontSize = Math.max(8, Math.round(fontSize * 0.78));
-  const subFont = `500 ${subFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const subFont = `500 ${subFontSize}px ${linkFontCss}`;
 
   const innerW = Math.max(8, width - padX * 2);
   const maxTextW = Math.max(6, innerW - (showIcon ? iconSize + iconGap : 0));
@@ -498,7 +668,31 @@ function renderLinkContent(
 
   const cy = y + height * 0.5;
   if (showIcon) {
-    drawLinkVectorIcon(ctx, iconX, cy, iconSize, iconKind as Exclude<LinkIconType, 'auto' | 'none'>, fgColor);
+    if (iconKind === 'custom') {
+      if (ann.customIconDataUrl) {
+        const img = getCachedCustomIconImage(ann.customIconDataUrl);
+        if (img && typeof ctx.drawImage === 'function') {
+          ctx.drawImage(img, iconX, cy - iconSize * 0.5, iconSize, iconSize);
+        }
+      } else if (ann.customIconEmoji) {
+        ctx.save();
+        ctx.font = `${Math.round(iconSize * 0.95)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = fgColor;
+        ctx.fillText(ann.customIconEmoji, iconX + iconSize * 0.5, cy + 0.5);
+        ctx.restore();
+      }
+    } else {
+      drawLinkVectorIcon(
+        ctx,
+        iconX,
+        cy,
+        iconSize,
+        iconKind as Exclude<LinkIconType, 'auto' | 'none' | 'custom'>,
+        fgColor
+      );
+    }
   }
 
   let textAnchorX = textStartX;
@@ -522,15 +716,20 @@ function renderLinkContent(
     const subY = labelY + fontSize * 0.5 + gap + subFontSize * 0.5;
 
     ctx.font = labelFont;
-    if (fittedLabel) ctx.fillText(fittedLabel, textAnchorX, labelY);
+    if (fittedLabel) {
+      if ('direction' in ctx) ctx.direction = containsRtl(fittedLabel) ? 'rtl' : 'ltr';
+      ctx.fillText(fittedLabel, textAnchorX, labelY);
+    }
 
     ctx.save();
     ctx.globalAlpha *= subtitleAlpha;
     ctx.font = subFont;
+    if ('direction' in ctx) ctx.direction = containsRtl(fittedSub) ? 'rtl' : 'ltr';
     ctx.fillText(fittedSub, textAnchorX, subY);
     ctx.restore();
   } else if (fittedLabel) {
     ctx.font = labelFont;
+    if ('direction' in ctx) ctx.direction = containsRtl(fittedLabel) ? 'rtl' : 'ltr';
     ctx.fillText(fittedLabel, textAnchorX, cy);
   }
 }

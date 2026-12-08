@@ -3920,6 +3920,8 @@ export class PointerHandler {
             textAlign: ts.linkTextAlign,
             icon: ts.linkIcon,
             iconPosition: ts.linkIconPosition,
+            customIconEmoji: ts.linkCustomIconEmoji,
+            customIconDataUrl: ts.linkCustomIconDataUrl,
             shadow: ts.linkShadow,
           }
         }).then((res) => {
@@ -3937,6 +3939,8 @@ export class PointerHandler {
             linkTextAlign: res.textAlign,
             linkIcon: res.icon,
             linkIconPosition: res.iconPosition,
+            linkCustomIconEmoji: res.customIconEmoji,
+            linkCustomIconDataUrl: res.customIconDataUrl,
             linkShadow: res.shadow,
           });
           const linkAnn = createLinkAnnotation({
@@ -3960,6 +3964,8 @@ export class PointerHandler {
             textAlign: res.textAlign,
             icon: res.icon,
             iconPosition: res.iconPosition,
+            customIconEmoji: res.customIconEmoji,
+            customIconDataUrl: res.customIconDataUrl,
             shadow: res.shadow,
             ...(dragBox ? { box: dragBox } : { point: startPt })
           });
@@ -4508,7 +4514,7 @@ export class PointerHandler {
 
     // Coordinate readout pill at the bottom of the lens
     const coordText = `${Math.round(targetPt.x)}, ${Math.round(targetPt.y)}`;
-    ctx.font = `600 ${9.5 * invZoom}px "JetBrains Mono", "Manrope", -apple-system, sans-serif`;
+    ctx.font = `600 ${9.5 * invZoom}px "JetBrains Mono", "Manrope", "Vazirmatn", -apple-system, sans-serif`;
     const pillW = Math.max(42 * invZoom, ctx.measureText(coordText).width + 10 * invZoom);
     const pillH = 14 * invZoom;
     const pillX = loupeCenter.x - pillW / 2;

@@ -73,7 +73,8 @@ import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotat
 import { stampTool } from './annotations/tools/stamp';
 import { signatureTool } from './annotations/tools/signature';
 import { textTool } from './annotations/tools/text';
-import { resolveAnnotationFontFamily } from './core/fonts';
+import { resolveAnnotationFontFamily, preloadBundledPersianFonts } from './core/fonts';
+import { bidiIsolate } from './utils/bidi';
 import { stickyNoteTool, findExpandedStickyNoteTarget, getStickyNoteContentRect, hitTestStickyNoteEmbeddedItem } from './annotations/tools/sticky-note';
 import { normalizeLinkUrl } from './annotations/tools/link';
 import { openLinkDialog } from './ui/components/link-dialog';
@@ -257,6 +258,9 @@ class VeditorApp {
     //    preventDefault() themselves; this is just the fallback for every
     //    other surface (empty chrome, header, body) that doesn't.
     document.addEventListener('contextmenu', (e) => e.preventDefault());
+    void preloadBundledPersianFonts().then(() => {
+      this.repaintAllRenderedAnnotations();
+    });
     stampTool.onImageLoaded(() => this.repaintAllRenderedAnnotations());
     signatureTool.onImageLoaded(() => this.repaintAllRenderedAnnotations());
     window.addEventListener('blur', () => {
@@ -1115,7 +1119,7 @@ class VeditorApp {
           28,
           '1 / 3'
         );
-        showToast(`Loading ${name}…`, 'progress');
+        showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
       }
 
       const docId = existingDocId || createDocumentId();
@@ -1160,7 +1164,7 @@ class VeditorApp {
 
       if (!loadingOverlayActive) {
         loadingOverlayActive = true;
-        showToast(`Loading ${name}…`, 'progress');
+        showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
       }
       this.showPdfLoading(
         name,
@@ -1296,8 +1300,8 @@ class VeditorApp {
 
       showToast(
         isReadOnly
-          ? `${name} (${isFa ? 'فقط‌خواندنی' : 'Read-Only'}, ${pageCount} ${isFa ? 'صفحه' : 'pages'})`
-          : `${name} loaded (${pageCount} pages)`,
+          ? `${bidiIsolate(name)} (${isFa ? 'فقط‌خواندنی' : 'Read-Only'}, ${pageCount} ${isFa ? 'صفحه' : 'pages'})`
+          : `${bidiIsolate(name)} loaded (${pageCount} pages)`,
         'success'
       );
       return docId;
@@ -5171,6 +5175,8 @@ class VeditorApp {
         textAlign: ann.textAlign,
         icon: ann.icon,
         iconPosition: ann.iconPosition,
+        customIconEmoji: ann.customIconEmoji,
+        customIconDataUrl: ann.customIconDataUrl,
         shadow: ann.shadow
       }
     });
@@ -5188,6 +5194,8 @@ class VeditorApp {
       linkTextAlign: res.textAlign,
       linkIcon: res.icon,
       linkIconPosition: res.iconPosition,
+      linkCustomIconEmoji: res.customIconEmoji,
+      linkCustomIconDataUrl: res.customIconDataUrl,
       linkShadow: res.shadow
     });
     const next: LinkAnnotation = {
@@ -5210,6 +5218,8 @@ class VeditorApp {
       textAlign: res.textAlign,
       icon: res.icon,
       iconPosition: res.iconPosition,
+      customIconEmoji: res.customIconEmoji,
+      customIconDataUrl: res.customIconDataUrl,
       shadow: res.shadow,
       updatedAt: Date.now()
     };
@@ -5667,7 +5677,7 @@ class VeditorApp {
           15,
           '1 / 3'
         );
-        showToast(isFa ? `در حال دریافت ${filename}…` : `Fetching ${filename}…`, 'progress');
+        showToast(isFa ? `در حال دریافت ${bidiIsolate(filename)}…` : `Fetching ${bidiIsolate(filename)}…`, 'progress');
         const bytes = await this.fetchWebPdfBytes(resolvedUrl);
         const loadedId = await this.loadPDF(filename, bytes);
         if (loadedId) return;

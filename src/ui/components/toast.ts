@@ -42,6 +42,7 @@ export function showToast(
 
   const label = document.createElement('span');
   label.className = 'toast-label';
+  label.dir = 'auto';
   label.innerText = message;
 
   toast.append(icon, label);

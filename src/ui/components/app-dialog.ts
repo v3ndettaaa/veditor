@@ -270,6 +270,7 @@ export function showAppPrompt(options: AppPromptOptions): Promise<string | null>
             type="text"
             class="app-dialog-input"
             id="app-dialog-prompt-input"
+            dir="auto"
             value="${escapeHtml(options.defaultValue || '')}"
             placeholder="${escapeHtml(options.placeholder || '')}"
             autocomplete="off"
@@ -349,7 +350,7 @@ export function showUnsavedCloseDialog(docNames: string[]): Promise<UnsavedClose
                 (name) => `
                   <div class="app-dialog-file-item">
                     <span class="app-dialog-file-icon" aria-hidden="true">${getIconSvg('fileText', 13)}</span>
-                    <span class="app-dialog-file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+                    <span class="app-dialog-file-name" dir="auto" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
                     <span class="app-dialog-file-dot" aria-hidden="true"></span>
                   </div>
                 `

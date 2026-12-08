@@ -488,6 +488,7 @@ export class SettingsModalComponent {
                   type="search"
                   id="settings-search-input"
                   class="sg-search-input"
+                  dir="auto"
                   placeholder="${tr('Search settings…', 'جستجوی تنظیمات…')}"
                   aria-label="${tr('Search settings', 'جستجوی تنظیمات')}"
                   autocomplete="off"

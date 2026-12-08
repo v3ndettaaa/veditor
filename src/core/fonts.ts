@@ -71,3 +71,21 @@ export function resolveAnnotationFontCss(fontFamily?: string | null): string {
   const quoted = fam.includes(' ') || fam.includes('"') ? `"${fam.replace(/"/g, '')}"` : fam;
   return `${quoted}, "Manrope", "Vazirmatn", -apple-system, BlinkMacSystemFont, sans-serif`;
 }
+
+/**
+ * Eagerly warms the bundled Vazirmatn Arabic/Persian woff2 weights on startup
+ * so Persian filenames, labels, and Canvas2D annotations render crisp glyphs on
+ * Linux/desktop even before the UI language is switched from English to Persian.
+ */
+export async function preloadBundledPersianFonts(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts?.load) return;
+  try {
+    await Promise.allSettled(
+      ['400', '500', '600', '700'].map((weight) =>
+        document.fonts.load(`${weight} 14px "${PERSIAN_APP_FONT}"`, 'ابپتث')
+      )
+    );
+  } catch {
+    // Ignore environments with mocked or restricted FontFaceSet.
+  }
+}

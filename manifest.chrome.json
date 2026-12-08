@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "veditor - PDF Annotation & Editor",
-  "version": "6.6.0",
-  "version_name": "6.6",
+  "version": "6.7.0",
+  "version_name": "6.7",
   "description": "World-class, high-performance offline PDF annotator and editor with stylus support and real PDF export.",
   "icons": {
     "16": "icons/icon-16.png",

@@ -772,6 +772,7 @@ function renderToolbarTab(
                         ? `<input
                              type="text"
                              class="sg-text-input sg-tool-rename-input"
+                             dir="auto"
                              data-rename-input="${item.id}"
                              maxlength="40"
                              value="${escapeHtml(slot?.label || displayName)}"

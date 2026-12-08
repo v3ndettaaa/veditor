@@ -110,6 +110,7 @@ export class SaveAsDialogComponent {
                   id="saveas-name"
                   class="saveas-filename-input"
                   type="text"
+                  dir="auto"
                   value="${escapedStem}"
                   placeholder="${tr('Untitled document', 'سند بدون عنوان')}"
                   spellcheck="false"

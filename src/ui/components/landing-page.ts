@@ -828,6 +828,7 @@ export class LandingPageComponent {
               type="search"
               id="library-search-input"
               class="shelf-search-input"
+              dir="auto"
               placeholder="${tr('Search shelf…', 'جستجو در کتابخانه…')}"
               value="${escapeHtml(this._searchQuery)}"
               aria-label="${tr('Search documents in library', 'جستجوی اسناد در کتابخانه')}"
@@ -1201,7 +1202,7 @@ export class LandingPageComponent {
 
         <div class="shelf-caption">
           <div class="shelf-caption-title-row">
-            <span class="shelf-caption-title">${escapeHtml(folder.name)}</span>
+            <span class="shelf-caption-title" dir="auto">${escapeHtml(folder.name)}</span>
             <button
               type="button"
               class="shelf-chevron-btn"
@@ -1346,13 +1347,14 @@ export class LandingPageComponent {
             <input
               type="text"
               class="shelf-rename-input"
+              dir="auto"
               data-rename-input="${escapeHtml(doc.id)}"
               value="${escapeHtml(cleanName)}"
               aria-label="${tr('Rename document', 'تغییر نام سند')}"
             />
           ` : `
             <div class="shelf-caption-title-row">
-              <span class="shelf-caption-title" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(cleanName)}</span>
+              <span class="shelf-caption-title" dir="auto" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(cleanName)}</span>
               <button
                 type="button"
                 class="shelf-chevron-btn"
@@ -1388,17 +1390,18 @@ export class LandingPageComponent {
             <input
               type="text"
               class="shelf-rename-input is-list"
+              dir="auto"
               data-rename-input="${escapeHtml(doc.id)}"
               value="${escapeHtml(cleanName)}"
               aria-label="${tr('Rename document', 'تغییر نام سند')}"
             />
           ` : `
-            <div class="shelf-list-title" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(cleanName)}</div>
+            <div class="shelf-list-title" dir="auto" data-title-dbl="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">${escapeHtml(cleanName)}</div>
           `}
           <div class="shelf-list-meta">
             <span class="tabular-nums">${this.formatShelfDate(trashed && doc.trashedAt ? doc.trashedAt : doc.lastOpenedAt)}</span>
             <span aria-hidden="true">&middot;</span>
-            <span>${docFolder ? escapeHtml(docFolder.name) : tr('Unfiled', 'دسته‌بندی‌نشده')}</span>
+            <span dir="auto">${docFolder ? escapeHtml(docFolder.name) : tr('Unfiled', 'دسته‌بندی‌نشده')}</span>
             ${doc.pageCount ? `
               <span aria-hidden="true">&middot;</span>
               <span class="tabular-nums">${tr(`${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}`, `${doc.pageCount} صفحه`)}</span>
@@ -1567,7 +1570,7 @@ export class LandingPageComponent {
               ${getIconSvg(folder.icon || 'folder', 18, 1.75)}
             </div>
             <div class="shelf-list-main">
-              <div class="shelf-list-title">${escapeHtml(folder.name)}</div>
+              <div class="shelf-list-title" dir="auto">${escapeHtml(folder.name)}</div>
               <div class="shelf-list-meta tabular-nums">
                 ${metaParts.join(' &middot; ')}
               </div>
@@ -3307,6 +3310,7 @@ export class LandingPageComponent {
                   type="text"
                   id="folder-name-input"
                   class="cat-name-input"
+                  dir="auto"
                   maxlength="48"
                   placeholder="${tr('e.g. Calculus, Design, Finances', 'مثلاً: ریاضی، طراحی، مالی')}"
                   autocomplete="off"
@@ -3369,6 +3373,7 @@ export class LandingPageComponent {
                     type="search"
                     id="cat-icon-search-input"
                     class="cat-icon-search-input"
+                    dir="auto"
                     placeholder="${tr('Search icons (math, travel, music, code…)', 'جستجوی آیکون (ریاضی، سفر، موسیقی، کد…)')}"
                     autocomplete="off"
                     spellcheck="false"

@@ -107,7 +107,7 @@ function drawPillBadge(
 ): void {
   const fontSize = 11 * invZoom;
   ctx.save();
-  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.font = `600 ${fontSize}px "Manrope", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   const textWidth = ctx.measureText(text).width;
   const padX = 6 * invZoom;
   const padY = 3 * invZoom;

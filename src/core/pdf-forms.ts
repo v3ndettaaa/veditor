@@ -328,7 +328,7 @@ export async function renderPageFormValuesToCanvas(
       const text = String(val);
       const fontSize = Math.max(9, Math.min(14, h * 0.62));
       ctx.fillStyle = '#0f172a';
-      ctx.font = `${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      ctx.font = `${fontSize}px "Manrope", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
       ctx.textBaseline = 'middle';
       ctx.fillText(text, x + 4, y + h / 2, Math.max(10, w - 8));
     }

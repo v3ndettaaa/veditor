@@ -89,7 +89,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           li.className = 'recent-item';
           li.innerHTML = `
             <span class="recent-item-icon">${getIconSvg('fileText', 14)}</span>
-            <span class="recent-name" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</span>
+            <span class="recent-name" dir="auto" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</span>
             <span class="recent-pages">${doc.pageCount ? doc.pageCount + 'p' : ''}</span>
           `;
           li.addEventListener('click', () => {
