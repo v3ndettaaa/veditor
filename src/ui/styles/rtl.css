@@ -178,6 +178,10 @@
   right: 2px;
 }
 
+[dir="rtl"] .vc-switch-row.is-on .vc-switch-thumb {
+  transform: translateX(-18px);
+}
+
 [dir="rtl"] .gn-switch.is-on .gn-switch-thumb {
   transform: translateX(-16px);
 }

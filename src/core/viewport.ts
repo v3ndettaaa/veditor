@@ -821,6 +821,22 @@ export class ViewportManager {
     this.zoomByFactor(targetZoom / store.zoom);
   }
 
+  public fitToHeight() {
+    const doc = store.activeDocument;
+    if (!doc || !this._scrollContainer) return;
+    const activeIdx = Math.min(doc.pages.length - 1, Math.max(0, store.activePageIndex || 0));
+    const activePage = doc.pages[activeIdx] || doc.pages[0];
+    if (!activePage) return;
+    const { height: baseH } = rotatedPageSize(activePage, store.pageRotations[activeIdx] || 0);
+    const containerH = Math.max(120, this._scrollContainer.clientHeight - 64);
+    const targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, containerH / baseH));
+    if (this._pageLayouts.length === 0 || store.isDocSwitching) {
+      store.setZoom(targetZoom);
+      return;
+    }
+    this.zoomByFactor(targetZoom / store.zoom);
+  }
+
   /**
    * Zooms by `factor` anchored to an optional focal point in scroller-space
    * (defaults to the viewport center), latching the normalized `(pageIndex, u, v)`

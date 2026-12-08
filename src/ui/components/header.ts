@@ -497,10 +497,6 @@ export class HeaderComponent {
           ${getIconSvg(fullscreen ? 'compress' : 'expand', 16)}
         </button>
 
-        <button id="header-theme-btn" class="header-btn" title="${t('header.toggleTheme')}">
-          ${getIconSvg(effectiveTheme === 'dark' ? 'sun' : 'moon', 16)}
-        </button>
-
         <button id="header-settings-btn" class="header-btn" title="${t('settings.title')}">
           ${getIconSvg('settings', 16)}
         </button>
@@ -586,10 +582,6 @@ export class HeaderComponent {
         console.error('Fullscreen unavailable:', err);
         showToast(fa ? 'حالت تمام‌صفحه در این محیط در دسترس نیست' : 'Fullscreen is unavailable in this browser context', 'error');
       }
-    });
-
-    this._container.querySelector('#header-theme-btn')?.addEventListener('click', () => {
-      store.updateAppSettings({ theme: effectiveTheme === 'dark' ? 'light' : 'dark' });
     });
 
     this._container.querySelector('#header-settings-btn')?.addEventListener('click', () => {

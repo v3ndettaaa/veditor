@@ -209,7 +209,7 @@ class StateStore {
   private _activeSidebarTab: SidebarTab = 'thumbnails';
   private _propertiesPanelOpen: boolean = false;
   private _focusMode: boolean = false;
-  private _viewControlsCollapsed: boolean = false;
+  private _viewControlsCollapsed: boolean = true;
   private _commandPaletteOpen: boolean = false;
   private _shortcutsModalOpen: boolean = false;
   private _settingsModalOpen: boolean = false;
@@ -437,6 +437,7 @@ class StateStore {
       this._sidebarOpen = false;
       this.persistActiveSessionId(null);
     }
+    this._viewControlsCollapsed = true;
     this._selectedAnnotationIds.clear();
     // Page indices are document-scoped; keeping them across a switch would
     // highlight unrelated pages in the next document.

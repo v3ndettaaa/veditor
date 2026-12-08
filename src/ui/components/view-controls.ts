@@ -1,18 +1,96 @@
 /**
- * Floating View & Zoom Controls Component
- * Page navigation with interactive page-jump input field,
- * zoom presets, multi-angle rotation, and OLED dark document inversion.
+ * Floating View & Page Settings Component
+ * Drawboard-inspired floating Page Settings popover with segmented tile groups
+ * for page layout and fit/zoom modes, precision zoom scrubber, inline page jump
+ * & rotation controls, smooth toggle switches for continuous scrolling and dark
+ * page inversion, reset, and save-as-default actions.
+ *
+ * Starts collapsed by default into a minimal bottom-corner trigger pill.
  */
 
 import { store } from '../../core/store';
 import { viewportManager } from '../../core/viewport';
 import { pageActions } from '../../core/page-actions';
 import { getIconSvg } from '../../utils/icons';
+import { showToast } from './toast';
 import { t, tr } from '../i18n';
+
+type ActiveFitKind = 'page' | 'width' | 'height' | 'actual' | null;
+
+const ICON_SINGLE_PAGE = `
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M6.5 3.5h11a1.5 1.5 0 0 1 1.5 1.5v10.2a1.5 1.5 0 0 1-.44 1.06l-3.8 3.8a1.5 1.5 0 0 1-1.06.44H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5Z" fill="currentColor" opacity="0.92"/>
+    <path d="M14 20.5v-4.2a.8.8 0 0 1 .8-.8H19" fill="none" stroke="var(--vc-tile-active-bg, #0f1318)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+`;
+
+const ICON_TWO_PAGES = `
+  <svg width="24" height="20" viewBox="0 0 28 24" fill="none" aria-hidden="true">
+    <path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h6.7a1.3 1.3 0 0 1 1.3 1.3v12.1a1.2 1.2 0 0 1-.35.85l-2.4 2.4a1.2 1.2 0 0 1-.85.35H4.5A1.5 1.5 0 0 1 3 18.5v-14Z" fill="currentColor" opacity="0.9"/>
+    <path d="M9.1 20v-2.7a.7.7 0 0 1 .7-.7h2.7" stroke="var(--vc-tile-active-bg, #0f1318)" stroke-width="1.5" stroke-linecap="round"/>
+    <path d="M15.5 4.3A1.3 1.3 0 0 1 16.8 3h6.7A1.5 1.5 0 0 1 25 4.5v14a1.5 1.5 0 0 1-1.5 1.5h-4.4a1.2 1.2 0 0 1-.85-.35l-2.4-2.4a1.2 1.2 0 0 1-.35-.85V4.3Z" fill="currentColor" opacity="0.9"/>
+    <path d="M18.9 20v-2.7a.7.7 0 0 0-.7-.7h-2.7" stroke="var(--vc-tile-active-bg, #0f1318)" stroke-width="1.5" stroke-linecap="round"/>
+  </svg>
+`;
+
+const ICON_FIT_PAGE = `
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <polyline points="15 4 20 4 20 9"/>
+    <polyline points="9 20 4 20 4 15"/>
+    <line x1="20" y1="4" x2="14" y2="10"/>
+    <line x1="4" y1="20" x2="10" y2="14"/>
+  </svg>
+`;
+
+const ICON_FIT_WIDTH = `
+  <svg width="18" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <polyline points="8 8 4 12 8 16"/>
+    <polyline points="16 8 20 12 16 16"/>
+    <line x1="4" y1="12" x2="10" y2="12"/>
+    <line x1="14" y1="12" x2="20" y2="12"/>
+  </svg>
+`;
+
+const ICON_FIT_HEIGHT = `
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <polyline points="8 8 12 4 16 8"/>
+    <polyline points="8 16 12 20 16 16"/>
+    <line x1="12" y1="4" x2="12" y2="10"/>
+    <line x1="12" y1="14" x2="12" y2="20"/>
+  </svg>
+`;
+
+const ICON_CONTINUOUS = `
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M6.5 2.5h11a1.3 1.3 0 0 1 1.3 1.3v6.8a1.2 1.2 0 0 1-.35.85l-2 2a1.2 1.2 0 0 1-.85.35H6.5a1.3 1.3 0 0 1-1.3-1.3V3.8a1.3 1.3 0 0 1 1.3-1.3Z" fill="currentColor"/>
+    <rect x="5.2" y="16.2" width="13.6" height="5.3" rx="1.2" fill="currentColor" opacity="0.62"/>
+  </svg>
+`;
+
+const ICON_INVERT_DROP = `
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 2.8C12 2.8 6 9.6 6 14.2a6 6 0 0 0 12 0C18 9.6 12 2.8 12 2.8Z"/>
+    <path d="M12 3.4v16.8a5.6 5.6 0 0 1-5.6-5.9c0-4 5.6-10.9 5.6-10.9Z" fill="currentColor" stroke="none"/>
+  </svg>
+`;
+
+const ICON_PILL_PAGE = `
+  <svg width="12" height="13" viewBox="0 0 16 18" fill="none" aria-hidden="true">
+    <path d="M2.5 1.5h11A1.5 1.5 0 0 1 15 3v9.2a1.3 1.3 0 0 1-.38.92l-3 3a1.3 1.3 0 0 1-.92.38H2.5A1.5 1.5 0 0 1 1 15V3a1.5 1.5 0 0 1 1.5-1.5Z" fill="currentColor"/>
+    <path d="M10.5 16.5v-3.2a.6.6 0 0 1 .6-.6h3.4" stroke="var(--bg-surface)" stroke-width="1.5" stroke-linecap="round"/>
+  </svg>
+`;
+
+const ICON_SWITCH_CHECK = `
+  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <polyline points="2.5 6.2 5 8.7 9.6 3.5"/>
+  </svg>
+`;
 
 export class ViewControlsComponent {
   private _container: HTMLElement;
   private _invertDocument: boolean = false;
+  private _activeFit: ActiveFitKind = null;
   private _isInitialized: boolean = false;
   /** Collapsed state the current DOM was built for. */
   private _collapsedRendered: boolean = false;
@@ -32,14 +110,24 @@ export class ViewControlsComponent {
   constructor(container: HTMLElement) {
     this._container = container;
     store.subscribe(() => this.render());
-    // Collapse on outside tap (toolbar pinned-card pattern): pointerdown so
-    // input blur-commits still run first.
+
+    // Collapse on outside pointerdown so input blur-commits still run first.
     document.addEventListener('pointerdown', (e) => {
       if (store.viewControlsCollapsed || !store.activeDocument || this._isCollapsing) return;
       if (!this._container.contains(e.target as Node)) {
         this.triggerCollapse();
       }
     });
+
+    // Collapse cleanly on Escape when focus isn't inside an active text input in the menu.
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (store.viewControlsCollapsed || !store.activeDocument || this._isCollapsing) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLInputElement && this._container.contains(active)) return;
+      this.triggerCollapse();
+    });
+
     this.render();
   }
 
@@ -75,6 +163,14 @@ export class ViewControlsComponent {
     }, 150);
   }
 
+  private resolveFitHighlight(zoomPct: number): ActiveFitKind {
+    if (this._activeFit === 'page' || this._activeFit === 'width' || this._activeFit === 'height') {
+      return this._activeFit;
+    }
+    if (zoomPct === 100) return 'actual';
+    return null;
+  }
+
   public render(): void {
     const doc = store.activeDocument;
     if (!doc) {
@@ -82,6 +178,7 @@ export class ViewControlsComponent {
       this._isCollapsing = false;
       this._pendingExpandAnim = false;
       this._pendingPillSettleAnim = false;
+      this._activeFit = null;
       this._container.style.display = 'none';
       this._container.classList.remove('is-collapsed', 'is-expanding', 'is-collapsing', 'is-pill-settling');
       this._isInitialized = false;
@@ -94,6 +191,7 @@ export class ViewControlsComponent {
     if ((this._boundDocId !== null && this._boundDocId !== doc.id) || this._lastLang !== store.appSettings.language) {
       this.clearAnimTimers();
       this._isCollapsing = false;
+      this._activeFit = null;
       this._container.classList.remove('is-expanding', 'is-collapsing', 'is-pill-settling');
       this._isInitialized = false;
       this._lastLang = store.appSettings.language;
@@ -109,8 +207,12 @@ export class ViewControlsComponent {
     const currentPage = store.activePageIndex + 1;
     const totalPages = doc.pageCount;
     const currentRot = store.pageRotations[store.activePageIndex] || 0;
+    const viewMode = store.viewMode;
+    const isTwoPage = viewMode === 'two-page';
+    const isContinuous = viewMode !== 'single';
+    const activeFit = this.resolveFitHighlight(zoomPct);
 
-    // Collapsed: ultra-clean pill showing only the live zoom percentage; tap to expand.
+    // Collapsed: sleek corner pill echoing modern PDF viewers (< [page] 100%)
     if (store.viewControlsCollapsed) {
       this._container.classList.add('is-collapsed');
       if (this._collapsedRendered && this._isInitialized) {
@@ -119,7 +221,11 @@ export class ViewControlsComponent {
         return;
       }
       this._container.innerHTML = `
-        <button id="view-expand-btn" class="view-btn view-expand-pill-btn" aria-expanded="false" title="${tr('Expand view controls', 'باز کردن کنترل‌های نمایش')}">
+        <button id="view-expand-btn" class="view-btn view-expand-pill-btn" type="button" aria-expanded="false" aria-haspopup="dialog" title="${tr('Page settings & view controls', 'تنظیمات صفحه و کنترل‌های نمایش')}">
+          <span class="view-expand-chevron" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+          </span>
+          <span class="view-expand-icon" aria-hidden="true">${ICON_PILL_PAGE}</span>
           <span id="view-expand-label" class="view-expand-label tabular-nums">${zoomPct}%</span>
         </button>
       `;
@@ -148,9 +254,12 @@ export class ViewControlsComponent {
     this._container.classList.remove('is-collapsed', 'is-pill-settling');
 
     // If already initialized in DOM, update selectively to avoid interrupting active user typing
-    if (this._isInitialized && this._collapsedRendered === false &&
-        this._container.querySelector('#view-page-input')) {
-      this.updateState(currentPage, totalPages, zoomPct, currentRot);
+    if (
+      this._isInitialized &&
+      this._collapsedRendered === false &&
+      this._container.querySelector('#view-page-input')
+    ) {
+      this.updateState(currentPage, totalPages, zoomPct, currentRot, isTwoPage, isContinuous, activeFit);
       return;
     }
     this._collapsedRendered = false;
@@ -161,11 +270,104 @@ export class ViewControlsComponent {
     const zoomSliderPct = Math.round(((clampedSliderZoom - 25) / (400 - 25)) * 100);
 
     this._container.innerHTML = `
-      <div class="vc-top-bar">
-        <span class="vc-top-spacer" aria-hidden="true"></span>
+      <div class="vc-header">
+        <span class="vc-title">${tr('Page settings', 'تنظیمات صفحه')}</span>
+        <div class="vc-header-actions">
+          <button type="button" id="view-reset-btn" class="vc-reset-btn" title="${tr('Reset view to defaults', 'بازنشانی نمای صفحه')}">
+            ${tr('Reset', 'بازنشانی')}
+          </button>
+          <button type="button" id="view-collapse-btn" class="view-btn view-collapse-btn vc-min-btn" title="${tr('Close view menu', 'بستن منوی نمایش')}" aria-label="${tr('Close view menu', 'بستن منوی نمایش')}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+        </div>
+      </div>
 
+      <div class="vc-tile-group is-cols-2" role="group" aria-label="${tr('Page layout', 'چیدمان صفحه')}">
+        <button type="button" id="view-mode-single" class="vc-tile ${!isTwoPage ? 'is-active' : ''}" aria-pressed="${!isTwoPage}" title="${tr('Single page layout', 'نمایش تک‌صفحه‌ای')}">
+          <span class="vc-tile-icon">${ICON_SINGLE_PAGE}</span>
+          <span class="vc-tile-label">${tr('Single page', 'تک‌صفحه‌ای')}</span>
+        </button>
+        <button type="button" id="view-mode-two-page" class="vc-tile ${isTwoPage ? 'is-active' : ''}" aria-pressed="${isTwoPage}" title="${t('view.twoPage')}">
+          <span class="vc-tile-icon">${ICON_TWO_PAGES}</span>
+          <span class="vc-tile-label">${tr('Two pages', 'دوصفحه‌ای')}</span>
+        </button>
+      </div>
+
+      <div class="vc-tile-group is-cols-4" role="group" aria-label="${tr('Zoom fit mode', 'حالت اندازه صفحه')}">
+        <button type="button" id="view-fit-page" class="vc-tile is-compact ${activeFit === 'page' ? 'is-active' : ''}" aria-pressed="${activeFit === 'page'}" title="${t('view.fitPage')}">
+          <span class="vc-tile-icon">${ICON_FIT_PAGE}</span>
+          <span class="vc-tile-label">${tr('Fit to page', 'کل صفحه')}</span>
+        </button>
+        <button type="button" id="view-fit-width" class="vc-tile is-compact ${activeFit === 'width' ? 'is-active' : ''}" aria-pressed="${activeFit === 'width'}" title="${t('view.fitWidth')} (0)">
+          <span class="vc-tile-icon">${ICON_FIT_WIDTH}</span>
+          <span class="vc-tile-label">${tr('Fit to width', 'عرض صفحه')}</span>
+        </button>
+        <button type="button" id="view-fit-height" class="vc-tile is-compact ${activeFit === 'height' ? 'is-active' : ''}" aria-pressed="${activeFit === 'height'}" title="${tr('Fit to height', 'ارتفاع صفحه')}">
+          <span class="vc-tile-icon">${ICON_FIT_HEIGHT}</span>
+          <span class="vc-tile-label">${tr('Fit to height', 'ارتفاع')}</span>
+        </button>
+        <button type="button" id="view-zoom-100" class="vc-tile is-compact ${activeFit === 'actual' ? 'is-active' : ''}" aria-pressed="${activeFit === 'actual'}" title="${tr('Reset zoom to 100%', 'اندازه واقعی ۱۰۰٪')}">
+          <span class="vc-tile-metric tabular-nums">100%</span>
+          <span class="vc-tile-label">${tr('Zoom', 'واقعی')}</span>
+        </button>
+      </div>
+
+      <div class="vc-switches">
+        <button type="button" id="view-continuous-toggle" class="vc-switch-row ${isContinuous ? 'is-on' : ''}" role="switch" aria-checked="${isContinuous}">
+          <span class="vc-switch-lead">
+            <span class="vc-switch-icon">${ICON_CONTINUOUS}</span>
+            <span class="vc-switch-label">${tr('Continuous scrolling', 'پیمایش پیوسته')}</span>
+          </span>
+          <span class="vc-switch-track" aria-hidden="true">
+            <span class="vc-switch-thumb">${ICON_SWITCH_CHECK}</span>
+          </span>
+        </button>
+
+        <button type="button" id="view-invert-doc" class="view-invert-btn vc-switch-row ${this._invertDocument ? 'active is-on' : ''}" role="switch" aria-checked="${this._invertDocument}" title="${tr('Toggle Dark OLED Document Reading Mode', 'حالت مطالعه تاریک OLED برای صفحات سند')}">
+          <span class="vc-switch-lead">
+            <span class="vc-switch-icon">${ICON_INVERT_DROP}</span>
+            <span class="vc-switch-label">${tr('Invert mode', 'حالت معکوس (تاریک)')}</span>
+          </span>
+          <span class="vc-switch-track" aria-hidden="true">
+            <span class="vc-switch-thumb">${ICON_SWITCH_CHECK}</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="vc-divider" aria-hidden="true"></div>
+
+      <div class="vc-zoom-strip" dir="ltr">
+        <button type="button" id="view-zoom-out" class="view-btn vc-step-btn" title="${tr('Zoom Out (Ctrl -)', 'کوچک‌نمایی (Ctrl -)')}" aria-label="${tr('Zoom Out', 'کوچک‌نمایی')}">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <input
+          id="view-zoom-slider"
+          class="vc-zoom-slider"
+          type="range"
+          min="25"
+          max="400"
+          step="5"
+          value="${clampedSliderZoom}"
+          style="--slider-pct: ${zoomSliderPct}%;"
+          aria-label="${tr('Zoom level', 'میزان بزرگ‌نمایی')}"
+        />
+        <button type="button" id="view-zoom-in" class="view-btn vc-step-btn" title="${tr('Zoom In (Ctrl +)', 'بزرگ‌نمایی (Ctrl +)')}" aria-label="${tr('Zoom In', 'بزرگ‌نمایی')}">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <input
+          id="view-zoom-input"
+          class="view-zoom-text view-zoom-input tabular-nums"
+          type="text"
+          inputmode="decimal"
+          value="${zoomPct}%"
+          title="${tr('Type zoom % (20-800) and press Enter', 'درصد بزرگ‌نمایی (۲۰ تا ۸۰۰) را وارد کرده و Enter بزنید')}"
+          aria-label="${tr('Zoom percent', 'درصد بزرگ‌نمایی')}"
+        />
+      </div>
+
+      <div class="vc-nav-row">
         <div class="vc-page-cluster" dir="ltr">
-          <button id="view-prev-page" class="view-btn vc-icon-btn" ${currentPage <= 1 ? 'disabled' : ''} title="${tr('Previous Page', 'صفحه قبل')}">
+          <button type="button" id="view-prev-page" class="view-btn vc-icon-btn" ${currentPage <= 1 ? 'disabled' : ''} title="${tr('Previous Page', 'صفحه قبل')}" aria-label="${tr('Previous Page', 'صفحه قبل')}">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
 
@@ -185,84 +387,30 @@ export class ViewControlsComponent {
             <span id="view-total-pages" class="view-total-pages tabular-nums">${totalPages}</span>
           </div>
 
-          <button id="view-next-page" class="view-btn vc-icon-btn" ${currentPage >= totalPages ? 'disabled' : ''} title="${tr('Next Page', 'صفحه بعد')}">
+          <button type="button" id="view-next-page" class="view-btn vc-icon-btn" ${currentPage >= totalPages ? 'disabled' : ''} title="${tr('Next Page', 'صفحه بعد')}" aria-label="${tr('Next Page', 'صفحه بعد')}">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
         </div>
 
-        <button id="view-collapse-btn" class="view-btn view-collapse-btn vc-min-btn" title="${tr('Minimize', 'کوچک کردن')}" aria-label="${tr('Minimize view controls', 'کوچک کردن کنترل‌های نمایش')}">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-        </button>
+        <div class="vc-rot-pair" dir="ltr">
+          <button type="button" id="view-rotate-ccw" class="view-btn vc-tool-btn" title="${tr('Rotate 90° Counter-Clockwise (Shift+Click for all)', 'چرخش ۹۰ درجه پادساعت‌گرد (Shift+کلیک برای همه)')}" aria-label="${tr('Rotate Counter-Clockwise', 'چرخش پادساعت‌گرد')}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          </button>
+
+          <button type="button" id="view-rotate-cw" class="view-btn vc-tool-btn" title="${tr('Rotate 90° Clockwise (Shift+Click for all)', 'چرخش ۹۰ درجه ساعت‌گرد (Shift+کلیک برای همه)')}" aria-label="${tr('Rotate Clockwise', 'چرخش ساعت‌گرد')}">
+            ${getIconSvg('rotate', 13)}
+            <span id="view-rotate-badge" class="view-rotate-badge" style="${currentRot === 0 ? 'display:none;' : ''}">${currentRot}°</span>
+          </button>
+        </div>
       </div>
 
       <div class="vc-progress-track" aria-hidden="true">
         <span id="view-progress-fill" class="vc-progress-fill" style="width: ${pagePct}%;"></span>
       </div>
 
-      <div class="vc-zoom-block">
-        <div class="vc-zoom-head">
-          <span class="vc-section-label">${tr('Zoom', 'بزرگ‌نمایی')}</span>
-          <input
-            id="view-zoom-input"
-            class="view-zoom-text view-zoom-input tabular-nums"
-            type="text"
-            inputmode="decimal"
-            value="${zoomPct}%"
-            title="${tr('Type zoom % (20-800) and press Enter', 'درصد بزرگ‌نمایی (۲۰ تا ۸۰۰) را وارد کرده و Enter بزنید')}"
-            aria-label="${tr('Zoom percent', 'درصد بزرگ‌نمایی')}"
-          />
-        </div>
-
-        <div class="vc-zoom-slider-row" dir="ltr">
-          <button id="view-zoom-out" class="view-btn vc-step-btn" title="${tr('Zoom Out (Ctrl -)', 'کوچک‌نمایی (Ctrl -)')}">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          </button>
-
-          <input
-            id="view-zoom-slider"
-            class="vc-zoom-slider"
-            type="range"
-            min="25"
-            max="400"
-            step="5"
-            value="${clampedSliderZoom}"
-            style="--slider-pct: ${zoomSliderPct}%;"
-            aria-label="${tr('Zoom level', 'میزان بزرگ‌نمایی')}"
-          />
-
-          <button id="view-zoom-in" class="view-btn vc-step-btn" title="${tr('Zoom In (Ctrl +)', 'بزرگ‌نمایی (Ctrl +)')}">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          </button>
-        </div>
-
-        <div class="vc-fit-row">
-          <button id="view-fit-width" class="view-btn vc-pill-btn" title="${t('view.fitWidth')} (0)">
-            ${getIconSvg('fitWidth', 13)}
-            <span>${tr('Fit Width', 'عرض صفحه')}</span>
-          </button>
-
-          <button id="view-fit-page" class="view-btn vc-pill-btn" title="${t('view.fitPage')}">
-            ${getIconSvg('fitPage', 13)}
-            <span>${tr('Fit Page', 'کل صفحه')}</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="vc-bottom-row">
-        <div class="vc-rot-pair" dir="ltr">
-          <button id="view-rotate-ccw" class="view-btn vc-tool-btn" title="${tr('Rotate 90° Counter-Clockwise', 'چرخش ۹۰ درجه پادساعت‌گرد')}">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-          </button>
-
-          <button id="view-rotate-cw" class="view-btn vc-tool-btn" title="${tr('Rotate 90° Clockwise (Shift+Click to rotate all)', 'چرخش ۹۰ درجه ساعت‌گرد (Shift+کلیک برای چرخش همه صفحات)')}">
-            ${getIconSvg('rotate', 14)}
-            <span id="view-rotate-badge" class="view-rotate-badge" style="${currentRot === 0 ? 'display:none;' : ''}">${currentRot}°</span>
-          </button>
-        </div>
-
-        <button id="view-invert-doc" class="view-btn view-invert-btn vc-dark-btn ${this._invertDocument ? 'active' : ''}" title="${tr('Toggle Dark OLED Document Reading Mode', 'حالت مطالعه تاریک OLED برای صفحات سند')}">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>
-          <span>${tr('Dark Page', 'صفحه تاریک')}</span>
+      <div class="vc-footer">
+        <button type="button" id="view-set-default-btn" class="vc-default-btn">
+          ${tr('Set as default settings', 'ذخیره به‌عنوان تنظیمات پیش‌فرض')}
         </button>
       </div>
     `;
@@ -284,15 +432,63 @@ export class ViewControlsComponent {
     }
   }
 
-  private updateState(currentPage: number, totalPages: number, zoomPct: number, currentRot: number): void {
+  private updateState(
+    currentPage: number,
+    totalPages: number,
+    zoomPct: number,
+    currentRot: number,
+    isTwoPage: boolean,
+    isContinuous: boolean,
+    activeFit: ActiveFitKind
+  ): void {
     const pageInput = this._container.querySelector<HTMLInputElement>('#view-page-input');
     const totalPagesSpan = this._container.querySelector<HTMLElement>('#view-total-pages');
     const prevBtn = this._container.querySelector<HTMLButtonElement>('#view-prev-page');
     const nextBtn = this._container.querySelector<HTMLButtonElement>('#view-next-page');
     const rotBadge = this._container.querySelector<HTMLElement>('#view-rotate-badge');
     const invertBtn = this._container.querySelector<HTMLElement>('#view-invert-doc');
+    const contBtn = this._container.querySelector<HTMLElement>('#view-continuous-toggle');
+    const singleBtn = this._container.querySelector<HTMLElement>('#view-mode-single');
+    const twoPageBtn = this._container.querySelector<HTMLElement>('#view-mode-two-page');
+    const fitPageBtn = this._container.querySelector<HTMLElement>('#view-fit-page');
+    const fitWidthBtn = this._container.querySelector<HTMLElement>('#view-fit-width');
+    const fitHeightBtn = this._container.querySelector<HTMLElement>('#view-fit-height');
+    const zoom100Btn = this._container.querySelector<HTMLElement>('#view-zoom-100');
 
-    // Only update input value if user is not actively typing/focused in it
+    if (singleBtn) {
+      singleBtn.classList.toggle('is-active', !isTwoPage);
+      singleBtn.setAttribute('aria-pressed', String(!isTwoPage));
+    }
+    if (twoPageBtn) {
+      twoPageBtn.classList.toggle('is-active', isTwoPage);
+      twoPageBtn.setAttribute('aria-pressed', String(isTwoPage));
+    }
+    if (fitPageBtn) {
+      fitPageBtn.classList.toggle('is-active', activeFit === 'page');
+      fitPageBtn.setAttribute('aria-pressed', String(activeFit === 'page'));
+    }
+    if (fitWidthBtn) {
+      fitWidthBtn.classList.toggle('is-active', activeFit === 'width');
+      fitWidthBtn.setAttribute('aria-pressed', String(activeFit === 'width'));
+    }
+    if (fitHeightBtn) {
+      fitHeightBtn.classList.toggle('is-active', activeFit === 'height');
+      fitHeightBtn.setAttribute('aria-pressed', String(activeFit === 'height'));
+    }
+    if (zoom100Btn) {
+      zoom100Btn.classList.toggle('is-active', activeFit === 'actual');
+      zoom100Btn.setAttribute('aria-pressed', String(activeFit === 'actual'));
+    }
+    if (contBtn) {
+      contBtn.classList.toggle('is-on', isContinuous);
+      contBtn.setAttribute('aria-checked', String(isContinuous));
+    }
+    if (invertBtn) {
+      invertBtn.classList.toggle('active', this._invertDocument);
+      invertBtn.classList.toggle('is-on', this._invertDocument);
+      invertBtn.setAttribute('aria-checked', String(this._invertDocument));
+    }
+
     if (pageInput && document.activeElement !== pageInput) {
       pageInput.value = String(currentPage);
       const pageInputWidth = Math.min(36, Math.max(18, String(currentPage).length * 7.5 + 4));
@@ -334,16 +530,10 @@ export class ViewControlsComponent {
       rotBadge.textContent = `${currentRot}°`;
       rotBadge.style.display = currentRot === 0 ? 'none' : 'block';
     }
-
-    if (invertBtn) {
-      invertBtn.classList.toggle('active', this._invertDocument);
-    }
   }
 
   private bindEvents(): void {
     const pageInput = this._container.querySelector<HTMLInputElement>('#view-page-input');
-    // Page totals come from the LIVE document, never a bind-time closure
-    // (stale totals after tab switches clamped jumps to the wrong page).
     const liveTotalPages = () => store.activeDocument?.pageCount ?? 1;
 
     const commitPageJump = () => {
@@ -354,8 +544,6 @@ export class ViewControlsComponent {
       if (!isNaN(num)) {
         const clamped = Math.max(1, Math.min(total, num));
         pageInput.value = String(clamped);
-        // navigateWithJumpHistory records the pre-jump position so the user can
-        // return to their previous page with one click on the Back pill.
         viewportManager.navigateWithJumpHistory(clamped - 1);
       } else {
         pageInput.value = String(store.activePageIndex + 1);
@@ -365,26 +553,19 @@ export class ViewControlsComponent {
     if (pageInput) {
       pageInput.addEventListener('focus', () => {
         pageInput.select();
-        pageInput.style.borderColor = 'var(--accent)';
-        pageInput.style.boxShadow = '0 0 0 2px var(--accent-subtle)';
       });
 
       pageInput.addEventListener('blur', () => {
-        pageInput.style.borderColor = 'var(--border-medium)';
-        pageInput.style.boxShadow = 'none';
-        // Enter already committed; skip so the jump isn't issued twice.
         if (this._enterCommitted) {
           this._enterCommitted = false;
           return;
         }
-        // Clicking away with an unchanged value is not a jump.
         if (pageInput.value.trim() !== String(store.activePageIndex + 1)) {
           commitPageJump();
         }
       });
 
       pageInput.addEventListener('keydown', (e: KeyboardEvent) => {
-        // Prevent triggering document tool shortcuts (p, e, v, 0, etc.)
         e.stopPropagation();
 
         if (e.key === 'Enter') {
@@ -417,7 +598,7 @@ export class ViewControlsComponent {
       const num = parseFloat(zoomInput.value.replace('%', '').trim());
       if (!isNaN(num)) {
         const clamped = Math.max(20, Math.min(800, num));
-        // Single commit: setZoom's notify path does the one layout + render.
+        this._activeFit = Math.round(clamped) === 100 ? 'actual' : null;
         store.setZoom(clamped / 100);
       }
       zoomInput.value = `${Math.round(store.zoom * 100)}%`;
@@ -426,10 +607,8 @@ export class ViewControlsComponent {
     if (zoomInput) {
       zoomInput.addEventListener('focus', () => {
         zoomInput.select();
-        zoomInput.style.borderColor = 'var(--accent)';
       });
       zoomInput.addEventListener('blur', () => {
-        zoomInput.style.borderColor = 'transparent';
         if (zoomInput.value.trim() !== `${Math.round(store.zoom * 100)}%`) {
           commitZoom();
         }
@@ -448,6 +627,85 @@ export class ViewControlsComponent {
       });
     }
 
+    // Page layout tiles
+    this._container.querySelector('#view-mode-single')?.addEventListener('click', () => {
+      if (store.viewMode === 'two-page') {
+        store.setViewMode('continuous');
+      }
+    });
+
+    this._container.querySelector('#view-mode-two-page')?.addEventListener('click', () => {
+      store.setViewMode('two-page');
+    });
+
+    // Fit & Zoom preset tiles
+    this._container.querySelector('#view-fit-page')?.addEventListener('click', () => {
+      this._activeFit = 'page';
+      viewportManager.fitToPage();
+      this.render();
+    });
+
+    this._container.querySelector('#view-fit-width')?.addEventListener('click', () => {
+      this._activeFit = 'width';
+      viewportManager.fitToWidth();
+      this.render();
+    });
+
+    this._container.querySelector('#view-fit-height')?.addEventListener('click', () => {
+      this._activeFit = 'height';
+      viewportManager.fitToHeight();
+      this.render();
+    });
+
+    this._container.querySelector('#view-zoom-100')?.addEventListener('click', () => {
+      this._activeFit = 'actual';
+      store.setZoom(1);
+      this.render();
+    });
+
+    // Toggle switches
+    this._container.querySelector('#view-continuous-toggle')?.addEventListener('click', () => {
+      const next = store.viewMode === 'single' ? 'continuous' : 'single';
+      store.setViewMode(next);
+    });
+
+    this._container.querySelector('#view-invert-doc')?.addEventListener('click', () => {
+      this._invertDocument = !this._invertDocument;
+      document.body.classList.toggle('invert-pdf-document', this._invertDocument);
+      store.updateAppSettings({ invertDocumentOled: this._invertDocument });
+      const invertBtn = this._container.querySelector<HTMLElement>('#view-invert-doc');
+      invertBtn?.classList.toggle('active', this._invertDocument);
+      invertBtn?.classList.toggle('is-on', this._invertDocument);
+      invertBtn?.setAttribute('aria-checked', String(this._invertDocument));
+      (window as any).app?.refreshPdfDarkMode?.();
+    });
+
+    // Zoom slider & steppers
+    const zoomSlider = this._container.querySelector<HTMLInputElement>('#view-zoom-slider');
+    if (zoomSlider) {
+      zoomSlider.addEventListener('input', () => {
+        const val = Math.max(25, Math.min(400, parseFloat(zoomSlider.value) || 100));
+        this._activeFit = Math.round(val) === 100 ? 'actual' : null;
+        const sliderPct = Math.round(((val - 25) / (400 - 25)) * 100);
+        zoomSlider.style.setProperty('--slider-pct', `${sliderPct}%`);
+        if (zoomInput && document.activeElement !== zoomInput) {
+          zoomInput.value = `${Math.round(val)}%`;
+        }
+        store.setZoom(val / 100);
+      });
+    }
+
+    this._container.querySelector('#view-zoom-in')?.addEventListener('click', () => {
+      this._activeFit = null;
+      viewportManager.zoomByFactor(1.15);
+    });
+
+    this._container.querySelector('#view-zoom-out')?.addEventListener('click', () => {
+      this._activeFit = null;
+      viewportManager.zoomByFactor(1 / 1.15);
+    });
+
+    // Page navigation
     this._container.querySelector('#view-prev-page')?.addEventListener('click', () => {
       if (store.activePageIndex > 0) {
         viewportManager.scrollToPage(store.activePageIndex - 1);
@@ -461,36 +719,7 @@ export class ViewControlsComponent {
       }
     });
 
-    const zoomSlider = this._container.querySelector<HTMLInputElement>('#view-zoom-slider');
-    if (zoomSlider) {
-      zoomSlider.addEventListener('input', () => {
-        const val = Math.max(25, Math.min(400, parseFloat(zoomSlider.value) || 100));
-        const sliderPct = Math.round(((val - 25) / (400 - 25)) * 100);
-        zoomSlider.style.setProperty('--slider-pct', `${sliderPct}%`);
-        if (zoomInput && document.activeElement !== zoomInput) {
-          zoomInput.value = `${Math.round(val)}%`;
-        }
-        store.setZoom(val / 100);
-      });
-    }
-
-    this._container.querySelector('#view-zoom-in')?.addEventListener('click', () => {
-      // Anchored to the viewport center so the visible content doesn't drift.
-      viewportManager.zoomByFactor(1.15);
-    });
-
-    this._container.querySelector('#view-zoom-out')?.addEventListener('click', () => {
-      viewportManager.zoomByFactor(1 / 1.15);
-    });
-
-    this._container.querySelector('#view-fit-width')?.addEventListener('click', () => {
-      viewportManager.fitToWidth();
-    });
-
-    this._container.querySelector('#view-fit-page')?.addEventListener('click', () => {
-      viewportManager.fitToPage();
-    });
-
+    // Rotation
     this._container.querySelector('#view-rotate-cw')?.addEventListener('click', (e) => {
       const doc = store.activeDocument;
       if (!doc) return;
@@ -509,15 +738,49 @@ export class ViewControlsComponent {
       void pageActions.rotatePages(indices, -90).then(() => store.notify());
     });
 
-    this._container.querySelector('#view-invert-doc')?.addEventListener('click', () => {
-      this._invertDocument = !this._invertDocument;
-      document.body.classList.toggle('invert-pdf-document', this._invertDocument);
-      store.updateAppSettings({ invertDocumentOled: this._invertDocument });
-      const invertBtn = this._container.querySelector<HTMLElement>('#view-invert-doc');
-      invertBtn?.classList.toggle('active', this._invertDocument);
-      (window as any).app?.refreshPdfDarkMode?.();
+    // Reset view settings
+    this._container.querySelector('#view-reset-btn')?.addEventListener('click', () => {
+      this._activeFit = 'width';
+      store.setViewMode('continuous');
+      if (this._invertDocument) {
+        this._invertDocument = false;
+        document.body.classList.remove('invert-pdf-document');
+        store.updateAppSettings({ invertDocumentOled: false });
+        (window as any).app?.refreshPdfDarkMode?.();
+      }
+      viewportManager.fitToWidth();
+      this.render();
+      showToast(tr('View settings reset', 'تنظیمات نمایش بازنشانی شد'), 'info');
     });
 
+    // Save current view as default settings
+    this._container.querySelector('#view-set-default-btn')?.addEventListener('click', () => {
+      const zoomPct = Math.round(store.zoom * 100);
+      const nextZoomMode =
+        this._activeFit === 'page'
+          ? 'fitPage'
+          : this._activeFit === 'width'
+            ? 'fitWidth'
+            : zoomPct === 100
+              ? '100%'
+              : zoomPct === 125
+                ? '125%'
+                : zoomPct === 150
+                  ? '150%'
+                  : 'lastUsed';
+
+      store.updateAppSettings({
+        defaultViewMode: store.viewMode,
+        defaultZoomMode: nextZoomMode,
+        invertDocumentOled: this._invertDocument
+      });
+      showToast(
+        tr('Saved as default page settings', 'به‌عنوان تنظیمات پیش‌فرض صفحه ذخیره شد'),
+        'success'
+      );
+    });
+
+    // Collapse trigger
     this._container.querySelector('#view-collapse-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.triggerCollapse();

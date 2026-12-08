@@ -915,15 +915,6 @@ export class LandingPageComponent {
           <button
             type="button"
             class="shelf-icon-btn"
-            id="shelf-theme-btn"
-            title="${t('header.toggleTheme')}"
-            aria-label="${t('header.toggleTheme')}"
-          >
-            ${getIconSvg(resolveEffectiveTheme(store.appSettings.theme) === 'dark' ? 'sun' : 'moon', 16, 1.85)}
-          </button>
-          <button
-            type="button"
-            class="shelf-icon-btn"
             id="shelf-settings-btn"
             title="${t('settings.title')}"
             aria-label="${t('settings.title')}"
@@ -1079,13 +1070,6 @@ export class LandingPageComponent {
         console.error('Fullscreen unavailable:', err);
         showToast(tr('Fullscreen is unavailable in this browser context', 'حالت تمام‌صفحه در این محیط در دسترس نیست'), 'error');
       }
-    });
-
-    headerEl.querySelector('#shelf-theme-btn')?.addEventListener('click', () => {
-      const isDarkNow = resolveEffectiveTheme(store.appSettings.theme) === 'dark';
-      store.updateAppSettings({
-        theme: isDarkNow ? 'light' : 'dark'
-      });
     });
 
     headerEl.querySelector('#shelf-settings-btn')?.addEventListener('click', () => {
