@@ -3,6 +3,76 @@
  * Clean, lightweight SVG icons inspired by Lucide.
  */
 
+import type { ShapeToolSettings, ShapeToolType } from '../core/types';
+
+function sanitizeSvgColorAttr(raw: string | undefined, fallback: string): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s || /["'<>\\]/.test(s)) return fallback;
+  return s;
+}
+
+/**
+ * Renders a crisp SVG icon for a shape tool directly displaying its configured
+ * stroke color, stroke style, fill color, fill opacity, outline toggle, and
+ * corner radius on the icon itself.
+ */
+export function renderShapeToolIconSvg(
+  tool: ShapeToolType,
+  style: Partial<ShapeToolSettings> = {},
+  size: number = 18
+): string {
+  const s = size;
+  const strokeColor = sanitizeSvgColorAttr(style.shapeColor, '#ef4444');
+  const fillRaw = sanitizeSvgColorAttr(style.shapeFillColor, 'transparent');
+  const fillOpacity = Math.max(0, Math.min(1, Number.isFinite(style.shapeFillOpacity) ? Number(style.shapeFillOpacity) : 1));
+  const outlineOn = style.shapeOutline !== false;
+  const strokeStyle = style.shapeStyle || 'solid';
+  const cornerRadius = Math.max(0, Number.isFinite(style.shapeCornerRadius) ? Number(style.shapeCornerRadius) : 0);
+
+  const dashAttr =
+    strokeStyle === 'dashed'
+      ? ' stroke-dasharray="3.2 2.2"'
+      : strokeStyle === 'dotted'
+        ? ' stroke-dasharray="0.6 3.2"'
+        : '';
+
+  if (tool === 'line') {
+    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"${dashAttr}><line x1="4" y1="20" x2="20" y2="4"/></svg>`;
+  }
+
+  if (tool === 'arrow') {
+    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="19" x2="18.5" y2="5.5"${dashAttr}/><polyline points="10 5 19 5 19 14"/></svg>`;
+  }
+
+  const hasVisibleFill = fillRaw.toLowerCase() !== 'transparent' && fillOpacity > 0.02;
+  const fillAttr = hasVisibleFill
+    ? `fill="${fillRaw}" fill-opacity="${Number(fillOpacity.toFixed(3))}"`
+    : 'fill="none"';
+
+  let strokeAttrs: string;
+  if (outlineOn) {
+    strokeAttrs = `stroke="${strokeColor}" stroke-width="2.15"${dashAttr}`;
+  } else if (hasVisibleFill) {
+    strokeAttrs = fillOpacity < 0.2
+      ? `stroke="${fillRaw}" stroke-opacity="0.35" stroke-width="1.2"`
+      : 'stroke="none"';
+  } else {
+    strokeAttrs = 'stroke="currentColor" stroke-opacity="0.55" stroke-width="1.75" stroke-dasharray="2.5 2"';
+  }
+
+  if (tool === 'rectangle') {
+    const rx = cornerRadius > 0 ? Math.min(5, 1.8 + cornerRadius * 0.14).toFixed(1) : '2.2';
+    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="${rx}" ${fillAttr} ${strokeAttrs}/></svg>`;
+  }
+
+  if (tool === 'ellipse') {
+    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9" ry="7.2" ${fillAttr} ${strokeAttrs}/></svg>`;
+  }
+
+  // polygon / freeform-shape
+  return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2.8 21 9 17.6 20 6.4 20 3 9" ${fillAttr} ${strokeAttrs}/></svg>`;
+}
+
 export function getIconSvg(name: string, size = 18, strokeWidth = 2): string {
   const s = size;
   const sw = strokeWidth;

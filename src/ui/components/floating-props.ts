@@ -10,7 +10,7 @@ import { getAnnotationSelectionBox, offsetAnnotation } from '../../annotations/s
 import { mergeBoundingBoxes } from '../../utils/geometry';
 import { viewportManager } from '../../core/viewport';
 import { getIconSvg } from '../../utils/icons';
-import { Annotation, LinkAnnotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, Point } from '../../core/types';
+import { Annotation, LinkAnnotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, ShapeToolType, isShapeTool, Point } from '../../core/types';
 import { textTool } from '../../annotations/tools/text';
 import { STICKY_NOTE_COLORS, stickyNoteTool } from '../../annotations/tools/sticky-note';
 import { pointerHandler } from '../../input/pointer-handler';
@@ -259,10 +259,11 @@ export class FloatingPropsBarComponent {
     const currentWidth = Math.round(Number(first.strokeWidth || first.fontSize || 3));
     const currentOpacity = Math.round((first.opacity ?? 1.0) * 100);
     const hasFill = Boolean(first.fillColor && first.fillColor !== 'transparent');
-    const currentFillColor = hasFill ? first.fillColor : (first.strokeColor || store.toolSettings.shapeColor || '#6366f1');
+    const firstShapeSettings = isShapeTool(first.type) ? store.getShapeToolSettings(first.type) : store.toolSettings;
+    const currentFillColor = hasFill ? first.fillColor : (first.strokeColor || firstShapeSettings.shapeColor || '#6366f1');
     const currentFillOpacity = hasFill
       ? Math.round((first.fillOpacity ?? 1.0) * 100)
-      : Math.round((first.fillOpacity ?? store.toolSettings.shapeFillOpacity ?? 1.0) * 100);
+      : Math.round((first.fillOpacity ?? firstShapeSettings.shapeFillOpacity ?? 1.0) * 100);
     const isLocked = first.locked === true;
 
     // Preserve active slider/number input interaction so dragging or typing never loses focus
@@ -571,19 +572,22 @@ export class FloatingPropsBarComponent {
       const currentSelected = this.getSelectedAnnotations();
       currentSelected.forEach(ann => {
         const a = ann as any;
+        const shapeDefaults = isShapeTool(ann.type) ? store.getShapeToolSettings(ann.type) : store.toolSettings;
         const current = a.fillColor;
         const isCurrentlyFilled = Boolean(current && current !== 'transparent' && (a.fillOpacity ?? 1) > 0);
         const nextFill = isCurrentlyFilled
           ? 'transparent'
-          : (store.toolSettings.shapeFillColor !== 'transparent'
-              ? store.toolSettings.shapeFillColor
+          : (shapeDefaults.shapeFillColor !== 'transparent'
+              ? shapeDefaults.shapeFillColor
               : (a.color || a.strokeColor || '#6366f1'));
         const nextFillOp = isCurrentlyFilled
           ? (a.fillOpacity ?? 1.0)
-          : ((a.fillOpacity && a.fillOpacity > 0) ? a.fillOpacity : (store.toolSettings.shapeFillOpacity || 0.35));
+          : ((a.fillOpacity && a.fillOpacity > 0) ? a.fillOpacity : (shapeDefaults.shapeFillOpacity || 0.35));
         const next = { ...a, fillColor: nextFill, fillOpacity: nextFillOp, updatedAt: Date.now() };
         history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
-        store.updateToolSettings({ shapeFillColor: nextFill, shapeFillOpacity: nextFillOp });
+        if (isShapeTool(ann.type)) {
+          store.updateShapeToolSettings(ann.type, { shapeFillColor: nextFill, shapeFillOpacity: nextFillOp });
+        }
       });
       store.setActivePageIndex(pageIndex);
       this.renderContent();
@@ -594,14 +598,19 @@ export class FloatingPropsBarComponent {
       const chosenColor = (e.target as HTMLInputElement).value;
       const currentSelected = this.getSelectedAnnotations();
       let appliedPct = 100;
+      const touchedShapes = new Set<ShapeToolType>();
       currentSelected.forEach(ann => {
         const a = ann as any;
-        const nextOp = (a.fillOpacity !== undefined && a.fillOpacity > 0) ? a.fillOpacity : (store.toolSettings.shapeFillOpacity || 1.0);
+        const shapeDefaults = isShapeTool(ann.type) ? store.getShapeToolSettings(ann.type) : store.toolSettings;
+        const nextOp = (a.fillOpacity !== undefined && a.fillOpacity > 0) ? a.fillOpacity : (shapeDefaults.shapeFillOpacity || 1.0);
         appliedPct = Math.round(nextOp * 100);
         const next = { ...a, fillColor: chosenColor, fillOpacity: nextOp, updatedAt: Date.now() };
         history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+        if (isShapeTool(ann.type)) touchedShapes.add(ann.type);
       });
-      store.updateToolSettings({ shapeFillColor: chosenColor });
+      for (const st of touchedShapes) {
+        store.updateShapeToolSettings(st, { shapeFillColor: chosenColor });
+      }
       syncFillControlsDOM(appliedPct, true, chosenColor);
       store.setActivePageIndex(pageIndex);
     });
@@ -611,12 +620,14 @@ export class FloatingPropsBarComponent {
       const fillOp = pct / 100;
       const currentSelected = this.getSelectedAnnotations();
       let activeFillHex = '#6366f1';
+      const touchedShapes = new Set<ShapeToolType>();
       currentSelected.forEach(ann => {
         const a = ann as any;
+        const shapeDefaults = isShapeTool(ann.type) ? store.getShapeToolSettings(ann.type) : store.toolSettings;
         let nextFillColor = a.fillColor;
         if ((!nextFillColor || nextFillColor === 'transparent') && pct > 0) {
-          nextFillColor = store.toolSettings.shapeFillColor !== 'transparent'
-            ? store.toolSettings.shapeFillColor
+          nextFillColor = shapeDefaults.shapeFillColor !== 'transparent'
+            ? shapeDefaults.shapeFillColor
             : (a.strokeColor || a.color || '#6366f1');
         }
         if (nextFillColor && nextFillColor !== 'transparent') {
@@ -629,8 +640,11 @@ export class FloatingPropsBarComponent {
           updatedAt: Date.now()
         };
         history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+        if (isShapeTool(ann.type)) touchedShapes.add(ann.type);
       });
-      store.updateToolSettings({ shapeFillOpacity: fillOp });
+      for (const st of touchedShapes) {
+        store.updateShapeToolSettings(st, { shapeFillOpacity: fillOp });
+      }
       syncFillControlsDOM(pct, pct > 0, activeFillHex);
       store.setActivePageIndex(pageIndex);
     };
@@ -660,13 +674,17 @@ export class FloatingPropsBarComponent {
       if (cornerRadSlider) cornerRadSlider.style.setProperty('--slider-pct', `${Math.round((r / 48) * 100)}%`);
       if (cornerRadInput && document.activeElement !== cornerRadInput) cornerRadInput.value = String(r);
       const currentSelected = this.getSelectedAnnotations();
+      const touchedShapes = new Set<ShapeToolType>();
       currentSelected.forEach(ann => {
         if (ann.type === 'rectangle' || ann.type === 'polygon' || ann.type === 'freeform-shape') {
           const next = { ...ann, cornerRadius: r, updatedAt: Date.now() };
           history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+          touchedShapes.add(ann.type);
         }
       });
-      store.updateToolSettings({ shapeCornerRadius: r });
+      for (const st of touchedShapes) {
+        store.updateShapeToolSettings(st, { shapeCornerRadius: r });
+      }
       store.setActivePageIndex(pageIndex);
     };
     cornerRadSlider?.addEventListener('input', (e) => {

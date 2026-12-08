@@ -7,9 +7,9 @@
 
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
-import { getIconSvg } from '../../utils/icons';
+import { getIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
-import { ToolType, EraserMode, ToolbarDock, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
+import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
 import {
   detectToolbarSnapEdge,
@@ -490,6 +490,10 @@ export class ToolbarComponent {
       this.restoreHostedPopover();
     }
 
+    if (canonicalTool && isShapeTool(canonicalTool)) {
+      this.updateShapeCardIndicators(card, canonicalTool, wrapper.dataset.slotId ?? null);
+    }
+
     const rowRect = row.getBoundingClientRect();
     const btnRect = btn.getBoundingClientRect();
     const cardWidth = card.offsetWidth || 316;
@@ -587,7 +591,11 @@ export class ToolbarComponent {
     const isPinned = this._pinnedKey === slot.id;
     const displayName = getCustomSlotDisplayName(slot, allSlots);
     const iconName = TOOL_ICON_MAP[slot.tool] ?? 'pen';
-    const primaryColor = getSlotPrimaryColor(slot);
+    const isShape = isShapeTool(slot.tool);
+    const iconHtml = isShape
+      ? renderShapeToolIconSvg(slot.tool as ShapeToolType, store.getEffectiveShapeSettings(slot.tool as ShapeToolType, slot.id), 18)
+      : getIconSvg(iconName);
+    const primaryColor = isShape ? null : getSlotPrimaryColor(slot);
     const badge = getSlotMicroBadge(slot);
     const hasPopover = POPOVER_TOOLS.has(slot.tool);
     const dotOpacity = slot.tool === 'highlighter' ? (slot.settings.highlighterOpacity ?? 0.45) : 1;
@@ -602,7 +610,7 @@ export class ToolbarComponent {
                 data-slot-id="${slot.id}"
                 title="${escapeHtmlAttr(displayName)}"
                 aria-label="${escapeHtmlAttr(displayName)}">
-          ${getIconSvg(iconName)}
+          ${iconHtml}
           ${primaryColor ? `<span class="tool-color-dot custom-slot-dot" style="background-color:${primaryColor}; opacity:${dotOpacity};"></span>` : ''}
           ${badge ? `<span class="tool-slot-badge">${escapeHtmlAttr(badge)}</span>` : ''}
           ${hasPopover ? `<span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>` : ''}
@@ -1079,62 +1087,22 @@ export class ToolbarComponent {
 
         <!-- Shapes Group -->
         <div class="toolbar-group">
-          <!-- Rectangle with Goodnotes Popover Card -->
-          <div class="tool-btn-wrapper ${this._pinnedKey === 'rectangle' ? 'is-pinned' : ''}" data-wrapper-key="rectangle" data-wrapper-tool="rectangle">
-            <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'rectangle' ? 'active' : ''}" data-tool="rectangle" title="${t('tools.rectangle')}">
-              ${getIconSvg('rectangle')}
-              <span class="tool-color-dot shape-dot" style="background-color:${builtinS.shapeColor};"></span>
+          ${(['rectangle', 'ellipse', 'line', 'arrow', 'polygon'] as const).map(shapeTool => {
+            const builtinShapeS = store.getShapeToolSettings(shapeTool);
+            const cardSlotId = activeSlotId && store.getCustomToolbarSlot(activeSlotId)?.tool === shapeTool ? activeSlotId : null;
+            const cardShapeS = store.getEffectiveShapeSettings(shapeTool, cardSlotId);
+            const shapeTitle = shapeTool === 'polygon' ? `${t('tools.polygon')} (G)` : t(`tools.${shapeTool}`);
+            return `
+          <div class="tool-btn-wrapper ${this._pinnedKey === shapeTool ? 'is-pinned' : ''}" data-wrapper-key="${shapeTool}" data-wrapper-tool="${shapeTool}">
+            <button class="tool-btn has-popover ${!activeSlotId && activeTool === shapeTool ? 'active' : ''}" data-tool="${shapeTool}" title="${shapeTitle}">
+              ${renderShapeToolIconSvg(shapeTool, builtinShapeS, 18)}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
-            <div class="tool-hover-card gn-popover gn-popover-shape" data-popover-for="rectangle">
-              ${this.renderShapeHoverCard(s, 'rectangle')}
+            <div class="tool-hover-card gn-popover gn-popover-shape" data-popover-for="${shapeTool}">
+              ${this.renderShapeHoverCard(cardShapeS, shapeTool)}
             </div>
-          </div>
-
-          <!-- Ellipse with Goodnotes Popover Card -->
-          <div class="tool-btn-wrapper ${this._pinnedKey === 'ellipse' ? 'is-pinned' : ''}" data-wrapper-key="ellipse" data-wrapper-tool="ellipse">
-            <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'ellipse' ? 'active' : ''}" data-tool="ellipse" title="${t('tools.ellipse')}">
-              ${getIconSvg('ellipse')}
-              <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
-            </button>
-            <div class="tool-hover-card gn-popover gn-popover-shape" data-popover-for="ellipse">
-              ${this.renderShapeHoverCard(s, 'ellipse')}
-            </div>
-          </div>
-
-          <!-- Line with Goodnotes Popover Card -->
-          <div class="tool-btn-wrapper ${this._pinnedKey === 'line' ? 'is-pinned' : ''}" data-wrapper-key="line" data-wrapper-tool="line">
-            <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'line' ? 'active' : ''}" data-tool="line" title="${t('tools.line')}">
-              ${getIconSvg('line')}
-              <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
-            </button>
-            <div class="tool-hover-card gn-popover gn-popover-shape" data-popover-for="line">
-              ${this.renderShapeHoverCard(s, 'line')}
-            </div>
-          </div>
-
-          <!-- Arrow with Goodnotes Popover Card -->
-          <div class="tool-btn-wrapper ${this._pinnedKey === 'arrow' ? 'is-pinned' : ''}" data-wrapper-key="arrow" data-wrapper-tool="arrow">
-            <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'arrow' ? 'active' : ''}" data-tool="arrow" title="${t('tools.arrow')}">
-              ${getIconSvg('arrow')}
-              <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
-            </button>
-            <div class="tool-hover-card gn-popover gn-popover-shape" data-popover-for="arrow">
-              ${this.renderShapeHoverCard(s, 'arrow')}
-            </div>
-          </div>
-
-          <!-- Polygon with Goodnotes Popover Card -->
-          <div class="tool-btn-wrapper ${this._pinnedKey === 'polygon' ? 'is-pinned' : ''}" data-wrapper-key="polygon" data-wrapper-tool="polygon">
-            <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'polygon' ? 'active' : ''}" data-tool="polygon" title="${t('tools.polygon')} (G)">
-              ${getIconSvg('polygon')}
-              <span class="tool-color-dot shape-dot" style="background-color:${builtinS.shapeColor};"></span>
-              <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
-            </button>
-            <div class="tool-hover-card gn-popover gn-popover-shape" data-popover-for="polygon">
-              ${this.renderShapeHoverCard(s, 'polygon')}
-            </div>
-          </div>
+          </div>`;
+          }).join('')}
         </div>
 
         <div class="toolbar-separator"></div>
@@ -1598,28 +1566,37 @@ export class ToolbarComponent {
     const s = store.toolSettings;
     const builtinS = store.getBuiltinToolSettings();
 
-    // 0. Active Custom Slot Live Indicator Dot & Micro Badge
-    if (store.activeToolbarSlotId) {
-      const activeSlot = store.getCustomToolbarSlot(store.activeToolbarSlotId);
-      const slotWrapper = activeSlot
-        ? this._container.querySelector<HTMLElement>(`.tool-btn-wrapper[data-wrapper-key="${activeSlot.id}"]`)
-        : null;
-      if (activeSlot && slotWrapper) {
+    // 0. Live Indicator Dot, Shape SVG & Micro Badge across Custom Slots
+    this._container.querySelectorAll<HTMLElement>('.tool-btn-wrapper.is-custom-slot').forEach(slotWrapper => {
+      const slotId = slotWrapper.dataset.slotId;
+      if (!slotId) return;
+      const slot = store.getCustomToolbarSlot(slotId);
+      if (!slot) return;
+      if (isShapeTool(slot.tool)) {
+        const btn = slotWrapper.querySelector<HTMLElement>(':scope > .tool-btn');
+        this.updateShapeIconElement(
+          btn,
+          slot.tool,
+          store.getEffectiveShapeSettings(slot.tool, slot.id)
+        );
+      } else if (store.activeToolbarSlotId === slot.id) {
         const slotDot = slotWrapper.querySelector<HTMLElement>('.custom-slot-dot');
-        const primaryColor = getSlotPrimaryColor(activeSlot);
+        const primaryColor = getSlotPrimaryColor(slot);
         if (slotDot && primaryColor) {
           slotDot.style.backgroundColor = primaryColor;
-          slotDot.style.opacity = activeSlot.tool === 'highlighter'
-            ? String(activeSlot.settings.highlighterOpacity ?? 0.45)
+          slotDot.style.opacity = slot.tool === 'highlighter'
+            ? String(slot.settings.highlighterOpacity ?? 0.45)
             : '1';
         }
+      }
+      if (store.activeToolbarSlotId === slot.id) {
         const slotBadge = slotWrapper.querySelector<HTMLElement>('.tool-slot-badge');
-        const badgeText = getSlotMicroBadge(activeSlot);
+        const badgeText = getSlotMicroBadge(slot);
         if (slotBadge && badgeText !== null) {
           slotBadge.textContent = badgeText;
         }
       }
-    }
+    });
 
     // 1. Pen Indicators + Live SVG Preview
     const penDot = this._container.querySelector<HTMLElement>('.pen-dot');
@@ -1776,135 +1753,23 @@ export class ToolbarComponent {
       el.classList.toggle('active', cur === (s.eraserCursor || 'circle'));
     });
 
-    // 4. Shape Indicators across all 5 shape cards
-    this._container.querySelectorAll<HTMLElement>('.shape-dot').forEach(dot => {
-      dot.style.backgroundColor = builtinS.shapeColor;
-    });
+    // 4. Independent Shape Indicators: each built-in shape button icon & card uses its own persisted settings
+    for (const shapeTool of ['rectangle', 'ellipse', 'line', 'arrow', 'polygon'] as const) {
+      const btn = this._container.querySelector<HTMLElement>(
+        `.tool-btn-wrapper[data-wrapper-key="${shapeTool}"] > .tool-btn`
+      );
+      this.updateShapeIconElement(btn, shapeTool, store.getShapeToolSettings(shapeTool));
 
-    this._container.querySelectorAll<HTMLElement>('.shape-meta-badge').forEach(badge => {
-      badge.textContent = `${s.shapeWidth}px`;
-    });
-
-    const dashArr = shapeDashArray(s.shapeStyle || 'solid', s.shapeWidth);
-    const showOutline = s.shapeOutline !== false;
-    const strokeCol = showOutline ? s.shapeColor : 'none';
-    const fillCol = s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor;
-    const previewSw = shapePreviewStrokeWidth(s.shapeWidth);
-
-    const cornerRad = Math.max(0, Math.round(s.shapeCornerRadius ?? 0));
-    this._container.querySelectorAll<SVGElement>('.gn-shape-preview-el').forEach(el => {
-      const kind = el.getAttribute('data-preview-shape');
-      if (kind === 'line' || kind === 'arrow') {
-        el.setAttribute('stroke', s.shapeColor);
-      } else {
-        el.setAttribute('stroke', strokeCol);
-        el.setAttribute('fill', fillCol);
-        el.setAttribute('fill-opacity', String(s.shapeFillOpacity ?? 1));
+      const card = this._container.querySelector<HTMLElement>(`.tool-hover-card[data-popover-for="${shapeTool}"]`);
+      if (card) {
+        const hostedSlotId = this._hostedPopover?.card === card
+          ? (this._hostedPopover.wrapper.dataset.slotId ?? null)
+          : (store.activeToolbarSlotId && store.getCustomToolbarSlot(store.activeToolbarSlotId)?.tool === shapeTool
+              ? store.activeToolbarSlotId
+              : null);
+        this.updateShapeCardIndicators(card, shapeTool, hostedSlotId);
       }
-      if (kind === 'rectangle') {
-        el.setAttribute('rx', String(Math.min(20, cornerRad)));
-      }
-      el.setAttribute('stroke-width', String(previewSw));
-      el.setAttribute('stroke-linecap', 'round');
-      el.setAttribute('stroke-linejoin', (kind === 'rectangle' || kind === 'polygon') && cornerRad === 0 ? 'miter' : 'round');
-      if (dashArr === 'none') el.removeAttribute('stroke-dasharray');
-      else el.setAttribute('stroke-dasharray', dashArr);
-    });
-
-    this._container.querySelectorAll<SVGElement>('.gn-shape-preview-arrow-head').forEach(el => {
-      el.setAttribute('stroke', s.shapeColor);
-      el.setAttribute('stroke-width', String(previewSw));
-    });
-
-    this._container.querySelectorAll('[data-shape-color]').forEach(el => {
-      const c = el.getAttribute('data-shape-color');
-      el.classList.toggle('active', !!c && c.toLowerCase() === s.shapeColor.toLowerCase());
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-color-picker').forEach(picker => {
-      if (picker.value !== s.shapeColor) picker.value = s.shapeColor;
-    });
-
-    this._container.querySelectorAll('[data-shape-width]').forEach(el => {
-      const w = parseFloat(el.getAttribute('data-shape-width') || '0');
-      el.classList.toggle('active', w === s.shapeWidth);
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-width-slider').forEach(slider => {
-      if (document.activeElement !== slider && slider.dataset.dragging !== '1') slider.value = String(s.shapeWidth);
-      slider.style.setProperty('--slider-pct', `${sliderPercent(s.shapeWidth, 0.5, 40)}%`);
-    });
-
-    this._container.querySelectorAll('[data-shape-style]').forEach(el => {
-      const st = el.getAttribute('data-shape-style');
-      el.classList.toggle('active', st === s.shapeStyle);
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-shape-outline-toggle]').forEach(btn => {
-      const on = s.shapeOutline !== false;
-      btn.setAttribute('aria-pressed', String(on));
-      btn.querySelector('.gn-switch')?.classList.toggle('is-on', on);
-    });
-
-    this._container.querySelectorAll<HTMLElement>('[data-shape-opt]').forEach(el => {
-      const key = el.getAttribute('data-shape-opt') as ToolOptionKey | null;
-      const tool = (
-        el.closest<HTMLElement>('[data-popover-for]')?.dataset.popoverFor ??
-        el.closest<HTMLElement>('[data-wrapper-tool]')?.dataset.wrapperTool
-      ) as ToolType | undefined;
-      if (!key || !tool) return;
-      const isOn = store.toolOption(tool, key);
-      el.classList.toggle('active', isOn);
-      el.setAttribute('aria-pressed', String(isOn));
-      el.querySelector('.gn-switch')?.classList.toggle('is-on', isOn);
-    });
-
-    this._container.querySelectorAll('[data-shape-fill="transparent"]').forEach(el => {
-      el.classList.toggle('active', s.shapeFillColor === 'transparent');
-    });
-
-    this._container.querySelectorAll('[data-shape-fill-color]').forEach(el => {
-      const c = el.getAttribute('data-shape-fill-color');
-      el.classList.toggle('active', !!c && c.toLowerCase() === s.shapeFillColor.toLowerCase());
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-fill-picker').forEach(picker => {
-      if (s.shapeFillColor !== 'transparent' && picker.value !== s.shapeFillColor) {
-        picker.value = s.shapeFillColor;
-      }
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-width-input').forEach(el => {
-      if (document.activeElement !== el && el.value !== String(s.shapeWidth)) el.value = String(s.shapeWidth);
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-stroke-hex').forEach(el => {
-      if (document.activeElement !== el && el.value !== s.shapeColor) el.value = s.shapeColor;
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-fill-hex').forEach(el => {
-      const shown = s.shapeFillColor === 'transparent' ? '' : s.shapeFillColor;
-      if (document.activeElement !== el && el.value !== shown) el.value = shown;
-    });
-
-    const fillOpPct = Math.round((s.shapeFillOpacity ?? 1) * 100);
-    this._container.querySelectorAll<HTMLInputElement>('.shape-fill-opacity-slider').forEach(slider => {
-      if (document.activeElement !== slider && slider.dataset.dragging !== '1') slider.value = String(fillOpPct);
-      slider.style.setProperty('--slider-pct', `${sliderPercent(fillOpPct, 0, 100)}%`);
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-fill-opacity-input').forEach(el => {
-      if (document.activeElement !== el && el.value !== String(fillOpPct)) el.value = String(fillOpPct);
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-corner-radius-slider').forEach(slider => {
-      if (document.activeElement !== slider && slider.dataset.dragging !== '1') slider.value = String(cornerRad);
-      slider.style.setProperty('--slider-pct', `${sliderPercent(cornerRad, 0, 48)}%`);
-    });
-
-    this._container.querySelectorAll<HTMLInputElement>('.shape-corner-radius-input').forEach(el => {
-      if (document.activeElement !== el && el.value !== String(cornerRad)) el.value = String(cornerRad);
-    });
+    }
 
     // 5. Text Indicators + Live Typography Preview
     const textDot = this._container.querySelector<HTMLElement>('.text-dot');
@@ -2101,7 +1966,180 @@ export class ToolbarComponent {
     `;
   }
 
-  private renderShapePreviewSvg(s: typeof store.toolSettings, shapeType: string): string {
+  private resolveShapeCardTarget(
+    el: Element
+  ): { shapeTool: ShapeToolType; slotId: string | null } | null {
+    const card = el.closest<HTMLElement>('.tool-hover-card[data-popover-for]');
+    const shapeTool = card?.dataset.popoverFor;
+    if (!shapeTool || !isShapeTool(shapeTool)) return null;
+    if (this._hostedPopover?.card === card) {
+      return { shapeTool, slotId: this._hostedPopover.wrapper.dataset.slotId ?? null };
+    }
+    const activeSlot = store.activeToolbarSlotId
+      ? store.getCustomToolbarSlot(store.activeToolbarSlotId)
+      : undefined;
+    const slotId = activeSlot && activeSlot.tool === shapeTool ? activeSlot.id : null;
+    return { shapeTool, slotId };
+  }
+
+  private updateShapeIconElement(
+    btn: HTMLElement | null,
+    shapeTool: ShapeToolType,
+    settings: ShapeToolSettings
+  ): void {
+    if (!btn) return;
+    const oldSvg = btn.querySelector<SVGElement>(':scope > svg');
+    if (oldSvg) {
+      oldSvg.outerHTML = renderShapeToolIconSvg(shapeTool, settings, 18);
+    }
+  }
+
+  private updateShapeCardIndicators(
+    card: HTMLElement,
+    shapeTool: ShapeToolType,
+    slotId: string | null
+  ): void {
+    const s = store.getEffectiveShapeSettings(shapeTool, slotId);
+
+    const meta = card.querySelector<HTMLElement>('.shape-meta-badge');
+    if (meta) meta.textContent = `${s.shapeWidth}px`;
+
+    const dashArr = shapeDashArray(s.shapeStyle || 'solid', s.shapeWidth);
+    const showOutline = s.shapeOutline !== false;
+    const strokeCol = showOutline ? s.shapeColor : 'none';
+    const fillCol = s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor;
+    const previewSw = shapePreviewStrokeWidth(s.shapeWidth);
+    const cornerRad = Math.max(0, Math.round(s.shapeCornerRadius ?? 0));
+
+    card.querySelectorAll<SVGElement>('.gn-shape-preview-el').forEach(el => {
+      const kind = el.getAttribute('data-preview-shape');
+      if (kind === 'line' || kind === 'arrow') {
+        el.setAttribute('stroke', s.shapeColor);
+      } else {
+        el.setAttribute('stroke', strokeCol);
+        el.setAttribute('fill', fillCol);
+        el.setAttribute('fill-opacity', String(s.shapeFillOpacity ?? 1));
+      }
+      if (kind === 'rectangle') {
+        el.setAttribute('rx', String(Math.min(20, cornerRad)));
+      }
+      el.setAttribute('stroke-width', String(previewSw));
+      el.setAttribute('stroke-linecap', 'round');
+      el.setAttribute('stroke-linejoin', (kind === 'rectangle' || kind === 'polygon') && cornerRad === 0 ? 'miter' : 'round');
+      if (dashArr === 'none') el.removeAttribute('stroke-dasharray');
+      else el.setAttribute('stroke-dasharray', dashArr);
+    });
+
+    card.querySelectorAll<SVGElement>('.gn-shape-preview-arrow-head').forEach(el => {
+      el.setAttribute('stroke', s.shapeColor);
+      el.setAttribute('stroke-width', String(previewSw));
+    });
+
+    card.querySelectorAll('[data-shape-color]').forEach(el => {
+      const c = el.getAttribute('data-shape-color');
+      el.classList.toggle('active', !!c && c.toLowerCase() === s.shapeColor.toLowerCase());
+    });
+
+    const colorPicker = card.querySelector<HTMLInputElement>('.shape-color-picker');
+    if (colorPicker && colorPicker.value !== s.shapeColor) colorPicker.value = s.shapeColor;
+
+    card.querySelectorAll('[data-shape-width]').forEach(el => {
+      const w = parseFloat(el.getAttribute('data-shape-width') || '0');
+      el.classList.toggle('active', w === s.shapeWidth);
+    });
+
+    const widthSlider = card.querySelector<HTMLInputElement>('.shape-width-slider');
+    if (widthSlider) {
+      if (document.activeElement !== widthSlider && widthSlider.dataset.dragging !== '1') {
+        widthSlider.value = String(s.shapeWidth);
+      }
+      widthSlider.style.setProperty('--slider-pct', `${sliderPercent(s.shapeWidth, 0.5, 40)}%`);
+    }
+
+    card.querySelectorAll('[data-shape-style]').forEach(el => {
+      const st = el.getAttribute('data-shape-style');
+      el.classList.toggle('active', st === s.shapeStyle);
+    });
+
+    card.querySelectorAll<HTMLElement>('[data-shape-outline-toggle]').forEach(btn => {
+      const on = s.shapeOutline !== false;
+      btn.setAttribute('aria-pressed', String(on));
+      btn.querySelector('.gn-switch')?.classList.toggle('is-on', on);
+    });
+
+    card.querySelectorAll<HTMLElement>('[data-shape-opt]').forEach(el => {
+      const key = el.getAttribute('data-shape-opt') as ToolOptionKey | null;
+      if (!key) return;
+      const slot = slotId ? store.getCustomToolbarSlot(slotId) : undefined;
+      const isOn = slot && slot.tool === shapeTool && slot.options?.[key] !== undefined
+        ? slot.options[key] === true
+        : store.toolOption(shapeTool, key);
+      el.classList.toggle('active', isOn);
+      el.setAttribute('aria-pressed', String(isOn));
+      el.querySelector('.gn-switch')?.classList.toggle('is-on', isOn);
+    });
+
+    card.querySelectorAll('[data-shape-fill="transparent"]').forEach(el => {
+      el.classList.toggle('active', s.shapeFillColor === 'transparent');
+    });
+
+    card.querySelectorAll('[data-shape-fill-color]').forEach(el => {
+      const c = el.getAttribute('data-shape-fill-color');
+      el.classList.toggle('active', !!c && c.toLowerCase() === s.shapeFillColor.toLowerCase());
+    });
+
+    const fillPicker = card.querySelector<HTMLInputElement>('.shape-fill-picker');
+    if (fillPicker && s.shapeFillColor !== 'transparent' && fillPicker.value !== s.shapeFillColor) {
+      fillPicker.value = s.shapeFillColor;
+    }
+
+    const widthInput = card.querySelector<HTMLInputElement>('.shape-width-input');
+    if (widthInput && document.activeElement !== widthInput && widthInput.value !== String(s.shapeWidth)) {
+      widthInput.value = String(s.shapeWidth);
+    }
+
+    const strokeHex = card.querySelector<HTMLInputElement>('.shape-stroke-hex');
+    if (strokeHex && document.activeElement !== strokeHex && strokeHex.value !== s.shapeColor) {
+      strokeHex.value = s.shapeColor;
+    }
+
+    const fillHex = card.querySelector<HTMLInputElement>('.shape-fill-hex');
+    if (fillHex) {
+      const shown = s.shapeFillColor === 'transparent' ? '' : s.shapeFillColor;
+      if (document.activeElement !== fillHex && fillHex.value !== shown) {
+        fillHex.value = shown;
+      }
+    }
+
+    const fillOpPct = Math.round((s.shapeFillOpacity ?? 1) * 100);
+    const fillOpSlider = card.querySelector<HTMLInputElement>('.shape-fill-opacity-slider');
+    if (fillOpSlider) {
+      if (document.activeElement !== fillOpSlider && fillOpSlider.dataset.dragging !== '1') {
+        fillOpSlider.value = String(fillOpPct);
+      }
+      fillOpSlider.style.setProperty('--slider-pct', `${sliderPercent(fillOpPct, 0, 100)}%`);
+    }
+
+    const fillOpInput = card.querySelector<HTMLInputElement>('.shape-fill-opacity-input');
+    if (fillOpInput && document.activeElement !== fillOpInput && fillOpInput.value !== String(fillOpPct)) {
+      fillOpInput.value = String(fillOpPct);
+    }
+
+    const radSlider = card.querySelector<HTMLInputElement>('.shape-corner-radius-slider');
+    if (radSlider) {
+      if (document.activeElement !== radSlider && radSlider.dataset.dragging !== '1') {
+        radSlider.value = String(cornerRad);
+      }
+      radSlider.style.setProperty('--slider-pct', `${sliderPercent(cornerRad, 0, 48)}%`);
+    }
+
+    const radInput = card.querySelector<HTMLInputElement>('.shape-corner-radius-input');
+    if (radInput && document.activeElement !== radInput && radInput.value !== String(cornerRad)) {
+      radInput.value = String(cornerRad);
+    }
+  }
+
+  private renderShapePreviewSvg(s: ShapeToolSettings, shapeType: string): string {
     const showOutline = s.shapeOutline !== false;
     const strokeCol = (shapeType === 'line' || shapeType === 'arrow')
       ? s.shapeColor
@@ -2163,7 +2201,7 @@ export class ToolbarComponent {
     `;
   }
 
-  private renderShapeHoverCard(s: typeof store.toolSettings, shapeType: string): string {
+  private renderShapeHoverCard(s: ShapeToolSettings, shapeType: string): string {
     const shapeColors = ['#ef4444', '#3b82f6', '#10b981', '#000000', '#ffffff', '#f59e0b', '#8b5cf6'];
     const strokeWidths = [1, 2, 4, 8];
     const hasClosedArea = shapeType === 'rectangle' || shapeType === 'ellipse' || shapeType === 'polygon' || shapeType === 'freeform-shape';
@@ -2689,18 +2727,25 @@ export class ToolbarComponent {
     });
 
     bindTyped('.shape-width-input', (el) => {
-      const w = Math.round(clampTypedNumber(el.value, 0.5, 40, store.toolSettings.shapeWidth) * 2) / 2;
-      if (w !== store.toolSettings.shapeWidth) {
-        applyShapeWidth(w);
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
+      const w = Math.round(clampTypedNumber(el.value, 0.5, 40, cur.shapeWidth) * 2) / 2;
+      if (w !== cur.shapeWidth) {
+        applyShapeWidth(el, w);
       } else {
         el.value = String(w);
       }
     });
 
     bindTyped('.shape-corner-radius-input', (el) => {
-      const r = Math.round(clampTypedNumber(el.value, 0, 48, store.toolSettings.shapeCornerRadius ?? 0));
-      if (r !== (store.toolSettings.shapeCornerRadius ?? 0)) {
-        applyShapeCornerRadius(r);
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
+      const curRadius = cur.shapeCornerRadius ?? 0;
+      const r = Math.round(clampTypedNumber(el.value, 0, 48, curRadius));
+      if (r !== curRadius) {
+        applyShapeCornerRadius(el, r);
       } else {
         el.value = String(r);
       }
@@ -2732,29 +2777,44 @@ export class ToolbarComponent {
     bindHex('#hover-pen-color-hex', () => store.toolSettings.penColor, (hex) => store.updateToolSettings({ penColor: hex }));
     bindHex('#hover-hl-color-hex', () => store.toolSettings.highlighterColor, (hex) => store.updateToolSettings({ highlighterColor: hex }));
     bindHex('#hover-text-color-hex', () => store.toolSettings.textColor, (hex) => store.updateToolSettings({ textColor: hex }));
-    bindHex('.shape-stroke-hex', () => store.toolSettings.shapeColor, (hex) => applyShapeColor(hex));
+
+    bindTyped('.shape-stroke-hex', (el) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      const current = store.getEffectiveShapeSettings(target.shapeTool, target.slotId).shapeColor;
+      const parsed = parseHexColor(el.value);
+      if (parsed && parsed !== current.toLowerCase()) {
+        applyShapeColor(el, parsed);
+      } else {
+        el.value = current;
+      }
+    });
 
     bindTyped('.shape-fill-hex', (el) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      const current = store.getEffectiveShapeSettings(target.shapeTool, target.slotId).shapeFillColor;
       const raw = el.value.trim();
       if (raw === '') {
-        if (store.toolSettings.shapeFillColor !== 'transparent') {
-          applyShapeFill('transparent');
+        if (current !== 'transparent') {
+          applyShapeFill(el, 'transparent');
         }
         el.value = '';
         return;
       }
       const parsed = parseHexColor(raw);
-      const current = store.toolSettings.shapeFillColor;
       if (parsed && parsed !== current.toLowerCase()) {
-        applyShapeFill(parsed);
+        applyShapeFill(el, parsed);
       } else {
         el.value = current === 'transparent' ? '' : current;
       }
     });
 
-    // Shapes listeners
-    const applyShapeColor = (color: string) => {
-      store.updateToolSettings({ shapeColor: color });
+    // Shapes listeners (scoped per individual shape tool & custom slot)
+    const applyShapeColor = (el: Element, color: string) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      store.updateShapeToolSettings(target.shapeTool, { shapeColor: color }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2772,8 +2832,10 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeWidth = (w: number) => {
-      store.updateToolSettings({ shapeWidth: w });
+    const applyShapeWidth = (el: Element, w: number) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      store.updateShapeToolSettings(target.shapeTool, { shapeWidth: w }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2791,8 +2853,10 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeStyle = (st: 'solid' | 'dashed' | 'dotted') => {
-      store.updateToolSettings({ shapeStyle: st });
+    const applyShapeStyle = (el: Element, st: 'solid' | 'dashed' | 'dotted') => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      store.updateShapeToolSettings(target.shapeTool, { shapeStyle: st }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2810,8 +2874,10 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeOutline = (on: boolean) => {
-      store.updateToolSettings({ shapeOutline: on });
+    const applyShapeOutline = (el: Element, on: boolean) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      store.updateShapeToolSettings(target.shapeTool, { shapeOutline: on }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2829,11 +2895,14 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeFill = (color: string) => {
-      const nextFillOp = (color !== 'transparent' && (store.toolSettings.shapeFillOpacity ?? 1) === 0)
+    const applyShapeFill = (el: Element, color: string) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
+      const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
+      const nextFillOp = (color !== 'transparent' && (cur.shapeFillOpacity ?? 1) === 0)
         ? 1.0
-        : (store.toolSettings.shapeFillOpacity ?? 1.0);
-      store.updateToolSettings({ shapeFillColor: color, shapeFillOpacity: nextFillOp });
+        : (cur.shapeFillOpacity ?? 1.0);
+      store.updateShapeToolSettings(target.shapeTool, { shapeFillColor: color, shapeFillOpacity: nextFillOp }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2851,9 +2920,11 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeFillOpacity = (opacity: number) => {
+    const applyShapeFillOpacity = (el: Element, opacity: number) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
       const clamped = Math.max(0, Math.min(1, opacity));
-      store.updateToolSettings({ shapeFillOpacity: clamped });
+      store.updateShapeToolSettings(target.shapeTool, { shapeFillOpacity: clamped }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2871,9 +2942,11 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeCornerRadius = (radius: number) => {
+    const applyShapeCornerRadius = (el: Element, radius: number) => {
+      const target = this.resolveShapeCardTarget(el);
+      if (!target) return;
       const clamped = Math.max(0, Math.min(48, Math.round(radius)));
-      store.updateToolSettings({ shapeCornerRadius: clamped });
+      store.updateShapeToolSettings(target.shapeTool, { shapeCornerRadius: clamped }, target.slotId);
       this.updateIndicators();
 
       const doc = store.activeDocument;
@@ -2898,14 +2971,14 @@ export class ToolbarComponent {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const color = el.getAttribute('data-shape-color');
-        if (color) applyShapeColor(color);
+        if (color) applyShapeColor(el, color);
       });
     });
 
     this._container.querySelectorAll<HTMLInputElement>('.shape-color-picker').forEach(picker => {
       const handleColor = (e: Event) => {
-        const color = (e.target as HTMLInputElement).value;
-        applyShapeColor(color);
+        const input = e.target as HTMLInputElement;
+        applyShapeColor(input, input.value);
       };
       picker.addEventListener('input', handleColor);
       picker.addEventListener('change', handleColor);
@@ -2915,24 +2988,26 @@ export class ToolbarComponent {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const w = parseFloat(el.getAttribute('data-shape-width') || '2');
-        applyShapeWidth(w);
+        applyShapeWidth(el, w);
       });
     });
 
     this._container.querySelectorAll<HTMLInputElement>('.shape-width-slider').forEach(slider => {
       slider.addEventListener('input', (e) => {
         e.stopPropagation();
-        const w = parseFloat((e.target as HTMLInputElement).value || '2');
-        applyShapeWidth(w);
+        const input = e.target as HTMLInputElement;
+        const w = parseFloat(input.value || '2');
+        applyShapeWidth(input, w);
       });
     });
 
     this._container.querySelectorAll<HTMLInputElement>('.shape-corner-radius-slider').forEach(slider => {
       slider.addEventListener('input', (e) => {
         e.stopPropagation();
-        const r = parseFloat((e.target as HTMLInputElement).value || '0');
+        const input = e.target as HTMLInputElement;
+        const r = parseFloat(input.value || '0');
         if (Number.isFinite(r)) {
-          applyShapeCornerRadius(r);
+          applyShapeCornerRadius(input, r);
         }
       });
     });
@@ -2941,14 +3016,17 @@ export class ToolbarComponent {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const st = el.getAttribute('data-shape-style') as any;
-        if (st) applyShapeStyle(st);
+        if (st) applyShapeStyle(el, st);
       });
     });
 
     this._container.querySelectorAll('[data-shape-outline-toggle]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        applyShapeOutline(store.toolSettings.shapeOutline === false);
+        const target = this.resolveShapeCardTarget(el);
+        if (!target) return;
+        const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
+        applyShapeOutline(el, cur.shapeOutline === false);
       });
     });
 
@@ -2956,12 +3034,21 @@ export class ToolbarComponent {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const key = el.getAttribute('data-shape-opt') as ToolOptionKey | null;
-        const tool = (
-          el.closest<HTMLElement>('[data-popover-for]')?.dataset.popoverFor ??
-          el.closest<HTMLElement>('[data-wrapper-tool]')?.dataset.wrapperTool
-        ) as ToolType | undefined;
-        if (!key || !tool) return;
-        store.setToolOption(tool, key, !store.toolOption(tool, key));
+        const target = this.resolveShapeCardTarget(el);
+        if (!key || !target) return;
+        if (target.slotId) {
+          const slot = store.getCustomToolbarSlot(target.slotId);
+          if (slot && slot.tool === target.shapeTool) {
+            const cur = slot.options?.[key] ?? store.toolOption(target.shapeTool, key);
+            store.updateCustomToolbarSlot(target.slotId, { options: { [key]: !cur } });
+            if (store.activeToolbarSlotId === target.slotId) {
+              store.setToolOption(target.shapeTool, key, !cur);
+            }
+            this.updateIndicators();
+            return;
+          }
+        }
+        store.setToolOption(target.shapeTool, key, !store.toolOption(target.shapeTool, key));
         this.updateIndicators();
       });
     });
@@ -2969,7 +3056,7 @@ export class ToolbarComponent {
     this._container.querySelectorAll('[data-shape-fill="transparent"]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        applyShapeFill('transparent');
+        applyShapeFill(el, 'transparent');
       });
     });
 
@@ -2977,14 +3064,14 @@ export class ToolbarComponent {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const color = el.getAttribute('data-shape-fill-color');
-        if (color) applyShapeFill(color);
+        if (color) applyShapeFill(el, color);
       });
     });
 
     this._container.querySelectorAll<HTMLInputElement>('.shape-fill-picker').forEach(picker => {
       const handleFill = (e: Event) => {
-        const color = (e.target as HTMLInputElement).value;
-        applyShapeFill(color);
+        const input = e.target as HTMLInputElement;
+        applyShapeFill(input, input.value);
       };
       picker.addEventListener('input', handleFill);
       picker.addEventListener('change', handleFill);
@@ -2993,9 +3080,10 @@ export class ToolbarComponent {
     this._container.querySelectorAll<HTMLInputElement>('.shape-fill-opacity-slider').forEach(slider => {
       slider.addEventListener('input', (e) => {
         e.stopPropagation();
-        const pct = parseFloat((e.target as HTMLInputElement).value || '100');
+        const input = e.target as HTMLInputElement;
+        const pct = parseFloat(input.value || '100');
         if (Number.isFinite(pct)) {
-          applyShapeFillOpacity(Math.max(0, Math.min(100, pct)) / 100);
+          applyShapeFillOpacity(input, Math.max(0, Math.min(100, pct)) / 100);
         }
       });
     });
@@ -3003,10 +3091,11 @@ export class ToolbarComponent {
     this._container.querySelectorAll<HTMLInputElement>('.shape-fill-opacity-input').forEach(input => {
       const commitPct = (e: Event) => {
         e.stopPropagation();
-        const raw = parseFloat((e.target as HTMLInputElement).value);
+        const el = e.target as HTMLInputElement;
+        const raw = parseFloat(el.value);
         if (Number.isFinite(raw)) {
           const clamped = Math.max(0, Math.min(100, Math.round(raw)));
-          applyShapeFillOpacity(clamped / 100);
+          applyShapeFillOpacity(el, clamped / 100);
         }
       };
       input.addEventListener('input', commitPct);

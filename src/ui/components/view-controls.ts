@@ -13,7 +13,7 @@ import { getIconSvg } from '../../utils/icons';
 import { showToast } from './toast';
 import { t, tr } from '../i18n';
 
-type ActiveFitKind = 'page' | 'width' | 'height' | 'actual' | null;
+type ActiveFitKind = 'page' | 'width' | 'height' | null;
 
 const ICON_SINGLE_PAGE = `
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -176,11 +176,10 @@ export class ViewControlsComponent {
     }
   }
 
-  private resolveFitHighlight(zoomPct: number): ActiveFitKind {
+  private resolveFitHighlight(): ActiveFitKind {
     if (this._activeFit === 'page' || this._activeFit === 'width' || this._activeFit === 'height') {
       return this._activeFit;
     }
-    if (zoomPct === 100) return 'actual';
     return null;
   }
 
@@ -219,7 +218,7 @@ export class ViewControlsComponent {
     const viewMode = store.viewMode;
     const isTwoPage = viewMode === 'two-page';
     const isContinuous = viewMode !== 'single';
-    const activeFit = this.resolveFitHighlight(zoomPct);
+    const activeFit = this.resolveFitHighlight();
     const isOpen = !store.viewControlsCollapsed;
 
     this._container.classList.toggle('is-collapsed', !isOpen);
@@ -270,7 +269,7 @@ export class ViewControlsComponent {
           </button>
         </div>
 
-        <div class="vc-tile-group is-cols-4" role="group" aria-label="${tr('Zoom fit mode', 'حالت اندازه صفحه')}">
+        <div class="vc-tile-group is-cols-3" role="group" aria-label="${tr('Zoom fit mode', 'حالت اندازه صفحه')}">
           <button type="button" id="view-fit-page" class="vc-tile is-compact ${activeFit === 'page' ? 'is-active' : ''}" aria-pressed="${activeFit === 'page'}" title="${t('view.fitPage')}">
             <span class="vc-tile-icon">${ICON_FIT_PAGE}</span>
             <span class="vc-tile-label">${tr('Fit to page', 'کل صفحه')}</span>
@@ -282,10 +281,6 @@ export class ViewControlsComponent {
           <button type="button" id="view-fit-height" class="vc-tile is-compact ${activeFit === 'height' ? 'is-active' : ''}" aria-pressed="${activeFit === 'height'}" title="${tr('Fit to height', 'ارتفاع صفحه')}">
             <span class="vc-tile-icon">${ICON_FIT_HEIGHT}</span>
             <span class="vc-tile-label">${tr('Fit to height', 'ارتفاع')}</span>
-          </button>
-          <button type="button" id="view-zoom-100" class="vc-tile is-compact ${activeFit === 'actual' ? 'is-active' : ''}" aria-pressed="${activeFit === 'actual'}" title="${tr('Reset zoom to 100%', 'اندازه واقعی ۱۰۰٪')}">
-            <span class="vc-tile-metric tabular-nums">100%</span>
-            <span class="vc-tile-label">${tr('Zoom', 'واقعی')}</span>
           </button>
         </div>
 
@@ -439,7 +434,6 @@ export class ViewControlsComponent {
     const fitPageBtn = this._container.querySelector<HTMLElement>('#view-fit-page');
     const fitWidthBtn = this._container.querySelector<HTMLElement>('#view-fit-width');
     const fitHeightBtn = this._container.querySelector<HTMLElement>('#view-fit-height');
-    const zoom100Btn = this._container.querySelector<HTMLElement>('#view-zoom-100');
 
     if (singleBtn) {
       singleBtn.classList.toggle('is-active', !isTwoPage);
@@ -460,10 +454,6 @@ export class ViewControlsComponent {
     if (fitHeightBtn) {
       fitHeightBtn.classList.toggle('is-active', activeFit === 'height');
       fitHeightBtn.setAttribute('aria-pressed', String(activeFit === 'height'));
-    }
-    if (zoom100Btn) {
-      zoom100Btn.classList.toggle('is-active', activeFit === 'actual');
-      zoom100Btn.setAttribute('aria-pressed', String(activeFit === 'actual'));
     }
     if (contBtn) {
       contBtn.classList.toggle('is-on', isContinuous);
@@ -588,7 +578,7 @@ export class ViewControlsComponent {
       const num = parseFloat(zoomInput.value.replace('%', '').trim());
       if (!isNaN(num)) {
         const clamped = Math.max(20, Math.min(800, num));
-        this._activeFit = Math.round(clamped) === 100 ? 'actual' : null;
+        this._activeFit = null;
         store.setZoom(clamped / 100);
       }
       zoomInput.value = `${Math.round(store.zoom * 100)}%`;
@@ -647,12 +637,6 @@ export class ViewControlsComponent {
       this.render();
     });
 
-    this._container.querySelector('#view-zoom-100')?.addEventListener('click', () => {
-      this._activeFit = 'actual';
-      store.setZoom(1);
-      this.render();
-    });
-
     // Toggle switches
     this._container.querySelector('#view-continuous-toggle')?.addEventListener('click', () => {
       const next = store.viewMode === 'single' ? 'continuous' : 'single';
@@ -675,7 +659,7 @@ export class ViewControlsComponent {
     if (zoomSlider) {
       zoomSlider.addEventListener('input', () => {
         const val = Math.max(25, Math.min(400, parseFloat(zoomSlider.value) || 100));
-        this._activeFit = Math.round(val) === 100 ? 'actual' : null;
+        this._activeFit = null;
         const sliderPct = Math.round(((val - 25) / (400 - 25)) * 100);
         zoomSlider.style.setProperty('--slider-pct', `${sliderPct}%`);
         if (zoomInput && document.activeElement !== zoomInput) {

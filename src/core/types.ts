@@ -25,6 +25,44 @@ export type ToolType =
   | 'signature'
   | 'scratchpad';
 
+export type ShapeToolType =
+  | 'rectangle'
+  | 'ellipse'
+  | 'line'
+  | 'arrow'
+  | 'polygon'
+  | 'freeform-shape';
+
+export const SHAPE_TOOLS: readonly ShapeToolType[] = [
+  'rectangle',
+  'ellipse',
+  'line',
+  'arrow',
+  'polygon',
+  'freeform-shape',
+] as const;
+
+export function isShapeTool(tool: ToolType | string): tool is ShapeToolType {
+  return (
+    tool === 'rectangle' ||
+    tool === 'ellipse' ||
+    tool === 'line' ||
+    tool === 'arrow' ||
+    tool === 'polygon' ||
+    tool === 'freeform-shape'
+  );
+}
+
+export interface ShapeToolSettings {
+  shapeColor: string;
+  shapeFillColor: string;
+  shapeFillOpacity: number;
+  shapeWidth: number;
+  shapeOutline: boolean;
+  shapeStyle: 'solid' | 'dashed' | 'dotted';
+  shapeCornerRadius: number;
+}
+
 export type EraserMode = 'stroke' | 'object' | 'pixel';
 
 export type ViewMode = 'continuous' | 'single' | 'two-page';
@@ -626,6 +664,8 @@ export interface ToolSettings {
   shapeOutline: boolean;
   shapeStyle: 'solid' | 'dashed' | 'dotted';
   shapeCornerRadius: number;
+  /** Independent persisted settings for each shape tool (rectangle, ellipse, line, arrow, polygon, freeform-shape). */
+  shapeToolSettings?: Partial<Record<ShapeToolType, Partial<ShapeToolSettings>>>;
   textColor: string;
   textBgColor: string;
   fontSize: number;

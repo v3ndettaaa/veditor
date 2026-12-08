@@ -2387,6 +2387,14 @@ body.theme-light .tool-slot-badge {
   overflow: visible;
 }
 
+.tool-btn > svg.tool-shape-icon {
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.35));
+}
+
+body.theme-light .tool-btn > svg.tool-shape-icon {
+  filter: drop-shadow(0 0 0.75px rgba(15, 23, 42, 0.22));
+}
+
 .tool-btn.is-tool-clicked > svg {
   animation: toolIconSpring 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -3940,6 +3948,10 @@ body[data-toolbar-edge-bar='true'][data-toolbar-dock='bottom'] .floating-view-co
 
 .vc-tile-group.is-cols-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.vc-tile-group.is-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .vc-tile-group.is-cols-4 {

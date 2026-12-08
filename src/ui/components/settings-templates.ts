@@ -5,10 +5,11 @@
  * diagrams, and practical switch notes across English (LTR) and Persian (RTL).
  */
 
-import { getIconSvg } from '../../utils/icons';
+import { getIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
+import { store } from '../../core/store';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ToolSettings, ToolType } from '../../core/types';
+import { AppSettings, ToolSettings, ToolType, isShapeTool } from '../../core/types';
 import { DEFAULT_ACCENT } from '../theme';
 import { resolveRenderDpr, clampRenderMultiplier } from '../../utils/dpi';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
@@ -762,8 +763,17 @@ function renderToolbarTab(
                     <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
                   </span>
                   <span class="sg-tool-icon">
-                    ${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}
-                    ${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}
+                    ${
+                      isShapeTool(item.tool)
+                        ? renderShapeToolIconSvg(
+                            item.tool,
+                            slot
+                              ? store.getEffectiveShapeSettings(item.tool, slot.id)
+                              : store.getShapeToolSettings(item.tool),
+                            15
+                          )
+                        : `${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}`
+                    }
                   </span>
 
                   <div class="sg-tool-info">

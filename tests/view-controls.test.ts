@@ -43,7 +43,6 @@ describe('Bottom-right Page Settings view controls panel', () => {
       'view-zoom-input',
       'view-zoom-slider',
       'view-zoom-out',
-      'view-zoom-100',
       'view-fit-width',
       'view-fit-page',
       'view-fit-height',
@@ -58,6 +57,8 @@ describe('Bottom-right Page Settings view controls panel', () => {
     for (const id of requiredIds) {
       expect(src).toContain(`id="${id}"`);
     }
+    expect(src).not.toContain('id="view-zoom-100"');
+    expect(src).toContain('vc-tile-group is-cols-3');
     expect(src).not.toContain('id="view-set-default-btn"');
     expect(src).not.toContain('id="view-progress-fill"');
   });

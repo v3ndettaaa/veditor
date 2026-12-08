@@ -10,7 +10,7 @@ import { selectionManager } from '../../annotations/selection';
 import { normalizeHighlighterColor } from '../../annotations/spline';
 import { getIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
-import { Annotation } from '../../core/types';
+import { Annotation, ShapeToolType, isShapeTool } from '../../core/types';
 import { textTool } from '../../annotations/tools/text';
 import { stickyNoteTool } from '../../annotations/tools/sticky-note';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
@@ -497,17 +497,22 @@ export class PropertiesPanelComponent {
       if (fillOpSlider && document.activeElement !== fillOpSlider) fillOpSlider.value = String(pct);
       if (fillOpSlider) fillOpSlider.style.setProperty('--slider-pct', `${sliderPercent(pct, 0, 100)}%`);
       if (fillOpNum && document.activeElement !== fillOpNum) fillOpNum.value = String(pct);
+      const touchedShapeTypes = new Set<ShapeToolType>();
       executeBatchModify(ann => {
         if ('fillColor' in ann || ann.type === 'rectangle' || ann.type === 'ellipse' || ann.type === 'polygon' || ann.type === 'freeform-shape') {
+          if (isShapeTool(ann.type)) touchedShapeTypes.add(ann.type);
           const prev = { ...ann } as any;
+          const shapeDefaults = isShapeTool(ann.type) ? store.getShapeToolSettings(ann.type) : store.toolSettings;
           const nextFillColor = (!prev.fillColor || prev.fillColor === 'transparent') && pct > 0
-            ? (store.toolSettings.shapeFillColor !== 'transparent' ? store.toolSettings.shapeFillColor : (prev.strokeColor || '#6366f1'))
+            ? (shapeDefaults.shapeFillColor !== 'transparent' ? shapeDefaults.shapeFillColor : (prev.strokeColor || '#6366f1'))
             : prev.fillColor;
           return { ...prev, fillColor: pct === 0 ? 'transparent' : nextFillColor, fillOpacity: fillOp };
         }
         return null;
       });
-      store.updateToolSettings({ shapeFillOpacity: fillOp });
+      for (const st of touchedShapeTypes) {
+        store.updateShapeToolSettings(st, { shapeFillOpacity: fillOp });
+      }
       store.setActivePageIndex(store.activePageIndex);
     };
     fillOpSlider?.addEventListener('input', () => {
@@ -606,13 +611,17 @@ export class PropertiesPanelComponent {
       if (cornerRadSlider && document.activeElement !== cornerRadSlider) cornerRadSlider.value = String(r);
       if (cornerRadSlider) cornerRadSlider.style.setProperty('--slider-pct', `${sliderPercent(r, 0, 48)}%`);
       if (cornerRadNum && document.activeElement !== cornerRadNum) cornerRadNum.value = String(r);
+      const touchedShapeTypes = new Set<ShapeToolType>();
       executeBatchModify(ann => {
         if (ann.type === 'rectangle' || ann.type === 'polygon' || ann.type === 'freeform-shape') {
+          touchedShapeTypes.add(ann.type);
           return { ...ann, cornerRadius: r };
         }
         return null;
       });
-      store.updateToolSettings({ shapeCornerRadius: r });
+      for (const st of touchedShapeTypes) {
+        store.updateShapeToolSettings(st, { shapeCornerRadius: r });
+      }
       store.setActivePageIndex(store.activePageIndex);
     };
     cornerRadSlider?.addEventListener('input', () => {

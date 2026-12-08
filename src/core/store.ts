@@ -5,6 +5,10 @@
 
 import {
   ToolType,
+  ShapeToolType,
+  SHAPE_TOOLS,
+  ShapeToolSettings,
+  isShapeTool,
   ViewMode,
   ThemeMode,
   LanguageMode,
@@ -49,6 +53,48 @@ export interface ToolbarLayoutItem {
 }
 
 const TOOLBAR_LAYOUT_KEY = 'veditor_toolbar_layout';
+
+const DEFAULT_SHAPE_TOOL_SETTINGS: ShapeToolSettings = {
+  shapeColor: '#ef4444',
+  shapeFillColor: 'transparent',
+  shapeFillOpacity: 1.0,
+  shapeWidth: 2,
+  shapeOutline: true,
+  shapeStyle: 'solid',
+  shapeCornerRadius: 0,
+};
+
+const SHAPE_SETTING_KEYS: ReadonlyArray<keyof ShapeToolSettings> = [
+  'shapeColor',
+  'shapeFillColor',
+  'shapeFillOpacity',
+  'shapeWidth',
+  'shapeOutline',
+  'shapeStyle',
+  'shapeCornerRadius',
+];
+
+function extractShapePatch(source: Partial<ToolSettings> | undefined): Partial<ShapeToolSettings> {
+  const out: Partial<ShapeToolSettings> = {};
+  if (!source) return out;
+  for (const key of SHAPE_SETTING_KEYS) {
+    if (source[key] !== undefined) {
+      (out as Record<string, unknown>)[key] = source[key];
+    }
+  }
+  return out;
+}
+
+function createDefaultShapeToolSettingsMap(
+  seed: Partial<ShapeToolSettings> = DEFAULT_SHAPE_TOOL_SETTINGS
+): Record<ShapeToolType, ShapeToolSettings> {
+  const base: ShapeToolSettings = { ...DEFAULT_SHAPE_TOOL_SETTINGS, ...extractShapePatch(seed) };
+  const map = {} as Record<ShapeToolType, ShapeToolSettings>;
+  for (const tool of SHAPE_TOOLS) {
+    map[tool] = { ...base };
+  }
+  return map;
+}
 
 export interface StoreChangeHint {
   kind: 'incremental-annotation';
@@ -105,6 +151,7 @@ class StateStore {
     shapeOutline: true,
     shapeStyle: 'solid',
     shapeCornerRadius: 0,
+    shapeToolSettings: createDefaultShapeToolSettingsMap(),
     textColor: '#111827',
     textBgColor: 'transparent',
     fontSize: 16,
@@ -227,7 +274,25 @@ class StateStore {
       if (typeof window !== 'undefined' && window.localStorage) {
         const savedTools = localStorage.getItem('veditor_tool_settings');
         if (savedTools) {
-          this._toolSettings = { ...this._toolSettings, ...JSON.parse(savedTools) };
+          const parsedTools = JSON.parse(savedTools) as Partial<ToolSettings>;
+          const legacyShapeSeed = extractShapePatch(parsedTools);
+          const normalizedShapes = createDefaultShapeToolSettingsMap(legacyShapeSeed);
+          if (parsedTools.shapeToolSettings && typeof parsedTools.shapeToolSettings === 'object') {
+            for (const shapeTool of SHAPE_TOOLS) {
+              const savedPerShape = parsedTools.shapeToolSettings[shapeTool];
+              if (savedPerShape && typeof savedPerShape === 'object') {
+                normalizedShapes[shapeTool] = {
+                  ...normalizedShapes[shapeTool],
+                  ...extractShapePatch(savedPerShape),
+                };
+              }
+            }
+          }
+          this._toolSettings = {
+            ...this._toolSettings,
+            ...parsedTools,
+            shapeToolSettings: normalizedShapes,
+          };
           if (this._toolSettings.noteAuthor === 'Kia Gh') {
             this._toolSettings.noteAuthor = '';
           }
@@ -348,11 +413,107 @@ class StateStore {
    */
   public getBuiltinToolSettings(): ToolSettings {
     if (!this._activeToolbarSlotId) return this._toolSettings;
+    const preservedShapeMap = this._toolSettings.shapeToolSettings;
     const merged: ToolSettings = { ...this._toolSettings };
     for (const snap of Object.values(this._builtinToolSnapshots)) {
       Object.assign(merged, snap.settings);
     }
+    merged.shapeToolSettings = preservedShapeMap;
     return merged;
+  }
+
+  /**
+   * Returns a built-in shape tool's independent settings (unaffected by other
+   * shapes or by an active custom toolbar slot).
+   */
+  public getShapeToolSettings(shapeTool: ShapeToolType): ShapeToolSettings {
+    const saved = this._toolSettings.shapeToolSettings?.[shapeTool];
+    const snap = this._builtinToolSnapshots[shapeTool]?.settings;
+    return {
+      ...DEFAULT_SHAPE_TOOL_SETTINGS,
+      ...extractShapePatch(saved),
+      ...extractShapePatch(snap),
+    };
+  }
+
+  /**
+   * Returns effective settings for a shape tool or a specific custom slot of
+   * that shape tool.
+   */
+  public getEffectiveShapeSettings(
+    shapeTool: ShapeToolType,
+    slotId?: string | null
+  ): ShapeToolSettings {
+    const base = this.getShapeToolSettings(shapeTool);
+    if (slotId) {
+      const slot = this.getCustomToolbarSlot(slotId);
+      if (slot && slot.tool === shapeTool) {
+        return { ...base, ...extractShapePatch(slot.settings) };
+      }
+    }
+    return base;
+  }
+
+  /**
+   * Returns active drawing settings for a given shape tool (respecting the
+   * currently active custom toolbar slot when it matches `shapeTool`).
+   */
+  public getActiveShapeSettings(shapeTool: ShapeToolType): ShapeToolSettings {
+    if (this._activeToolbarSlotId) {
+      const slot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+      if (slot && slot.tool === shapeTool) {
+        return this.getEffectiveShapeSettings(shapeTool, slot.id);
+      }
+    }
+    return this.getShapeToolSettings(shapeTool);
+  }
+
+  /**
+   * Updates settings for a single shape tool (or a specific custom shape slot)
+   * without affecting any other shape tool.
+   */
+  public updateShapeToolSettings(
+    shapeTool: ShapeToolType,
+    patch: Partial<ShapeToolSettings>,
+    slotId?: string | null
+  ): void {
+    const cleanPatch = extractShapePatch(patch);
+    if (Object.keys(cleanPatch).length === 0) return;
+
+    const targetSlot = slotId ? this.getCustomToolbarSlot(slotId) : undefined;
+    if (targetSlot && targetSlot.tool === shapeTool) {
+      this.updateCustomToolbarSlot(targetSlot.id, { settings: cleanPatch });
+      return;
+    }
+
+    const nextForShape: ShapeToolSettings = {
+      ...this.getShapeToolSettings(shapeTool),
+      ...cleanPatch,
+    };
+    const nextMap: Partial<Record<ShapeToolType, Partial<ShapeToolSettings>>> = {
+      ...(this._toolSettings.shapeToolSettings ?? createDefaultShapeToolSettingsMap()),
+      [shapeTool]: nextForShape,
+    };
+    const mirrorActive = !this._activeToolbarSlotId && this._activeTool === shapeTool;
+    this._toolSettings = {
+      ...this._toolSettings,
+      ...(mirrorActive ? cleanPatch : {}),
+      shapeToolSettings: nextMap,
+    };
+    if (this._builtinToolSnapshots[shapeTool]) {
+      this._builtinToolSnapshots[shapeTool] = {
+        ...this._builtinToolSnapshots[shapeTool],
+        settings: {
+          ...this._builtinToolSnapshots[shapeTool].settings,
+          ...cleanPatch,
+        },
+      };
+    }
+    this.persistToolSettingsSafe();
+    if (this._customToolbarSlots.length > 0) {
+      this.persistToolbarLayout();
+    }
+    this.notify();
   }
   get appSettings() { return this._appSettings; }
   get selectedAnnotationIds() { return this._selectedAnnotationIds; }
@@ -679,7 +840,10 @@ class StateStore {
 
   private captureBuiltinSnapshotForGroup(tool: ToolType): void {
     const group = getToolSettingsGroup(tool);
-    const settings = extractToolSettingsSnapshot(tool, this._toolSettings, true);
+    const sourceForGroup: ToolSettings = isShapeTool(tool)
+      ? { ...this._toolSettings, ...this.getShapeToolSettings(tool) }
+      : this._toolSettings;
+    const settings = extractToolSettingsSnapshot(tool, sourceForGroup, true);
     const options = extractToolOptionsSnapshot(tool, this._toolSettings);
     this._builtinToolSnapshots[group] = {
       settings: { ...(this._builtinToolSnapshots[group]?.settings ?? {}), ...settings },
@@ -733,6 +897,17 @@ class StateStore {
       changed = true;
     }
 
+    if (isShapeTool(tool)) {
+      const shapeSettings = this.getShapeToolSettings(tool);
+      const needsSync = SHAPE_SETTING_KEYS.some(
+        (key) => this._toolSettings[key] !== shapeSettings[key]
+      );
+      if (needsSync) {
+        this._toolSettings = { ...this._toolSettings, ...shapeSettings };
+        changed = true;
+      }
+    }
+
     if (tool === 'measure-distance' || tool === 'measure-area' || tool === 'measure-angle') {
       if (this._toolSettings.measureMode !== tool) {
         this._toolSettings = { ...this._toolSettings, measureMode: tool };
@@ -781,8 +956,10 @@ class StateStore {
 
     // Start from built-in defaults for this group, then layer the custom slot's saved settings
     this.restoreBuiltinSnapshotForGroup(targetGroup);
+    const shapeBaseline = isShapeTool(slot.tool) ? this.getShapeToolSettings(slot.tool) : {};
     const nextSettings: ToolSettings = {
       ...this._toolSettings,
+      ...shapeBaseline,
       ...slot.settings,
     };
     if (slot.options && SEGMENT_TOOLS.includes(slot.tool)) {
@@ -862,9 +1039,27 @@ class StateStore {
         this.persistToolSettingsSafe();
       }
     } else {
-      // Built-in tool is active: keep matching built-in snapshots synchronized
+      // Built-in tool is active: isolate shape setting updates to the active shape tool only
+      const shapePatch = extractShapePatch(partial);
+      const hasShapePatch = Object.keys(shapePatch).length > 0;
+      if (hasShapePatch && isShapeTool(this._activeTool)) {
+        const nextForActive: ShapeToolSettings = {
+          ...this.getShapeToolSettings(this._activeTool),
+          ...shapePatch,
+        };
+        this._toolSettings = {
+          ...this._toolSettings,
+          shapeToolSettings: {
+            ...(this._toolSettings.shapeToolSettings ?? createDefaultShapeToolSettingsMap()),
+            [this._activeTool]: nextForActive,
+          },
+        };
+      }
+      // Keep matching built-in snapshots synchronized (never leak one shape's edits into another shape's snapshot)
       for (const [group, snap] of Object.entries(this._builtinToolSnapshots)) {
         const groupKeys = new Set(getGroupSettingKeys(group));
+        const isDifferentShapeGroup = isShapeTool(group) && isShapeTool(this._activeTool) && group !== this._activeTool;
+        if (isDifferentShapeGroup) continue;
         for (const [k, v] of Object.entries(partial) as Array<[keyof ToolSettings, unknown]>) {
           if (groupKeys.has(k)) {
             (snap.settings as Record<string, unknown>)[k] = v;
@@ -916,6 +1111,7 @@ class StateStore {
       shapeOutline: true,
       shapeStyle: 'solid',
       shapeCornerRadius: 0,
+      shapeToolSettings: createDefaultShapeToolSettingsMap(),
       textColor: '#111827',
       textBgColor: 'transparent',
       fontSize: 16,
@@ -948,6 +1144,7 @@ class StateStore {
       snapAngle15: {},
       connectLines: {}
     };
+    this._builtinToolSnapshots = {};
     this._appSettings = {
       theme: 'system',
       accentColor: '#6366f1',
@@ -1174,7 +1371,10 @@ class StateStore {
       options?: Partial<Record<ToolOptionKey, boolean>>;
     }
   ): CustomToolbarSlot {
-    const baseSettings = this.getBuiltinToolSettings();
+    const builtinSettings = this.getBuiltinToolSettings();
+    const baseSettings: ToolSettings = isShapeTool(tool)
+      ? { ...builtinSettings, ...this.getShapeToolSettings(tool) }
+      : builtinSettings;
     const group = getToolSettingsGroup(tool);
     if (!this._builtinToolSnapshots[group]) {
       const snapSettings = extractToolSettingsSnapshot(tool, baseSettings, true);

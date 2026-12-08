@@ -66,19 +66,9 @@ export function isCustomToolbarSlotId(id: string): boolean {
 
 /**
  * Canonical settings group key for built-in snapshot isolation.
- * Built-in shapes share `shape*` keys in ToolSettings; measurement modes share `measure*` keys.
+ * Every shape tool maintains its own independent group; measurement modes share `measure*` keys.
  */
 export function getToolSettingsGroup(tool: ToolType): string {
-  if (
-    tool === 'rectangle' ||
-    tool === 'ellipse' ||
-    tool === 'line' ||
-    tool === 'arrow' ||
-    tool === 'polygon' ||
-    tool === 'freeform-shape'
-  ) {
-    return 'shape';
-  }
   if (tool === 'measure-distance' || tool === 'measure-area' || tool === 'measure-angle') {
     return 'measure';
   }

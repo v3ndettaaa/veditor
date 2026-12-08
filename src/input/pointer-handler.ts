@@ -3,7 +3,7 @@
  * Handles 120/240Hz coalesced events, stylus pressure, palm rejection, and tool dispatching.
  */
 
-import { Point, StrokePoint, ToolType, ToolOptionKey, Annotation, BoundingBox, LinkAnnotation, ShapeAnnotation, TextAnnotation, StickyNoteAnnotation, StickyNoteStroke } from '../core/types';
+import { Point, StrokePoint, ToolType, ShapeToolType, isShapeTool, ToolOptionKey, Annotation, BoundingBox, LinkAnnotation, ShapeAnnotation, TextAnnotation, StickyNoteAnnotation, StickyNoteStroke } from '../core/types';
 import { store } from '../core/store';
 import { history, AddAnnotationCommand, DeleteAnnotationsCommand, ReplaceAnnotationsCommand, BulkModifyCommand, ModifyAnnotationCommand } from '../core/history';
 import { mergeBoundingBoxes, computePointsBoundingBox, findNearestVertex, distance, distanceToSegment } from '../utils/geometry';
@@ -1081,11 +1081,12 @@ export class PointerHandler {
       };
     }
     if (fit.kind === 'rectangle') {
+      const rectRadius = store.getShapeToolSettings('rectangle').shapeCornerRadius ?? 0;
       return {
         ...base,
         type: 'rectangle',
         box: { ...fit.box },
-        cornerRadius: s.shapeCornerRadius ?? 0,
+        cornerRadius: rectRadius,
         ...(fit.rotation ? { rotation: fit.rotation } : {})
       };
     }
@@ -1100,12 +1101,13 @@ export class PointerHandler {
       };
     }
     if (fit.points.length < 3) return null;
+    const polyRadius = store.getShapeToolSettings('polygon').shapeCornerRadius ?? 0;
     return {
       ...base,
       type: 'polygon',
       points: fit.points.map(p => ({ ...p })),
       box: computePointsBoundingBox(fit.points, strokeWidth),
-      cornerRadius: s.shapeCornerRadius ?? 0
+      cornerRadius: polyRadius
     };
   }
 
@@ -1356,7 +1358,8 @@ export class PointerHandler {
 
       if (mode === 'shape' && stickyTarget.shapeTool) {
         const sTool = stickyTarget.shapeTool;
-        const shapeW = this.lensWidth(tSettings.shapeWidth);
+        const shapeS = isShapeTool(sTool) ? store.getActiveShapeSettings(sTool) : tSettings;
+        const shapeW = this.lensWidth(shapeS.shapeWidth);
         const clampedPt = stickyNoteTool.clampPointToNote(note, pt, Math.max(2, shapeW / 2));
 
         if (sTool === 'polygon') {
@@ -1409,13 +1412,13 @@ export class PointerHandler {
             clampedPt,
             pageIndex,
             'polygon',
-            tSettings.shapeColor,
-            tSettings.shapeFillColor,
+            shapeS.shapeColor,
+            shapeS.shapeFillColor,
             shapeW,
-            tSettings.shapeStyle,
-            tSettings.shapeOutline !== false,
-            tSettings.shapeFillOpacity ?? 1.0,
-            tSettings.shapeCornerRadius ?? 0
+            shapeS.shapeStyle,
+            shapeS.shapeOutline !== false,
+            shapeS.shapeFillOpacity ?? 1.0,
+            shapeS.shapeCornerRadius ?? 0
           );
           this._activeStickyStroke = {
             pageIndex,
@@ -1423,7 +1426,7 @@ export class PointerHandler {
             mode: 'shape',
             shapeTool: 'polygon',
             points: [clampedPt],
-            color: tSettings.shapeColor,
+            color: shapeS.shapeColor,
             strokeWidth: shapeW,
             originalNote: cloneAnnotation(note)
           };
@@ -1434,13 +1437,13 @@ export class PointerHandler {
           clampedPt,
           pageIndex,
           sTool,
-          tSettings.shapeColor,
-          tSettings.shapeFillColor,
+          shapeS.shapeColor,
+          shapeS.shapeFillColor,
           shapeW,
-          tSettings.shapeStyle,
-          tSettings.shapeOutline !== false,
-          tSettings.shapeFillOpacity ?? 1.0,
-          tSettings.shapeCornerRadius ?? 0
+          shapeS.shapeStyle,
+          shapeS.shapeOutline !== false,
+          shapeS.shapeFillOpacity ?? 1.0,
+          shapeS.shapeCornerRadius ?? 0
         );
         this._activeStickyStroke = {
           pageIndex,
@@ -1448,7 +1451,7 @@ export class PointerHandler {
           mode: 'shape',
           shapeTool: sTool,
           points: [clampedPt],
-          color: tSettings.shapeColor,
+          color: shapeS.shapeColor,
           strokeWidth: shapeW,
           originalNote: cloneAnnotation(note)
         };
@@ -1768,17 +1771,18 @@ export class PointerHandler {
         if (isElectron()) {
           this._cachedShapeVertices = this.collectShapeVertices(pageIndex);
         }
+        const polyS = store.getActiveShapeSettings('polygon');
         shapesTool.start(
           pt,
           pageIndex,
           'polygon',
-          tSettings.shapeColor,
-          tSettings.shapeFillColor,
-          this.lensWidth(tSettings.shapeWidth),
-          tSettings.shapeStyle,
-          tSettings.shapeOutline !== false,
-          tSettings.shapeFillOpacity ?? 1.0,
-          tSettings.shapeCornerRadius ?? 0
+          polyS.shapeColor,
+          polyS.shapeFillColor,
+          this.lensWidth(polyS.shapeWidth),
+          polyS.shapeStyle,
+          polyS.shapeOutline !== false,
+          polyS.shapeFillOpacity ?? 1.0,
+          polyS.shapeCornerRadius ?? 0
         );
         break;
       }
@@ -1791,17 +1795,18 @@ export class PointerHandler {
         this._cachedShapeVertices = this.collectShapeVertices(pageIndex);
         // Anchor the first point to a nearby existing vertex when present.
         const startPt = this.snapToVertex(pt, pageIndex);
+        const shapeS = store.getActiveShapeSettings(tool as ShapeToolType);
         shapesTool.start(
           startPt,
           pageIndex,
           tool,
-          tSettings.shapeColor,
-          tSettings.shapeFillColor,
-          this.lensWidth(tSettings.shapeWidth),
-          tSettings.shapeStyle,
-          tSettings.shapeOutline !== false,
-          tSettings.shapeFillOpacity ?? 1.0,
-          tSettings.shapeCornerRadius ?? 0
+          shapeS.shapeColor,
+          shapeS.shapeFillColor,
+          this.lensWidth(shapeS.shapeWidth),
+          shapeS.shapeStyle,
+          shapeS.shapeOutline !== false,
+          shapeS.shapeFillOpacity ?? 1.0,
+          shapeS.shapeCornerRadius ?? 0
         );
         break;
       }

@@ -8,7 +8,7 @@ import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, ToolType } from '../../core/types';
+import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, ToolType, isShapeTool } from '../../core/types';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
 import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
@@ -702,7 +702,9 @@ export class SettingsModalComponent {
                 ? base.textColor
                 : entry.tool === 'sticky-note'
                   ? base.noteColor
-                  : base.shapeColor;
+                  : isShapeTool(entry.tool)
+                    ? store.getShapeToolSettings(entry.tool).shapeColor
+                    : base.shapeColor;
         const nextColor = suggestNextColorForTool(entry.tool, store.customToolbarSlots, sourceColor);
         const colorOverride: Partial<ToolSettings> = {};
         if (nextColor) {
