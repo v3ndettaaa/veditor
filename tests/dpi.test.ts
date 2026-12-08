@@ -2,9 +2,14 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   ADAPTIVE_CANVAS_MAX_DIMENSION,
   ADAPTIVE_CANVAS_MAX_PIXELS,
+  CHUNK_BASE_ANNOT_MAX_DIMENSION,
+  CHUNK_BASE_ANNOT_MAX_PIXELS,
+  ELECTRON_CHUNK_BASE_ANNOT_MAX_DIMENSION,
+  ELECTRON_CHUNK_BASE_ANNOT_MAX_PIXELS,
   clampRenderMultiplier,
   resolveAdaptiveCanvasDpr,
   resolveAnnotationDpr,
+  resolveChunkBaseAnnotationDpr,
   resolveRenderDpr,
   MAX_RENDER_DIMENSION
 } from '../src/utils/dpi';
@@ -89,5 +94,22 @@ describe('Render DPI helpers', () => {
 
     expect(linuxDpr).toBe(webDpr);
     expect(linuxDpr).toBeGreaterThanOrEqual(2.0);
+  });
+
+  it('bounds lightweight chunk base annotation previews strictly within VRAM budgets on Web and Electron', () => {
+    const webMult = resolveChunkBaseAnnotationDpr(2400, 3200, false);
+    expect(2400 * webMult).toBeLessThanOrEqual(CHUNK_BASE_ANNOT_MAX_DIMENSION + 0.01);
+    expect(3200 * webMult).toBeLessThanOrEqual(CHUNK_BASE_ANNOT_MAX_DIMENSION + 0.01);
+    expect((2400 * webMult) * (3200 * webMult)).toBeLessThanOrEqual(CHUNK_BASE_ANNOT_MAX_PIXELS + 1);
+    expect(webMult).toBeGreaterThan(0);
+
+    const electronMult = resolveChunkBaseAnnotationDpr(2400, 3200, true);
+    expect(2400 * electronMult).toBeLessThanOrEqual(ELECTRON_CHUNK_BASE_ANNOT_MAX_DIMENSION + 0.01);
+    expect(3200 * electronMult).toBeLessThanOrEqual(ELECTRON_CHUNK_BASE_ANNOT_MAX_DIMENSION + 0.01);
+    expect((2400 * electronMult) * (3200 * electronMult)).toBeLessThanOrEqual(ELECTRON_CHUNK_BASE_ANNOT_MAX_PIXELS + 1);
+    expect(electronMult).toBeLessThanOrEqual(webMult);
+
+    expect(resolveChunkBaseAnnotationDpr(0, 800, false)).toBe(1);
+    expect(resolveChunkBaseAnnotationDpr(NaN, 800, true)).toBe(1);
   });
 });

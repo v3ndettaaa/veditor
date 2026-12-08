@@ -11,6 +11,7 @@ import {
   rotatedPageSize,
   computeWheelZoomFactor,
   computePlaceholderShellRange,
+  classifyScrollFastMode,
   stepZoomGestureTransform,
   computeZoomCommitTarget,
   ZoomGestureTransformState
@@ -53,7 +54,7 @@ import {
   wrapPlainTextForTextBox
 } from './annotations/selection';
 import { mergeBoundingBoxes } from './utils/geometry';
-import { resolveAdaptiveCanvasDpr } from './utils/dpi';
+import { resolveAdaptiveCanvasDpr, resolveChunkBaseAnnotationDpr } from './utils/dpi';
 import { getIconSvg } from './utils/icons';
 import { escapeHtml } from './utils/html';
 import { t, tr } from './ui/i18n';
@@ -128,6 +129,8 @@ class VeditorApp {
     needsRaster?: boolean;
     /** Annotation/pattern layers were blanked by a resize and need a repaint. */
     needsRepaint?: boolean;
+    /** Lightweight full-page base annotation preview needs a quiet background refresh. */
+    annotBaseDirty?: boolean;
   }> = new Map();
   /** Lightweight zero-VRAM placeholder page shells kept mounted ahead of fast scrolls. */
   private _pageShells: Map<number, HTMLElement> = new Map();
@@ -150,8 +153,11 @@ class VeditorApp {
   private _chunkUpdateTimer: number | null = null;
   private _fastScrollTimer: number | null = null;
   private _isFastScrolling: boolean = false;
+  private _fastScrollStreak: number = 0;
   private _isScrollingActive: boolean = false;
   private _scrollIdleTimer: number | null = null;
+  private _annotBaseSyncTimer: number | null = null;
+  private _pendingBaseAnnotSyncPages: Set<number> = new Set();
   private _lastScrollTop: number = 0;
   private _lastScrollLeft: number = 0;
   private _lastScrollTime: number = 0;
@@ -1424,6 +1430,11 @@ class VeditorApp {
 
   private clearRenderedPages() {
     this._visibleRenderGen++;
+    if (this._annotBaseSyncTimer !== null) {
+      window.clearTimeout(this._annotBaseSyncTimer);
+      this._annotBaseSyncTimer = null;
+    }
+    this._pendingBaseAnnotSyncPages.clear();
     for (const [pageIndex, p] of this._renderedPages) {
       pdfEngine.cancelPageRender(pageIndex);
       p.pdfCanvas.width = 0; p.pdfCanvas.height = 0;
@@ -1479,6 +1490,7 @@ class VeditorApp {
         p.linksLoadedKey = undefined;
         p.needsRaster = true;
         p.needsRepaint = true;
+        p.annotBaseDirty = true;
       }
     }
     for (const [pageIndex, shell] of Array.from(this._pageShells.entries())) {
@@ -1867,6 +1879,7 @@ class VeditorApp {
       this._fastScrollTimer = null;
     }
     this._isFastScrolling = false;
+    this._fastScrollStreak = 0;
     if (this._previewRafId !== null) {
       window.cancelAnimationFrame(this._previewRafId);
       this._previewRafId = null;
@@ -1904,6 +1917,7 @@ class VeditorApp {
       this._chunkUpdateTimer = null;
     }
     this._isFastScrolling = false;
+    this._fastScrollStreak = 0;
 
     const gestureState = this._zoomGestureState;
     const gestureScrollLeft = this._zoomGestureScrollLeft;
@@ -2017,7 +2031,7 @@ class VeditorApp {
     layout: { top: number; left: number; width: number; height: number }
   ): { x: number; y: number; width: number; height: number } | null {
     if (!this._scrollContainer) return null;
-    const pad = 128;
+    const pad = 192;
     const pageW = Math.max(1, Math.ceil(layout.width));
     const pageH = Math.max(1, Math.ceil(layout.height));
 
@@ -2052,6 +2066,121 @@ class VeditorApp {
   }
 
   /**
+   * Strict mutual-exclusion toggle between the High-DPI viewport annotation chunk
+   * (`annotChunkCanvas`) and the full-page base annotation canvas (`annotCanvas`).
+   * Keeping only one layer visible at a time prevents translucent highlighters
+   * from ever double-compositing while allowing instant 0ms scroll fallback.
+   */
+  private setAnnotationLayerVisibility(
+    p: { annotCanvas: HTMLCanvasElement; annotChunkCanvas?: HTMLCanvasElement },
+    mode: 'chunk' | 'base'
+  ): void {
+    if (mode === 'chunk') {
+      if (p.annotCanvas.style.opacity !== '0') {
+        p.annotCanvas.style.opacity = '0';
+      }
+      if (p.annotChunkCanvas && p.annotChunkCanvas.style.display !== 'block') {
+        p.annotChunkCanvas.style.display = 'block';
+      }
+    } else {
+      if (p.annotChunkCanvas && p.annotChunkCanvas.style.display !== 'none') {
+        p.annotChunkCanvas.style.display = 'none';
+      }
+      if (p.annotCanvas.style.opacity !== '') {
+        p.annotCanvas.style.opacity = '';
+      }
+    }
+  }
+
+  /**
+   * Schedules a quiet background refresh of the lightweight full-page base
+   * annotation preview (`annotCanvas`) underneath an active High-DPI chunk so
+   * scrolling past the chunk edge never shows stale or missing strokes.
+   */
+  private scheduleBaseAnnotationSync(pageIndex: number, delayMs: number = 150): void {
+    this._pendingBaseAnnotSyncPages.add(pageIndex);
+    if (this._annotBaseSyncTimer !== null) {
+      window.clearTimeout(this._annotBaseSyncTimer);
+    }
+    this._annotBaseSyncTimer = window.setTimeout(() => {
+      this._annotBaseSyncTimer = null;
+      if (
+        !store.activeDocument ||
+        store.isDocSwitching ||
+        this._isZoomGestureActive ||
+        this._isFastScrolling ||
+        this._scrollContainer?.dataset.kineticScrolling === '1'
+      ) {
+        return;
+      }
+      if (pointerHandler.isPointerDown) {
+        if (this._pendingBaseAnnotSyncPages.size > 0) {
+          const nextIdx = this._pendingBaseAnnotSyncPages.values().next().value;
+          if (typeof nextIdx === 'number') {
+            this.scheduleBaseAnnotationSync(nextIdx, 180);
+          }
+        }
+        return;
+      }
+      const pagesToSync = Array.from(this._pendingBaseAnnotSyncPages);
+      this._pendingBaseAnnotSyncPages.clear();
+      for (const idx of pagesToSync) {
+        const p = this._renderedPages.get(idx);
+        if (!p || !p.annotBaseDirty) continue;
+        const rot = store.pageRotations[idx] || 0;
+        const useChunk = pdfEngine.needsViewportChunk(idx, store.zoom, rot);
+        this.paintBaseAnnotationCanvas(idx, p, useChunk, null);
+      }
+    }, delayMs);
+  }
+
+  /**
+   * 0ms scroll continuity guard during fast/kinetic scrolling: whenever the
+   * viewport moves past an active High-DPI `annotChunkCanvas` boundary,
+   * immediately reveals the pre-painted full-page `annotCanvas` underneath
+   * (and hides the out-of-bounds chunk to prevent double-compositing) so
+   * handwritten notes stay continuously visible with zero pop-in delay.
+   */
+  private syncAnnotationFallbackDuringFastScroll(): void {
+    if (this._isZoomGestureActive || store.isDocSwitching || store.isZoomAdjusting) return;
+    if (!store.activeDocument || !this._scrollContainer) return;
+
+    for (const [pageIndex, p] of this._renderedPages) {
+      if (pointerHandler.isPointerDown && pageIndex === pointerHandler.activePageIndex) {
+        continue;
+      }
+      const layout = viewportManager.getLayout(pageIndex);
+      if (!layout) continue;
+
+      const chunkActive = Boolean(
+        p.annotChunkCanvas &&
+        p.annotChunkCanvas.style.display === 'block' &&
+        p.annotChunkCanvas.width > 1
+      );
+      if (chunkActive) {
+        if (!this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 0)) {
+          if (
+            this.pageNeedsAnnotationCanvas(pageIndex) &&
+            (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)
+          ) {
+            this.paintBaseAnnotationCanvas(pageIndex, p, true, null);
+          }
+          this.setAnnotationLayerVisibility(p, 'base');
+        }
+      } else if (p.annotCanvas.style.opacity === '0') {
+        if (
+          this.pageNeedsAnnotationCanvas(pageIndex) &&
+          (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)
+        ) {
+          const rot = store.pageRotations[pageIndex] || 0;
+          this.paintBaseAnnotationCanvas(pageIndex, p, pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot), null);
+        }
+        this.setAnnotationLayerVisibility(p, 'base');
+      }
+    }
+  }
+
+  /**
    * High-DPI Viewport Chunk coordinator: for any visible page at high zoom
    * (where the full-page base canvas hits the VRAM budget cap), computes the
    * exact intersection of the page with the scroll container's viewport and
@@ -2059,7 +2188,10 @@ class VeditorApp {
    */
   private updateVisiblePageChunks(renderPdfRaster: boolean = true, forceUpdate: boolean = false): void {
     if (this._isZoomGestureActive || store.isDocSwitching || store.isZoomAdjusting) return;
-    if (this._isFastScrolling && !forceUpdate) return;
+    if (this._isFastScrolling && !forceUpdate) {
+      this.syncAnnotationFallbackDuringFastScroll();
+      return;
+    }
     if (isElectron() && pointerHandler.isPointerDown) return;
     const doc = store.activeDocument;
     if (!doc || !this._scrollContainer) return;
@@ -2100,6 +2232,7 @@ class VeditorApp {
             p.annotCanvas.width = 0;
             p.annotCanvas.height = 0;
           }
+          p.annotBaseDirty = false;
           if (p.annotCanvas.style.opacity !== '') {
             p.annotCanvas.style.opacity = '';
           }
@@ -2109,13 +2242,9 @@ class VeditorApp {
           const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
           const w = Math.max(1, Math.round(layout.width * dpr));
           const h = Math.max(1, Math.round(layout.height * dpr));
-          if (p.annotCanvas.width !== w || p.annotCanvas.height !== h || p.annotCanvas.style.opacity !== '') {
-            if (p.annotCanvas.width !== w || p.annotCanvas.height !== h) {
-              p.annotCanvas.width = w;
-              p.annotCanvas.height = h;
-            }
-            p.annotCanvas.style.opacity = '';
-            this.repaintPageAnnotations(pageIndex, p);
+          if (p.annotCanvas.width !== w || p.annotCanvas.height !== h || p.annotCanvas.style.opacity !== '' || p.annotBaseDirty) {
+            this.setAnnotationLayerVisibility(p, 'base');
+            this.paintBaseAnnotationCanvas(pageIndex, p, false, null);
           }
         } else if (p.annotCanvas.style.opacity !== '') {
           p.annotCanvas.style.opacity = '';
@@ -2143,6 +2272,16 @@ class VeditorApp {
           p.scratchChunkCanvas.width = 0;
           p.scratchChunkCanvas.height = 0;
           delete p.scratchChunkCanvas.dataset.gpuPrimed;
+        }
+        // Keep the lightweight full-page annotation preview visible and warm on
+        // off-screen mounted pages so scrolling back onto them shows notes on frame 0.
+        this.setAnnotationLayerVisibility(p, 'base');
+        if (
+          this.pageNeedsAnnotationCanvas(pageIndex) &&
+          (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) &&
+          !this._isFastScrolling
+        ) {
+          this.paintBaseAnnotationCanvas(pageIndex, p, true, null);
         }
         continue;
       }
@@ -2269,12 +2408,24 @@ class VeditorApp {
       }
     }
 
-    // Collapse the hidden full-page annotation canvas underneath so it uses 0 VRAM
-    // at high zoom and never double-composites translucent highlighters.
-    p.annotCanvas.style.opacity = '0';
-    if (p.annotCanvas.width > 1 || p.annotCanvas.height > 1) {
-      p.annotCanvas.width = 0;
-      p.annotCanvas.height = 0;
+    // Hide the full-page base annotation canvas underneath via strict mutual
+    // exclusion so translucent highlighters never double-composite, while keeping
+    // its lightweight preview warm for instant 0ms fallback when scrolling past
+    // the chunk edge. Blank pages release 100% of their backing store.
+    this.setAnnotationLayerVisibility(p, 'chunk');
+    if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
+      if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+        p.annotCanvas.width = 0;
+        p.annotCanvas.height = 0;
+      }
+      const rendered = this._renderedPages.get(pageIndex);
+      if (rendered) rendered.annotBaseDirty = false;
+    } else {
+      const rendered = this._renderedPages.get(pageIndex);
+      if (rendered && (rendered.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) {
+        rendered.annotBaseDirty = true;
+        this.scheduleBaseAnnotationSync(pageIndex, 140);
+      }
     }
 
     const annotKey = `${store.zoom.toFixed(4)}|${chunkRect.x},${chunkRect.y},${pw},${ph}`;
@@ -2286,6 +2437,10 @@ class VeditorApp {
     if (sizeChanged || annotChunk.dataset.annotKey !== annotKey) {
       annotChunk.dataset.annotKey = annotKey;
       this.repaintAnnotationChunk(pageIndex, p);
+      const rendered = this._renderedPages.get(pageIndex);
+      if (rendered) {
+        rendered.needsRepaint = false;
+      }
     }
   }
 
@@ -2643,7 +2798,17 @@ class VeditorApp {
       scale
     );
 
-    annotationEngine.renderAnnotationsToCanvas(ctx, pageIndex, scale, dragIds);
+    const baseH = parseFloat(chunk.dataset.baseHeight || '') || parseFloat(chunk.style.height) || chunk.height;
+    const chunkCullBox = baseZoom > 0 && baseW > 0 && baseH > 0
+      ? {
+          x: ox / baseZoom - 32,
+          y: oy / baseZoom - 32,
+          width: baseW / baseZoom + 64,
+          height: baseH / baseZoom + 64
+        }
+      : null;
+
+    annotationEngine.renderAnnotationsToCanvas(ctx, pageIndex, scale, dragIds, chunkCullBox);
 
     // During a lifted drag, the scratchpad canvas paints the dragged items & selection handles on top.
     if (!dragIds || dragIds.size === 0) {
@@ -2838,6 +3003,7 @@ class VeditorApp {
         this._scrollIdleTimer = window.setTimeout(() => {
           this._scrollIdleTimer = null;
           this._isScrollingActive = false;
+          this._fastScrollStreak = 0;
           if (
             store.activeDocument &&
             !store.isDocSwitching &&
@@ -2847,7 +3013,7 @@ class VeditorApp {
           ) {
             viewportManager.handleScroll(true);
           }
-        }, 120);
+        }, 85);
 
         if (isElectron() && this._scrollContainer.dataset.kineticScrolling === '1') {
           this._isFastScrolling = true;
@@ -2855,6 +3021,7 @@ class VeditorApp {
             window.clearTimeout(this._fastScrollTimer);
             this._fastScrollTimer = null;
           }
+          this.syncAnnotationFallbackDuringFastScroll();
           return;
         }
 
@@ -2874,12 +3041,21 @@ class VeditorApp {
           return;
         }
 
-        // Fast/kinetic scroll detection: keep heavy canvas mounts, GPU teardowns,
-        // and PDF.js renders deferred until scroll momentum naturally settles (or
-        // the user stops/reverses), so gliding across unrendered pages never hitches.
+        // Fast/kinetic scroll detection: defer heavy canvas mounts, GPU teardowns,
+        // and PDF.js renders only during genuine fast flings or kinetic coasting
+        // (never on single mouse-wheel ticks or reading-speed scrolls), while
+        // keeping already-painted base annotations visible with 0ms fallback.
         const isKineticCoast = this._scrollContainer.dataset.kineticScrolling === '1';
-        if (isKineticCoast || dist > 90 || (dt < 90 && dist / dt > 0.65)) {
+        const scrollClass = classifyScrollFastMode({
+          distPx: dist,
+          dtMs: dt,
+          isKineticCoast,
+          fastStreak: this._fastScrollStreak
+        });
+        this._fastScrollStreak = scrollClass.nextFastStreak;
+        if (scrollClass.isFast) {
           this._isFastScrolling = true;
+          this.syncAnnotationFallbackDuringFastScroll();
           if (this._fastScrollTimer !== null) {
             window.clearTimeout(this._fastScrollTimer);
           }
@@ -2891,16 +3067,19 @@ class VeditorApp {
               }
               this._fastScrollTimer = null;
               this._isFastScrolling = false;
+              this._fastScrollStreak = 0;
               if (store.activeDocument && !store.isDocSwitching) {
                 viewportManager.handleScroll(true);
                 this.updateVisiblePageChunks(true, false);
               }
-            }, 120);
+            }, 65);
           };
           scheduleSettle();
         } else if (!this._isFastScrolling) {
           this.updateVisiblePageChunks(false, false);
-          this.scheduleChunkUpdate(75);
+          this.scheduleChunkUpdate(55);
+        } else {
+          this.syncAnnotationFallbackDuringFastScroll();
         }
       }
     }, { passive: true });
@@ -2912,6 +3091,7 @@ class VeditorApp {
           this._fastScrollTimer = null;
         }
         this._isFastScrolling = false;
+        this._fastScrollStreak = 0;
         if (store.activeDocument && !store.isDocSwitching && !this._isZoomGestureActive) {
           viewportManager.handleScroll(true);
           this.updateVisiblePageChunks(true, false);
@@ -3043,6 +3223,12 @@ class VeditorApp {
     const docStillCurrent = () => store.activeDocument?.id === docId && !store.isDocSwitching;
     const visibleSet = new Set(visibleIndices);
     const onScreenSet = viewportManager.getOnScreenPages();
+    let minOnScreenIdx = Infinity;
+    let maxOnScreenIdx = -Infinity;
+    for (const idx of onScreenSet) {
+      if (idx < minOnScreenIdx) minOnScreenIdx = idx;
+      if (idx > maxOnScreenIdx) maxOnScreenIdx = idx;
+    }
 
     // 2. Mount: upgrade placeholder shells for visible + preload pages with canvas stacks.
     let mountedAnyPage = false;
@@ -3065,7 +3251,20 @@ class VeditorApp {
 
       if (!pageElements) {
         if (this._isScrollingActive && !onScreenSet.has(pageIndex)) {
-          continue;
+          // While scrolling normally, still warm up immediately adjacent (±1)
+          // pages whose PDF bitmap is already cached or that carry annotations
+          // so entering the next loaded page never pops notes in late. Uncached
+          // PDF.js worker renders remain deferred via `deferredTier2`.
+          const isImmediateNeighbor =
+            Number.isFinite(minOnScreenIdx) &&
+            pageIndex >= minOnScreenIdx - 1 &&
+            pageIndex <= maxOnScreenIdx + 1;
+          const canWarmCheaply =
+            isImmediateNeighbor &&
+            (pdfEngine.hasCachedBitmap(pageIndex) || this.pageNeedsAnnotationCanvas(pageIndex));
+          if (!canWarmCheaply) {
+            continue;
+          }
         }
         let container = this._pageShells.get(pageIndex);
         if (container && container.dataset.docId !== docId) {
@@ -3338,6 +3537,7 @@ class VeditorApp {
       geomKey?: string;
       needsRaster?: boolean;
       needsRepaint?: boolean;
+      annotBaseDirty?: boolean;
     },
     layout: { top: number; left: number; width: number; height: number },
     docId: string
@@ -3398,20 +3598,55 @@ class VeditorApp {
     const useChunk = pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot);
     const w = Math.max(1, Math.round(layout.width * dpr));
     const h = Math.max(1, Math.round(layout.height * dpr));
+    const needsAnnot = this.pageNeedsAnnotationCanvas(pageIndex);
 
-    if (!useChunk && (!this._isFastScrolling || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) {
-      if (this.pageNeedsAnnotationCanvas(pageIndex)) {
-        if (p.annotCanvas.width !== w || p.annotCanvas.height !== h) {
-          p.annotCanvas.width = w;
-          p.annotCanvas.height = h;
-          p.needsRepaint = true;
+    if (!useChunk) {
+      if (!this._isFastScrolling || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) {
+        if (needsAnnot) {
+          if (p.annotCanvas.width !== w || p.annotCanvas.height !== h) {
+            p.annotCanvas.width = w;
+            p.annotCanvas.height = h;
+            p.needsRepaint = true;
+          }
+        } else if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+          p.annotCanvas.width = 0;
+          p.annotCanvas.height = 0;
+          p.annotBaseDirty = false;
         }
-      } else if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
-        p.annotCanvas.width = 0;
-        p.annotCanvas.height = 0;
+        if (p.annotCanvas.style.opacity !== '') {
+          p.annotCanvas.style.opacity = '';
+        }
       }
-      if (p.annotCanvas.style.opacity !== '') {
-        p.annotCanvas.style.opacity = '';
+    } else {
+      // High-DPI chunk mode: keep a lightweight full-page annotation preview
+      // pre-painted on annotated pages (off-screen & behind active chunks) so
+      // scrolling into a loaded page or across a chunk edge shows notes on frame 0.
+      if (!needsAnnot) {
+        if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+          p.annotCanvas.width = 0;
+          p.annotCanvas.height = 0;
+        }
+        p.annotBaseDirty = false;
+      } else {
+        const baseDpr = resolveChunkBaseAnnotationDpr(layout.width, layout.height);
+        const lw = Math.max(1, Math.round(layout.width * baseDpr));
+        const lh = Math.max(1, Math.round(layout.height * baseDpr));
+        const chunkVisible = Boolean(p.annotChunkCanvas && p.annotChunkCanvas.style.display === 'block' && p.annotChunkCanvas.width > 1);
+        if (chunkVisible) {
+          if (p.annotCanvas.width !== lw || p.annotCanvas.height !== lh || p.geomKey !== geomKey) {
+            p.annotBaseDirty = true;
+          }
+        } else {
+          if (p.annotCanvas.width !== lw || p.annotCanvas.height !== lh) {
+            p.annotCanvas.width = lw;
+            p.annotCanvas.height = lh;
+            p.needsRepaint = true;
+            p.annotBaseDirty = true;
+          }
+          if (p.annotCanvas.style.opacity !== '') {
+            p.annotCanvas.style.opacity = '';
+          }
+        }
       }
     }
 
@@ -3430,6 +3665,7 @@ class VeditorApp {
       p.geomKey = geomKey;
       p.needsRaster = true;
       p.needsRepaint = true;
+      p.annotBaseDirty = true;
     }
   }
 
@@ -3478,6 +3714,25 @@ class VeditorApp {
       ctx.translate(-ox * dpr, -oy * dpr);
       annotationEngine.stampSingleAnnotation(ctx, ann, scale);
       ctx.restore();
+
+      // Keep the lightweight full-page fallback preview in sync at O(1) cost so
+      // newly drawn strokes stay visible immediately if the user fast-scrolls.
+      if (p.annotCanvas.width > 1 && p.annotCanvas.height > 1 && !p.annotBaseDirty) {
+        const layout = viewportManager.getLayout(pageIndex);
+        const cssW = layout ? layout.width : (parseFloat(p.annotCanvas.style.width) || p.annotCanvas.width);
+        const basePageW = cssW / Math.max(store.zoom, 0.0001);
+        const baseScale = basePageW > 0 ? p.annotCanvas.width / basePageW : scale;
+        const baseCtx = p.annotCanvas.getContext('2d');
+        if (baseCtx) {
+          baseCtx.save();
+          baseCtx.setTransform(1, 0, 0, 1, 0, 0);
+          annotationEngine.stampSingleAnnotation(baseCtx, ann, baseScale);
+          baseCtx.restore();
+        }
+      } else {
+        p.annotBaseDirty = true;
+        this.scheduleBaseAnnotationSync(pageIndex, 140);
+      }
       return true;
     }
 
@@ -3516,39 +3771,39 @@ class VeditorApp {
     return false;
   }
 
-  private repaintPageAnnotations(
+  private paintBaseAnnotationCanvas(
     pageIndex: number,
     p: {
       annotCanvas: HTMLCanvasElement;
-      annotChunkCanvas?: HTMLCanvasElement;
-      scratchCanvas: HTMLCanvasElement;
+      annotBaseDirty?: boolean;
     },
+    lightweight: boolean,
     dirtyPageBox?: { x: number; y: number; width: number; height: number } | null
-  ) {
-    // When the High-DPI Viewport Annotation Chunk is active, skip rendering onto
-    // the hidden full-page annotCanvas underneath (saves 50% CPU and 100% full-page annotCanvas VRAM).
-    if (p.annotChunkCanvas && p.annotChunkCanvas.style.display === 'block' && p.annotChunkCanvas.width > 1) {
-      this.repaintAnnotationChunk(pageIndex, p, dirtyPageBox);
-      return;
-    }
-
+  ): void {
     if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
       if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
         p.annotCanvas.width = 0;
         p.annotCanvas.height = 0;
       }
-      if (!pointerHandler.isPointerDown) {
-        this.updateCoveredLinksOnPage(pageIndex);
-      }
+      p.annotBaseDirty = false;
       return;
     }
 
     const layout = viewportManager.getLayout(pageIndex);
-    if ((p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) && layout) {
-      const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
-      p.annotCanvas.width = Math.max(1, Math.round(layout.width * dpr));
-      p.annotCanvas.height = Math.max(1, Math.round(layout.height * dpr));
+    let resized = false;
+    if (layout) {
+      const dpr = lightweight
+        ? resolveChunkBaseAnnotationDpr(layout.width, layout.height)
+        : resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+      const targetW = Math.max(1, Math.round(layout.width * dpr));
+      const targetH = Math.max(1, Math.round(layout.height * dpr));
+      if (p.annotCanvas.width !== targetW || p.annotCanvas.height !== targetH) {
+        p.annotCanvas.width = targetW;
+        p.annotCanvas.height = targetH;
+        resized = true;
+      }
     }
+
     const cssW = layout ? layout.width : (parseFloat(p.annotCanvas.style.width) || p.annotCanvas.width);
     const baseW = cssW / Math.max(store.zoom, 0.0001);
     const scale = baseW > 0 && p.annotCanvas.width > 1
@@ -3559,7 +3814,7 @@ class VeditorApp {
     if (annCtx && p.annotCanvas.width > 1 && p.annotCanvas.height > 1) {
       const dragIds = pointerHandler.getSelectDragExcludedIds(pageIndex);
 
-      if (dirtyPageBox && (store.selectedAnnotationIds.size === 0 || (isElectron() && Boolean(dragIds && dragIds.size > 0)))) {
+      if (!resized && dirtyPageBox && (store.selectedAnnotationIds.size === 0 || (isElectron() && Boolean(dragIds && dragIds.size > 0)))) {
         const dx = Math.max(0, Math.floor(dirtyPageBox.x * scale) - 6);
         const dy = Math.max(0, Math.floor(dirtyPageBox.y * scale) - 6);
         const dr = Math.min(p.annotCanvas.width, Math.ceil((dirtyPageBox.x + dirtyPageBox.width) * scale) + 6);
@@ -3583,6 +3838,7 @@ class VeditorApp {
           annotationEngine.renderAnnotationsToCanvas(annCtx, pageIndex, scale, dragIds, dirtyPageBox);
           annCtx.restore();
         }
+        p.annotBaseDirty = false;
         return;
       }
 
@@ -3614,6 +3870,41 @@ class VeditorApp {
         }
       }
     }
+    p.annotBaseDirty = false;
+  }
+
+  private repaintPageAnnotations(
+    pageIndex: number,
+    p: {
+      annotCanvas: HTMLCanvasElement;
+      annotChunkCanvas?: HTMLCanvasElement;
+      scratchCanvas: HTMLCanvasElement;
+      annotBaseDirty?: boolean;
+    },
+    dirtyPageBox?: { x: number; y: number; width: number; height: number } | null
+  ) {
+    // When the High-DPI Viewport Annotation Chunk is active, repaint the sharp
+    // chunk immediately and defer the lightweight base fallback refresh to idle
+    // so live drawing/dragging stays zero-overhead while scrolling stays instant.
+    if (p.annotChunkCanvas && p.annotChunkCanvas.style.display === 'block' && p.annotChunkCanvas.width > 1) {
+      this.repaintAnnotationChunk(pageIndex, p, dirtyPageBox);
+      if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
+        if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
+          p.annotCanvas.width = 0;
+          p.annotCanvas.height = 0;
+        }
+        p.annotBaseDirty = false;
+      } else {
+        p.annotBaseDirty = true;
+        this.scheduleBaseAnnotationSync(pageIndex, 160);
+      }
+      return;
+    }
+
+    const rot = store.pageRotations[pageIndex] || 0;
+    const useChunk = pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot);
+    this.setAnnotationLayerVisibility(p, 'base');
+    this.paintBaseAnnotationCanvas(pageIndex, p, useChunk, dirtyPageBox);
     if (!pointerHandler.isPointerDown) {
       this.updateCoveredLinksOnPage(pageIndex);
     }

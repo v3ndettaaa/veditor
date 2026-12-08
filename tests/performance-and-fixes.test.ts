@@ -30,7 +30,11 @@ import {
   uint8ArrayToBase64,
   base64ToUint8Array
 } from '../src/utils/pdf-url';
-import { computePlaceholderShellRange } from '../src/core/viewport';
+import {
+  computePlaceholderShellRange,
+  computeOnScreenLeadMargin,
+  classifyScrollFastMode
+} from '../src/core/viewport';
 import type { Annotation, PenAnnotation, StickyNoteAnnotation, TextAnnotation } from '../src/core/types';
 
 describe('Fix 2: Sticky Note Zero-Lag Eraser & Full Tool Parity', () => {
@@ -385,5 +389,41 @@ describe('Fix 6: Seamless Placeholder Scroll, Zero Black Blinks, & Electron Linu
     expect(preloadCjs).toContain('setVisualZoomLevelLimits(1, 3)');
     expect(preloadCjs).toContain('kineticScrolling');
     expect(preloadCjs).toContain('Math.trunc(carryY)');
+  });
+
+  it('keeps single mouse-wheel ticks and reading-speed scrolls out of fast-scroll deferral while still catching flings', () => {
+    // Single 100px mouse-wheel tick should NOT defer annotation/page rendering
+    const wheelTick = classifyScrollFastMode({ distPx: 100, dtMs: 120, isKineticCoast: false, fastStreak: 0 });
+    expect(wheelTick.isFast).toBe(false);
+    expect(wheelTick.nextFastStreak).toBe(0);
+
+    // First isolated brisk tick (~100px in 40ms) increments streak without immediately stalling
+    const firstRapid = classifyScrollFastMode({ distPx: 100, dtMs: 40, isKineticCoast: false, fastStreak: 0 });
+    expect(firstRapid.isFast).toBe(false);
+    expect(firstRapid.nextFastStreak).toBe(1);
+
+    // Second consecutive rapid tick engages fast-scroll deferral
+    const secondRapid = classifyScrollFastMode({
+      distPx: 100,
+      dtMs: 40,
+      isKineticCoast: false,
+      fastStreak: firstRapid.nextFastStreak
+    });
+    expect(secondRapid.isFast).toBe(true);
+    expect(secondRapid.nextFastStreak).toBe(2);
+
+    // Massive scrollbar jump or active kinetic coast engages fast-scroll immediately
+    expect(classifyScrollFastMode({ distPx: 320, dtMs: 16, isKineticCoast: false, fastStreak: 0 }).isFast).toBe(true);
+    expect(classifyScrollFastMode({ distPx: 12, dtMs: 16, isKineticCoast: true, fastStreak: 0 }).isFast).toBe(true);
+
+    // Reading-speed trackpad pan stays live (zero settle lag)
+    expect(classifyScrollFastMode({ distPx: 18, dtMs: 16, isKineticCoast: false, fastStreak: 0 }).isFast).toBe(false);
+  });
+
+  it('computes a generous bounded on-screen lead-in margin so approaching pages are painted before entering view', () => {
+    expect(computeOnScreenLeadMargin(500)).toBe(240);
+    expect(computeOnScreenLeadMargin(1000)).toBe(350);
+    expect(computeOnScreenLeadMargin(2000)).toBe(480);
+    expect(computeOnScreenLeadMargin(0)).toBe(240);
   });
 });

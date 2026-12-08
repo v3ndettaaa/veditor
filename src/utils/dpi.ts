@@ -35,6 +35,17 @@ export const ADAPTIVE_CANVAS_MAX_PIXELS = 3072 * 3072;
 export const ELECTRON_CANVAS_MAX_DIMENSION = 2560;
 export const ELECTRON_CANVAS_MAX_PIXELS = 2048 * 2048;
 
+/**
+ * Lightweight full-page base annotation preview ceilings used underneath
+ * High-DPI viewport chunks so preloaded pages and mid-scroll panning always
+ * show committed annotations immediately with zero delay while keeping VRAM
+ * bounded (~4 MB on Electron, ~6 MB on Web/Tauri per annotated page).
+ */
+export const CHUNK_BASE_ANNOT_MAX_DIMENSION = 1536;
+export const CHUNK_BASE_ANNOT_MAX_PIXELS = 1280 * 1280;
+export const ELECTRON_CHUNK_BASE_ANNOT_MAX_DIMENSION = 1280;
+export const ELECTRON_CHUNK_BASE_ANNOT_MAX_PIXELS = 1024 * 1024;
+
 export function getDevicePixelRatio(): number {
   if (typeof window !== 'undefined' && window.devicePixelRatio) {
     return window.devicePixelRatio;
@@ -111,6 +122,31 @@ export function resolveAdaptiveCanvasDpr(
   const area = (cssWidth * mult) * (cssHeight * mult);
   if (area > ADAPTIVE_CANVAS_MAX_PIXELS && area > 0) {
     mult *= Math.sqrt(ADAPTIVE_CANVAS_MAX_PIXELS / area);
+  }
+  return mult;
+}
+
+/**
+ * Computes a VRAM-bounded backing-store multiplier for the lightweight
+ * full-page annotation preview kept beneath High-DPI viewport chunks.
+ * Guarantees annotations are always pre-painted on loaded pages and never
+ * disappear when scrolling past a chunk boundary.
+ */
+export function resolveChunkBaseAnnotationDpr(
+  cssWidth: number,
+  cssHeight: number,
+  electron: boolean = isElectron()
+): number {
+  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight) || cssWidth <= 0 || cssHeight <= 0) {
+    return 1;
+  }
+  const maxDim = electron ? ELECTRON_CHUNK_BASE_ANNOT_MAX_DIMENSION : CHUNK_BASE_ANNOT_MAX_DIMENSION;
+  const maxPixels = electron ? ELECTRON_CHUNK_BASE_ANNOT_MAX_PIXELS : CHUNK_BASE_ANNOT_MAX_PIXELS;
+  const rawDpr = electron ? 1.5 : 1.75;
+  let mult = clampRenderMultiplier(cssWidth, cssHeight, rawDpr, maxDim);
+  const area = (cssWidth * mult) * (cssHeight * mult);
+  if (area > maxPixels && area > 0) {
+    mult *= Math.sqrt(maxPixels / area);
   }
   return mult;
 }

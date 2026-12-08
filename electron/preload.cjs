@@ -183,8 +183,8 @@ window.addEventListener('DOMContentLoaded', () => {
   const SWIPE_RESET_GAP_MS = 180;  // Tolerate brief main-thread stalls mid-swipe
   const SAMPLE_WINDOW_MS = 110;    // Sliding window anchored to last wheel sample
   const MIN_FLING_SPEED = 0.45;    // px/ms threshold (~450 px/s) to engage fallback coast
-  const BRISK_SWIPE_SPEED = 0.3;   // px/ms threshold to defer heavy page renders mid-swipe
-  const BRISK_SWIPE_DIST = 90;     // px cumulative swipe threshold to defer renders
+  const BRISK_SWIPE_SPEED = 0.42;  // px/ms threshold to defer heavy page renders mid-swipe
+  const BRISK_SWIPE_DIST = 180;    // px cumulative swipe threshold (with active motion) to defer renders
   const MAX_FLING_SPEED = 24;      // px/ms safety clamp
   const STOP_SPEED = 0.04;         // px/ms rest threshold (~0.33px/frame @ 120Hz)
   const MAX_FRAME_DT_MS = 24;      // Cap dt so frame spikes consume zero momentum energy
@@ -503,7 +503,7 @@ window.addEventListener('DOMContentLoaded', () => {
           decelStreak = 0;
         }
         lastInstSpeed = instSpeed;
-        if (instSpeed >= BRISK_SWIPE_SPEED || gestureTravelPx >= BRISK_SWIPE_DIST) {
+        if (instSpeed >= BRISK_SWIPE_SPEED || (gestureTravelPx >= BRISK_SWIPE_DIST && instSpeed >= 0.22)) {
           markKineticScrolling(scroller);
         }
       }

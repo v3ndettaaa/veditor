@@ -87,6 +87,55 @@ export function computePlaceholderShellRange(
   };
 }
 
+/**
+ * Pixel lead-in margin above and below the viewport used to promote approaching
+ * pages into the immediate on-screen set before their first pixel enters view,
+ * ensuring cached pages and annotations are already painted with zero pop-in.
+ */
+export function computeOnScreenLeadMargin(viewHeight: number): number {
+  if (!Number.isFinite(viewHeight) || viewHeight <= 0) return 240;
+  return Math.max(240, Math.min(480, Math.round(viewHeight * 0.35)));
+}
+
+/**
+ * Classifies whether a scroll event represents sustained fast/fling scrolling
+ * (where heavy PDF.js worker renders and canvas teardowns should be deferred)
+ * versus normal mouse-wheel or reading-speed scrolling (where pages and
+ * annotations should mount and update immediately with zero settle delay).
+ */
+export function classifyScrollFastMode(params: {
+  distPx: number;
+  dtMs: number;
+  isKineticCoast: boolean;
+  fastStreak: number;
+}): { isFast: boolean; nextFastStreak: number } {
+  const { distPx, dtMs, isKineticCoast, fastStreak } = params;
+  if (isKineticCoast) {
+    return { isFast: true, nextFastStreak: Math.max(2, fastStreak + 1) };
+  }
+  const safeDt = Math.max(1, Number.isFinite(dtMs) ? dtMs : 16);
+  const safeDist = Math.max(0, Number.isFinite(distPx) ? distPx : 0);
+  const velocity = safeDist / safeDt;
+
+  // Immediate massive jump (e.g. scrollbar drag, PgDn burst, rapid flick)
+  if (safeDist > 280) {
+    return { isFast: true, nextFastStreak: fastStreak + 1 };
+  }
+
+  // Track consecutive rapid scroll events while ignoring isolated single
+  // mouse-wheel notches (~100-120px) and gentle trackpad reading scrolls.
+  const isRapidTick = safeDt < 90 && velocity > 1.35 && safeDist > 24;
+  if (isRapidTick) {
+    const nextStreak = fastStreak + 1;
+    return {
+      isFast: nextStreak >= 2 || safeDist > 170,
+      nextFastStreak: nextStreak
+    };
+  }
+
+  return { isFast: false, nextFastStreak: 0 };
+}
+
 export interface ZoomGestureTransformState {
   baseZoom: number;
   scale: number;
@@ -400,8 +449,8 @@ export class ViewportManager {
     const viewH = this._scrollContainer.clientHeight / this._previewScale;
     const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
 
-    // Immediate on-screen window (plus 140px lead-in so a page edge entering view is already hot)
-    const onScreenMargin = 140;
+    // Immediate on-screen window (plus generous lead-in so approaching pages are already hot)
+    const onScreenMargin = computeOnScreenLeadMargin(viewH);
     const newOnScreen = new Set<number>();
     const newVisible = new Set<number>();
     let centerPage = 0;
