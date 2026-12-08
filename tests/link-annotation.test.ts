@@ -1,10 +1,19 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFString } from 'pdf-lib';
-import type { DocumentSession } from '../src/core/types';
+import type { DocumentSession, LinkAnnotation } from '../src/core/types';
 import { store } from '../src/core/store';
 import { PDFEngine } from '../src/core/pdf-engine';
 import { pdfExporter } from '../src/io/export-pdf';
-import { createLinkAnnotation, defaultLinkLabel, normalizeLinkUrl } from '../src/annotations/tools/link';
+import {
+  LINK_ICONS,
+  LINK_STYLES,
+  contrastTextColor,
+  createLinkAnnotation,
+  defaultLinkLabel,
+  linkTool,
+  normalizeLinkUrl,
+  shouldFollowLinkOnSelectUp,
+} from '../src/annotations/tools/link';
 
 afterEach(() => {
   store.setActiveDocument(null);
@@ -125,5 +134,147 @@ describe('Link tool model, normalization, and native PDF export', () => {
     const extractedLinks = extracted.filter((e) => e.annotation.type === 'link');
     expect(extractedLinks).toHaveLength(2);
     expect(extractedLinks.map((e) => e.annotation.id)).toEqual(['link_page_1', 'link_url_1']);
+  });
+
+  it('supports all 6 styles, 10 icons, contrast text color, and round-trips full link customization', async () => {
+    expect(contrastTextColor('#0f172a')).toBe('#ffffff');
+    expect(contrastTextColor('#2563eb')).toBe('#ffffff');
+    expect(contrastTextColor('#fef08a')).toBe('#0f172a');
+
+    const mockCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      setLineDash: vi.fn(),
+      measureText: vi.fn((t: string) => ({ width: t.length * 6 })),
+      fillText: vi.fn(),
+      shadowColor: '',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'round',
+      lineJoin: 'round',
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'middle',
+      globalAlpha: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    for (const st of LINK_STYLES) {
+      for (const ic of LINK_ICONS) {
+        const ann = createLinkAnnotation({
+          pageIndex: 0,
+          targetType: 'url',
+          url: 'https://example.com',
+          label: `Style ${st}`,
+          subtitle: 'Secondary note',
+          style: st,
+          icon: ic,
+          iconPosition: ic === 'star' ? 'right' : 'left',
+          borderStyle: 'dashed',
+          borderWidth: 2,
+          cornerRadius: 10,
+          fontWeight: 'normal',
+          textAlign: 'center',
+          shadow: true,
+        });
+        expect(() => linkTool.renderToCanvas(mockCtx, ann, 1.5, st === 'invisible')).not.toThrow();
+      }
+    }
+
+    // Export + extract round-trip of all customization fields
+    const srcDoc = await PDFDocument.create();
+    srcDoc.addPage([612, 792]);
+    srcDoc.addPage([612, 792]);
+    const baseBytes = await srcDoc.save();
+
+    const customLink = createLinkAnnotation({
+      id: 'link_custom_full',
+      pageIndex: 0,
+      targetType: 'page',
+      targetPageIndex: 1,
+      targetOffsetYRatio: 0.5,
+      label: 'Chapter 2',
+      subtitle: 'Scroll to middle',
+      style: 'solid',
+      color: '#7c3aed',
+      textColor: '#fef08a',
+      fillOpacity: 0.9,
+      borderWidth: 2,
+      borderStyle: 'dashed',
+      cornerRadius: 14,
+      fontSize: 15,
+      fontWeight: 'bold',
+      textAlign: 'center',
+      icon: 'bookmark',
+      iconPosition: 'right',
+      shadow: true,
+      box: { x: 80, y: 120, width: 220, height: 48 },
+    });
+
+    const session: DocumentSession = {
+      id: 'link-custom-roundtrip',
+      name: 'custom-links.pdf',
+      fileData: baseBytes,
+      pageCount: 2,
+      pages: [
+        { pageIndex: 0, pageNumber: 1, width: 612, height: 792, originalWidth: 612, originalHeight: 792, rotation: 0 },
+        { pageIndex: 1, pageNumber: 2, width: 612, height: 792, originalWidth: 612, originalHeight: 792, rotation: 0 },
+      ],
+      bookmarks: [],
+      annotations: { 0: [customLink], 1: [] },
+      layers: {},
+      activePageIndex: 0,
+      createdAt: 0,
+      lastModifiedAt: 0,
+    };
+    store.setActiveDocument(session);
+
+    const savedBytes = await pdfExporter.exportPDF({ flatten: false, dpi: 150 });
+    const extracted = await new PDFEngine().extractNativeAnnotations(savedBytes);
+    const rt = extracted.find((e) => e.annotation.id === 'link_custom_full')?.annotation as LinkAnnotation;
+    expect(rt).toBeDefined();
+    expect(rt.style).toBe('solid');
+    expect(rt.color).toBe('#7c3aed');
+    expect(rt.textColor).toBe('#fef08a');
+    expect(rt.fillOpacity).toBe(0.9);
+    expect(rt.borderWidth).toBe(2);
+    expect(rt.borderStyle).toBe('dashed');
+    expect(rt.cornerRadius).toBe(14);
+    expect(rt.fontSize).toBe(15);
+    expect(rt.fontWeight).toBe('bold');
+    expect(rt.textAlign).toBe('center');
+    expect(rt.icon).toBe('bookmark');
+    expect(rt.iconPosition).toBe('right');
+    expect(rt.shadow).toBe(true);
+    expect(rt.subtitle).toBe('Scroll to middle');
+    expect(rt.targetOffsetYRatio).toBe(0.5);
+  });
+
+  it('determines Select-tool link clickability cleanly: clicks follow, drags/Shift-clicks/handles do not', () => {
+    // Clean primary click (< 4pt movement) follows link (even if locked)
+    expect(shouldFollowLinkOnSelectUp({ hasPendingLink: true, movedDist: 1.5, button: 0 })).toBe(true);
+    // Dragging to reposition (>= 4pt) transforms instead of following
+    expect(shouldFollowLinkOnSelectUp({ hasPendingLink: true, movedDist: 8, button: 0 })).toBe(false);
+    // Shift/additive multi-select does not follow
+    expect(shouldFollowLinkOnSelectUp({ hasPendingLink: true, movedDist: 0, additive: true, button: 0 })).toBe(false);
+    // Grabbing resize/rotate handle does not follow
+    expect(shouldFollowLinkOnSelectUp({ hasPendingLink: true, movedDist: 0, isHandleDrag: true, button: 0 })).toBe(false);
+    // Right-click / non-primary button opens context menu instead of following
+    expect(shouldFollowLinkOnSelectUp({ hasPendingLink: true, movedDist: 0, button: 2 })).toBe(false);
   });
 });

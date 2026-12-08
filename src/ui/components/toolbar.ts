@@ -69,8 +69,9 @@ export const TOOL_SHORT_LABELS_FA: Record<string, string> = {
   scratchpad: 'چرک‌نویس شناور'
 };
 
-export function getToolShortLabel(id: string): string {
-  if (store.appSettings.language === 'fa') {
+export function getToolShortLabel(id: string, lang?: 'en' | 'fa'): string {
+  const effLang = lang ?? (store.appSettings.language === 'fa' ? 'fa' : 'en');
+  if (effLang === 'fa') {
     return TOOL_SHORT_LABELS_FA[id] ?? TOOL_SHORT_LABELS[id] ?? id;
   }
   return TOOL_SHORT_LABELS[id] ?? id;

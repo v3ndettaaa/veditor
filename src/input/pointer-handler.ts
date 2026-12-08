@@ -47,7 +47,7 @@ import {
   hitTestStickyNoteEmbeddedItem
 } from '../annotations/tools/sticky-note';
 import { stampTool } from '../annotations/tools/stamp';
-import { createLinkAnnotation } from '../annotations/tools/link';
+import { createLinkAnnotation, shouldFollowLinkOnSelectUp } from '../annotations/tools/link';
 import { measureTool } from '../annotations/tools/measure';
 import { pdfEngine } from '../core/pdf-engine';
 import { resolveAnnotationFontFamily } from '../core/fonts';
@@ -199,6 +199,13 @@ export class PointerHandler {
   private _stickyCreateDrag: { pageIndex: number; start: Point; current: Point } | null = null;
   /** Drag-to-size or click-to-place state when creating a new Link button. */
   private _linkDrag: { pageIndex: number; start: Point; current: Point } | null = null;
+  /** Tracks a primary click on a Link annotation under Select tool so tiny clicks follow the link while drags transform it. */
+  private _pendingLinkClick: {
+    link: LinkAnnotation;
+    pageIndex: number;
+    startPt: Point;
+    wasAlreadySelected: boolean;
+  } | null = null;
   /** Tracks active polygon creation inside an expanded Sticky Note mini-board. */
   private _activeStickyPolygonNoteId: string | null = null;
   /** Tracks active multi-point measure creation inside an expanded Sticky Note mini-board. */
@@ -1992,6 +1999,33 @@ export class PointerHandler {
         // must not start a drag — otherwise multi-selecting for bulk delete
         // is impossible once something is already selected.
         const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+        const selectedOnPage = store.selectedAnnotationIds.size > 0
+          ? pageAnns.filter(a => store.selectedAnnotationIds.has(a.id))
+          : [];
+        const activeHandleHit = !additive && selectedOnPage.length > 0
+          ? selectionManager.hitTestSelection(pt, selectedOnPage, store.zoom * this.renderDpr())
+          : null;
+        if (
+          e.button === 0 &&
+          !additive &&
+          (!activeHandleHit || activeHandleHit === 'body') &&
+          hitBeforeDrag?.type === 'link'
+        ) {
+          const wasAlreadySelected = store.selectedAnnotationIds.has(hitBeforeDrag.id);
+          this._pendingLinkClick = {
+            link: hitBeforeDrag,
+            pageIndex,
+            startPt: { x: pt.x, y: pt.y },
+            wasAlreadySelected,
+          };
+          if (!wasAlreadySelected) {
+            store.setTextSelection(null);
+            store.selectAnnotation(hitBeforeDrag.id, false);
+          }
+        } else {
+          this._pendingLinkClick = null;
+        }
+
         // 1. Grab a transform handle or the selection body to start a drag.
         if (!additive && this.tryBeginSelectDrag(pt, pageIndex, scratchCanvas)) {
           store.setTextSelection(null);
@@ -3520,10 +3554,43 @@ export class PointerHandler {
       case 'select':
       case 'lasso': {
         const dragBeforeCommit = this._selectDrag;
+        const pendingLink = this._pendingLinkClick;
+        this._pendingLinkClick = null;
         const clickUpPt = this.getPointInPage(_e, scratchCanvas);
         const wasTinyClick = dragBeforeCommit
           ? distance(dragBeforeCommit.startPt, clickUpPt) < 4
           : false;
+        const linkMovedDist = pendingLink
+          ? distance(pendingLink.startPt, clickUpPt)
+          : Infinity;
+        const isHandleDrag = Boolean(
+          dragBeforeCommit &&
+          dragBeforeCommit.handle !== 'body'
+        );
+        const additiveRelease = _e.shiftKey || _e.ctrlKey || _e.metaKey;
+
+        if (
+          tool === 'select' &&
+          pendingLink &&
+          shouldFollowLinkOnSelectUp({
+            hasPendingLink: true,
+            movedDist: linkMovedDist,
+            additive: additiveRelease,
+            isHandleDrag,
+            button: _e.button,
+          })
+        ) {
+          this.commitSelectDrag();
+          this._wasCollapsedNoteSelectedOnDown = null;
+          if (!pendingLink.wasAlreadySelected || pendingLink.link.targetType === 'page') {
+            store.clearSelection();
+            floatingPropsBar?.hideImmediate();
+          }
+          window.app?.followLinkAnnotation?.(pendingLink.link);
+          onNeedRepaint();
+          break;
+        }
+
         const didCommitSelect = this.commitSelectDrag();
         if (isElectron() && didCommitSelect && !this._textSelectDrag && !this._lasso && !this._marquee) {
           handledIncrementally = true;
@@ -3842,20 +3909,58 @@ export class PointerHandler {
           defaultPageIndex: defaultTargetPage,
           initial: {
             style: ts.linkStyle || 'button',
-            color: ts.linkColor || '#2563eb'
+            color: ts.linkColor || '#2563eb',
+            fontSize: ts.linkFontSize,
+            textColor: ts.linkTextColor,
+            fillOpacity: ts.linkFillOpacity,
+            borderWidth: ts.linkBorderWidth,
+            borderStyle: ts.linkBorderStyle,
+            cornerRadius: ts.linkCornerRadius,
+            fontWeight: ts.linkFontWeight,
+            textAlign: ts.linkTextAlign,
+            icon: ts.linkIcon,
+            iconPosition: ts.linkIconPosition,
+            shadow: ts.linkShadow,
           }
         }).then((res) => {
           if (!res) return;
-          store.updateToolSettings({ linkColor: res.color, linkStyle: res.style });
+          store.updateToolSettings({
+            linkColor: res.color,
+            linkStyle: res.style,
+            linkFontSize: res.fontSize,
+            linkTextColor: res.textColor,
+            linkFillOpacity: res.fillOpacity,
+            linkBorderWidth: res.borderWidth,
+            linkBorderStyle: res.borderStyle,
+            linkCornerRadius: res.cornerRadius,
+            linkFontWeight: res.fontWeight,
+            linkTextAlign: res.textAlign,
+            linkIcon: res.icon,
+            linkIconPosition: res.iconPosition,
+            linkShadow: res.shadow,
+          });
           const linkAnn = createLinkAnnotation({
             pageIndex,
             layerId: defaultLayerId,
             targetType: res.targetType,
             targetPageIndex: res.targetPageIndex,
+            targetOffsetYRatio: res.targetOffsetYRatio,
             url: res.url,
             label: res.label,
+            subtitle: res.subtitle,
             style: res.style,
             color: res.color,
+            textColor: res.textColor,
+            fillOpacity: res.fillOpacity,
+            borderWidth: res.borderWidth,
+            borderStyle: res.borderStyle,
+            cornerRadius: res.cornerRadius,
+            fontSize: res.fontSize,
+            fontWeight: res.fontWeight,
+            textAlign: res.textAlign,
+            icon: res.icon,
+            iconPosition: res.iconPosition,
+            shadow: res.shadow,
             ...(dragBox ? { box: dragBox } : { point: startPt })
           });
           history.execute(new AddAnnotationCommand(pageIndex, linkAnn));
@@ -4680,7 +4785,11 @@ export class PointerHandler {
       floatingPropsBar?.setHoverState(isNearOrOver);
 
       if (hit) {
-        this.setCanvasCursor(canvas, hit.startsWith('vertex:') ? 'crosshair' : (cursorByHandle[hit] || 'pointer'));
+        if (hit === 'body' && selected.length === 1 && selected[0].type === 'link') {
+          this.setCanvasCursor(canvas, 'pointer');
+        } else {
+          this.setCanvasCursor(canvas, hit.startsWith('vertex:') ? 'crosshair' : (cursorByHandle[hit] || 'pointer'));
+        }
         return;
       }
     }
@@ -4795,6 +4904,7 @@ export class PointerHandler {
       this._marquee = null;
       this._lasso = null;
       this._linkDrag = null;
+      this._pendingLinkClick = null;
       this._textSelectDrag = null;
       penTool.cancel();
       highlighterTool.cancel();

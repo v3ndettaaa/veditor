@@ -228,7 +228,21 @@ export interface StickyNoteAnnotation extends BaseAnnotation {
 
 export type LinkTargetType = 'page' | 'url';
 
-export type LinkVisualStyle = 'button' | 'subtle' | 'invisible';
+export type LinkVisualStyle = 'button' | 'solid' | 'outline' | 'pill' | 'subtle' | 'invisible';
+
+export type LinkIconType =
+  | 'auto'
+  | 'none'
+  | 'arrow-right'
+  | 'external'
+  | 'bookmark'
+  | 'star'
+  | 'home'
+  | 'info'
+  | 'globe'
+  | 'play';
+
+export type LinkBorderStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface LinkAnnotation extends BaseAnnotation {
   type: 'link';
@@ -240,6 +254,18 @@ export interface LinkAnnotation extends BaseAnnotation {
   style: LinkVisualStyle;
   color: string;
   fontSize: number;
+  textColor?: string;
+  fillColor?: string;
+  fillOpacity?: number;
+  borderWidth?: number;
+  borderStyle?: LinkBorderStyle;
+  cornerRadius?: number;
+  fontWeight?: 'normal' | 'bold';
+  textAlign?: 'left' | 'center' | 'right';
+  icon?: LinkIconType;
+  iconPosition?: 'left' | 'right';
+  shadow?: boolean;
+  subtitle?: string;
 }
 
 export type Annotation =
@@ -614,6 +640,17 @@ export interface ToolSettings {
   noteAuthor: string;
   linkColor?: string;
   linkStyle?: LinkVisualStyle;
+  linkFontSize?: number;
+  linkTextColor?: string;
+  linkFillOpacity?: number;
+  linkBorderWidth?: number;
+  linkBorderStyle?: LinkBorderStyle;
+  linkCornerRadius?: number;
+  linkFontWeight?: 'normal' | 'bold';
+  linkTextAlign?: 'left' | 'center' | 'right';
+  linkIcon?: LinkIconType;
+  linkIconPosition?: 'left' | 'right';
+  linkShadow?: boolean;
   /**
    * Per-tool: constrain the tool's segments to 15° increments. Lives here (and
    * not in AppSettings) because it is a drawing option of the shape tools, so

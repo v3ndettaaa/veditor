@@ -130,6 +130,15 @@ class StateStore {
     noteAuthor: '',
     linkColor: '#2563eb',
     linkStyle: 'button',
+    linkFontSize: 11,
+    linkBorderWidth: 1,
+    linkBorderStyle: 'solid',
+    linkCornerRadius: 6,
+    linkFontWeight: 'bold',
+    linkTextAlign: 'left',
+    linkIcon: 'auto',
+    linkIconPosition: 'left',
+    linkShadow: false,
     snapAngle15: {},
     connectLines: {}
   };

@@ -146,7 +146,7 @@ export class FloatingPropsBarComponent {
     }, 250);
   }
 
-  private hideImmediate(): void {
+  public hideImmediate(): void {
     this._container.classList.add('is-hidden');
     this._isVisible = false;
   }
@@ -408,12 +408,41 @@ export class FloatingPropsBarComponent {
         ${isSingleLink ? `
           <div class="props-bar-divider"></div>
           <div class="props-bar-group">
+            <select id="fp-link-style-select" class="props-pill-btn" style="padding:3px 6px; font-size:11px; height:24px;" title="${tr('Link visual style', 'سبک نمایش لینک')}">
+              <option value="button" ${(first as LinkAnnotation).style === 'button' ? 'selected' : ''}>${tr('Button', 'دکمه')}</option>
+              <option value="solid" ${(first as LinkAnnotation).style === 'solid' ? 'selected' : ''}>${tr('Solid', 'توپر')}</option>
+              <option value="outline" ${(first as LinkAnnotation).style === 'outline' ? 'selected' : ''}>${tr('Outline', 'کادر')}</option>
+              <option value="pill" ${(first as LinkAnnotation).style === 'pill' ? 'selected' : ''}>${tr('Pill', 'کپسولی')}</option>
+              <option value="subtle" ${(first as LinkAnnotation).style === 'subtle' ? 'selected' : ''}>${tr('Subtle', 'زیرخط')}</option>
+              <option value="invisible" ${(first as LinkAnnotation).style === 'invisible' ? 'selected' : ''}>${tr('Invisible', 'نامرئی')}</option>
+            </select>
+            <label class="props-color-bubble-wrap" title="${tr('Text color override', 'رنگ متن لینک')}">
+              <span class="props-color-bubble" style="background-color: ${(first as LinkAnnotation).textColor || (first as LinkAnnotation).color || '#2563eb'}; width: 16px; height: 16px;"></span>
+              <input type="color" class="props-native-color-picker" id="fp-link-textcolor-picker" value="${this.ensureHex((first as LinkAnnotation).textColor || (first as LinkAnnotation).color || '#2563eb')}">
+            </label>
+            <button class="props-pill-btn ${(first as LinkAnnotation).fontWeight !== 'normal' ? 'active' : ''}" id="fp-link-bold-btn" style="min-width:24px; font-weight:700;" title="${tr('Bold text', 'متن ضخیم')}">
+              B
+            </button>
+            <button class="props-pill-btn ${(first as LinkAnnotation).shadow ? 'active' : ''}" id="fp-link-shadow-btn" title="${tr('Toggle shadow', 'سایه دکمه')}">
+              ${tr('Shadow', 'سایه')}
+            </button>
+            ${(first as LinkAnnotation).style !== 'pill' && (first as LinkAnnotation).style !== 'invisible' ? `
+              <div class="props-num-badge" title="${tr('Corner radius (0-24px)', 'گردی گوشه (۰ تا ۲۴)')}">
+                <input type="number" class="props-num-input fp-live-input" id="fp-link-radius-input"
+                       min="0" max="24" step="1" value="${Math.round((first as LinkAnnotation).cornerRadius ?? 6)}"
+                       aria-label="${tr('Link corner radius', 'گردی گوشه لینک')}">
+                <span class="props-num-unit">px</span>
+              </div>
+            ` : ''}
+          </div>
+          <div class="props-bar-divider"></div>
+          <div class="props-bar-group">
             <button class="props-pill-btn" id="fp-follow-link-btn" title="${(first as LinkAnnotation).targetType === 'page' ? tr(`Go to Page ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`, `رفتن به صفحه ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`) : ((first as LinkAnnotation).url || tr('Open Link', 'باز کردن لینک'))}">
               ${(first as LinkAnnotation).targetType === 'page'
                 ? tr(`Go to Page ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`, `صفحه ${((first as LinkAnnotation).targetPageIndex ?? 0) + 1}`)
                 : tr('Open Link', 'باز کردن لینک')}
             </button>
-            <button class="props-pill-btn" id="fp-edit-link-btn" title="${tr('Edit link destination & label', 'ویرایش مقصد و متن لینک')}">
+            <button class="props-pill-btn" id="fp-edit-link-btn" title="${tr('Edit link destination, icon, border & label', 'ویرایش مقصد، آیکون و متن لینک')}">
               ${tr('Edit Link', 'ویرایش لینک')}
             </button>
           </div>
@@ -743,7 +772,68 @@ export class FloatingPropsBarComponent {
       this.updatePosition();
     });
 
-    // Link Follow & Edit buttons
+    // Link quick customization + Follow & Edit buttons
+    this._container.querySelector<HTMLSelectElement>('#fp-link-style-select')?.addEventListener('change', (e) => {
+      e.stopPropagation();
+      const first = selected[0];
+      if (!first || first.type !== 'link') return;
+      const newStyle = (e.target as HTMLSelectElement).value as LinkAnnotation['style'];
+      const next: LinkAnnotation = { ...first, style: newStyle, updatedAt: Date.now() };
+      store.updateToolSettings({ linkStyle: newStyle });
+      history.execute(new ModifyAnnotationCommand(first.pageIndex, first, next));
+      window.app?.repaintAllRenderedAnnotations();
+      this.renderContent();
+      this.updatePosition();
+    });
+
+    this._container.querySelector<HTMLInputElement>('#fp-link-textcolor-picker')?.addEventListener('input', (e) => {
+      e.stopPropagation();
+      const chosen = (e.target as HTMLInputElement).value;
+      const currentSelected = this.getSelectedAnnotations();
+      const first = currentSelected[0];
+      if (!first || first.type !== 'link') return;
+      const next: LinkAnnotation = { ...first, textColor: chosen, updatedAt: Date.now() };
+      store.updateToolSettings({ linkTextColor: chosen });
+      history.execute(new ModifyAnnotationCommand(first.pageIndex, first, next));
+      window.app?.repaintAllRenderedAnnotations();
+    });
+
+    this._container.querySelector('#fp-link-bold-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const first = selected[0];
+      if (!first || first.type !== 'link') return;
+      const nextWeight: 'normal' | 'bold' = first.fontWeight === 'normal' ? 'bold' : 'normal';
+      const next: LinkAnnotation = { ...first, fontWeight: nextWeight, updatedAt: Date.now() };
+      store.updateToolSettings({ linkFontWeight: nextWeight });
+      history.execute(new ModifyAnnotationCommand(first.pageIndex, first, next));
+      window.app?.repaintAllRenderedAnnotations();
+      this.renderContent();
+    });
+
+    this._container.querySelector('#fp-link-shadow-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const first = selected[0];
+      if (!first || first.type !== 'link') return;
+      const nextShadow = !first.shadow;
+      const next: LinkAnnotation = { ...first, shadow: nextShadow, updatedAt: Date.now() };
+      store.updateToolSettings({ linkShadow: nextShadow });
+      history.execute(new ModifyAnnotationCommand(first.pageIndex, first, next));
+      window.app?.repaintAllRenderedAnnotations();
+      this.renderContent();
+    });
+
+    this._container.querySelector<HTMLInputElement>('#fp-link-radius-input')?.addEventListener('change', (e) => {
+      e.stopPropagation();
+      const first = this.getSelectedAnnotations()[0];
+      if (!first || first.type !== 'link') return;
+      const val = Math.max(0, Math.min(24, Math.round(parseFloat((e.target as HTMLInputElement).value) || 0)));
+      const next: LinkAnnotation = { ...first, cornerRadius: val, updatedAt: Date.now() };
+      store.updateToolSettings({ linkCornerRadius: val });
+      history.execute(new ModifyAnnotationCommand(first.pageIndex, first, next));
+      window.app?.repaintAllRenderedAnnotations();
+      this.renderContent();
+    });
+
     this._container.querySelector('#fp-follow-link-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       const first = selected[0];
@@ -826,6 +916,15 @@ export class FloatingPropsBarComponent {
           updatedAt: Date.now()
         };
         store.updateToolSettings({ noteFontSize: nf });
+        history.execute(new ModifyAnnotationCommand(ann.pageIndex, a, next));
+      } else if (a.type === 'link') {
+        const nf = Math.max(8, Math.min(36, (a.fontSize || 11) + (delta > 0 ? 1 : -1)));
+        const next: LinkAnnotation = {
+          ...a,
+          fontSize: nf,
+          updatedAt: Date.now()
+        };
+        store.updateToolSettings({ linkFontSize: nf });
         history.execute(new ModifyAnnotationCommand(ann.pageIndex, a, next));
       } else if ('fontSize' in a) {
         const nf = Math.max(8, Math.min(120, (a.fontSize || 16) + delta * 2));

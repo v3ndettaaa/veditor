@@ -24,6 +24,12 @@ import {
   formatSlotSummary,
   getSlotPrimaryColor,
 } from '../../core/toolbar-slots';
+import {
+  getSearchTabMeta,
+  getSuggestedSearchChips,
+  highlightSearchMatch,
+  type SettingsSearchResult,
+} from './settings-search';
 
 export type SettingsTab =
   | 'appearance'
@@ -198,6 +204,7 @@ export function renderSettingsNav(activeTab: SettingsTab): string {
             >
               <span class="sg-nav-icon">${getIconSvg(item.icon, 15)}</span>
               <span class="sg-nav-label">${item.label}</span>
+              <span class="sg-nav-badge" data-tab-badge="${item.id}" hidden></span>
             </button>
           `
             )
@@ -221,6 +228,7 @@ function renderNote(text: string): string {
 function renderSwitchRow(opts: {
   id?: string;
   dataAttr?: string;
+  settingKey?: string;
   checked: boolean;
   title: string;
   desc: string;
@@ -233,9 +241,10 @@ function renderSwitchRow(opts: {
   ]
     .filter(Boolean)
     .join(' ');
+  const keyAttr = opts.settingKey ? ` data-setting-key="${opts.settingKey}"` : '';
 
   return `
-    <div class="sg-row sg-row-switch">
+    <div class="sg-row sg-row-switch"${keyAttr}>
       <div class="sg-row-body">
         <div class="sg-row-title">${opts.title}</div>
         <div class="sg-row-desc">${opts.desc}</div>
@@ -310,7 +319,7 @@ function renderAppearanceTab(app: AppSettings): string {
   return `
     <div class="sg-pane">
       <!-- Theme Studio Cards -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="theme">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Theme Atmosphere', 'پوسته و نورپردازی')}</h3>
         </div>
@@ -434,7 +443,7 @@ function renderAppearanceTab(app: AppSettings): string {
       </section>
 
       <!-- Accent Hue -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="accent-color">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Accent Brand Color', 'رنگ شاخص برنامه')}</h3>
           <span class="sg-meta-mono" id="accent-hex-display">${activeAccent}</span>
@@ -472,7 +481,7 @@ function renderAppearanceTab(app: AppSettings): string {
       </section>
 
       <!-- Paper Background Pattern -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="background-pattern">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Canvas Paper Overlay', 'الگوی کمکی پس‌زمینه')}</h3>
           <span class="sg-meta-quiet">${tr('Overlay guide for PDFs & notes', 'راهنمای بصری روی صفحات')}</span>
@@ -504,7 +513,7 @@ function renderAppearanceTab(app: AppSettings): string {
           <h3 class="sg-heading">${tr('Interface & Fullscreen', 'تراکم و تمام‌صفحه')}</h3>
         </div>
         <div class="sg-group">
-          <div class="sg-row">
+          <div class="sg-row" data-setting-key="interface-density">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Interface Density', 'تراکم عناصر رابط کاربری')}</div>
               <div class="sg-row-desc">${tr('Choose between airy studio spacing or tighter compact chrome for smaller screens.', 'انتخاب میان فضای باز و راحت یا چیدمان فشرده‌تر برای نمایشگرهای کوچک‌تر.')}</div>
@@ -527,6 +536,7 @@ function renderAppearanceTab(app: AppSettings): string {
 
           ${renderSwitchRow({
             dataAttr: 'data-fullscreen-autohide-toggle',
+            settingKey: 'fullscreen-autohide',
             checked: app.autoHideHeaderInFullscreen !== false,
             title: t('settings.autoHideFullscreen'),
             desc: t('settings.autoHideFullscreenDesc'),
@@ -536,7 +546,7 @@ function renderAppearanceTab(app: AppSettings): string {
             ),
           })}
 
-          <div class="sg-row">
+          <div class="sg-row" data-setting-key="window-controls">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Window Controls (Desktop)', 'دکمه‌های پنجره (دسکتاپ)')}</div>
               <div class="sg-row-desc">${tr('Show or hide Minimize, Maximize, and Close buttons in the top bar. Auto hides them on Hyprland and tiling window managers while keeping them on Windows and standard Linux desktops.', 'نمایش یا مخفی‌سازی دکمه‌های کوچک‌کردن، بزرگ‌کردن و بستن در نوار بالا. حالت خودکار در Hyprland و مدیرپنجره‌های کاشی‌کاری آن‌ها را مخفی و در ویندوز و دسکتاپ‌های استاندارد لینوکس نمایش می‌دهد.')}</div>
@@ -601,7 +611,7 @@ function renderToolbarTab(
   return `
     <div class="sg-pane">
       <!-- Dock Position Visual Diagrams -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="toolbar-position">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Dock Position', 'محل قرارگیری نوار ابزار')}</h3>
           <span class="sg-meta-quiet">${
@@ -643,6 +653,7 @@ function renderToolbarTab(
               <div class="sg-group" style="margin-top: 12px;">
                 ${renderSwitchRow({
                   id: 'toolbar-edge-bar-toggle',
+                  settingKey: 'toolbar-edge-bar',
                   checked: Boolean(app.toolbarEdgeBar),
                   title: tr('Integrated Full-Edge Bar', 'نوار ابزار یکپارچه تمام‌لبه'),
                   desc: tr(
@@ -660,7 +671,7 @@ function renderToolbarTab(
       </section>
 
       <!-- Tool Popover Opening Behavior -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="toolbar-popover-trigger">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Tool Popover Behavior', 'باز شدن پنجره تنظیمات ابزار')}</h3>
         </div>
@@ -689,7 +700,7 @@ function renderToolbarTab(
       </section>
 
       <!-- Unlimited Custom Tool Slots Picker (opens exact toolbar popover modal) -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="toolbar-custom-tool">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Add Custom Tool', 'افزودن ابزار دلخواه به نوار ابزار')}</h3>
           <span class="sg-meta-quiet">${tr('Click any tool to configure and add to toolbar', 'روی هر ابزار کلیک کنید تا تنظیمات آن باز شود و به نوار ابزار اضافه شود')}</span>
@@ -717,7 +728,7 @@ function renderToolbarTab(
       </section>
 
       <!-- Tools Visibility & Drag-and-Drop Ordering -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="toolbar-visible-order">
         <div class="sg-section-head">
           <div class="sg-section-head-left">
             <h3 class="sg-heading">${tr('Visible Tools & Order', 'ابزارهای فعال و ترتیب چیدمان')}</h3>
@@ -926,6 +937,7 @@ function renderInputTab(tools: ToolSettings): string {
         <div class="sg-group">
           ${renderSwitchRow({
             id: 'pressure-master-toggle',
+            settingKey: 'pressure-sensitivity',
             checked: pressureEnabled,
             title: tr('Dynamic Pressure Sensitivity', 'حساسیت پویا به فشار قلم'),
             desc: tr(
@@ -940,6 +952,7 @@ function renderInputTab(tools: ToolSettings): string {
 
           ${renderSwitchRow({
             id: 'mouse-pressure-toggle',
+            settingKey: 'mouse-pressure',
             checked: !!tools.mousePressureSimulation,
             title: tr('Simulate Pressure with Pointer Speed', 'شبیه‌سازی فشار با سرعت حرکت ماوس'),
             desc: tr(
@@ -955,7 +968,7 @@ function renderInputTab(tools: ToolSettings): string {
       </section>
 
       <!-- Visual Pressure Curve Picker -->
-      <section class="sg-section ${pressureEnabled ? '' : 'is-soft-disabled'}">
+      <section class="sg-section ${pressureEnabled ? '' : 'is-soft-disabled'}" data-setting-key="pressure-curve">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Pressure Response Curve', 'منحنی پاسخ‌دهی فشار')}</h3>
           <span class="sg-meta-quiet">${tr('Force → stroke width mapping', 'تبدیل فشار به ضخامت')}</span>
@@ -989,7 +1002,7 @@ function renderInputTab(tools: ToolSettings): string {
       </section>
 
       <!-- Dynamic Thickness Range -->
-      <section class="sg-section ${pressureEnabled ? '' : 'is-soft-disabled'}">
+      <section class="sg-section ${pressureEnabled ? '' : 'is-soft-disabled'}" data-setting-key="pressure-strength">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Pressure Thickness Range', 'دامنه تغییر ضخامت با فشار')}</h3>
         </div>
@@ -1024,7 +1037,7 @@ function renderInputTab(tools: ToolSettings): string {
           <h3 class="sg-heading">${tr('Stabilization & Stylus Hardware', 'لرزش‌گیر دست‌خط و سخت‌افزار قلم')}</h3>
         </div>
         <div class="sg-group">
-          <div class="sg-row sg-row-stacked">
+          <div class="sg-row sg-row-stacked" data-setting-key="stroke-smoothing">
             <div class="sg-row-top-split">
               <div class="sg-row-body">
                 <div class="sg-row-title">${tr('Stroke Smoothing', 'نرم‌سازی و لرزش‌گیر دست‌خط')}</div>
@@ -1055,6 +1068,7 @@ function renderInputTab(tools: ToolSettings): string {
 
           ${renderSwitchRow({
             id: 'touch-pan-toggle',
+            settingKey: 'touch-pan',
             checked: tools.touchPanEnabled !== false,
             title: tr('Finger Touch Pans Page (Stylus Draws)', 'جابه‌جایی صفحه با انگشت (نوشتن با قلم)'),
             desc: tr(
@@ -1069,6 +1083,7 @@ function renderInputTab(tools: ToolSettings): string {
 
           ${renderSwitchRow({
             id: 'palm-toggle',
+            settingKey: 'palm-rejection',
             checked: !!tools.palmRejectionEnabled,
             title: tr('Intelligent Palm Rejection', 'تشخیص هوشمند کف دست (Palm Rejection)'),
             desc: tr(
@@ -1083,6 +1098,7 @@ function renderInputTab(tools: ToolSettings): string {
 
           ${renderSwitchRow({
             id: 'inverted-eraser-toggle',
+            settingKey: 'inverted-eraser',
             checked: tools.stylusInvertedEraserEnabled !== false,
             title: tr('Stylus Inverted Tip & Barrel Eraser', 'پاک‌کن خودکار با دکمه یا تهِ قلم نوری'),
             desc: tr(
@@ -1095,7 +1111,7 @@ function renderInputTab(tools: ToolSettings): string {
             ),
           })}
 
-          <div class="sg-row sg-row-stacked">
+          <div class="sg-row sg-row-stacked" data-setting-key="spacebar-action">
             <div class="sg-row-top-split">
               <div class="sg-row-body">
                 <div class="sg-row-title">${tr('Spacebar Quick Action', 'عملکرد سریع کلید Space')}</div>
@@ -1193,7 +1209,7 @@ function renderShortcutsTab(
       <div class="sc-conflict-banner" id="shortcut-conflict" role="status" aria-live="polite"></div>
 
       <div class="sc-groups" id="shortcut-rows">
-        <section class="sc-group">
+        <section class="sc-group" data-setting-key="shortcuts-tools">
           <div class="sc-group-header">
             <span class="sc-group-icon">${getIconSvg('pen', 13)}</span>
             <span class="sc-group-title">${tr('Toolbar Tools (By Order)', 'ابزارهای نوار ابزار (به ترتیب)')}</span>
@@ -1203,7 +1219,7 @@ function renderShortcutsTab(
           </div>
         </section>
 
-        <section class="sc-group sc-group-ref">
+        <section class="sc-group sc-group-ref" data-setting-key="shortcuts-actions">
           <div class="sc-group-header">
             <span class="sc-group-icon">${getIconSvg('command', 13)}</span>
             <span class="sc-group-title">${tr('Built-in Editor Controls', 'میانبرهای ثابت ویرایشگر')}</span>
@@ -1296,7 +1312,7 @@ function renderViewerTab(app: AppSettings): string {
   return `
     <div class="sg-pane">
       <!-- OS Default PDF Opener -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="default-pdf-opener">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Default PDF Opener', 'برنامه پیش‌فرض باز کردن PDF')}</h3>
           <span class="sg-meta-mono">${osBadgeLabel}</span>
@@ -1319,7 +1335,7 @@ function renderViewerTab(app: AppSettings): string {
       </section>
 
       <!-- Page Flow Visual Cards -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="page-layout">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Default Page Layout', 'چیدمان پیش‌فرض صفحات')}</h3>
         </div>
@@ -1353,7 +1369,7 @@ function renderViewerTab(app: AppSettings): string {
       </section>
 
       <!-- Opening Zoom Preset -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="default-zoom">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Opening Zoom Level', 'بزرگ‌نمایی پیش‌فرض')}</h3>
         </div>
@@ -1389,6 +1405,7 @@ function renderViewerTab(app: AppSettings): string {
         <div class="sg-group">
           ${renderSwitchRow({
             dataAttr: 'data-fullscreen-autohide-toggle',
+            settingKey: 'viewer-fullscreen-autohide',
             checked: app.autoHideHeaderInFullscreen !== false,
             title: t('settings.autoHideFullscreen'),
             desc: t('settings.autoHideFullscreenDesc'),
@@ -1400,6 +1417,7 @@ function renderViewerTab(app: AppSettings): string {
 
           ${renderSwitchRow({
             id: 'shadows-toggle',
+            settingKey: 'page-shadows',
             checked: app.showPageShadows !== false,
             title: tr('Realistic Page Drop Shadows', 'سایه طبیعی دور صفحات'),
             desc: tr(
@@ -1414,6 +1432,7 @@ function renderViewerTab(app: AppSettings): string {
 
           ${renderSwitchRow({
             id: 'smooth-scroll-toggle',
+            settingKey: 'smooth-scroll',
             checked: app.smoothScroll !== false,
             title: tr('Smooth Scrolling Dynamics', 'پیمایش نرم هنگام پرش بین صفحات'),
             desc: tr(
@@ -1491,7 +1510,7 @@ function renderPerformanceTab(app: AppSettings): string {
       </div>
 
       <!-- Canvas Render DPI -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="render-dpi">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Canvas Render Resolution', 'وضوح رندر صفحات (DPI)')}</h3>
           <span class="sg-meta-mono">${effectiveLabel}</span>
@@ -1536,7 +1555,7 @@ function renderPerformanceTab(app: AppSettings): string {
       </section>
 
       <!-- Preload Buffer -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="preload-buffer">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Off-screen Page Preload Buffer', 'بافر پیش‌بارگذاری صفحات')}</h3>
           <span class="sg-meta-quiet">${tr('Pages rendered ahead & behind', 'تعداد صفحات آماده در اطراف')}</span>
@@ -1563,7 +1582,7 @@ function renderPerformanceTab(app: AppSettings): string {
       </section>
 
       <!-- Cache Flush -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="flush-cache">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Memory Maintenance', 'مدیریت حافظه گرافیکی')}</h3>
         </div>
@@ -1605,7 +1624,7 @@ function renderStorageTab(app: AppSettings): string {
   return `
     <div class="sg-pane">
       <!-- Auto-Save Cadence -->
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="autosave-interval">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Local Auto-Save Cadence', 'ذخیره‌سازی خودکار محلی')}</h3>
           <span class="sg-meta-mono">${intervals.find((i) => i.val === interval)?.label || '15 sec'}</span>
@@ -1660,7 +1679,7 @@ function renderStorageTab(app: AppSettings): string {
           <h3 class="sg-heading">${tr('Reset & Recovery', 'بازنشانی و پاک‌سازی اطلاعات')}</h3>
         </div>
         <div class="sg-group">
-          <div class="sg-row">
+          <div class="sg-row" data-setting-key="reset-preferences">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Reset Preferences to Defaults', 'بازگردانی تنظیمات به حالت پیش‌فرض')}</div>
               <div class="sg-row-desc">${tr('Restores theme, accent color, toolbar layout, and pen calibration to factory defaults.', 'پوسته، رنگ شاخص، نوار ابزار و تنظیمات قلم را به حالت اولیه برمی‌گرداند.')}</div>
@@ -1677,7 +1696,7 @@ function renderStorageTab(app: AppSettings): string {
             </button>
           </div>
 
-          <div class="sg-row sg-row-danger">
+          <div class="sg-row sg-row-danger" data-setting-key="clear-storage">
             <div class="sg-row-body">
               <div class="sg-row-title is-danger">${tr('Clear Offline Storage & Cache', 'پاک کردن حافظه آفلاین و فایل‌های اخیر')}</div>
               <div class="sg-row-desc">${tr('Wipes all cached recent documents, local notebooks, and saved annotations from IndexedDB.', 'تمامی اسناد کش‌شده، دفترهای محلی و حافظه یادداشت‌ها را به‌طور کامل حذف می‌کند.')}</div>
@@ -1705,7 +1724,7 @@ function renderStorageTab(app: AppSettings): string {
 function renderLanguageTab(app: AppSettings): string {
   return `
     <div class="sg-pane">
-      <section class="sg-section">
+      <section class="sg-section" data-setting-key="interface-language">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Interface Language & Script', 'زبان و تایپوگرافی رابط کاربری')}</h3>
         </div>
@@ -1764,7 +1783,7 @@ function renderAboutTab(app: AppSettings): string {
   return `
     <div class="about-pane">
       <!-- Editorial Studio Masthead -->
-      <section class="about-masthead">
+      <section class="about-masthead" data-setting-key="about-version">
         <div class="about-masthead-top">
           <div class="about-emblem" aria-hidden="true">
             <img src="${APP_LOGO_DATA_URL}" alt="${t('appName')}" class="about-emblem-img" width="56" height="56" decoding="sync" />
@@ -1841,6 +1860,7 @@ function renderAboutTab(app: AppSettings): string {
         <div class="about-update-divider" aria-hidden="true"></div>
         ${renderSwitchRow({
           id: 'auto-update-check-toggle',
+          settingKey: 'auto-update-check',
           checked: app.checkUpdatesOnStartup !== false,
           title: tr('Check for updates automatically on startup', 'بررسی خودکار بروزرسانی هنگام اجرای برنامه'),
           desc: tr(
@@ -1906,6 +1926,113 @@ function renderAboutTab(app: AppSettings): string {
           <span class="about-font-sample is-vazir">وزیرمتن</span>
         </span>
       </footer>
+    </div>
+  `;
+}
+
+/* --------------------------------------------------------------------------
+ * 10. GLOBAL SETTINGS SEARCH RESULTS
+ * -------------------------------------------------------------------------- */
+export function renderSettingsSearchResults(
+  query: string,
+  results: readonly SettingsSearchResult[],
+  focusedIndex: number
+): string {
+  const isFa = document.documentElement.dir === 'rtl';
+  if (results.length === 0) {
+    const chips = getSuggestedSearchChips(isFa ? 'fa' : 'en');
+    return `
+      <div class="sg-search-empty">
+        <div class="sg-search-empty-emblem" aria-hidden="true">
+          ${getIconSvg('search', 22)}
+        </div>
+        <h3 class="sg-search-empty-title">${tr('No matching settings found', 'تنظیمی با این عبارت پیدا نشد')}</h3>
+        <p class="sg-search-empty-desc">
+          ${tr(
+            'Try searching by setting name, feature, or Persian/English keyword—like theme, DPI, or shortcut.',
+            'می‌توانید به فارسی یا انگلیسی جستجو کنید؛ مثلاً پوسته، فشار قلم، وضوح یا میانبر.'
+          )}
+        </p>
+        <div class="sg-search-chips" role="list" aria-label="${tr('Suggested searches', 'جستجوهای پیشنهادی')}">
+          ${chips
+            .map(
+              (chip) => `
+            <button type="button" class="sg-search-chip" data-search-chip="${escapeHtml(chip)}">
+              ${escapeHtml(chip)}
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // Group sorted results by tab while preserving overall relevance order of tabs
+  const tabOrder: SettingsTab[] = [];
+  const byTab = new Map<SettingsTab, Array<{ res: SettingsSearchResult; flatIdx: number }>>();
+  results.forEach((res, flatIdx) => {
+    let arr = byTab.get(res.item.tab);
+    if (!arr) {
+      arr = [];
+      byTab.set(res.item.tab, arr);
+      tabOrder.push(res.item.tab);
+    }
+    arr.push({ res, flatIdx });
+  });
+
+  return `
+    <div class="sg-pane sg-search-groups">
+      ${tabOrder
+        .map((tab) => {
+          const meta = getSearchTabMeta(tab);
+          const groupItems = byTab.get(tab)!;
+          return `
+            <section class="sg-search-group">
+              <div class="sg-search-group-head">
+                <span class="sg-search-group-icon" aria-hidden="true">${getIconSvg(meta.icon, 13)}</span>
+                <span class="sg-search-group-label">${isFa ? meta.fa : meta.en}</span>
+                <span class="sg-search-group-count">${groupItems.length}</span>
+              </div>
+              <div class="sg-group sg-search-list" role="listbox" aria-label="${isFa ? meta.fa : meta.en}">
+                ${groupItems
+                  .map(({ res, flatIdx }) => {
+                    const isFocused = flatIdx === focusedIndex;
+                    const shortcutAttr = res.item.shortcutAction
+                      ? ` data-search-shortcut="${res.item.shortcutAction}"`
+                      : '';
+                    return `
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected="${isFocused}"
+                        class="sg-search-result ${isFocused ? 'is-focused' : ''}"
+                        data-search-tab="${res.item.tab}"
+                        data-search-target="${res.item.id}"
+                        data-search-index="${flatIdx}"${shortcutAttr}
+                      >
+                        <span class="sg-search-result-icon" aria-hidden="true">
+                          ${getIconSvg(res.item.icon, 15)}
+                        </span>
+                        <span class="sg-search-result-body">
+                          <span class="sg-search-result-title">${highlightSearchMatch(res.title, query)}</span>
+                          <span class="sg-search-result-desc">${highlightSearchMatch(res.desc, query)}</span>
+                        </span>
+                        ${
+                          res.item.shortcutKey
+                            ? `<kbd class="sc-keycap sg-search-keycap">${escapeHtml(res.item.shortcutKey)}</kbd>`
+                            : ''
+                        }
+                        <span class="sg-search-chevron" aria-hidden="true">${getIconSvg('chevronRight', 14)}</span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </section>
+          `;
+        })
+        .join('')}
     </div>
   `;
 }

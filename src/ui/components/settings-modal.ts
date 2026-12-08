@@ -38,8 +38,15 @@ import {
   type ToolbarComposerState,
   getTabHeaderMeta,
   renderSettingsNav,
+  renderSettingsSearchResults,
   renderTabPane,
 } from './settings-templates';
+import {
+  countMatchesByTab,
+  searchSettings,
+  type SettingsSearchItem,
+  type SettingsSearchResult,
+} from './settings-search';
 
 const VALID_TABS: SettingsTab[] = [
   'appearance',
@@ -64,6 +71,10 @@ export class SettingsModalComponent {
     renamingSlotId: null,
   };
   private _dragCleanup: (() => void) | null = null;
+  private _searchQuery: string = '';
+  private _searchResults: SettingsSearchResult[] = [];
+  private _searchFocusedIndex: number = 0;
+  private _highlightTimer: number | null = null;
 
   constructor(container: HTMLElement) {
     this._container = container;
@@ -113,14 +124,199 @@ export class SettingsModalComponent {
   private attachEscHandler(): void {
     this.detachEscHandler();
     this._escHandler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
       if (!store.settingsModalOpen) return;
-      // Do not close Settings if a nested tool config modal or shortcut rebind is open.
       if (this._activeRebindCleanup || isCustomToolConfigModalOpen()) return;
-      e.preventDefault();
-      store.setSettingsModalOpen(false);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (this._searchQuery.trim() !== '') {
+          const searchInput = this._container.querySelector<HTMLInputElement>('#settings-search-input');
+          if (searchInput) searchInput.value = '';
+          this.applySearchQuery('');
+          searchInput?.blur();
+          return;
+        }
+        store.setSettingsModalOpen(false);
+        return;
+      }
+
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName || '';
+      const inEditable =
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
+        (document.activeElement as HTMLElement | null)?.isContentEditable === true;
+
+      if ((e.key === '/' && !inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f')) {
+        const searchInput = this._container.querySelector<HTMLInputElement>('#settings-search-input');
+        if (searchInput) {
+          e.preventDefault();
+          searchInput.focus();
+          searchInput.select();
+        }
+      }
     };
     window.addEventListener('keydown', this._escHandler);
+  }
+
+  private clearNavSearchBadges(): void {
+    this._container.querySelectorAll<HTMLElement>('[data-tab-badge]').forEach((badge) => {
+      badge.hidden = true;
+      badge.textContent = '';
+    });
+    this._container.querySelectorAll<HTMLElement>('.settings-tab-btn').forEach((btn) => {
+      btn.classList.remove('is-search-dim');
+    });
+  }
+
+  private syncNavSearchBadges(counts: Partial<Record<SettingsTab, number>>): void {
+    this._container.querySelectorAll<HTMLElement>('.settings-tab-btn').forEach((btn) => {
+      const tab = btn.getAttribute('data-tab') as SettingsTab | null;
+      const badge = tab ? btn.querySelector<HTMLElement>(`[data-tab-badge="${tab}"]`) : null;
+      const count = tab ? counts[tab] ?? 0 : 0;
+      if (badge) {
+        if (count > 0) {
+          badge.textContent = String(count);
+          badge.hidden = false;
+        } else {
+          badge.textContent = '';
+          badge.hidden = true;
+        }
+      }
+      btn.classList.toggle('is-search-dim', count === 0);
+    });
+  }
+
+  private applySearchQuery(raw: string): void {
+    this._searchQuery = raw;
+    const trimmed = raw.trim();
+    const kbdHint = this._container.querySelector<HTMLElement>('#settings-search-kbd');
+    const clearBtn = this._container.querySelector<HTMLButtonElement>('#settings-search-clear');
+    if (kbdHint) kbdHint.hidden = trimmed.length > 0;
+    if (clearBtn) clearBtn.hidden = trimmed.length === 0;
+
+    const content = this._container.querySelector<HTMLElement>('.settings-content');
+    const titleEl = this._container.querySelector<HTMLElement>('.sg-stage-title');
+    const subEl = this._container.querySelector<HTMLElement>('.sg-stage-subtitle');
+    const headEl = this._container.querySelector<HTMLElement>('.sg-stage-head');
+
+    if (!trimmed) {
+      this._searchResults = [];
+      this._searchFocusedIndex = 0;
+      this.clearNavSearchBadges();
+      this.updateStageHeader();
+      if (content) {
+        content.innerHTML = this.renderCurrentTab();
+        content.scrollTop = 0;
+      }
+      this.bindContentEvents();
+      return;
+    }
+
+    const lang = store.appSettings.language === 'fa' ? 'fa' : 'en';
+    this._searchResults = searchSettings(trimmed, lang, shortcutManager.all(), store.toolbarLayout);
+    this._searchFocusedIndex = 0;
+
+    const counts = countMatchesByTab(this._searchResults);
+    this.syncNavSearchBadges(counts);
+
+    if (headEl) headEl.classList.add('is-compact');
+    if (titleEl) titleEl.textContent = tr('Search Results', 'نتایج جستجو');
+    if (subEl) {
+      subEl.textContent =
+        this._searchResults.length === 0
+          ? tr(`No matches for "${trimmed}"`, `موردی برای «${trimmed}» پیدا نشد`)
+          : tr(
+              `${this._searchResults.length} matching setting${this._searchResults.length === 1 ? '' : 's'} · Press Enter to open`,
+              `${this._searchResults.length} تنظیم مرتبط یافت شد · برای باز کردن Enter بزنید`
+            );
+    }
+
+    if (content) {
+      content.innerHTML = renderSettingsSearchResults(trimmed, this._searchResults, this._searchFocusedIndex);
+      content.scrollTop = 0;
+      this.bindSearchResultEvents(content);
+    }
+  }
+
+  private updateFocusedSearchItemDom(): void {
+    const content = this._container.querySelector<HTMLElement>('.settings-content');
+    if (!content) return;
+    let activeBtn: HTMLElement | null = null;
+    content.querySelectorAll<HTMLElement>('.sg-search-result').forEach((btn) => {
+      const idx = parseInt(btn.getAttribute('data-search-index') || '-1', 10);
+      const isFocused = idx === this._searchFocusedIndex;
+      btn.classList.toggle('is-focused', isFocused);
+      btn.setAttribute('aria-selected', String(isFocused));
+      if (isFocused) activeBtn = btn;
+    });
+    if (activeBtn) {
+      (activeBtn as HTMLElement).scrollIntoView?.({ block: 'nearest' });
+    }
+  }
+
+  private bindSearchResultEvents(content: HTMLElement): void {
+    content.querySelectorAll<HTMLButtonElement>('.sg-search-result').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-search-index') || '-1', 10);
+        const res = this._searchResults[idx];
+        if (res) {
+          this.jumpToSearchResult(res.item);
+        }
+      });
+    });
+
+    content.querySelectorAll<HTMLButtonElement>('[data-search-chip]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const q = chip.getAttribute('data-search-chip') || '';
+        const input = this._container.querySelector<HTMLInputElement>('#settings-search-input');
+        if (input) {
+          input.value = q;
+          input.focus();
+        }
+        this.applySearchQuery(q);
+      });
+    });
+  }
+
+  private jumpToSearchResult(item: SettingsSearchItem): void {
+    const searchInput = this._container.querySelector<HTMLInputElement>('#settings-search-input');
+    if (searchInput) {
+      searchInput.value = '';
+      try { searchInput.blur(); } catch (_) {}
+    }
+    this._searchQuery = '';
+    this._searchResults = [];
+    this._searchFocusedIndex = 0;
+    const kbdHint = this._container.querySelector<HTMLElement>('#settings-search-kbd');
+    const clearBtn = this._container.querySelector<HTMLButtonElement>('#settings-search-clear');
+    if (kbdHint) kbdHint.hidden = false;
+    if (clearBtn) clearBtn.hidden = true;
+    this.clearNavSearchBadges();
+
+    this.switchTab(item.tab, true);
+
+    const content = this._container.querySelector<HTMLElement>('.settings-content');
+    if (!content) return;
+    const selector = item.shortcutAction
+      ? `[data-rebind="${item.shortcutAction}"]`
+      : `[data-setting-key="${item.id}"]`;
+    const target = content.querySelector<HTMLElement>(selector);
+    if (!target) return;
+
+    content.querySelectorAll('.sg-target-flash').forEach((el) => el.classList.remove('sg-target-flash'));
+    if (this._highlightTimer !== null) {
+      window.clearTimeout(this._highlightTimer);
+      this._highlightTimer = null;
+    }
+
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    void target.offsetWidth;
+    target.classList.add('sg-target-flash');
+    this._highlightTimer = window.setTimeout(() => {
+      target.classList.remove('sg-target-flash');
+      this._highlightTimer = null;
+    }, 1650);
   }
 
   private updateStageHeader(): void {
@@ -137,8 +333,21 @@ export class SettingsModalComponent {
    * Instant tab switch with NO overlay rebuild so the dialog entrance
    * animation never flickers or replays.
    */
-  private switchTab(tab: SettingsTab): void {
-    if (tab === this._activeTab) return;
+  private switchTab(tab: SettingsTab, forceRestore: boolean = false): void {
+    const wasSearching = this._searchQuery.trim().length > 0;
+    if (tab === this._activeTab && !wasSearching && !forceRestore) return;
+    if (wasSearching) {
+      this._searchQuery = '';
+      this._searchResults = [];
+      this._searchFocusedIndex = 0;
+      const searchInput = this._container.querySelector<HTMLInputElement>('#settings-search-input');
+      if (searchInput) searchInput.value = '';
+      const kbdHint = this._container.querySelector<HTMLElement>('#settings-search-kbd');
+      const clearBtn = this._container.querySelector<HTMLButtonElement>('#settings-search-clear');
+      if (kbdHint) kbdHint.hidden = false;
+      if (clearBtn) clearBtn.hidden = true;
+      this.clearNavSearchBadges();
+    }
     this._activeRebindCleanup?.();
     this._activeRebindCleanup = null;
     this._dragCleanup?.();
@@ -185,6 +394,13 @@ export class SettingsModalComponent {
       this._activeRebindCleanup = null;
       this._dragCleanup?.();
       this._dragCleanup = null;
+      if (this._highlightTimer !== null) {
+        window.clearTimeout(this._highlightTimer);
+        this._highlightTimer = null;
+      }
+      this._searchQuery = '';
+      this._searchResults = [];
+      this._searchFocusedIndex = 0;
       closeCustomToolConfigModal();
       this.detachEscHandler();
       const overlay = this._container.querySelector<HTMLElement>('#settings-overlay');
@@ -266,6 +482,30 @@ export class SettingsModalComponent {
                   <span class="sg-rail-app">${t('appName')}</span>
                 </div>
               </div>
+              <div class="sg-rail-search">
+                <span class="sg-search-icon" aria-hidden="true">${getIconSvg('search', 14)}</span>
+                <input
+                  type="search"
+                  id="settings-search-input"
+                  class="sg-search-input"
+                  placeholder="${tr('Search settings…', 'جستجوی تنظیمات…')}"
+                  aria-label="${tr('Search settings', 'جستجوی تنظیمات')}"
+                  autocomplete="off"
+                  spellcheck="false"
+                  value=""
+                />
+                <kbd class="sg-search-kbd" id="settings-search-kbd" aria-hidden="true">/</kbd>
+                <button
+                  type="button"
+                  id="settings-search-clear"
+                  class="sg-search-clear"
+                  title="${tr('Clear search', 'پاک کردن جستجو')}"
+                  aria-label="${tr('Clear search', 'پاک کردن جستجو')}"
+                  hidden
+                >
+                  ${getIconSvg('close', 12)}
+                </button>
+              </div>
               <nav class="sg-rail-scroll">
                 ${renderSettingsNav(this._activeTab)}
               </nav>
@@ -328,6 +568,38 @@ export class SettingsModalComponent {
         const tab = btn.getAttribute('data-tab') as SettingsTab | null;
         if (tab) this.switchTab(tab);
       });
+    });
+
+    const searchInput = this._container.querySelector<HTMLInputElement>('#settings-search-input');
+    const searchClear = this._container.querySelector<HTMLButtonElement>('#settings-search-clear');
+
+    searchInput?.addEventListener('input', () => {
+      this.applySearchQuery(searchInput.value);
+    });
+
+    searchInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && this._searchResults.length > 0) {
+        e.preventDefault();
+        this._searchFocusedIndex = (this._searchFocusedIndex + 1) % this._searchResults.length;
+        this.updateFocusedSearchItemDom();
+      } else if (e.key === 'ArrowUp' && this._searchResults.length > 0) {
+        e.preventDefault();
+        this._searchFocusedIndex =
+          (this._searchFocusedIndex - 1 + this._searchResults.length) % this._searchResults.length;
+        this.updateFocusedSearchItemDom();
+      } else if (e.key === 'Enter' && this._searchResults.length > 0) {
+        e.preventDefault();
+        const target = this._searchResults[this._searchFocusedIndex] ?? this._searchResults[0];
+        if (target) this.jumpToSearchResult(target.item);
+      }
+    });
+
+    searchClear?.addEventListener('click', () => {
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.focus();
+      }
+      this.applySearchQuery('');
     });
   }
 

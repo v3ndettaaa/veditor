@@ -5155,22 +5155,62 @@ class VeditorApp {
       initial: {
         targetType: ann.targetType,
         targetPageIndex: ann.targetPageIndex,
+        targetOffsetYRatio: ann.targetOffsetYRatio,
         url: ann.url,
         label: ann.label,
+        subtitle: ann.subtitle,
         style: ann.style,
-        color: ann.color
+        color: ann.color,
+        textColor: ann.textColor,
+        fillOpacity: ann.fillOpacity,
+        borderWidth: ann.borderWidth,
+        borderStyle: ann.borderStyle,
+        cornerRadius: ann.cornerRadius,
+        fontSize: ann.fontSize,
+        fontWeight: ann.fontWeight,
+        textAlign: ann.textAlign,
+        icon: ann.icon,
+        iconPosition: ann.iconPosition,
+        shadow: ann.shadow
       }
     });
     if (!res) return;
-    store.updateToolSettings({ linkColor: res.color, linkStyle: res.style });
+    store.updateToolSettings({
+      linkColor: res.color,
+      linkStyle: res.style,
+      linkFontSize: res.fontSize,
+      linkTextColor: res.textColor,
+      linkFillOpacity: res.fillOpacity,
+      linkBorderWidth: res.borderWidth,
+      linkBorderStyle: res.borderStyle,
+      linkCornerRadius: res.cornerRadius,
+      linkFontWeight: res.fontWeight,
+      linkTextAlign: res.textAlign,
+      linkIcon: res.icon,
+      linkIconPosition: res.iconPosition,
+      linkShadow: res.shadow
+    });
     const next: LinkAnnotation = {
       ...ann,
       targetType: res.targetType,
       targetPageIndex: res.targetType === 'page' ? res.targetPageIndex : undefined,
+      targetOffsetYRatio: res.targetType === 'page' ? res.targetOffsetYRatio : undefined,
       url: res.targetType === 'url' ? res.url : undefined,
       label: res.label,
+      subtitle: res.subtitle,
       style: res.style,
       color: res.color,
+      textColor: res.textColor,
+      fillOpacity: res.fillOpacity,
+      borderWidth: res.borderWidth,
+      borderStyle: res.borderStyle,
+      cornerRadius: res.cornerRadius,
+      fontSize: res.fontSize ?? ann.fontSize ?? 11,
+      fontWeight: res.fontWeight,
+      textAlign: res.textAlign,
+      icon: res.icon,
+      iconPosition: res.iconPosition,
+      shadow: res.shadow,
       updatedAt: Date.now()
     };
     history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));

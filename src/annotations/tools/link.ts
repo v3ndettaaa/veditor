@@ -1,12 +1,46 @@
-import { BoundingBox, LinkAnnotation, LinkTargetType, LinkVisualStyle, Point } from '../../core/types';
+import {
+  BoundingBox,
+  LinkAnnotation,
+  LinkBorderStyle,
+  LinkIconType,
+  LinkTargetType,
+  LinkVisualStyle,
+  Point
+} from '../../core/types';
 
-export const LINK_COLORS = [
+export const LINK_COLORS: readonly string[] = [
   '#2563eb',
   '#4f46e5',
-  '#0d9488',
   '#7c3aed',
-  '#d97706',
   '#e11d48',
+  '#ea580c',
+  '#d97706',
+  '#059669',
+  '#0d9488',
+  '#334155',
+  '#0f172a',
+];
+
+export const LINK_STYLES: readonly LinkVisualStyle[] = [
+  'button',
+  'solid',
+  'outline',
+  'pill',
+  'subtle',
+  'invisible',
+];
+
+export const LINK_ICONS: readonly LinkIconType[] = [
+  'auto',
+  'none',
+  'arrow-right',
+  'external',
+  'bookmark',
+  'star',
+  'home',
+  'info',
+  'globe',
+  'play',
 ];
 
 function hexToRgbTuple(color: string): [number, number, number] {
@@ -30,7 +64,20 @@ function hexToRgbTuple(color: string): [number, number, number] {
 
 function rgbaOf(color: string, alpha: number): string {
   const [r, g, b] = hexToRgbTuple(color);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
+/**
+ * Picks crisp readable text color (`#0f172a` or `#ffffff`) against any hex background color
+ * using WCAG relative luminance.
+ */
+export function contrastTextColor(hex: string): string {
+  const [r, g, b] = hexToRgbTuple(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance > 0.42 ? '#0f172a' : '#ffffff';
 }
 
 /**
@@ -84,6 +131,18 @@ export interface CreateLinkAnnotationOptions {
   style?: LinkVisualStyle;
   color?: string;
   fontSize?: number;
+  textColor?: string;
+  fillColor?: string;
+  fillOpacity?: number;
+  borderWidth?: number;
+  borderStyle?: LinkBorderStyle;
+  cornerRadius?: number;
+  fontWeight?: 'normal' | 'bold';
+  textAlign?: 'left' | 'center' | 'right';
+  icon?: LinkIconType;
+  iconPosition?: 'left' | 'right';
+  shadow?: boolean;
+  subtitle?: string;
   box?: BoundingBox;
   point?: Point;
 }
@@ -99,6 +158,9 @@ export function createLinkAnnotation(opts: CreateLinkAnnotationOptions): LinkAnn
     opts.targetType === 'url' ? normalizeLinkUrl(opts.url || '') ?? (opts.url || '').trim() : undefined;
   const label =
     (opts.label ?? '').trim() || defaultLinkLabel(opts.targetType, targetPageIndex, normalizedUrl);
+  const cleanSubtitle = opts.subtitle?.trim() || undefined;
+  const icon: LinkIconType = opts.icon || 'auto';
+  const hasIcon = icon !== 'none';
 
   let box: BoundingBox;
   if (opts.box && opts.box.width >= 12 && opts.box.height >= 12) {
@@ -109,8 +171,12 @@ export function createLinkAnnotation(opts: CreateLinkAnnotationOptions): LinkAnn
       height: opts.box.height,
     };
   } else {
-    const autoW = Math.max(150, Math.min(360, Math.round(label.length * fontSize * 0.62 + 38)));
-    const autoH = Math.max(24, Math.round(fontSize * 2.2));
+    const longestText = cleanSubtitle && cleanSubtitle.length > label.length ? cleanSubtitle : label;
+    const iconExtra = hasIcon ? Math.round(fontSize * 1.45 + 6) : 0;
+    const autoW = Math.max(150, Math.min(420, Math.round(longestText.length * fontSize * 0.62 + 28 + iconExtra)));
+    const autoH = cleanSubtitle
+      ? Math.max(38, Math.round(fontSize * 3.15))
+      : Math.max(24, Math.round(fontSize * 2.2));
     const anchorX = opts.point?.x ?? opts.box?.x ?? 40;
     const anchorY = opts.point?.y ?? opts.box?.y ?? 40;
     box = {
@@ -138,6 +204,18 @@ export function createLinkAnnotation(opts: CreateLinkAnnotationOptions): LinkAnn
     style,
     color,
     fontSize,
+    ...(opts.textColor ? { textColor: opts.textColor } : {}),
+    ...(opts.fillColor ? { fillColor: opts.fillColor } : {}),
+    ...(opts.fillOpacity !== undefined ? { fillOpacity: Math.max(0, Math.min(1, opts.fillOpacity)) } : {}),
+    ...(opts.borderWidth !== undefined ? { borderWidth: Math.max(0, Math.min(6, opts.borderWidth)) } : {}),
+    ...(opts.borderStyle ? { borderStyle: opts.borderStyle } : {}),
+    ...(opts.cornerRadius !== undefined ? { cornerRadius: Math.max(0, Math.min(24, opts.cornerRadius)) } : {}),
+    ...(opts.fontWeight ? { fontWeight: opts.fontWeight } : {}),
+    ...(opts.textAlign ? { textAlign: opts.textAlign } : {}),
+    ...(opts.icon ? { icon: opts.icon } : {}),
+    ...(opts.iconPosition ? { iconPosition: opts.iconPosition } : {}),
+    ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
+    ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
   };
 }
 
@@ -163,39 +241,157 @@ function traceRoundedRect(
   ctx.closePath();
 }
 
-function drawVectorArrowIcon(
+export function resolveEffectiveLinkIcon(
+  icon: LinkIconType | undefined,
+  targetType: LinkTargetType
+): Exclude<LinkIconType, 'auto'> {
+  if (!icon || icon === 'auto') {
+    return targetType === 'url' ? 'external' : 'arrow-right';
+  }
+  return icon;
+}
+
+function drawLinkVectorIcon(
   ctx: CanvasRenderingContext2D,
   x: number,
   cy: number,
   size: number,
-  isUrl: boolean,
+  iconType: Exclude<LinkIconType, 'auto' | 'none'>,
   color: string
 ): void {
+  const cx = x + size * 0.5;
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(1.3, size * 0.14);
+  ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(1.25, size * 0.135);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  if (isUrl) {
-    // Diagonal northeast external link arrow
-    const s = size * 0.42;
-    ctx.moveTo(x + size * 0.15, cy + s * 0.65);
-    ctx.lineTo(x + size * 0.85, cy - s * 0.65);
-    ctx.moveTo(x + size * 0.42, cy - s * 0.65);
-    ctx.lineTo(x + size * 0.85, cy - s * 0.65);
-    ctx.lineTo(x + size * 0.85, cy - s * 0.05);
-  } else {
-    // Right arrow -> for internal page jump
-    const s = size * 0.34;
-    ctx.moveTo(x + size * 0.1, cy);
-    ctx.lineTo(x + size * 0.85, cy);
-    ctx.moveTo(x + size * 0.56, cy - s);
-    ctx.lineTo(x + size * 0.88, cy);
-    ctx.lineTo(x + size * 0.56, cy + s);
+
+  switch (iconType) {
+    case 'external': {
+      const s = size * 0.36;
+      ctx.moveTo(cx - s, cy + s);
+      ctx.lineTo(cx + s, cy - s);
+      ctx.moveTo(cx - s * 0.05, cy - s);
+      ctx.lineTo(cx + s, cy - s);
+      ctx.lineTo(cx + s, cy + s * 0.05);
+      ctx.stroke();
+      break;
+    }
+    case 'bookmark': {
+      const w = size * 0.56;
+      const h = size * 0.72;
+      const lx = cx - w * 0.5;
+      const ty = cy - h * 0.5;
+      ctx.moveTo(lx, ty + h * 0.12);
+      ctx.quadraticCurveTo(lx, ty, lx + w * 0.16, ty);
+      ctx.lineTo(lx + w * 0.84, ty);
+      ctx.quadraticCurveTo(lx + w, ty, lx + w, ty + h * 0.12);
+      ctx.lineTo(lx + w, ty + h);
+      ctx.lineTo(cx, ty + h * 0.72);
+      ctx.lineTo(lx, ty + h);
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+    case 'star': {
+      const outer = size * 0.44;
+      const inner = outer * 0.44;
+      for (let i = 0; i < 10; i++) {
+        const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+        const r = i % 2 === 0 ? outer : inner;
+        const px = cx + Math.cos(angle) * r;
+        const py = cy + Math.sin(angle) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      break;
+    }
+    case 'home': {
+      const hw = size * 0.4;
+      const hh = size * 0.38;
+      ctx.moveTo(cx - hw, cy - hh * 0.05);
+      ctx.lineTo(cx, cy - hh);
+      ctx.lineTo(cx + hw, cy - hh * 0.05);
+      ctx.moveTo(cx - hw * 0.72, cy + hh * 0.12);
+      ctx.lineTo(cx - hw * 0.72, cy + hh);
+      ctx.lineTo(cx + hw * 0.72, cy + hh);
+      ctx.lineTo(cx + hw * 0.72, cy + hh * 0.12);
+      ctx.stroke();
+      break;
+    }
+    case 'info': {
+      const r = size * 0.42;
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r * 0.05);
+      ctx.lineTo(cx, cy + r * 0.45);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy - r * 0.42, Math.max(0.7, size * 0.065), 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'globe': {
+      const r = size * 0.42;
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy);
+      ctx.lineTo(cx + r, cy);
+      ctx.stroke();
+      ctx.beginPath();
+      if (typeof ctx.ellipse === 'function') {
+        ctx.ellipse(cx, cy, r * 0.45, r, 0, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(cx, cy - r);
+        ctx.lineTo(cx, cy + r);
+      }
+      ctx.stroke();
+      break;
+    }
+    case 'play': {
+      const s = size * 0.36;
+      ctx.moveTo(cx - s * 0.65, cy - s);
+      ctx.lineTo(cx + s * 0.95, cy);
+      ctx.lineTo(cx - s * 0.65, cy + s);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'arrow-right':
+    default: {
+      const s = size * 0.34;
+      ctx.moveTo(x + size * 0.12, cy);
+      ctx.lineTo(x + size * 0.85, cy);
+      ctx.moveTo(x + size * 0.56, cy - s);
+      ctx.lineTo(x + size * 0.88, cy);
+      ctx.lineTo(x + size * 0.56, cy + s);
+      ctx.stroke();
+      break;
+    }
   }
-  ctx.stroke();
+
   ctx.restore();
+}
+
+function applyBorderDash(
+  ctx: CanvasRenderingContext2D,
+  style: LinkBorderStyle | undefined,
+  borderWidth: number
+): void {
+  if (typeof ctx.setLineDash !== 'function') return;
+  if (style === 'dashed') {
+    ctx.setLineDash([Math.max(4, borderWidth * 3), Math.max(3, borderWidth * 2)]);
+  } else if (style === 'dotted') {
+    ctx.setLineDash([Math.max(1.2, borderWidth * 1.1), Math.max(2.5, borderWidth * 2.2)]);
+  } else {
+    ctx.setLineDash([]);
+  }
 }
 
 function fitLabelWithEllipsis(
@@ -217,6 +413,126 @@ function fitLabelWithEllipsis(
     }
   }
   return lo > 0 ? text.slice(0, lo) + ell : '';
+}
+
+export interface SelectReleaseLinkCheck {
+  hasPendingLink: boolean;
+  movedDist: number;
+  additive?: boolean;
+  isHandleDrag?: boolean;
+  button?: number;
+}
+
+/**
+ * Determines whether releasing a pointer on a link under the Select & Transform tool
+ * should follow the link (clean primary click < 4pt) versus keeping/modifying selection.
+ */
+export function shouldFollowLinkOnSelectUp(check: SelectReleaseLinkCheck): boolean {
+  if (!check.hasPendingLink) return false;
+  if (check.additive || check.isHandleDrag) return false;
+  if (check.button !== undefined && check.button !== 0) return false;
+  return check.movedDist < 4;
+}
+
+function renderLinkContent(
+  ctx: CanvasRenderingContext2D,
+  ann: LinkAnnotation,
+  fgColor: string,
+  subtitleAlpha: number = 0.78
+): void {
+  const { x, y, width, height } = ann.box;
+  const fontSize = Math.max(8, Math.min(36, ann.fontSize || 11));
+  const weightNum = ann.fontWeight === 'normal' ? 500 : 700;
+  const iconKind = resolveEffectiveLinkIcon(ann.icon, ann.targetType);
+  const showIcon = iconKind !== 'none' && width >= 28;
+  const iconSize = showIcon ? Math.max(9, Math.min(18, fontSize * 1.05)) : 0;
+  const iconGap = showIcon ? Math.max(4, Math.round(fontSize * 0.45)) : 0;
+  const iconPos = ann.iconPosition === 'right' ? 'right' : 'left';
+  const align = ann.textAlign ?? 'left';
+  const padX = Math.max(6, Math.min(14, Math.round(height * 0.28)));
+
+  const labelText = (ann.label || '').trim() || defaultLinkLabel(ann.targetType, ann.targetPageIndex, ann.url);
+  const subtitleText = (ann.subtitle || '').trim();
+  const hasSubtitle = Boolean(subtitleText && height >= 32);
+
+  const labelFont = `${weightNum} ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const subFontSize = Math.max(8, Math.round(fontSize * 0.78));
+  const subFont = `500 ${subFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+
+  const innerW = Math.max(8, width - padX * 2);
+  const maxTextW = Math.max(6, innerW - (showIcon ? iconSize + iconGap : 0));
+
+  ctx.font = labelFont;
+  const fittedLabel = fitLabelWithEllipsis(ctx, labelText, maxTextW);
+  const labelMeasuredW = fittedLabel ? ctx.measureText(fittedLabel).width : 0;
+
+  let fittedSub = '';
+  let subMeasuredW = 0;
+  if (hasSubtitle) {
+    ctx.font = subFont;
+    fittedSub = fitLabelWithEllipsis(ctx, subtitleText, maxTextW);
+    subMeasuredW = fittedSub ? ctx.measureText(fittedSub).width : 0;
+  }
+
+  const contentTextW = Math.max(labelMeasuredW, subMeasuredW);
+  const totalBlockW = contentTextW + (showIcon ? iconSize + (contentTextW > 0 ? iconGap : 0) : 0);
+
+  let blockStartX = x + padX;
+  if (align === 'center') {
+    blockStartX = x + Math.max(padX, (width - totalBlockW) * 0.5);
+  } else if (align === 'right') {
+    blockStartX = x + Math.max(padX, width - padX - totalBlockW);
+  }
+
+  let iconX = blockStartX;
+  let textStartX = blockStartX;
+  if (showIcon) {
+    if (iconPos === 'right') {
+      textStartX = blockStartX;
+      iconX = blockStartX + contentTextW + (contentTextW > 0 ? iconGap : 0);
+    } else {
+      iconX = blockStartX;
+      textStartX = blockStartX + iconSize + iconGap;
+    }
+  }
+
+  const cy = y + height * 0.5;
+  if (showIcon) {
+    drawLinkVectorIcon(ctx, iconX, cy, iconSize, iconKind as Exclude<LinkIconType, 'auto' | 'none'>, fgColor);
+  }
+
+  let textAnchorX = textStartX;
+  if (align === 'center') {
+    textAnchorX = textStartX + contentTextW * 0.5;
+    ctx.textAlign = 'center';
+  } else if (align === 'right') {
+    textAnchorX = textStartX + contentTextW;
+    ctx.textAlign = 'right';
+  } else {
+    ctx.textAlign = 'left';
+  }
+
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fgColor;
+
+  if (hasSubtitle && fittedSub) {
+    const gap = Math.max(2, Math.round(fontSize * 0.18));
+    const totalH = fontSize + subFontSize + gap;
+    const labelY = cy - totalH * 0.5 + fontSize * 0.5;
+    const subY = labelY + fontSize * 0.5 + gap + subFontSize * 0.5;
+
+    ctx.font = labelFont;
+    if (fittedLabel) ctx.fillText(fittedLabel, textAnchorX, labelY);
+
+    ctx.save();
+    ctx.globalAlpha *= subtitleAlpha;
+    ctx.font = subFont;
+    ctx.fillText(fittedSub, textAnchorX, subY);
+    ctx.restore();
+  } else if (fittedLabel) {
+    ctx.font = labelFont;
+    ctx.fillText(fittedLabel, textAnchorX, cy);
+  }
 }
 
 export const linkTool = {
@@ -242,15 +558,15 @@ export const linkTool = {
       ctx.translate(-cx, -cy);
     }
 
-    const color = ann.color || '#2563eb';
-    const fontSize = Math.max(8, Math.min(36, ann.fontSize || 11));
+    const accent = ann.color || '#2563eb';
+    const fillBase = ann.fillColor || accent;
 
     if (ann.style === 'invisible') {
-      ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = rgbaOf(color, 0.7);
-      ctx.fillStyle = rgbaOf(color, 0.06);
+      ctx.setLineDash?.([4, 3]);
+      ctx.strokeStyle = rgbaOf(accent, 0.72);
+      ctx.fillStyle = rgbaOf(accent, 0.06);
       ctx.lineWidth = 1;
-      traceRoundedRect(ctx, x, y, width, height, 4);
+      traceRoundedRect(ctx, x, y, width, height, Math.min(6, ann.cornerRadius ?? 4));
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -258,57 +574,77 @@ export const linkTool = {
     }
 
     if (ann.style === 'subtle') {
-      ctx.fillStyle = rgbaOf(color, 0.08);
-      traceRoundedRect(ctx, x, y, width, height, 3);
-      ctx.fill();
-
-      ctx.strokeStyle = rgbaOf(color, 0.75);
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.moveTo(x + 2, y + height - 1.5);
-      ctx.lineTo(x + width - 2, y + height - 1.5);
-      ctx.stroke();
-
-      const labelText = (ann.label || '').trim();
-      if (labelText) {
-        ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-        ctx.fillStyle = color;
-        ctx.textBaseline = 'middle';
-        ctx.textAlign = 'left';
-        const padX = 8;
-        const fitted = fitLabelWithEllipsis(ctx, labelText, width - padX * 2);
-        if (fitted) {
-          ctx.fillText(fitted, x + padX, y + height / 2);
-        }
+      const fillAlpha = ann.fillOpacity ?? 0.08;
+      if (fillAlpha > 0) {
+        ctx.fillStyle = rgbaOf(fillBase, fillAlpha);
+        traceRoundedRect(ctx, x, y, width, height, Math.min(12, ann.cornerRadius ?? 3));
+        ctx.fill();
       }
+
+      const bWidth = Math.max(0.75, ann.borderWidth ?? 1.25);
+      if (bWidth > 0) {
+        ctx.save();
+        applyBorderDash(ctx, ann.borderStyle, bWidth);
+        ctx.strokeStyle = rgbaOf(accent, 0.78);
+        ctx.lineWidth = bWidth;
+        ctx.beginPath();
+        ctx.moveTo(x + 2, y + height - Math.max(1, bWidth));
+        ctx.lineTo(x + width - 2, y + height - Math.max(1, bWidth));
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const fg = ann.textColor || accent;
+      renderLinkContent(ctx, { ...ann, icon: ann.icon ?? 'none' }, fg);
       ctx.restore();
       return;
     }
 
-    // Default 'button' style matching sample-pdf.ts pill cards
-    traceRoundedRect(ctx, x, y, width, height, 5);
-    ctx.fillStyle = rgbaOf(color, 0.12);
-    ctx.fill();
-    ctx.strokeStyle = rgbaOf(color, 0.55);
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    const isSolid = ann.style === 'solid';
+    const isOutline = ann.style === 'outline';
+    const isPill = ann.style === 'pill';
 
-    const padX = 10;
-    const iconSize = Math.max(10, Math.min(14, fontSize * 1.05));
-    const cy = y + height / 2;
-    drawVectorArrowIcon(ctx, x + padX, cy, iconSize, ann.targetType === 'url', color);
+    const radius = isPill
+      ? Math.min(width, height) * 0.5
+      : Math.max(0, Math.min(24, ann.cornerRadius ?? 6));
 
-    const textStartX = x + padX + iconSize + 6;
-    const maxTextW = width - (textStartX - x) - padX;
-    const labelText = (ann.label || '').trim() || defaultLinkLabel(ann.targetType, ann.targetPageIndex, ann.url);
-    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = color;
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    const fitted = fitLabelWithEllipsis(ctx, labelText, maxTextW);
-    if (fitted) {
-      ctx.fillText(fitted, textStartX, cy);
+    const defaultFillAlpha = isSolid ? 1 : isOutline ? 0 : isPill ? 0.14 : 0.12;
+    const fillAlpha = ann.fillOpacity !== undefined ? ann.fillOpacity : defaultFillAlpha;
+
+    const defaultBorderW = isSolid ? 0 : isOutline ? 1.5 : 1;
+    const borderW = ann.borderWidth !== undefined ? ann.borderWidth : defaultBorderW;
+
+    traceRoundedRect(ctx, x, y, width, height, radius);
+
+    // Optional soft elevation shadow
+    if (ann.shadow) {
+      ctx.save();
+      ctx.shadowColor = rgbaOf('#0f172a', isSolid ? 0.22 : 0.14);
+      ctx.shadowBlur = 7;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2.5;
+      ctx.fillStyle = fillAlpha > 0 ? rgbaOf(fillBase, fillAlpha) : 'rgba(255, 255, 255, 0.92)';
+      ctx.fill();
+      ctx.restore();
+    } else if (fillAlpha > 0) {
+      ctx.fillStyle = rgbaOf(fillBase, fillAlpha);
+      ctx.fill();
     }
+
+    if (borderW > 0) {
+      ctx.save();
+      applyBorderDash(ctx, ann.borderStyle, borderW);
+      ctx.strokeStyle = isSolid
+        ? rgbaOf(accent, 0.92)
+        : rgbaOf(accent, isOutline ? 0.88 : 0.55);
+      ctx.lineWidth = borderW;
+      traceRoundedRect(ctx, x, y, width, height, radius);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const fgColor = ann.textColor || (isSolid ? contrastTextColor(fillBase) : accent);
+    renderLinkContent(ctx, ann, fgColor, isSolid ? 0.86 : 0.78);
 
     ctx.restore();
   },
