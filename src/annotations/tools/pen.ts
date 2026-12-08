@@ -70,7 +70,18 @@ export class PenTool {
 
     const prev = this._activePoints[len - 1];
     const effZoom = Math.max(0.25, zoom);
-    const minDist = Math.min(0.42, Math.max(0.16, 0.42 / Math.max(1, effZoom)));
+    // Space live spline knots by ~1.25–3.0 screen px based on smoothing preset so
+    // midpoint quadratic B-splines flow into smooth arcs in real time instead of
+    // bending tightly around every 1px integer mouse step (no post-smoothing needed).
+    const targetScreenSpacing =
+      this._smoothing === 'none'
+        ? 0.45
+        : this._smoothing === 'subtle'
+          ? 1.25
+          : this._smoothing === 'high'
+            ? 3.0
+            : 2.0;
+    const minDist = Math.min(targetScreenSpacing, Math.max(0.18, targetScreenSpacing / effZoom));
     const rawDist = Math.hypot(point.x - prev.x, point.y - prev.y);
     if (rawDist < minDist) {
       // Keep already-rendered settled points strictly immutable so lifting the pen
@@ -179,9 +190,8 @@ export class PenTool {
   public finish(layerId: string): PenAnnotation | null {
     if (this._activePoints.length === 0) return null;
 
-    // Points are already causally One-Euro smoothed and painted verbatim during
-    // live streaming; never append unrendered _liveTip tail points on pen lift
-    // so committed ink matches the live stroke pixel-for-pixel with zero shift.
+    // Points are already causally One-Euro smoothed during live drawing; commit verbatim
+    // so the ink never shifts or snaps on pen lift.
     const finalizedPoints = [...this._activePoints];
     const box: BoundingBox = computePointsBoundingBox(finalizedPoints, this._width);
 

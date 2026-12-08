@@ -331,5 +331,47 @@ describe('Spline & Pressure Engine', () => {
     // Light stylus touches stay optically solid (never sub-pixel chalky)
     expect(calculateStrokeWidth(2.0, 0.08, 'linear', true, 'balanced')).toBeGreaterThanOrEqual(1.1);
   });
+
+  it('smooths wide-chord hand tremor while preserving intentional sharp corners and circle radius', () => {
+    // 1. Wide-chord wobbly horizontal line (10pt spacing, +/-2.5pt tremor — previously skipped by maxChord < 7)
+    const wobbly = Array.from({ length: 24 }, (_, i) => ({
+      x: i * 10,
+      y: 100 + (i === 0 || i === 23 ? 0 : (i % 2 === 0 ? 2.5 : -2.5)),
+      pressure: 0.5
+    }));
+    const fairedLine = smoothStrokePoints(wobbly, 'medium');
+    expect(fairedLine.length).toBe(wobbly.length);
+    expect(fairedLine[0]).toMatchObject({ x: 0, y: 100 });
+    expect(fairedLine[fairedLine.length - 1]).toMatchObject({ x: 230, y: 100 });
+    const rawErr = wobbly.slice(2, -2).reduce((s, p) => s + Math.abs(p.y - 100), 0);
+    const smoothErr = fairedLine.slice(2, -2).reduce((s, p) => s + Math.abs(p.y - 100), 0);
+    expect(smoothErr).toBeLessThan(rawErr * 0.35);
+
+    // 2. Intentional sharp V corner (~53 deg) stays pinned at the apex
+    const vStroke = [
+      ...Array.from({ length: 8 }, (_, i) => ({ x: i * 5, y: i * 10, pressure: 0.5 })),
+      ...Array.from({ length: 8 }, (_, i) => ({ x: 40 + i * 5, y: 80 - i * 10, pressure: 0.5 }))
+    ];
+    const fairedV = smoothStrokePoints(vStroke, 'medium');
+    const apex = fairedV[8];
+    expect(Math.hypot(apex.x - 40, apex.y - 80)).toBeLessThan(0.5);
+
+    // 3. Noisy circle preserves average radius (Taubin un-shrink prevents collapse)
+    const radius = 32;
+    const circle = Array.from({ length: 36 }, (_, i) => {
+      const a = (i / 35) * Math.PI * 2;
+      const noise = i === 0 || i === 35 ? 0 : (i % 2 === 0 ? 1.2 : -1.2);
+      return {
+        x: 100 + Math.cos(a) * (radius + noise),
+        y: 100 + Math.sin(a) * (radius + noise),
+        pressure: 0.5
+      };
+    });
+    const fairedCircle = smoothStrokePoints(circle, 'medium');
+    const avgRadius = fairedCircle.reduce((s, p) => s + Math.hypot(p.x - 100, p.y - 100), 0) / fairedCircle.length;
+    expect(avgRadius).toBeGreaterThan(radius * 0.94);
+    expect(avgRadius).toBeLessThan(radius * 1.03);
+  });
 });
+
 

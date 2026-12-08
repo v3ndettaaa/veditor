@@ -127,6 +127,38 @@ export function resolveAdaptiveCanvasDpr(
 }
 
 /**
+ * Exact native physical pixel ratio (`devicePixelRatio`, bounded only by the GPU
+ * texture dimension/area ceiling) for interactive vector canvases (annotations,
+ * live ink scratchpad, viewport annotation chunks, and drag overlays).
+ *
+ * Intentionally avoids oversampling >1x above `devicePixelRatio`: Chromium's
+ * GPU compositor downscales 2D `<canvas>` layers with un-mipped `GL_LINEAR`
+ * bilinear filtering, so non-integer / >2x supersampling (e.g. 2.24x–2.5x on a
+ * 1x monitor) skips anti-aliased edge texels and produces visible sawtooth /
+ * beat-pattern aliasing on straight diagonals and smooth curves alike. Matching
+ * native physical pixels lets Skia's analytical sub-pixel AA run 1:1 directly
+ * on screen pixels while using 4x–6x less VRAM.
+ */
+export function resolveInteractiveCanvasDpr(
+  cssWidth: number,
+  cssHeight: number,
+  electron: boolean = isElectron()
+): number {
+  const nativeDpr = Math.max(1, getDevicePixelRatio());
+  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight) || cssWidth <= 0 || cssHeight <= 0) {
+    return nativeDpr;
+  }
+  const maxDim = electron ? ELECTRON_CANVAS_MAX_DIMENSION : ADAPTIVE_CANVAS_MAX_DIMENSION;
+  const maxPixels = electron ? ELECTRON_CANVAS_MAX_PIXELS : ADAPTIVE_CANVAS_MAX_PIXELS;
+  let mult = clampRenderMultiplier(cssWidth, cssHeight, nativeDpr, maxDim);
+  const area = (cssWidth * mult) * (cssHeight * mult);
+  if (area > maxPixels && area > 0) {
+    mult *= Math.sqrt(maxPixels / area);
+  }
+  return mult;
+}
+
+/**
  * Computes a VRAM-bounded backing-store multiplier for the lightweight
  * full-page annotation preview kept beneath High-DPI viewport chunks.
  * Guarantees annotations are always pre-painted on loaded pages and never

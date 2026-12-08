@@ -54,7 +54,7 @@ import {
   wrapPlainTextForTextBox
 } from './annotations/selection';
 import { mergeBoundingBoxes } from './utils/geometry';
-import { resolveAdaptiveCanvasDpr, resolveChunkBaseAnnotationDpr } from './utils/dpi';
+import { resolveInteractiveCanvasDpr, resolveChunkBaseAnnotationDpr } from './utils/dpi';
 import { getIconSvg } from './utils/icons';
 import { escapeHtml } from './utils/html';
 import { t, tr } from './ui/i18n';
@@ -2239,7 +2239,7 @@ class VeditorApp {
           continue;
         }
         if (layout && (!this._isFastScrolling || wasAnnotZero)) {
-          const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+          const dpr = resolveInteractiveCanvasDpr(layout.width, layout.height);
           const w = Math.max(1, Math.round(layout.width * dpr));
           const h = Math.max(1, Math.round(layout.height * dpr));
           if (p.annotCanvas.width !== w || p.annotCanvas.height !== h || p.annotCanvas.style.opacity !== '' || p.annotBaseDirty) {
@@ -2357,11 +2357,9 @@ class VeditorApp {
     const scratchChunk = p.scratchChunkCanvas;
     if (!annotChunk || !scratchChunk) return;
 
-    const targetChunkDpi = Math.max(store.appSettings.targetDPI || 200, 200);
-    const nativeDpr = resolveAdaptiveCanvasDpr(
+    const nativeDpr = resolveInteractiveCanvasDpr(
       chunkRect.width,
-      chunkRect.height,
-      targetChunkDpi
+      chunkRect.height
     );
     const pw = Math.max(1, Math.round(chunkRect.width * nativeDpr));
     const ph = Math.max(1, Math.round(chunkRect.height * nativeDpr));
@@ -2509,7 +2507,7 @@ class VeditorApp {
         coversViewport: this.doesChunkCoverViewport(sc, p.container, layout, 8)
       });
     }
-    const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+    const dpr = resolveInteractiveCanvasDpr(layout.width, layout.height);
     const w = Math.max(1, Math.round(layout.width * dpr));
     const h = Math.max(1, Math.round(layout.height * dpr));
     return (
@@ -2577,7 +2575,7 @@ class VeditorApp {
         }
         return;
       }
-      const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+      const dpr = resolveInteractiveCanvasDpr(layout.width, layout.height);
       const w = Math.max(1, Math.round(layout.width * dpr));
       const h = Math.max(1, Math.round(layout.height * dpr));
       if (p.scratchCanvas.width !== w || p.scratchCanvas.height !== h) {
@@ -2693,7 +2691,7 @@ class VeditorApp {
       p.scratchChunkCanvas.height = 1;
       delete p.scratchChunkCanvas.dataset.gpuPrimed;
     }
-    const dpr = resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+    const dpr = resolveInteractiveCanvasDpr(layout.width, layout.height);
     const w = Math.max(1, Math.round(layout.width * dpr));
     const h = Math.max(1, Math.round(layout.height * dpr));
     if (p.scratchCanvas.width !== w || p.scratchCanvas.height !== h) {
@@ -3542,10 +3540,9 @@ class VeditorApp {
     layout: { top: number; left: number; width: number; height: number },
     docId: string
   ): void {
-    const dpr = resolveAdaptiveCanvasDpr(
+    const dpr = resolveInteractiveCanvasDpr(
       layout.width,
-      layout.height,
-      store.appSettings.targetDPI
+      layout.height
     );
     const rot = store.pageRotations[pageIndex] || 0;
     const geomKey = `${store.zoom.toFixed(4)}|${dpr.toFixed(4)}|${rot}`;
@@ -3742,7 +3739,7 @@ class VeditorApp {
     const baseW = cssW / Math.max(store.zoom, 0.0001);
     const scale = baseW > 0 && p.annotCanvas.width > 1
       ? p.annotCanvas.width / baseW
-      : store.zoom * resolveAdaptiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height, store.appSettings.targetDPI);
+      : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height);
 
     const annCtx = p.annotCanvas.getContext('2d');
     if (!annCtx) return false;
@@ -3794,7 +3791,7 @@ class VeditorApp {
     if (layout) {
       const dpr = lightweight
         ? resolveChunkBaseAnnotationDpr(layout.width, layout.height)
-        : resolveAdaptiveCanvasDpr(layout.width, layout.height, store.appSettings.targetDPI);
+        : resolveInteractiveCanvasDpr(layout.width, layout.height);
       const targetW = Math.max(1, Math.round(layout.width * dpr));
       const targetH = Math.max(1, Math.round(layout.height * dpr));
       if (p.annotCanvas.width !== targetW || p.annotCanvas.height !== targetH) {
@@ -3808,7 +3805,7 @@ class VeditorApp {
     const baseW = cssW / Math.max(store.zoom, 0.0001);
     const scale = baseW > 0 && p.annotCanvas.width > 1
       ? p.annotCanvas.width / baseW
-      : store.zoom * resolveAdaptiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height, store.appSettings.targetDPI);
+      : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height);
 
     const annCtx = p.annotCanvas.getContext('2d');
     if (annCtx && p.annotCanvas.width > 1 && p.annotCanvas.height > 1) {

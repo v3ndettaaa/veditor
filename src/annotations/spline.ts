@@ -135,15 +135,19 @@ export function smoothStrokePoints(
 
   if (smoothing === 'none') return smoothedPressure;
 
-  // 3. Multi-Scale 3-Pass Corner-Preserving Zero-Shrinkage Staircase Filter (Taubin lambda/mu):
-  // When writing small text at 100% zoom, CSS-pixel quantization introduces +/-0.53pt steps
-  // whose 1-step angles turn by 45°-90° while the 2-step macro-chord stays straight.
-  // Evaluating the macro-chord turning angle alongside the 1-step angle completely removes
-  // pixel-grid staircases without rounding real letter corners or shrinking cursive loops.
-  const maxStaircaseOffset = smoothing === 'subtle' ? 0.32 : (smoothing === 'medium' ? 0.62 : 0.85);
-  const lambda = smoothing === 'subtle' ? 0.34 : (smoothing === 'medium' ? 0.45 : 0.52);
-  const mu = -0.50 * lambda;
-  const passes = smoothing === 'subtle' ? 2 : 3;
+  // 3. Arc-Length-Aware Corner-Preserving Gaussian + Taubin (lambda/mu) Ink Fairing:
+  //    - Uses physical arc-length distance (not raw sample index) so clustered slow
+  //      points and sparse 60Hz mouse chords smooth evenly with zero kinks or flat spots.
+  //    - Detects genuine sharp corners across a macro arc-length window (so triangles,
+  //      V/M/Z vertices stay crisp while 1-frame mouse jitter and pixel staircases vanish).
+  //    - Pairs Gaussian relaxation with a curvature-coherent Taubin un-shrink pass so
+  //      circles, ovals, waves, and tiny cursive loops keep their exact size and amplitude.
+  //    - Scales sigma gently on very short strokes so small handwriting never collapses.
+  const baseSigma = smoothing === 'subtle' ? 2.0 : (smoothing === 'medium' ? 4.2 : 7.0);
+  const maxOffset = smoothing === 'subtle' ? 1.4 : (smoothing === 'medium' ? 4.0 : 7.5);
+  const lambda = smoothing === 'subtle' ? 0.50 : (smoothing === 'medium' ? 0.64 : 0.74);
+  const mu = -0.56 * lambda;
+  const passes = smoothing === 'subtle' ? 2 : (smoothing === 'medium' ? 4 : 6);
 
   const curX = new Float64Array(n);
   const curY = new Float64Array(n);
@@ -152,11 +156,102 @@ export function smoothStrokePoints(
     curY[i] = smoothedPressure[i].y;
   }
 
+  // Cumulative arc-length on deduplicated input
+  const arcLen = new Float64Array(n);
+  arcLen[0] = 0;
+  for (let i = 1; i < n; i++) {
+    arcLen[i] = arcLen[i - 1] + Math.hypot(curX[i] - curX[i - 1], curY[i] - curY[i - 1]);
+  }
+  const totalLen = arcLen[n - 1];
+  if (totalLen < 1e-4) return smoothedPressure;
+
+  // Scale kernel down gracefully on tiny strokes (e.g. small cursive letters at 100% zoom)
+  const strokeSigma = Math.min(baseSigma, Math.max(0.8, totalLen * 0.14));
+  const cornerRadius = Math.min(12.0, Math.max(3.2, totalLen * 0.12));
+
+  // Sample interpolated position along polyline at target arc-length
+  const sampleAtArc = (targetS: number, hintIdx: number, dir: -1 | 1): { x: number; y: number } => {
+    if (targetS <= 0) return { x: curX[0], y: curY[0] };
+    if (targetS >= totalLen) return { x: curX[n - 1], y: curY[n - 1] };
+    let idx = hintIdx;
+    if (dir < 0) {
+      while (idx > 0 && arcLen[idx] > targetS) idx--;
+      const next = Math.min(n - 1, idx + 1);
+      const span = arcLen[next] - arcLen[idx];
+      const t = span > 1e-6 ? (targetS - arcLen[idx]) / span : 0;
+      return {
+        x: curX[idx] + (curX[next] - curX[idx]) * t,
+        y: curY[idx] + (curY[next] - curY[idx]) * t
+      };
+    }
+    while (idx < n - 1 && arcLen[idx] < targetS) idx++;
+    const prev = Math.max(0, idx - 1);
+    const span = arcLen[idx] - arcLen[prev];
+    const t = span > 1e-6 ? (targetS - arcLen[prev]) / span : 0;
+    return {
+      x: curX[prev] + (curX[idx] - curX[prev]) * t,
+      y: curY[prev] + (curY[idx] - curY[prev]) * t
+    };
+  };
+
+  // Precompute per-vertex corner-smoothability weight (0 = sharp intentional corner, 1 = smooth curve)
+  // plus trapezoidal arc-length integration weights so dense clusters never bias sparse spans.
+  const smoothWeight = new Float64Array(n);
+  const dsWeight = new Float64Array(n);
+  dsWeight[0] = Math.max(0.25, (arcLen[1] - arcLen[0]) * 0.5);
+  dsWeight[n - 1] = Math.max(0.25, (arcLen[n - 1] - arcLen[n - 2]) * 0.5);
+  for (let i = 1; i < n - 1; i++) {
+    dsWeight[i] = Math.max(0.25, (arcLen[i + 1] - arcLen[i - 1]) * 0.5);
+
+    const dx1 = curX[i] - curX[i - 1];
+    const dy1 = curY[i] - curY[i - 1];
+    const dx2 = curX[i + 1] - curX[i];
+    const dy2 = curY[i + 1] - curY[i];
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+
+    let cornerAllow = 1.0;
+    if (len1 > 1e-4 && len2 > 1e-4) {
+      const cosLocal = (dx1 * dx2 + dy1 * dy2) / (len1 * len2);
+      const backPt = sampleAtArc(Math.max(0, arcLen[i] - cornerRadius), i, -1);
+      const fwdPt = sampleAtArc(Math.min(totalLen, arcLen[i] + cornerRadius), i, 1);
+      const mdx1 = curX[i] - backPt.x;
+      const mdy1 = curY[i] - backPt.y;
+      const mdx2 = fwdPt.x - curX[i];
+      const mdy2 = fwdPt.y - curY[i];
+      const mlen1 = Math.hypot(mdx1, mdy1);
+      const mlen2 = Math.hypot(mdx2, mdy2);
+
+      let cosMacro = cosLocal;
+      if (mlen1 > 1e-4 && mlen2 > 1e-4) {
+        cosMacro = (mdx1 * mdx2 + mdy1 * mdy2) / (mlen1 * mlen2);
+      }
+
+      // Only pin a vertex as a sharp corner when BOTH local and macro trajectory turn sharply.
+      // Single-frame jitter / staircase steps have sharp cosLocal but smooth cosMacro -> fully smoothed.
+      if (cosLocal < 0.30 && cosMacro < 0.38) {
+        if (cosLocal < -0.10 && cosMacro < 0.08) {
+          cornerAllow = 0.0;
+        } else {
+          const macroFactor = Math.max(0, Math.min(1, (cosMacro - 0.08) / 0.30));
+          const localFactor = Math.max(0, Math.min(1, (cosLocal + 0.10) / 0.40));
+          cornerAllow = Math.max(macroFactor, localFactor * 0.65);
+        }
+      }
+    }
+
+    // Smooth endpoint taper so start/end points anchor cleanly without hooks
+    const distFromEnd = Math.min(arcLen[i], totalLen - arcLen[i]);
+    const taperRange = Math.min(totalLen * 0.25, Math.max(1.2, strokeSigma * 1.15));
+    const endTaper = taperRange > 1e-4 ? Math.min(1.0, distFromEnd / taperRange) : 1.0;
+    const smoothEnd = endTaper * (2 - endTaper); // ease-out quad
+    smoothWeight[i] = cornerAllow * (0.25 + 0.75 * smoothEnd);
+  }
+
   const tempX = new Float64Array(n);
   const tempY = new Float64Array(n);
   const lapX = new Float64Array(n);
   const lapY = new Float64Array(n);
-  const cornerW = new Float64Array(n);
 
   for (let pass = 0; pass < passes; pass++) {
     tempX[0] = curX[0];
@@ -165,77 +260,78 @@ export function smoothStrokePoints(
     tempY[n - 1] = curY[n - 1];
     lapX.fill(0);
     lapY.fill(0);
-    cornerW.fill(0);
 
-    // Sub-pass A (lambda): chord-weighted smoothing gated by multi-scale corner detection
+    // Sub-pass A (lambda): Arc-length-weighted Gaussian relaxation
     for (let i = 1; i < n - 1; i++) {
-      const dx1 = curX[i] - curX[i - 1];
-      const dy1 = curY[i] - curY[i - 1];
-      const dx2 = curX[i + 1] - curX[i];
-      const dy2 = curY[i + 1] - curY[i];
-      const len1 = Math.hypot(dx1, dy1);
-      const len2 = Math.hypot(dx2, dy2);
-      const maxChord = Math.max(len1, len2);
-
-      if (maxChord < 7.0 && len1 > 1e-4 && len2 > 1e-4) {
-        const cos1 = (dx1 * dx2 + dy1 * dy2) / (len1 * len2);
-
-        // 2-step macro-chord angle distinguishes pixel staircases (cosMacro > 0.25)
-        // from genuine sharp letter vertices (both cos1 < 0 and cosMacro < 0.15)
-        let cosEff = cos1;
-        if (n >= 5) {
-          const iPrev2 = Math.max(0, i - 2);
-          const iNext2 = Math.min(n - 1, i + 2);
-          const mdx1 = curX[i] - curX[iPrev2];
-          const mdy1 = curY[i] - curY[iPrev2];
-          const mdx2 = curX[iNext2] - curX[i];
-          const mdy2 = curY[iNext2] - curY[i];
-          const mlen1 = Math.hypot(mdx1, mdy1);
-          const mlen2 = Math.hypot(mdx2, mdy2);
-          if (mlen1 > 1e-4 && mlen2 > 1e-4) {
-            const cosMacro = (mdx1 * mdx2 + mdy1 * mdy2) / (mlen1 * mlen2);
-            // If macro trajectory is smooth and chords are pixel-sized (< 2.6pt),
-            // treat 1-step deflection as pixel-staircase quantization noise
-            if (maxChord < 2.6 && cosMacro > 0.2) {
-              cosEff = Math.max(cos1, cosMacro);
-            } else {
-              cosEff = 0.55 * cos1 + 0.45 * Math.max(cos1, cosMacro);
-            }
-          }
-        }
-
-        const cPreserve = Math.max(0, Math.min(1, (cosEff + 0.35) / 1.35));
-        const chordFactor = Math.max(0, 1 - maxChord / 7.0);
-        const w = lambda * cPreserve * (0.50 + 0.50 * chordFactor);
-
-        // Inverse-chord weighted midpoint on segment [i - 1, i + 1]
-        const targetX = (len2 * curX[i - 1] + len1 * curX[i + 1]) / (len1 + len2);
-        const targetY = (len2 * curY[i - 1] + len1 * curY[i + 1]) / (len1 + len2);
-        const lx = targetX - curX[i];
-        const ly = targetY - curY[i];
-
-        lapX[i] = lx;
-        lapY[i] = ly;
-        cornerW[i] = cPreserve;
-        tempX[i] = curX[i] + lx * w;
-        tempY[i] = curY[i] + ly * w;
-      } else {
+      const sw = smoothWeight[i];
+      if (sw <= 1e-4) {
         tempX[i] = curX[i];
         tempY[i] = curY[i];
+        continue;
       }
+
+      const localChord = Math.max(arcLen[i] - arcLen[i - 1], arcLen[i + 1] - arcLen[i]);
+      // Expand effective sigma gracefully on sparse fast mouse chords so vertices still relax smoothly
+      const effSigma = Math.max(strokeSigma, Math.min(localChord * 0.75, baseSigma * 2.8));
+      const invTwoSigmaSq = 0.5 / (effSigma * effSigma);
+      const windowRadius = effSigma * 2.4;
+      const si = arcLen[i];
+
+      let sumW = dsWeight[i];
+      let sumX = curX[i] * sumW;
+      let sumY = curY[i] * sumW;
+
+      // Walk backward within Gaussian window, stopping across hard pinned corners
+      for (let j = i - 1; j >= 0; j--) {
+        const d = si - arcLen[j];
+        if (d > windowRadius && j < i - 1) break;
+        const g = Math.exp(-(d * d) * invTwoSigmaSq) * dsWeight[j];
+        sumW += g;
+        sumX += curX[j] * g;
+        sumY += curY[j] * g;
+        if (j > 0 && smoothWeight[j] <= 0.05) break;
+      }
+
+      // Walk forward within Gaussian window, stopping across hard pinned corners
+      for (let j = i + 1; j < n; j++) {
+        const d = arcLen[j] - si;
+        if (d > windowRadius && j > i + 1) break;
+        const g = Math.exp(-(d * d) * invTwoSigmaSq) * dsWeight[j];
+        sumW += g;
+        sumX += curX[j] * g;
+        sumY += curY[j] * g;
+        if (j < n - 1 && smoothWeight[j] <= 0.05) break;
+      }
+
+      const targetX = sumX / sumW;
+      const targetY = sumY / sumW;
+      const lx = targetX - curX[i];
+      const ly = targetY - curY[i];
+      lapX[i] = lx;
+      lapY[i] = ly;
+      const blend = lambda * sw;
+      tempX[i] = curX[i] + lx * blend;
+      tempY[i] = curY[i] + ly * blend;
     }
 
-    // Sub-pass B (mu): un-shrink coherent curvature (small loops) without restoring alternating zigzags
+    // Sub-pass B (mu): Curvature-coherent Taubin un-shrink so circles/loops/waves keep radius
+    // while alternating high-frequency wobble & hand tremor stay suppressed.
     for (let i = 1; i < n - 1; i++) {
       let x = tempX[i];
       let y = tempY[i];
-      if (cornerW[i] > 0) {
+      const sw = smoothWeight[i];
+      if (sw > 1e-4) {
         const avgLapX = 0.25 * lapX[i - 1] + 0.5 * lapX[i] + 0.25 * lapX[i + 1];
         const avgLapY = 0.25 * lapY[i - 1] + 0.5 * lapY[i] + 0.25 * lapY[i + 1];
         const dot = lapX[i] * avgLapX + lapY[i] * avgLapY;
         if (dot > 0) {
-          x += avgLapX * mu * cornerW[i];
-          y += avgLapY * mu * cornerW[i];
+          const lapMagSq = lapX[i] * lapX[i] + lapY[i] * lapY[i];
+          const avgMagSq = avgLapX * avgLapX + avgLapY * avgLapY;
+          const coherence = lapMagSq > 1e-10 && avgMagSq > 1e-10
+            ? Math.min(1, dot / Math.sqrt(lapMagSq * avgMagSq))
+            : 0;
+          x += avgLapX * mu * sw * coherence;
+          y += avgLapY * mu * sw * coherence;
         }
       }
       curX[i] = x;
@@ -243,14 +339,15 @@ export function smoothStrokePoints(
     }
   }
 
+  // Clamp maximum displacement from original point so strokes stay faithful to user intent
   const out: StrokePoint[] = [smoothedPressure[0]];
   for (let i = 1; i < n - 1; i++) {
     const orig = smoothedPressure[i];
     let dx = curX[i] - orig.x;
     let dy = curY[i] - orig.y;
     const shift = Math.hypot(dx, dy);
-    if (shift > maxStaircaseOffset) {
-      const scale = maxStaircaseOffset / shift;
+    if (shift > maxOffset) {
+      const scale = maxOffset / shift;
       dx *= scale;
       dy *= scale;
     }
@@ -371,8 +468,12 @@ export function generateSmoothSegments(
 
     const prevSpan = i > 0 ? segChord[i - 1] : spanLen;
     const nextSpan = i + 1 < lastIdx ? segChord[i + 1] : spanLen;
-    const h1Len = Math.min(spanLen * 0.42, Math.min(spanLen, prevSpan * 1.35) / 3);
-    const h2Len = Math.min(spanLen * 0.42, Math.min(spanLen, nextSpan * 1.35) / 3);
+    const dotStart = i > 0 ? (unitX[i - 1] * unitX[i] + unitY[i - 1] * unitY[i]) : 1;
+    const dotEnd = i + 1 < lastIdx ? (unitX[i] * unitX[i + 1] + unitY[i] * unitY[i + 1]) : 1;
+    const scaleStart = dotStart >= 0.25 ? 1 : Math.max(0.18, (dotStart + 1) / 1.25);
+    const scaleEnd = dotEnd >= 0.25 ? 1 : Math.max(0.18, (dotEnd + 1) / 1.25);
+    const h1Len = Math.min(spanLen * 0.42, Math.min(spanLen, prevSpan * 1.35) / 3) * scaleStart;
+    const h2Len = Math.min(spanLen * 0.42, Math.min(spanLen, nextSpan * 1.35) / 3) * scaleEnd;
 
     segments.push({
       p0: pStart,
@@ -470,7 +571,7 @@ export function sampleCentripetalPenSpline(
     const chordLen = Math.hypot(chordDx, chordDy);
     const curvatureBoost = chordLen > 1e-4 ? Math.min(2.2, Math.max(1, (polyLen / chordLen - 1) * 8 + 1)) : 1;
 
-    const steps = Math.max(1, Math.min(36, Math.ceil((polyLen * curvatureBoost) / targetStepPt)));
+    const steps = Math.max(1, Math.min(128, Math.ceil((polyLen * curvatureBoost) / targetStepPt)));
 
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;

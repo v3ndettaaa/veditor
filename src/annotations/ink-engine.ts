@@ -45,12 +45,12 @@ export function resolveOneEuroParams(smoothing: SmoothingPreset): OneEuroParams 
     case 'none':
       return null;
     case 'subtle':
-      return { minCutoff: 3.8, beta: 0.12, dCutoff: 1.45 };
+      return { minCutoff: 2.6, beta: 0.042, dCutoff: 1.15 };
     case 'high':
-      return { minCutoff: 1.45, beta: 0.06, dCutoff: 1.15 };
+      return { minCutoff: 0.72, beta: 0.012, dCutoff: 0.80 };
     case 'medium':
     default:
-      return { minCutoff: 2.25, beta: 0.09, dCutoff: 1.3 };
+      return { minCutoff: 1.25, beta: 0.024, dCutoff: 0.95 };
   }
 }
 
@@ -159,7 +159,14 @@ export class OneEuroStrokeFilter {
     const lagDx = x - fx;
     const lagDy = y - fy;
     const lagDistScreen = Math.hypot(lagDx, lagDy) * effZoom;
-    const maxLagScreenPx = params.minCutoff <= 1.8 ? 2.3 : params.minCutoff <= 2.6 ? 1.52 : 0.95;
+    // Allow slightly stronger causal StreamLine stabilization on slow/medium curves
+    // where hand tremor & mouse staircases live, then tighten smoothly on fast sweeps
+    // so ink stays locked to rapid strokes without rubber-banding.
+    const instSpeedPxPerSec = Math.hypot(vx, vy);
+    const speedT = Math.min(1, Math.max(0, (Math.max(speedScreenPxPerSec, instSpeedPxPerSec) - 280) / 900));
+    const slowLagPx = params.minCutoff <= 0.95 ? 5.2 : params.minCutoff <= 1.8 ? 3.2 : 1.6;
+    const fastLagPx = params.minCutoff <= 0.95 ? 2.4 : params.minCutoff <= 1.8 ? 1.55 : 0.95;
+    const maxLagScreenPx = slowLagPx + (fastLagPx - slowLagPx) * speedT;
     if (lagDistScreen > maxLagScreenPx) {
       const pull = (lagDistScreen - maxLagScreenPx) / lagDistScreen;
       fx += lagDx * pull;
@@ -291,10 +298,10 @@ export function emitMidpointQuadCapsules(
   const sagitta = Math.hypot(cX - midX, cY - midY) * 0.5;
   const radSwing = Math.abs(cR - aR) + Math.abs(bR - cR);
 
-  const stepsCurv = sagitta > 0.01 ? Math.ceil(Math.sqrt(sagitta / 0.035)) : 1;
-  const stepsLen = chord > 3.5 ? Math.ceil(chord / 3.5) : 1;
-  const stepsRad = radSwing > 0.06 ? Math.ceil(radSwing / 0.08) : 1;
-  const steps = Math.max(1, Math.min(10, Math.max(stepsCurv, stepsLen, stepsRad)));
+  const stepsCurv = sagitta > 0.008 ? Math.ceil(Math.sqrt(sagitta / 0.015)) : 1;
+  const stepsLen = chord > 2.2 ? Math.ceil(chord / 2.2) : 1;
+  const stepsRad = radSwing > 0.05 ? Math.ceil(radSwing / 0.06) : 1;
+  const steps = Math.max(1, Math.min(32, Math.max(stepsCurv, stepsLen, stepsRad)));
 
   if (steps === 1) {
     addTangentCapsuleToPath(path, aX, aY, aR, bX, bY, bR);
@@ -687,8 +694,32 @@ export function buildUnifiedPenPathPlan(
   calcWidth: WidthCalcFn
 ): UnifiedPenPathPlan {
   if (points.length === 0) return { fillPath: null, batches: [] };
+
+  let effectivePressure = pressureEnabled;
+  let effectiveBaseWidth = baseWidth;
+  if (pressureEnabled && points.length > 1) {
+    const refW = Math.max(
+      INK_MIN_WIDTH,
+      calcWidth(baseWidth, points[0].pressure ?? 0.5, pressureCurve, true, strength)
+    );
+    let minW = refW;
+    let maxW = refW;
+    for (let i = 1; i < points.length; i++) {
+      const wi = Math.max(
+        INK_MIN_WIDTH,
+        calcWidth(baseWidth, points[i].pressure ?? 0.5, pressureCurve, true, strength)
+      );
+      if (wi < minW) minW = wi;
+      if (wi > maxW) maxW = wi;
+    }
+    if (maxW - minW <= 0.008) {
+      effectivePressure = false;
+      effectiveBaseWidth = (minW + maxW) * 0.5;
+    }
+  }
+
   const builder = new UnifiedPenPlanBuilder();
-  builder.appendUpTo(points, baseWidth, pressureCurve, pressureEnabled, strength, calcWidth);
+  builder.appendUpTo(points, effectiveBaseWidth, pressureCurve, effectivePressure, strength, calcWidth);
   return builder.toPlan();
 }
 

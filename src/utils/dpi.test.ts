@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   resolveAdaptiveCanvasDpr,
+  resolveInteractiveCanvasDpr,
   ADAPTIVE_CANVAS_MAX_DIMENSION,
   ADAPTIVE_CANVAS_MAX_PIXELS,
   ELECTRON_CANVAS_MAX_DIMENSION,
@@ -60,6 +61,27 @@ describe('resolveAdaptiveCanvasDpr', () => {
 
     withMockWindow({ devicePixelRatio: 2, isElectron: true }, () => {
       const dpr = resolveAdaptiveCanvasDpr(1800, 2200, 216);
+      expect(1800 * dpr).toBeLessThanOrEqual(ELECTRON_CANVAS_MAX_DIMENSION + 0.01);
+      expect(2200 * dpr).toBeLessThanOrEqual(ELECTRON_CANVAS_MAX_DIMENSION + 0.01);
+      expect((1800 * dpr) * (2200 * dpr)).toBeLessThanOrEqual(ELECTRON_CANVAS_MAX_PIXELS + 10);
+    });
+  });
+
+  it('matches exact native devicePixelRatio for interactive vector canvases without >2x downscale aliasing', () => {
+    withMockWindow({ devicePixelRatio: 1, isElectron: false }, () => {
+      expect(resolveInteractiveCanvasDpr(1200, 1552)).toBe(1);
+    });
+
+    withMockWindow({ devicePixelRatio: 1.5, isElectron: false }, () => {
+      expect(resolveInteractiveCanvasDpr(1200, 1552)).toBe(1.5);
+    });
+
+    withMockWindow({ devicePixelRatio: 2, isElectron: false }, () => {
+      expect(resolveInteractiveCanvasDpr(612, 792)).toBe(2);
+    });
+
+    withMockWindow({ devicePixelRatio: 2, isElectron: true }, () => {
+      const dpr = resolveInteractiveCanvasDpr(1800, 2200);
       expect(1800 * dpr).toBeLessThanOrEqual(ELECTRON_CANVAS_MAX_DIMENSION + 0.01);
       expect(2200 * dpr).toBeLessThanOrEqual(ELECTRON_CANVAS_MAX_DIMENSION + 0.01);
       expect((1800 * dpr) * (2200 * dpr)).toBeLessThanOrEqual(ELECTRON_CANVAS_MAX_PIXELS + 10);

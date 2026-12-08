@@ -7,7 +7,7 @@ import { Point, StrokePoint, ToolType, ToolOptionKey, Annotation, BoundingBox, L
 import { store } from '../core/store';
 import { history, AddAnnotationCommand, DeleteAnnotationsCommand, ReplaceAnnotationsCommand, BulkModifyCommand, ModifyAnnotationCommand } from '../core/history';
 import { mergeBoundingBoxes, computePointsBoundingBox, findNearestVertex, distance, distanceToSegment } from '../utils/geometry';
-import { resolveAdaptiveCanvasDpr } from '../utils/dpi';
+import { resolveInteractiveCanvasDpr } from '../utils/dpi';
 import {
   fitStroke,
   resolveHoldAdjustHandle,
@@ -413,7 +413,7 @@ export class PointerHandler {
     const b = note.box;
     const cssW = Math.max(2, Math.ceil(b.width * zoom));
     const cssH = Math.max(2, Math.ceil(b.height * zoom));
-    const dpr = resolveAdaptiveCanvasDpr(cssW, cssH, store.appSettings.targetDPI);
+    const dpr = resolveInteractiveCanvasDpr(cssW, cssH);
     const pixelW = Math.max(2, Math.round(cssW * dpr));
     const pixelH = Math.max(2, Math.round(cssH * dpr));
 
@@ -466,7 +466,7 @@ export class PointerHandler {
     );
     const cssW = Math.max(2, Math.ceil(spriteBox.width * zoom));
     const cssH = Math.max(2, Math.ceil(spriteBox.height * zoom));
-    const dpr = resolveAdaptiveCanvasDpr(cssW, cssH, store.appSettings.targetDPI);
+    const dpr = resolveInteractiveCanvasDpr(cssW, cssH);
     const pixelW = Math.max(2, Math.round(cssW * dpr));
     const pixelH = Math.max(2, Math.round(cssH * dpr));
 
@@ -552,13 +552,13 @@ export class PointerHandler {
    */
   private renderDpr(): number {
     const c = this._pageScratchCanvas;
-    if (!c) return resolveAdaptiveCanvasDpr(612, 792, store.appSettings.targetDPI);
+    if (!c) return resolveInteractiveCanvasDpr(612, 792);
     const cssW = parseFloat(c.dataset.baseWidth || '') || parseFloat(c.style.width) || c.clientWidth || c.width;
     if (cssW > 0 && c.width > 1) {
       return c.width / cssW;
     }
     const cssH = parseFloat(c.dataset.baseHeight || '') || parseFloat(c.style.height) || c.clientHeight || c.height;
-    return resolveAdaptiveCanvasDpr(cssW, cssH, store.appSettings.targetDPI);
+    return resolveInteractiveCanvasDpr(cssW, cssH);
   }
 
   /** Clears either the dirty sub-rectangle or the full scratchpad canvas. */
