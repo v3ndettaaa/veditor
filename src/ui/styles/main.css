@@ -4097,13 +4097,17 @@ body.invert-pdf-document .pdf-ph-num {
   transition: opacity 110ms ease-out;
 }
 
+.pdf-page-container {
+  isolation: isolate;
+}
+
 .pdf-page-container:not(.is-page-rendered) .pdf-page-canvas {
   opacity: 0;
   transition: none;
 }
 
 .pdf-chunk-canvas {
-  z-index: 2;
+  z-index: 1;
   display: none;
   transition: none;
 }
@@ -4111,7 +4115,28 @@ body.invert-pdf-document .pdf-ph-num {
 /* Dark Mode tones are pre-baked directly onto rendered PDF canvas bitmaps once per page/toggle
    to avoid per-frame Skia/GPU compositor filter overhead while drawing over large canvases. */
 
-.annotation-canvas {
+/* Dedicated highlighter layer composites against the PDF raster underneath with multiply (light)
+   or screen (dark OLED) so PDF text always stays sharp, dark/bright, and completely un-obscured. */
+.highlighter-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 2;
+  mix-blend-mode: multiply;
+}
+
+.hl-chunk-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 2;
+  mix-blend-mode: multiply;
+  display: none;
+}
+
+.annotation-canvas:not(.highlighter-canvas):not(.hl-chunk-canvas) {
   position: absolute;
   top: 0;
   left: 0;
@@ -4126,6 +4151,18 @@ body.invert-pdf-document .pdf-ph-num {
   pointer-events: none;
   z-index: 4;
   display: none;
+}
+
+.scratchpad-canvas.is-highlighter-blending,
+.scratch-chunk-canvas.is-highlighter-blending {
+  mix-blend-mode: multiply;
+}
+
+body.invert-pdf-document .highlighter-canvas,
+body.invert-pdf-document .hl-chunk-canvas,
+body.invert-pdf-document .scratchpad-canvas.is-highlighter-blending,
+body.invert-pdf-document .scratch-chunk-canvas.is-highlighter-blending {
+  mix-blend-mode: screen;
 }
 
 /* The cursor itself is set inline from src/ui/cursor.ts, which draws the
@@ -4965,7 +5002,11 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
 
 .floating-view-controls .vc-trigger-pill:hover {
   border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--bg-surface-elevated) 92%, var(--bg-surface));
+  background: var(--bg-surface-elevated);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 12px 30px -6px rgba(0, 0, 0, 0.56),
+    0 4px 12px -2px rgba(0, 0, 0, 0.36);
 }
 
 .floating-view-controls .vc-trigger-pill.is-open {
@@ -4978,7 +5019,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
 
 body.theme-light .floating-view-controls .vc-trigger-pill {
   background: rgba(250, 251, 253, 0.96);
-  border-color: rgba(15, 23, 42, 0.12);
+  border-color: rgba(15, 23, 42, 0.14);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
     0 10px 24px -6px rgba(15, 23, 42, 0.16),
@@ -4986,7 +5027,12 @@ body.theme-light .floating-view-controls .vc-trigger-pill {
 }
 
 body.theme-light .floating-view-controls .vc-trigger-pill:hover {
-  border-color: rgba(15, 23, 42, 0.2);
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.24);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 12px 28px -6px rgba(15, 23, 42, 0.2),
+    0 4px 10px -2px rgba(15, 23, 42, 0.1);
 }
 
 body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
@@ -5286,7 +5332,7 @@ body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
     transform 160ms var(--ease-spring);
 }
 
-.view-btn:hover:not(:disabled) {
+.view-btn:not(.vc-trigger-pill):hover:not(:disabled) {
   background: color-mix(in srgb, var(--bg-surface-hover) 82%, transparent);
   color: var(--text-primary);
 }
@@ -5946,6 +5992,8 @@ html.platform-linux .pdf-page-container {
 }
 
 html.platform-linux .pdf-page-canvas,
+html.platform-linux .highlighter-canvas,
+html.platform-linux .hl-chunk-canvas,
 html.platform-linux .annotation-canvas,
 html.platform-linux .annot-chunk-canvas,
 html.platform-linux .scratchpad-canvas,
@@ -5995,6 +6043,20 @@ html.platform-desktop .toolbar-sub-row,
 html.platform-desktop .floating-props-bar .props-bar-inner,
 html.platform-desktop .tool-popover {
   background: var(--bg-surface);
+}
+
+html.platform-linux .vc-trigger-pill:hover,
+html.platform-desktop .vc-trigger-pill:hover,
+html.platform-electron .vc-trigger-pill:hover {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-strong);
+}
+
+body.theme-light html.platform-linux .vc-trigger-pill:hover,
+body.theme-light html.platform-desktop .vc-trigger-pill:hover,
+body.theme-light html.platform-electron .vc-trigger-pill:hover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.24);
 }
 
 /* Electron Linux (Ozone/Wayland): eliminate live backdrop-filter blur passes over

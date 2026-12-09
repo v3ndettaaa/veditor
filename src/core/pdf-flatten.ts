@@ -34,6 +34,13 @@ import type {
 } from './types';
 import { computeArrowHeadGeometry } from '../utils/geometry';
 import { parseColorAlpha, parseColorRgb } from './native-ink';
+import {
+  addChiselTapToPath,
+  addChiselSegmentToPath,
+  addChiselJoinToPath,
+  addTangentCapsuleToPath
+} from '../annotations/ink-engine';
+import { calculateStrokeWidth, prepareHighlighterPoints } from '../annotations/spline';
 
 export interface PageBoxMetrics {
   boxX: number;
@@ -545,11 +552,92 @@ export function flattenVectorAnnotationsToPage(
           )
         );
         const gs = getGsName(alpha, alpha, bm);
-        const w = Math.max(1, hl.strokeWidth || 14);
-        const capJoin = hl.tipShape === 'chisel' ? '0 J\n0 j' : '1 J\n1 j';
-        ops += `q\n/${gs} gs\n${capJoin}\n${fmt(w)} w\n${fmt(r)} ${fmt(g)} ${fmt(b)} RG\n`;
-        ops += emitSmoothPolylinePath(hl.points, m, cx, cy, rot);
-        ops += `S\nQ\n`;
+        const baseW = Math.max(1, hl.strokeWidth || 14);
+        const pts = prepareHighlighterPoints(hl.points);
+        const pEnabled = hl.pressureEnabled !== false;
+        const pCurve = hl.pressureCurve || 'linear';
+        const pStrength = hl.pressureStrength || 'balanced';
+        const widths = pts.map((p) =>
+          pEnabled
+            ? calculateStrokeWidth(baseW, p.pressure ?? 0.5, pCurve, true, pStrength)
+            : baseW
+        );
+        let minW = Infinity;
+        let maxW = -Infinity;
+        for (const wi of widths) {
+          if (wi < minW) minW = wi;
+          if (wi > maxW) maxW = wi;
+        }
+        const hasVariation = pEnabled && pts.length >= 2 && (maxW - minW > 0.05);
+
+        if (hl.tipShape === 'chisel' || hasVariation) {
+          let pathOps = '';
+          const pdfPath = {
+            moveTo(x: number, y: number) {
+              const sp = rot ? rotatePointScreen({ x, y }, cx, cy, rot) : { x, y };
+              const [px, py] = screenPointToPdf(sp, m);
+              pathOps += `${fmt(px)} ${fmt(py)} m\n`;
+            },
+            lineTo(x: number, y: number) {
+              const sp = rot ? rotatePointScreen({ x, y }, cx, cy, rot) : { x, y };
+              const [px, py] = screenPointToPdf(sp, m);
+              pathOps += `${fmt(px)} ${fmt(py)} l\n`;
+            },
+            closePath() {
+              pathOps += `h\n`;
+            }
+          } as unknown as CanvasPath;
+
+          if (hl.tipShape === 'chisel') {
+            if (pts.length === 1) {
+              addChiselTapToPath(pdfPath, pts[0].x, pts[0].y, widths[0]);
+            } else {
+              for (let i = 0; i < pts.length - 1; i++) {
+                if (i > 0) {
+                  addChiselJoinToPath(
+                    pdfPath,
+                    pts[i - 1].x,
+                    pts[i - 1].y,
+                    pts[i].x,
+                    pts[i].y,
+                    pts[i + 1].x,
+                    pts[i + 1].y,
+                    widths[i]
+                  );
+                }
+                addChiselSegmentToPath(
+                  pdfPath,
+                  pts[i].x,
+                  pts[i].y,
+                  pts[i + 1].x,
+                  pts[i + 1].y,
+                  widths[i],
+                  widths[i + 1]
+                );
+              }
+            }
+          } else {
+            for (let i = 0; i < pts.length - 1; i++) {
+              addTangentCapsuleToPath(
+                pdfPath,
+                pts[i].x,
+                pts[i].y,
+                Math.max(0.5, widths[i] * 0.5),
+                pts[i + 1].x,
+                pts[i + 1].y,
+                Math.max(0.5, widths[i + 1] * 0.5)
+              );
+            }
+          }
+          ops += `q\n/${gs} gs\n${fmt(r)} ${fmt(g)} ${fmt(b)} rg\n`;
+          ops += pathOps;
+          ops += `f\nQ\n`;
+        } else {
+          const gsW = widths[0] ?? baseW;
+          ops += `q\n/${gs} gs\n1 J\n1 j\n${fmt(gsW)} w\n${fmt(r)} ${fmt(g)} ${fmt(b)} RG\n`;
+          ops += emitSmoothPolylinePath(pts, m, cx, cy, rot);
+          ops += `S\nQ\n`;
+        }
       }
       continue;
     }

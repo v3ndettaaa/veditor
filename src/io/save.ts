@@ -305,12 +305,12 @@ export async function saveActiveDocument(): Promise<boolean> {
   try {
     // 1. Resolve target destination first so cancelling the dialog leaves state untouched
     let desktopPath = doc.nativeFilePath;
-    if (isDesktop() && !desktopPath) {
-      const stored = await getDocumentSession(doc.id);
-      if (stored?.nativeFilePath) {
-        desktopPath = stored.nativeFilePath;
-        doc.nativeFilePath = desktopPath;
-      }
+    const storedSession = (!desktopPath || !doc.fromLibrary)
+      ? await getDocumentSession(doc.id).catch(() => undefined)
+      : undefined;
+    if (!desktopPath && storedSession?.nativeFilePath) {
+      desktopPath = storedSession.nativeFilePath;
+      doc.nativeFilePath = desktopPath;
     }
     let browserHandle = fileHandles.get(doc.id);
     if (!desktopPath && !browserHandle) {
@@ -320,10 +320,11 @@ export async function saveActiveDocument(): Promise<boolean> {
         browserHandle = persisted;
       }
     }
-    const isLibraryNotebookOnly = Boolean(doc.notebook) && !desktopPath && !browserHandle;
+    const isLibraryManagedOnly =
+      !desktopPath && !browserHandle && Boolean(doc.notebook || doc.fromLibrary || storedSession);
 
     if (isDesktop()) {
-      if (!desktopPath && !isLibraryNotebookOnly) {
+      if (!desktopPath && !isLibraryManagedOnly) {
         const filename = doc.name.endsWith('.pdf') ? doc.name : `${doc.name}.pdf`;
         desktopPath = (await nativeSaveAsDialog(filename)) ?? undefined;
         if (!desktopPath) {
@@ -331,7 +332,7 @@ export async function saveActiveDocument(): Promise<boolean> {
           return false;
         }
       }
-    } else if (!browserHandle && !isLibraryNotebookOnly && typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+    } else if (!browserHandle && !isLibraryManagedOnly && typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
       try {
         const filename = doc.name.endsWith('.pdf') ? doc.name : `${doc.name}.pdf`;
         browserHandle = await (window as any).showSaveFilePicker({
@@ -386,7 +387,7 @@ export async function saveActiveDocument(): Promise<boolean> {
     );
     await yieldForPaint();
 
-    if (isLibraryNotebookOnly) {
+    if (isLibraryManagedOnly) {
       const now = Date.now();
       doc.lastModifiedAt = now;
       doc.lastSavedAt = now;
@@ -660,9 +661,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           const chosenName = result.chosenName;
           const isPartialPageExport = Boolean(opts.pageRange || opts.pageIndices?.length);
 
-          // Export-only variants (flattened, dark-mode baked, partial page subset,
-          // or password-encrypted copies) write the new file to disk while keeping
-          // the currently open editable document, pages, and annotations 100% intact!
+          // Preserve the open document's original Library/file association when exporting a separate copy via Save As
           if (isPartialPageExport || opts.flatten || opts.darkMode || opts.password) {
             const label = isPartialPageExport
               ? tr(`Saved selected pages as ${chosenName}`, `صفحات انتخابی با نام ${chosenName} ذخیره شد`)
@@ -674,29 +673,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             return;
           }
 
-          // Standard editable Save As: update active document reference without breaking the live engine
-          const sessionBytes = hasUserPageRotations()
-            ? await buildSavedBytes({
-                dpi: opts.dpi,
-                flatten: false,
-                darkMode: false,
-                embedCompositeAnnotations: true,
-                bakePageRotations: false
-              })
-            : diskBytes;
-          doc.fileData = sessionBytes;
-          doc.name = chosenName;
-          if (result.nativeFilePath) doc.nativeFilePath = result.nativeFilePath;
-          const now = Date.now();
-          doc.lastModifiedAt = now;
-          doc.lastSavedAt = now;
-          const tabs = (store as any)._documentTabs as Array<{ id: string; name: string }> | undefined;
-          const tab = tabs?.find(t => t.id === doc.id);
-          if (tab) tab.name = chosenName;
-          if (result.handle) rememberFileHandle(doc.id, result.handle);
-          persistSessionInBackground(doc);
-          store.notify();
-          showToast(tr(`Saved as ${chosenName}`, `با نام ${chosenName} ذخیره شد`), 'success');
+          showToast(tr(`Saved copy as ${chosenName}`, `نسخه جدید با نام ${chosenName} ذخیره شد`), 'success');
           resolve(true);
         } catch (e: any) {
           console.error('Save As failed:', e);

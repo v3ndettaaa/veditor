@@ -281,30 +281,97 @@ export class ToolbarComponent {
     const lang = store.appSettings.language;
     const readOnly = store.isActiveDocumentReadOnly;
 
-    if (
-      !isSliderDragging() &&
-      (hasDoc !== this._lastHasDoc ||
-        readOnly !== this._lastReadOnly ||
-        activeTool !== this._lastActiveTool ||
-        activeSlotId !== this._lastActiveSlotId ||
-        selectedCount !== this._lastSelectedCount ||
-        layoutKey !== this._lastLayoutKey ||
-        dock !== this._lastDock ||
-        edgeBar !== this._lastEdgeBar ||
-        floatKey !== this._lastFloatKey ||
-        lang !== this._lastLang)
-    ) {
+    const isStructuralChange =
+      hasDoc !== this._lastHasDoc ||
+      readOnly !== this._lastReadOnly ||
+      selectedCount !== this._lastSelectedCount ||
+      layoutKey !== this._lastLayoutKey ||
+      dock !== this._lastDock ||
+      edgeBar !== this._lastEdgeBar ||
+      floatKey !== this._lastFloatKey ||
+      lang !== this._lastLang;
+
+    if (!isSliderDragging() && isStructuralChange) {
       this._lastHasDoc = hasDoc;
       this._lastReadOnly = readOnly;
+      this._lastActiveTool = activeTool;
       this._lastActiveSlotId = activeSlotId;
+      this._lastSelectedCount = selectedCount;
       this._lastLayoutKey = layoutKey;
+      this._lastDock = dock;
       this._lastEdgeBar = edgeBar;
       this._lastFloatKey = floatKey;
       this._lastLang = lang;
       this.render();
+    } else if (
+      !isSliderDragging() &&
+      hasDoc &&
+      (activeTool !== this._lastActiveTool || activeSlotId !== this._lastActiveSlotId)
+    ) {
+      this.syncActiveToolInPlace(activeTool, activeSlotId);
     } else {
       this.updateIndicators();
     }
+  }
+
+  /**
+   * Switches the active tool/slot indicator in-place so clicking any tool while
+   * the toolbar is scrolled never tears down `.toolbar-scroll-area` or resets
+   * its scroll offset back to the top.
+   */
+  private syncActiveToolInPlace(activeTool: ToolType, activeSlotId: string | null): void {
+    this._lastActiveTool = activeTool;
+    this._lastActiveSlotId = activeSlotId;
+
+    const isMeasureActive =
+      activeTool === 'measure-distance' ||
+      activeTool === 'measure-area' ||
+      activeTool === 'measure-angle';
+
+    this._container.querySelectorAll<HTMLElement>('.toolbar-main-row .tool-btn').forEach(btn => {
+      const slotId = btn.getAttribute('data-slot-id');
+      if (slotId) {
+        btn.classList.toggle('active', slotId === activeSlotId);
+        return;
+      }
+      const rawTool = btn.getAttribute('data-tool');
+      const isMatch =
+        !activeSlotId &&
+        (rawTool === activeTool || (rawTool === 'measure-distance' && isMeasureActive));
+      btn.classList.toggle('active', isMatch);
+    });
+
+    if (this._justClickedKey) {
+      const clickedKey = this._justClickedKey;
+      this._justClickedKey = null;
+      this.triggerButtonSpring(clickedKey);
+    } else if (this._pinnedKey) {
+      this.unpinAll();
+    }
+
+    this._container.querySelectorAll<HTMLElement>('.tool-btn-wrapper.is-pinned').forEach(el => {
+      if (el.getAttribute('data-wrapper-key') !== this._pinnedKey) {
+        el.classList.remove('is-pinned');
+      }
+    });
+
+    if (this._pinnedKey && !store.isActiveDocumentReadOnly) {
+      const wrapper = this._container.querySelector<HTMLElement>(
+        `.tool-btn-wrapper[data-wrapper-key="${this._pinnedKey}"]`
+      );
+      if (wrapper) {
+        wrapper.classList.add('is-pinned');
+        this.positionPopover(wrapper);
+        const expectedKey = this._pinnedKey;
+        requestAnimationFrame(() => {
+          if (this._pinnedKey === expectedKey && wrapper.isConnected) {
+            this.positionPopover(wrapper);
+          }
+        });
+      }
+    }
+
+    this.updateIndicators();
   }
 
   private syncPopoverTitle(card: HTMLElement, wrapper: HTMLElement | null): void {
@@ -631,6 +698,9 @@ export class ToolbarComponent {
   public render(): void {
     this._renderSeq++;
     this._hostedPopover = null;
+    const prevScrollArea = this._container.querySelector<HTMLElement>('.toolbar-scroll-area');
+    const prevScrollTop = prevScrollArea?.scrollTop ?? 0;
+    const prevScrollLeft = prevScrollArea?.scrollLeft ?? 0;
     const dock = store.appSettings.toolbarDock;
     const isEdgeDocked = isToolbarEdgeDocked(dock);
     const isEdgeBar = isToolbarEdgeBarActive(dock, store.appSettings.toolbarEdgeBar);
@@ -1465,6 +1535,12 @@ export class ToolbarComponent {
 
     this.bindEvents(s);
     this.applyCustomLayout();
+
+    const nextScrollArea = this._container.querySelector<HTMLElement>('.toolbar-scroll-area');
+    if (nextScrollArea && (prevScrollTop !== 0 || prevScrollLeft !== 0)) {
+      if (prevScrollTop !== 0) nextScrollArea.scrollTop = prevScrollTop;
+      if (prevScrollLeft !== 0) nextScrollArea.scrollLeft = prevScrollLeft;
+    }
 
     if (this._justClickedKey) {
       const clickedKey = this._justClickedKey;

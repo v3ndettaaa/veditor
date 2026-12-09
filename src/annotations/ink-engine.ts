@@ -76,9 +76,9 @@ export class OneEuroStrokeFilter {
   private _dy = 0;
   private _pressure = 0.5;
   private _lastTimeMs = 0;
-  private _params: OneEuroParams | null = resolveOneEuroParams('medium');
+  private _params: OneEuroParams | null = resolveOneEuroParams('subtle');
 
-  public reset(smoothing: SmoothingPreset = 'medium'): void {
+  public reset(smoothing: SmoothingPreset = 'subtle'): void {
     this._initialized = false;
     this._x = 0;
     this._y = 0;
@@ -184,7 +184,7 @@ export class OneEuroStrokeFilter {
  */
 export function filterStrokePointsOneEuro(
   points: readonly StrokePoint[],
-  smoothing: SmoothingPreset = 'medium',
+  smoothing: SmoothingPreset = 'subtle',
   zoom: number = 1
 ): StrokePoint[] {
   if (points.length <= 1) return points.map(p => ({ ...p }));
@@ -1097,28 +1097,9 @@ export function toOpaqueHighlighterColor(color: string): { opaqueColor: string; 
   return { opaqueColor: c, alpha: 0.3 };
 }
 
-const CHISEL_ANGLE = (-Math.PI * 65) / 180;
-const CHISEL_COS = Math.cos(CHISEL_ANGLE);
-const CHISEL_SIN = Math.sin(CHISEL_ANGLE);
-
-function computeChiselNibVectors(baseWidth: number): {
-  ux: number;
-  uy: number;
-  vx: number;
-  vy: number;
-  radius: number;
-} {
-  const r = Math.max(1, baseWidth * 0.54);
-  const ux = r * CHISEL_COS;
-  const uy = r * CHISEL_SIN;
-  const rawMinor = Math.max(1.1, r * 0.22);
-  const vx = (-CHISEL_SIN) * rawMinor;
-  const vy = CHISEL_COS * rawMinor;
-  return { ux, uy, vx, vy, radius: r + rawMinor };
-}
-
 /**
- * Appends a single slanted chisel nib rectangle (positive CCW winding) to a path.
+ * Appends an upright rectangular chisel tap (strictly vertical/horizontal straight
+ * edges, centered at `(x, y)` in positive CCW winding order) to a path.
  */
 export function addChiselTapToPath(
   path: CanvasPath,
@@ -1126,17 +1107,19 @@ export function addChiselTapToPath(
   y: number,
   baseWidth: number
 ): void {
-  const { ux, uy, vx, vy } = computeChiselNibVectors(baseWidth);
-  path.moveTo(x - ux - vx, y - uy - vy);
-  path.lineTo(x + ux - vx, y + uy - vy);
-  path.lineTo(x + ux + vx, y + uy + vy);
-  path.lineTo(x - ux + vx, y - uy + vy);
+  const halfHeight = Math.max(1, baseWidth * 0.5);
+  const halfThick = Math.max(1.25, baseWidth * 0.14);
+  path.moveTo(x - halfThick, y - halfHeight);
+  path.lineTo(x + halfThick, y - halfHeight);
+  path.lineTo(x + halfThick, y + halfHeight);
+  path.lineTo(x - halfThick, y + halfHeight);
   path.closePath();
 }
 
 /**
- * Appends the 6-vertex Minkowski convex hull of sweeping a slanted chisel rectangle
- * from `(ax, ay)` to `(bx, by)` in strictly positive CCW winding order.
+ * Appends a straight, rectangular segment quad from `(ax, ay)` to `(bx, by)` whose
+ * start and end edges are strictly perpendicular to the stroke direction vector.
+ * Supports variable `widthA` and `widthB` for smooth pressure-modulated strokes.
  */
 export function addChiselSegmentToPath(
   path: CanvasPath,
@@ -1144,45 +1127,149 @@ export function addChiselSegmentToPath(
   ay: number,
   bx: number,
   by: number,
-  baseWidth: number
+  widthA: number,
+  widthB: number = widthA
 ): void {
   const dx = bx - ax;
   const dy = by - ay;
-  if (Math.hypot(dx, dy) < 1e-4) {
-    addChiselTapToPath(path, ax, ay, baseWidth);
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-4) {
+    addChiselTapToPath(path, ax, ay, Math.max(widthA, widthB));
     return;
   }
-  const { ux, uy, vx, vy } = computeChiselNibVectors(baseWidth);
-  const sU = dx * ux + dy * uy >= 0 ? 1 : -1;
-  const sV = dx * vx + dy * vy >= 0 ? 1 : -1;
-  const sux = sU * ux;
-  const suy = sU * uy;
-  const svx = sV * vx;
-  const svy = sV * vy;
+  const ux = dx / len;
+  const uy = dy / len;
+  // Unit normal perpendicular to stroke tangent (u · n === 0)
+  const nx = -uy;
+  const ny = ux;
+  const ra = Math.max(0.5, widthA * 0.5);
+  const rb = Math.max(0.5, widthB * 0.5);
 
-  if (sU * sV > 0) {
-    path.moveTo(ax - sux - svx, ay - suy - svy);
-    path.lineTo(ax + sux - svx, ay + suy - svy);
-    path.lineTo(bx + sux - svx, by + suy - svy);
-    path.lineTo(bx + sux + svx, by + suy + svy);
-    path.lineTo(bx - sux + svx, by - suy + svy);
-    path.lineTo(ax - sux + svx, ay - suy + svy);
-  } else {
-    path.moveTo(ax - sux - svx, ay - suy - svy);
-    path.lineTo(ax - sux + svx, ay - suy + svy);
-    path.lineTo(bx - sux + svx, by - suy + svy);
-    path.lineTo(bx + sux + svx, by + suy + svy);
-    path.lineTo(bx + sux - svx, by + suy - svy);
-    path.lineTo(ax + sux - svx, ay + suy - svy);
-  }
+  path.moveTo(ax + nx * ra, ay + ny * ra);
+  path.lineTo(ax - nx * ra, ay - ny * ra);
+  path.lineTo(bx - nx * rb, by - ny * rb);
+  path.lineTo(bx + nx * rb, by + ny * rb);
   path.closePath();
 }
 
 /**
+ * Fills the small exterior corner wedge between consecutive perpendicular chisel
+ * segments `A -> B -> C` using a miter-clamped join (or flat bevel on sharp
+ * reversals) so curved paths never open notches at bends while stroke start/end
+ * edges remain strictly perpendicular straight terminations.
+ */
+export function addChiselJoinToPath(
+  path: CanvasPath,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  widthB: number
+): void {
+  const d1x = bx - ax;
+  const d1y = by - ay;
+  const d2x = cx - bx;
+  const d2y = cy - by;
+  const len1 = Math.hypot(d1x, d1y);
+  const len2 = Math.hypot(d2x, d2y);
+  if (len1 < 1e-4 || len2 < 1e-4) return;
+
+  const u1x = d1x / len1;
+  const u1y = d1y / len1;
+  const u2x = d2x / len2;
+  const u2y = d2y / len2;
+
+  const cross = u1x * u2y - u1y * u2x;
+  const dot = u1x * u2x + u1y * u2y;
+  // Nearly collinear (< ~0.5 deg bend): no corner gap to bridge
+  if (Math.abs(cross) < 0.008 && dot > 0) return;
+
+  // Determine which side (+/- normal) opens on the exterior of the bend.
+  // For n = (-uy, ux): in Y-down coordinates a positive cross turns toward +n1/-n2? Check:
+  // A=(0,0)->B=(10,0)->C=(10,10): cross=+1, n1=(0,1), n2=(-1,0); outer gap is at (10+r, -r) = side=-1.
+  const r = Math.max(0.5, widthB * 0.5);
+  const n1x = -u1y;
+  const n1y = u1x;
+  const n2x = -u2y;
+  const n2y = u2x;
+  const side = cross > 0 ? -1 : 1;
+
+  const p1x = bx + side * n1x * r;
+  const p1y = by + side * n1y * r;
+  const p2x = bx + side * n2x * r;
+  const p2y = by + side * n2y * r;
+
+  const mx = side * (n1x + n2x);
+  const my = side * (n1y + n2y);
+  const mLen = Math.hypot(mx, my);
+  if (mLen > 1e-4) {
+    // cos(theta/2) = dot(unit miter, side * n1) = (mLen / 2)
+    const miterScale = 2 / mLen;
+    if (miterScale <= 1.8 && dot > -0.35) {
+      const mDist = r * miterScale;
+      const apexX = bx + (mx / mLen) * mDist;
+      const apexY = by + (my / mLen) * mDist;
+      path.moveTo(bx, by);
+      if (cross > 0) {
+        path.lineTo(p1x, p1y);
+        path.lineTo(apexX, apexY);
+        path.lineTo(p2x, p2y);
+      } else {
+        path.lineTo(p2x, p2y);
+        path.lineTo(apexX, apexY);
+        path.lineTo(p1x, p1y);
+      }
+      path.closePath();
+      return;
+    }
+  }
+
+  // Flat bevel wedge for tight hairpin turns (always clockwise, never rounded!)
+  path.moveTo(bx, by);
+  if (cross > 0) {
+    path.lineTo(p1x, p1y);
+    path.lineTo(p2x, p2y);
+  } else {
+    path.lineTo(p2x, p2y);
+    path.lineTo(p1x, p1y);
+  }
+  path.closePath();
+}
+
+const DEFAULT_HIGHLIGHTER_WIDTH_CALC: WidthCalcFn = (
+  baseWidth: number,
+  pressure: number = 0.5,
+  curve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
+  pressureEnabled: boolean = true,
+  strength: 'light' | 'balanced' | 'strong' = 'balanced'
+): number => {
+  if (!pressureEnabled) return Math.max(INK_MIN_WIDTH, baseWidth);
+  const safeP = Number.isFinite(pressure) ? Math.max(0, Math.min(1, pressure)) : 0.5;
+  let mapped = safeP;
+  if (curve === 'soft') mapped = Math.pow(safeP, 0.55);
+  else if (curve === 'firm') mapped = Math.pow(safeP, 1.8);
+  else if (curve === 'exponential') mapped = safeP * safeP * safeP;
+  let minFactor = 0.50;
+  let maxFactor = 1.45;
+  if (strength === 'light') {
+    minFactor = 0.72;
+    maxFactor = 1.24;
+  } else if (strength === 'strong') {
+    minFactor = 0.25;
+    maxFactor = 1.70;
+  }
+  const factor = minFactor + (maxFactor - minFactor) * mapped;
+  const floorWidth = Math.max(INK_MIN_WIDTH, baseWidth * minFactor);
+  return Math.max(floorWidth, baseWidth * factor);
+};
+
+/**
  * Strictly O(1) append-only live highlighter renderer for freehand highlighting.
- * Paints solid opaque capsules directly onto the scratchpad canvas while setting
- * `canvas.style.opacity` to the highlighter alpha -> ZERO mid-stroke clears,
- * ZERO overlap darkening, and 0.05ms per frame!
+ * Paints solid opaque capsules/chisel quads directly onto the scratchpad canvas
+ * while setting `canvas.style.opacity` to the highlighter alpha -> ZERO mid-stroke
+ * clears, ZERO overlap darkening, and 0.05ms per frame!
  */
 export class StreamingHighlighterRenderer {
   private _drawnEnd = 0;
@@ -1193,6 +1280,7 @@ export class StreamingHighlighterRenderer {
   private _lastOffsetX = 0;
   private _lastOffsetY = 0;
   private _lastTipShape: 'chisel' | 'round' = 'round';
+  private _lastPressureSig = '';
   private _appliedOpacityCanvas: HTMLCanvasElement | null = null;
   private _dirtyMinX = Infinity;
   private _dirtyMinY = Infinity;
@@ -1205,6 +1293,7 @@ export class StreamingHighlighterRenderer {
     this._lastOffsetX = 0;
     this._lastOffsetY = 0;
     this._lastTipShape = 'round';
+    this._lastPressureSig = '';
     this._dirtyMinX = Infinity;
     this._dirtyMinY = Infinity;
     this._dirtyMaxX = -Infinity;
@@ -1255,7 +1344,11 @@ export class StreamingHighlighterRenderer {
     offsetPxX: number,
     offsetPxY: number,
     clipCallback?: ((ctx: CanvasRenderingContext2D) => void) | null,
-    tipShape: 'chisel' | 'round' = 'round'
+    tipShape: 'chisel' | 'round' = 'round',
+    pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
+    pressureEnabled: boolean = false,
+    pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
+    calcWidth: WidthCalcFn = DEFAULT_HIGHLIGHTER_WIDTH_CALC
   ): void {
     const n = points.length;
     if (n === 0) return;
@@ -1267,6 +1360,7 @@ export class StreamingHighlighterRenderer {
     canvas.style.opacity = String(alpha);
     this._appliedOpacityCanvas = canvas;
 
+    const pressureSig = `${pressureEnabled ? 1 : 0}|${pressureCurve}|${pressureStrength}|${baseWidth}`;
     const geometryChanged =
       this._lastCanvas !== canvas ||
       this._lastW !== canvas.width ||
@@ -1275,6 +1369,7 @@ export class StreamingHighlighterRenderer {
       Math.abs(this._lastOffsetX - offsetPxX) > 0.5 ||
       Math.abs(this._lastOffsetY - offsetPxY) > 0.5 ||
       this._lastTipShape !== tipShape ||
+      this._lastPressureSig !== pressureSig ||
       n < this._drawnEnd;
 
     if (geometryChanged) {
@@ -1290,10 +1385,17 @@ export class StreamingHighlighterRenderer {
       this._lastOffsetX = offsetPxX;
       this._lastOffsetY = offsetPxY;
       this._lastTipShape = tipShape;
+      this._lastPressureSig = pressureSig;
     }
 
-    const r = Math.max(1, baseWidth * 0.5);
-    const pad = tipShape === 'chisel' ? Math.max(1, baseWidth * 0.54) * 1.25 + 4 : r + 3;
+    const widthFor = (pt: StrokePoint): number =>
+      pressureEnabled
+        ? calcWidth(baseWidth, pt.pressure ?? 0.5, pressureCurve, true, pressureStrength)
+        : Math.max(INK_MIN_WIDTH, baseWidth);
+
+    const maxPossibleW = pressureEnabled ? baseWidth * 1.75 : baseWidth;
+    const rBase = Math.max(1, baseWidth * 0.5);
+    const pad = Math.max(rBase, maxPossibleW * 0.6) + 4;
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1306,7 +1408,7 @@ export class StreamingHighlighterRenderer {
         const p0 = points[0];
         ctx.fillStyle = opaqueColor;
         ctx.beginPath();
-        addChiselTapToPath(ctx, p0.x, p0.y, baseWidth);
+        addChiselTapToPath(ctx, p0.x, p0.y, widthFor(p0));
         ctx.fill('nonzero');
         this.expandDirtyPx(p0.x, p0.y, pad, scale, offsetPxX, offsetPxY);
         this._drawnEnd = 1;
@@ -1317,7 +1419,13 @@ export class StreamingHighlighterRenderer {
         for (let i = startIdx; i < n - 1; i++) {
           const a = points[i];
           const b = points[i + 1];
-          addChiselSegmentToPath(ctx, a.x, a.y, b.x, b.y, baseWidth);
+          const wA = widthFor(a);
+          const wB = widthFor(b);
+          if (i > 0) {
+            const prev = points[i - 1];
+            addChiselJoinToPath(ctx, prev.x, prev.y, a.x, a.y, b.x, b.y, wA);
+          }
+          addChiselSegmentToPath(ctx, a.x, a.y, b.x, b.y, wA, wB);
           this.expandDirtyPx(a.x, a.y, pad, scale, offsetPxX, offsetPxY);
           this.expandDirtyPx(b.x, b.y, pad, scale, offsetPxX, offsetPxY);
         }
@@ -1330,15 +1438,16 @@ export class StreamingHighlighterRenderer {
 
     if (n === 1 && this._drawnEnd === 0) {
       const p0 = points[0];
+      const r0 = Math.max(1, widthFor(p0) * 0.5);
       ctx.fillStyle = opaqueColor;
       ctx.beginPath();
-      ctx.arc(p0.x, p0.y, r, 0, Math.PI * 2, false);
+      ctx.arc(p0.x, p0.y, r0, 0, Math.PI * 2, false);
       ctx.fill();
       this.expandDirtyPx(p0.x, p0.y, pad, scale, offsetPxX, offsetPxY);
       this._drawnEnd = 1;
     } else if (n >= 2 && n > this._drawnEnd) {
       const startIdx = Math.max(0, this._drawnEnd - 1);
-      if (typeof ctx.stroke === 'function') {
+      if (!pressureEnabled && typeof ctx.stroke === 'function') {
         ctx.strokeStyle = opaqueColor;
         ctx.lineWidth = Math.max(2, baseWidth);
         ctx.lineCap = 'round';
@@ -1359,7 +1468,9 @@ export class StreamingHighlighterRenderer {
         for (let i = startIdx; i < n - 1; i++) {
           const a = points[i];
           const b = points[i + 1];
-          addTangentCapsuleToPath(ctx, a.x, a.y, r, b.x, b.y, r);
+          const rA = Math.max(INK_MIN_WIDTH * 0.5, widthFor(a) * 0.5);
+          const rB = Math.max(INK_MIN_WIDTH * 0.5, widthFor(b) * 0.5);
+          addTangentCapsuleToPath(ctx, a.x, a.y, rA, b.x, b.y, rB);
           this.expandDirtyPx(a.x, a.y, pad, scale, offsetPxX, offsetPxY);
           this.expandDirtyPx(b.x, b.y, pad, scale, offsetPxX, offsetPxY);
         }
@@ -1388,7 +1499,7 @@ export function warmInkPipeline(): boolean {
   _inkPipelineWarmed = true;
 
   const filter = new OneEuroStrokeFilter();
-  filter.reset('medium');
+  filter.reset('subtle');
   const synthPts: StrokePoint[] = [];
   for (let i = 0; i < 6; i++) {
     synthPts.push(filter.filter(2 + i * 2.2, 4 + Math.sin(i) * 2.5, 0.55, i * 8, 1));

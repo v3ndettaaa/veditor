@@ -97,16 +97,22 @@ function buildRingSvg(diameter: number): { svg: string; size: number; hotspot: n
   return { svg, size, hotspot: c };
 }
 
-function buildDotSvg(diameter: number, ink: string): { svg: string; size: number; hotspot: number } {
+function buildDotSvg(diameter: number, ink: string, fillAlpha: number = 1): { svg: string; size: number; hotspot: number } {
   const d = Math.max(4, diameter);
   const size = Math.ceil(d) + 6;
   const c = size / 2;
   const r = d / 2;
+  const isTranslucent = fillAlpha < 0.99;
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
-    `<circle cx="${c}" cy="${c}" r="${r}" fill="${ink}" stroke="#ffffff" stroke-width="1.5"/>` +
+    `<circle cx="${c}" cy="${c}" r="${r}" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="${isTranslucent ? '1.3' : '1.5'}" stroke-opacity="${isTranslucent ? '0.55' : '1'}"/>` +
+    (isTranslucent ? `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="#0f172a" stroke-width="0.9" stroke-opacity="0.5"/>` : '') +
     `</svg>`;
   return { svg, size, hotspot: c };
+}
+
+function highlighterCursorFillAlpha(alpha: number): number {
+  return Math.min(0.16, Math.max(0.05, alpha * 0.24));
 }
 
 function buildRectangleSvg(
@@ -123,12 +129,12 @@ function buildRectangleSvg(
   const y = 4;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = Math.min(0.8, Math.max(0.12, alpha));
+  const fillAlpha = highlighterCursorFillAlpha(alpha);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${sizeW}" height="${sizeH}" viewBox="0 0 ${sizeW} ${sizeH}">` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="2.5" opacity="0.9"/>` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="none" stroke="#0f172a" stroke-width="1.2"/>` +
-    `<circle cx="${cx}" cy="${cy}" r="1" fill="#0f172a"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="none" stroke="#0f172a" stroke-width="0.95" stroke-opacity="0.58"/>` +
+    `<circle cx="${cx}" cy="${cy}" r="0.85" fill="#0f172a" fill-opacity="0.58"/>` +
     `</svg>`;
   return { svg, sizeW, sizeH, hotspotX: cx, hotspotY: cy };
 }
@@ -140,22 +146,19 @@ function buildChiselSvg(
   maxCssPx: number
 ): { svg: string; sizeW: number; sizeH: number; hotspotX: number; hotspotY: number } {
   const h = Math.max(8, Math.min(maxCssPx - 10, hPx));
-  const w = Math.max(8, Math.min(maxCssPx - 10, Math.round(h * 0.6)));
+  const w = Math.max(6, Math.min(maxCssPx - 10, Math.round(h * 0.38)));
   const sizeW = Math.ceil(w) + 8;
   const sizeH = Math.ceil(h) + 8;
+  const x = (sizeW - w) / 2;
+  const y = (sizeH - h) / 2;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = Math.min(0.8, Math.max(0.12, alpha));
-  const p1 = `${cx - w / 2},${cy + h / 2}`;
-  const p2 = `${cx + w / 2},${cy + h / 2 - 4}`;
-  const p3 = `${cx + w / 2},${cy - h / 2}`;
-  const p4 = `${cx - w / 2},${cy - h / 2 + 4}`;
-  const pts = `${p1} ${p2} ${p3} ${p4}`;
+  const fillAlpha = highlighterCursorFillAlpha(alpha);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${sizeW}" height="${sizeH}" viewBox="0 0 ${sizeW} ${sizeH}">` +
-    `<polygon points="${pts}" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="2.5" opacity="0.9"/>` +
-    `<polygon points="${pts}" fill="none" stroke="#0f172a" stroke-width="1.2"/>` +
-    `<circle cx="${cx}" cy="${cy}" r="1" fill="#0f172a"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#0f172a" stroke-width="0.95" stroke-opacity="0.58"/>` +
+    `<circle cx="${cx}" cy="${cy}" r="0.85" fill="#0f172a" fill-opacity="0.58"/>` +
     `</svg>`;
   return { svg, sizeW, sizeH, hotspotX: cx, hotspotY: cy };
 }
@@ -284,13 +287,14 @@ function ringCursor(diameter: number): string {
 }
 
 /** A filled dot at the brush's true diameter, in the ink colour. */
-function dotCursor(diameter: number, ink: string): string {
+function dotCursor(diameter: number, ink: string, fillAlpha: number = 1): string {
   const d = Math.max(4, diameter);
   if (d > effectiveMaxCssCursorPx() - 6) return 'crosshair';
   const size = Math.ceil(d) + 6;
   const c = size / 2;
   const r = d / 2;
-  const key = `dot|${Math.round(d * 2)}|${ink}`;
+  const isTranslucent = fillAlpha < 0.99;
+  const key = `dot|${Math.round(d * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
   return renderPngCursor(
     key,
     size,
@@ -299,16 +303,24 @@ function dotCursor(diameter: number, ink: string): string {
     c,
     (ctx) => {
       ctx.save();
+      ctx.globalAlpha = fillAlpha;
       ctx.fillStyle = ink;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(c, c, r, 0, Math.PI * 2);
       ctx.fill();
+      ctx.globalAlpha = isTranslucent ? 0.55 : 1;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = isTranslucent ? 1.3 : 1.5;
       ctx.stroke();
+      if (isTranslucent) {
+        ctx.globalAlpha = 0.5;
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+      }
       ctx.restore();
     },
-    () => svgCursor(buildDotSvg(d, ink).svg, size)
+    () => svgCursor(buildDotSvg(d, ink, fillAlpha).svg, size)
   );
 }
 
@@ -323,7 +335,7 @@ function rectangleCursor(hPx: number, ink: string, alpha: number): string {
   const y = 4;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = Math.min(0.8, Math.max(0.12, alpha));
+  const fillAlpha = highlighterCursorFillAlpha(alpha);
   const key = `rect|${w}x${Math.round(h * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
   return renderPngCursor(
     key,
@@ -351,17 +363,17 @@ function rectangleCursor(hPx: number, ink: string, alpha: number): string {
       ctx.globalAlpha = fillAlpha;
       ctx.fillStyle = ink;
       ctx.fill();
-      ctx.globalAlpha = 0.9;
+      ctx.globalAlpha = 0.5;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = 0.58;
       ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 0.95;
       ctx.stroke();
       ctx.fillStyle = '#0f172a';
       ctx.beginPath();
-      ctx.arc(cx, cy, 1, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 0.85, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     },
@@ -369,16 +381,18 @@ function rectangleCursor(hPx: number, ink: string, alpha: number): string {
   );
 }
 
-/** A slanted chisel tip marker cursor. */
+/** A crisp straight rectangular chisel-tip highlighter cursor matching the tip profile. */
 function chiselCursor(hPx: number, ink: string, alpha: number): string {
   const maxCssPx = effectiveMaxCssCursorPx();
   const h = Math.max(8, Math.min(maxCssPx - 10, hPx));
-  const w = Math.max(8, Math.min(maxCssPx - 10, Math.round(h * 0.6)));
+  const w = Math.max(6, Math.min(maxCssPx - 10, Math.round(h * 0.38)));
   const sizeW = Math.ceil(w) + 8;
   const sizeH = Math.ceil(h) + 8;
+  const x = (sizeW - w) / 2;
+  const y = (sizeH - h) / 2;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = Math.min(0.8, Math.max(0.12, alpha));
+  const fillAlpha = highlighterCursorFillAlpha(alpha);
   const key = `chisel|${w}x${Math.round(h * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
   return renderPngCursor(
     key,
@@ -389,28 +403,24 @@ function chiselCursor(hPx: number, ink: string, alpha: number): string {
     (ctx) => {
       const traceChisel = () => {
         ctx.beginPath();
-        ctx.moveTo(cx - w / 2, cy + h / 2);
-        ctx.lineTo(cx + w / 2, cy + h / 2 - 4);
-        ctx.lineTo(cx + w / 2, cy - h / 2);
-        ctx.lineTo(cx - w / 2, cy - h / 2 + 4);
-        ctx.closePath();
+        ctx.rect(x, y, w, h);
       };
       ctx.save();
       traceChisel();
       ctx.globalAlpha = fillAlpha;
       ctx.fillStyle = ink;
       ctx.fill();
-      ctx.globalAlpha = 0.9;
+      ctx.globalAlpha = 0.5;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = 0.58;
       ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 0.95;
       ctx.stroke();
       ctx.fillStyle = '#0f172a';
       ctx.beginPath();
-      ctx.arc(cx, cy, 1, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 0.85, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     },
@@ -666,8 +676,9 @@ export function buildFloatingToolCursorSpec(
       return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `hl|circle|${sizeKey}` };
     }
     if (hlCursor === 'dot') {
-      const { svg, hotspot } = buildDotSvg(onScreen, color);
-      return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `hl|dot|${sizeKey}|${color}` };
+      const fillAlpha = Math.min(0.18, Math.max(0.06, opacity * 0.25));
+      const { svg, hotspot } = buildDotSvg(onScreen, color, fillAlpha);
+      return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `hl|dot|${sizeKey}|${color}|${fillAlpha.toFixed(2)}` };
     }
     const { svg, hotspotX, hotspotY } = buildRectangleSvg(onScreen, color, opacity, MAX_FLOATING_CURSOR_PX);
     return { svg, hotspotX, hotspotY, sig: `hl|rect|${sizeKey}|${color}|${opacity}` };
@@ -759,7 +770,7 @@ export function drawingCursorValue(
       case 'circle':
         return ringCursor(onScreen);
       case 'dot':
-        return dotCursor(onScreen, color);
+        return dotCursor(onScreen, color, Math.min(0.18, Math.max(0.06, opacity * 0.25)));
       case 'crosshair':
       default:
         return crosshairCursor();

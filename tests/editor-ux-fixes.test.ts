@@ -3,8 +3,10 @@ import {
   StreamingHighlighterRenderer,
   addChiselTapToPath,
   addChiselSegmentToPath,
+  addChiselJoinToPath,
 } from '../src/annotations/ink-engine';
-import { renderSmoothStroke } from '../src/annotations/spline';
+import { renderSmoothStroke, calculateStrokeWidth } from '../src/annotations/spline';
+import { highlighterTool } from '../src/annotations/tools/highlighter';
 import { buildDrawingCursorSignature } from '../src/ui/cursor';
 import { store } from '../src/core/store';
 import {
@@ -21,12 +23,14 @@ import { pointerHandler } from '../src/input/pointer-handler';
 import { shapesTool } from '../src/annotations/tools/shapes';
 import * as nativeFs from '../src/io/native-fs';
 import * as storage from '../src/io/storage';
+import * as saveAsDialog from '../src/ui/components/save-as-dialog';
 import { pdfExporter } from '../src/io/export-pdf';
-import { saveActiveDocument, flushPendingSessionSave } from '../src/io/save';
+import { saveActiveDocument, saveActiveDocumentAs, flushPendingSessionSave } from '../src/io/save';
 import type { DocumentSession } from '../src/core/types';
 
 function makeMockCanvas(width = 600, height = 800) {
   const ops: string[] = [];
+  const vertices: Array<{ op: string; x: number; y: number; r?: number }> = [];
   let lineCap: CanvasLineCap = 'butt';
   const ctx = {
     save: () => ops.push('save'),
@@ -36,9 +40,18 @@ function makeMockCanvas(width = 600, height = 800) {
     scale: () => {},
     beginPath: () => ops.push('beginPath'),
     closePath: () => ops.push('closePath'),
-    moveTo: () => ops.push('moveTo'),
-    lineTo: () => ops.push('lineTo'),
-    arc: () => ops.push('arc'),
+    moveTo: (x: number, y: number) => {
+      ops.push('moveTo');
+      vertices.push({ op: 'moveTo', x, y });
+    },
+    lineTo: (x: number, y: number) => {
+      ops.push('lineTo');
+      vertices.push({ op: 'lineTo', x, y });
+    },
+    arc: (x: number, y: number, r: number) => {
+      ops.push('arc');
+      vertices.push({ op: 'arc', x, y, r });
+    },
     fill: (rule?: CanvasFillRule) => ops.push(`fill:${rule || 'default'}`),
     stroke: () => ops.push(`stroke:${lineCap}`),
     clearRect: (x: number, y: number, w: number, h: number) =>
@@ -66,7 +79,7 @@ function makeMockCanvas(width = 600, height = 800) {
     getContext: () => ctx,
   } as unknown as HTMLCanvasElement;
   (ctx as any).canvas = canvas;
-  return { canvas, ctx, ops };
+  return { canvas, ctx, ops, vertices };
 }
 
 describe('Highlighter chisel tip rendering', () => {
@@ -115,12 +128,45 @@ describe('Highlighter chisel tip rendering', () => {
     expect(canvas.style.opacity).toBe('0.45');
   });
 
-  it('produces valid closed chisel paths for tap and sweep helpers', () => {
-    const { ctx, ops } = makeMockCanvas();
+  it('produces valid closed upright tap & strictly perpendicular rectangular chisel sweep paths', () => {
+    const { ctx, ops, vertices } = makeMockCanvas();
     addChiselTapToPath(ctx, 50, 50, 18);
+    expect(ops.filter((op) => op === 'closePath')).toHaveLength(1);
+    expect(ops.filter((op) => op === 'lineTo')).toHaveLength(3);
+
+    // 1-point tap must be strictly axis-aligned (straight vertical left/right edges, horizontal top/bottom)
+    const tapVerts = vertices.slice(0, 4);
+    expect(tapVerts[0].y).toBeCloseTo(tapVerts[1].y, 6);
+    expect(tapVerts[1].x).toBeCloseTo(tapVerts[2].x, 6);
+    expect(tapVerts[2].y).toBeCloseTo(tapVerts[3].y, 6);
+    expect(tapVerts[3].x).toBeCloseTo(tapVerts[0].x, 6);
+
+    // Diagonal & arbitrary segment directions must produce ends strictly perpendicular to stroke vector
+    for (const [ax, ay, bx, by] of [
+      [50, 50, 150, 50],
+      [50, 50, 100, 100],
+      [120, 80, 40, 20],
+      [60, 40, 60, 140],
+    ]) {
+      const seg = makeMockCanvas();
+      addChiselSegmentToPath(seg.ctx, ax, ay, bx, by, 18, 24);
+      expect(seg.ops.filter((op) => op === 'closePath')).toHaveLength(1);
+      expect(seg.ops.filter((op) => op === 'lineTo')).toHaveLength(3);
+      const [p0, p1, p2, p3] = seg.vertices;
+      const dx = bx - ax;
+      const dy = by - ay;
+      // Start edge (p1 - p0) perpendicular to stroke direction (dx, dy)
+      expect((p1.x - p0.x) * dx + (p1.y - p0.y) * dy).toBeCloseTo(0, 6);
+      // End edge (p2 - p3) perpendicular to stroke direction (dx, dy)
+      expect((p2.x - p3.x) * dx + (p2.y - p3.y) * dy).toBeCloseTo(0, 6);
+      // Exact widths at start and end edges
+      expect(Math.hypot(p1.x - p0.x, p1.y - p0.y)).toBeCloseTo(18, 5);
+      expect(Math.hypot(p2.x - p3.x, p2.y - p3.y)).toBeCloseTo(24, 5);
+    }
+
     addChiselSegmentToPath(ctx, 50, 50, 100, 65, 18);
     expect(ops.filter((op) => op === 'closePath')).toHaveLength(2);
-    expect(ops.filter((op) => op === 'lineTo')).toHaveLength(8);
+    expect(ops.filter((op) => op === 'lineTo')).toHaveLength(6);
   });
 });
 
@@ -438,5 +484,280 @@ describe('Library PDF save in place', () => {
         (globalThis as any).document = prevDocument;
       }
     }
+  });
+
+  it('saves imported Library PDFs (fromLibrary=true) in place without opening save-path prompt', async () => {
+    const doc: DocumentSession = {
+      id: 'doc-library-pdf-only',
+      name: 'Textbook.pdf',
+      fromLibrary: true,
+      fileData: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]),
+      pageCount: 1,
+      pages: [{ pageIndex: 0, pageNumber: 1, width: 600, height: 800, originalWidth: 600, originalHeight: 800, rotation: 0 }],
+      bookmarks: [],
+      annotations: {},
+      layers: {},
+      activePageIndex: 0,
+      createdAt: Date.now(),
+      lastModifiedAt: Date.now(),
+    };
+    store.setActiveDocument(doc);
+
+    const prevWindow = (globalThis as any).window;
+    const prevDocument = (globalThis as any).document;
+    const showSavePickerMock = vi.fn();
+    (globalThis as any).window = { showSaveFilePicker: showSavePickerMock };
+    (globalThis as any).document = { getElementById: () => null };
+    const saveAsSpy = vi.spyOn(nativeFs, 'nativeSaveAsDialog');
+    vi.spyOn(pdfExporter, 'exportPDF').mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
+    const sessionSaveSpy = vi.spyOn(storage, 'saveDocumentSession').mockResolvedValue(undefined);
+    vi.spyOn(storage, 'getPersistedFileHandle').mockResolvedValue(undefined);
+
+    try {
+      const saved = await saveActiveDocument();
+      await flushPendingSessionSave();
+      expect(saved).toBe(true);
+      expect(saveAsSpy).not.toHaveBeenCalled();
+      expect(showSavePickerMock).not.toHaveBeenCalled();
+      expect(sessionSaveSpy).toHaveBeenCalled();
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = prevWindow;
+      }
+      if (prevDocument === undefined) {
+        delete (globalThis as any).document;
+      } else {
+        (globalThis as any).document = prevDocument;
+      }
+    }
+  });
+
+  it('preserves original Library document association when exporting a separate copy via Save As', async () => {
+    const doc: DocumentSession = {
+      id: 'doc-library-save-as',
+      name: 'OriginalLibrary.pdf',
+      nativeFilePath: '/home/user/Library/OriginalLibrary.pdf',
+      fromLibrary: true,
+      fileData: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]),
+      pageCount: 1,
+      pages: [{ pageIndex: 0, pageNumber: 1, width: 600, height: 800, originalWidth: 600, originalHeight: 800, rotation: 0 }],
+      bookmarks: [],
+      annotations: {},
+      layers: {},
+      activePageIndex: 0,
+      createdAt: Date.now(),
+      lastModifiedAt: Date.now(),
+    };
+    store.setActiveDocument(doc);
+
+    const prevWindow = (globalThis as any).window;
+    const prevDocument = (globalThis as any).document;
+    const writeFileMock = vi.fn().mockResolvedValue(true);
+    (globalThis as any).window = {
+      __VEDITOR_ELECTRON__: {
+        isElectron: true,
+        platform: 'linux',
+        writeFile: writeFileMock,
+        savePdfDialog: vi.fn().mockResolvedValue('/tmp/SeparateCopy.pdf'),
+      },
+    };
+    (globalThis as any).document = {
+      getElementById: () => null,
+      body: { classList: { contains: () => false } },
+    };
+    vi.spyOn(pdfExporter, 'exportPDF').mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
+    vi.spyOn(saveAsDialog, 'openSaveAsDialog').mockImplementation((opts) => {
+      void opts.onSubmit({
+        format: 'pdf',
+        filename: 'SeparateCopy.pdf',
+        dpi: 150,
+        flatten: false,
+      });
+    });
+
+    try {
+      const ok = await saveActiveDocumentAs();
+      expect(ok).toBe(true);
+      expect(writeFileMock).toHaveBeenCalledWith('/tmp/SeparateCopy.pdf', expect.any(Uint8Array));
+      expect(doc.name).toBe('OriginalLibrary.pdf');
+      expect(doc.nativeFilePath).toBe('/home/user/Library/OriginalLibrary.pdf');
+      expect(doc.fromLibrary).toBe(true);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = prevWindow;
+      }
+      if (prevDocument === undefined) {
+        delete (globalThis as any).document;
+      } else {
+        (globalThis as any).document = prevDocument;
+      }
+    }
+  });
+});
+
+describe('Highlighter pressure sensitivity & smooth transitions', () => {
+  it('modulates streamed chisel & round highlighter thickness across pen pressure without sudden jumps', () => {
+    const renderer = new StreamingHighlighterRenderer();
+    const low = makeMockCanvas();
+    const high = makeMockCanvas();
+    const basePts = (p: number) => [
+      { x: 20, y: 50, pressure: p },
+      { x: 80, y: 50, pressure: p },
+      { x: 140, y: 50, pressure: p },
+    ];
+
+    renderer.render(
+      low.ctx,
+      low.canvas,
+      basePts(0.1),
+      'rgba(250, 204, 21, 0.35)',
+      20,
+      1,
+      0,
+      0,
+      null,
+      'chisel',
+      'linear',
+      true,
+      'strong',
+      calculateStrokeWidth
+    );
+    renderer.reset();
+    renderer.render(
+      high.ctx,
+      high.canvas,
+      basePts(0.95),
+      'rgba(250, 204, 21, 0.35)',
+      20,
+      1,
+      0,
+      0,
+      null,
+      'chisel',
+      'linear',
+      true,
+      'strong',
+      calculateStrokeWidth
+    );
+
+    const ySpan = (verts: Array<{ y: number }>) => {
+      const ys = verts.map((v) => v.y);
+      return Math.max(...ys) - Math.min(...ys);
+    };
+    const lowSpan = ySpan(low.vertices);
+    const highSpan = ySpan(high.vertices);
+    expect(lowSpan).toBeLessThan(20);
+    expect(highSpan).toBeGreaterThan(24);
+    expect(highSpan).toBeGreaterThan(lowSpan * 1.8);
+
+    // Variable-pressure round highlighter produces variable bitangent arc radii instead of flat uniform stroke()
+    const roundVar = makeMockCanvas();
+    renderer.reset();
+    renderer.render(
+      roundVar.ctx,
+      roundVar.canvas,
+      [
+        { x: 10, y: 40, pressure: 0.15 },
+        { x: 60, y: 40, pressure: 0.55 },
+        { x: 110, y: 40, pressure: 0.95 },
+      ],
+      'rgba(250, 204, 21, 0.35)',
+      20,
+      1,
+      0,
+      0,
+      null,
+      'round',
+      'linear',
+      true,
+      'balanced',
+      calculateStrokeWidth
+    );
+    const arcRadii = roundVar.vertices.filter((v) => v.op === 'arc' && v.r !== undefined).map((v) => v.r!);
+    expect(Math.max(...arcRadii)).toBeGreaterThan(Math.min(...arcRadii) * 1.4);
+  });
+
+  it('smoothly filters highlighter pressure spikes via HighlighterTool and preserves pressure settings on commit', () => {
+    highlighterTool.start(
+      { x: 10, y: 30, pressure: 0.2, time: 0 },
+      0,
+      '#fef08a',
+      20,
+      'multiply',
+      false,
+      'chisel',
+      0.3,
+      'linear',
+      true,
+      'balanced',
+      'subtle'
+    );
+    highlighterTool.move({ x: 30, y: 30, pressure: 0.95, time: 8 }, false, 1);
+    highlighterTool.move({ x: 50, y: 30, pressure: 0.95, time: 16 }, false, 1);
+    const ann = highlighterTool.finish('layer-1');
+    expect(ann).not.toBeNull();
+    expect(ann!.pressureEnabled).toBe(true);
+    expect(ann!.pressureCurve).toBe('linear');
+    expect(ann!.pressureStrength).toBe('balanced');
+    expect(ann!.strokeSmoothing).toBe('subtle');
+    expect(ann!.preSmoothed).toBe(true);
+    expect(ann!.blendMode).toBe('multiply');
+    // Causal filter damps single-sample pressure jump so middle sample rises smoothly without an instant 0.2->0.95 snap
+    expect(ann!.points[1].pressure!).toBeGreaterThan(0.2);
+    expect(ann!.points[1].pressure!).toBeLessThan(0.75);
+  });
+
+  it('clamps exterior chisel corner joins cleanly across both left and right bends', () => {
+    const posTurn = makeMockCanvas();
+    addChiselJoinToPath(posTurn.ctx, 0, 0, 20, 0, 20, 20, 20);
+    expect(posTurn.ops).toContain('closePath');
+    const negTurn = makeMockCanvas();
+    addChiselJoinToPath(negTurn.ctx, 0, 0, 20, 0, 20, -20, 20);
+    expect(negTurn.ops).toContain('closePath');
+    // Outer apex extends outside B=(20,0) into quadrant (+x, -y) for posTurn and (+x, +y) for negTurn
+    expect(posTurn.vertices.some((v) => v.x > 25 && v.y < -5)).toBe(true);
+    expect(negTurn.vertices.some((v) => v.x > 25 && v.y > 5)).toBe(true);
+  });
+});
+
+describe('Default stroke smoothing level', () => {
+  const prevWindow = (globalThis as any).window;
+  const prevStorage = (globalThis as any).localStorage;
+
+  afterEach(() => {
+    vi.resetModules();
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+    if (prevStorage === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevStorage;
+  });
+
+  it('defaults strokeSmoothing to subtle for fresh configs while respecting saved user preferences', async () => {
+    const map = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+    };
+    (globalThis as any).localStorage = mockStorage;
+    (globalThis as any).window = { localStorage: mockStorage };
+
+    vi.resetModules();
+    const { store: freshStore } = await import('../src/core/store');
+    expect(freshStore.toolSettings.strokeSmoothing).toBe('subtle');
+    expect(freshStore.toolSettings.highlighterBlendMode).toBe('multiply');
+
+    map.set('veditor_tool_settings', JSON.stringify({ strokeSmoothing: 'high' }));
+    vi.resetModules();
+    const { store: customStore } = await import('../src/core/store');
+    expect(customStore.toolSettings.strokeSmoothing).toBe('high');
   });
 });

@@ -348,6 +348,8 @@ export class PointerHandler {
     if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;
     const c = this._pageScratchCtx;
     const cv = this._pageScratchCanvas;
+    const blendClass = (highlighterTool as any)._blendMode !== 'source-over';
+    cv.classList.toggle('is-highlighter-blending', blendClass);
     const dpr = this.renderDpr();
     const rs = store.zoom * dpr;
     const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
@@ -1521,7 +1523,7 @@ export class PointerHandler {
         pressureEnabled: tSettings.pressureSensitivityEnabled !== false,
         pressureCurve: tSettings.pressureCurve || 'linear',
         pressureStrength: tSettings.pressureStrength || 'balanced',
-        smoothing: tSettings.strokeSmoothing || 'medium',
+        smoothing: tSettings.strokeSmoothing || 'subtle',
         blendMode: tSettings.highlighterBlendMode || 'multiply',
         tipShape: tSettings.highlighterTipShape || 'chisel',
         straightLine: tSettings.highlighterStraightLine === true,
@@ -1562,8 +1564,8 @@ export class PointerHandler {
           }, rs);
         }
       } else {
-        if (mode === 'pen') {
-          const rawSmoothing = this._activeStickyStroke.smoothing || 'medium';
+        if (mode === 'pen' || mode === 'highlighter') {
+          const rawSmoothing = this._activeStickyStroke.smoothing || 'subtle';
           const normalizedSmoothing = rawSmoothing === 'light'
             ? 'subtle'
             : rawSmoothing === 'heavy'
@@ -1580,14 +1582,17 @@ export class PointerHandler {
             clampedPt.tiltY
           );
           this._activeStickyStroke.points = [filteredStart];
-          this._stickyInkRenderer.reset();
-          this.startHoldTimer({ x: filteredStart.x, y: filteredStart.y });
-        } else if (mode === 'highlighter') {
-          this._stickyHighlighterRenderer.reset();
+          if (mode === 'pen') {
+            this._stickyInkRenderer.reset();
+            this.startHoldTimer({ x: filteredStart.x, y: filteredStart.y });
+          } else {
+            this._stickyHighlighterRenderer.reset();
+          }
         }
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
           const cv = this._pageScratchCanvas;
+          cv.classList.remove('is-highlighter-blending');
           const dpr = this.renderDpr();
           const rs = store.zoom * dpr;
           const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
@@ -1621,7 +1626,11 @@ export class PointerHandler {
               ox,
               oy,
               (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, note),
-              this._activeStickyStroke.tipShape || 'round'
+              this._activeStickyStroke.tipShape || 'round',
+              this._activeStickyStroke.pressureCurve || 'linear',
+              this._activeStickyStroke.pressureEnabled !== false,
+              this._activeStickyStroke.pressureStrength || 'balanced',
+              calculateStrokeWidth
             );
           } else {
             this.clearScratchpadDirty(c, cv);
@@ -1659,11 +1668,12 @@ export class PointerHandler {
           tSettings.pressureCurve,
           tSettings.pressureSensitivityEnabled !== false,
           tSettings.pressureStrength || 'balanced',
-          tSettings.strokeSmoothing || 'medium'
+          tSettings.strokeSmoothing || 'subtle'
         );
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
           const cv = this._pageScratchCanvas;
+          cv.classList.remove('is-highlighter-blending');
           const dpr = this.renderDpr();
           const rs = store.zoom * dpr;
           const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
@@ -1681,14 +1691,19 @@ export class PointerHandler {
           pageIndex,
           tSettings.highlighterColor,
           tSettings.highlighterWidth,
-          tSettings.highlighterBlendMode,
+          tSettings.highlighterBlendMode || 'multiply',
           tSettings.highlighterStraightLine,
           tSettings.highlighterTipShape,
-          tSettings.highlighterOpacity ?? 0.45
+          tSettings.highlighterOpacity ?? 0.45,
+          tSettings.pressureCurve || 'linear',
+          tSettings.pressureSensitivityEnabled !== false,
+          tSettings.pressureStrength || 'balanced',
+          tSettings.strokeSmoothing || 'subtle'
         );
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
           const cv = this._pageScratchCanvas;
+          cv.classList.toggle('is-highlighter-blending', (tSettings.highlighterBlendMode || 'multiply') !== 'source-over');
           const dpr = this.renderDpr();
           const rs = store.zoom * dpr;
           const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
@@ -2535,7 +2550,7 @@ export class PointerHandler {
               const prev = s.points[s.points.length - 1];
               const rawDist = prev ? Math.hypot(clamped.x - prev.x, clamped.y - prev.y) : Infinity;
               if (rawDist >= minDist) {
-                if (s.mode === 'pen') {
+                if (s.mode === 'pen' || s.mode === 'highlighter') {
                   const filtered = this._stickyStrokeFilter.filter(
                     clamped.x,
                     clamped.y,
@@ -2639,7 +2654,11 @@ export class PointerHandler {
                 ox,
                 oy,
                 (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, currentNote),
-                s.tipShape || 'round'
+                s.tipShape || 'round',
+                s.pressureCurve || 'linear',
+                s.pressureEnabled !== false,
+                s.pressureStrength || 'balanced',
+                calculateStrokeWidth
               );
             } else {
               this._stickyHighlighterRenderer.restoreCanvasOpacity();
@@ -3565,7 +3584,7 @@ export class PointerHandler {
             pressureCurve: s.pressureCurve,
             pressureStrength: s.pressureStrength,
             smoothing: s.smoothing,
-            preSmoothed: s.mode === 'pen',
+            preSmoothed: s.mode === 'pen' || s.mode === 'highlighter',
             blendMode: s.blendMode,
             tipShape: s.tipShape,
             createdAt: stickyNoteTool.nextContentTimestamp(currentNote)
@@ -3797,6 +3816,9 @@ export class PointerHandler {
             { kind: 'incremental-annotation', pageIndex, annotation: highAnn }
           );
           handledIncrementally = true;
+        }
+        if (scratchCanvas) {
+          scratchCanvas.classList.remove('is-highlighter-blending');
         }
         if (scratchCtx && scratchCanvas) {
           this.clearScratchpadDirty(scratchCtx, scratchCanvas);
@@ -4948,6 +4970,7 @@ export class PointerHandler {
     }
 
     if (this._pageScratchCtx && this._pageScratchCanvas) {
+      this._pageScratchCanvas.classList.remove('is-highlighter-blending');
       penTool.clearLiveSurface(this._pageScratchCtx, this._pageScratchCanvas);
       highlighterTool.clearLiveSurface(this._pageScratchCtx, this._pageScratchCanvas);
       this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);

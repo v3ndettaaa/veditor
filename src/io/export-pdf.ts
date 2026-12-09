@@ -253,7 +253,11 @@ export class PDFExporter {
             darkCtx.filter = 'none';
 
             if (options.flatten && pageAnnotations.length > 0) {
-              annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale);
+              annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'non-highlighter');
+              darkCtx.save();
+              darkCtx.globalCompositeOperation = 'screen';
+              annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'highlighter-only');
+              darkCtx.restore();
             }
 
             const orientedCanvas = orientCanvasForPdfPage(darkCanvas, pageRot);

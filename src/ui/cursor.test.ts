@@ -196,4 +196,47 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
       else g.window = prevWindow;
     }
   });
+
+  it('uses low translucent fill opacity for highlighter rectangle, chisel, and dot cursors without slanted chisel geometry', () => {
+    const prevHlCursor = store.toolSettings.highlighterCursor;
+    const prevHlTip = store.toolSettings.highlighterTipShape;
+    const prevHlOpacity = store.toolSettings.highlighterOpacity;
+    const prevHlWidth = store.toolSettings.highlighterWidth;
+    try {
+      store.toolSettings.highlighterOpacity = 0.45;
+      store.toolSettings.highlighterWidth = 40;
+
+      withWindowElectron(true, () => {
+        store.toolSettings.highlighterCursor = 'rectangle';
+        store.toolSettings.highlighterTipShape = 'round';
+        const rectSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
+        expect(rectSpec).not.toBeNull();
+        const rectMatch = rectSpec!.svg.match(/fill-opacity="([0-9.]+)"/);
+        expect(rectMatch).not.toBeNull();
+        expect(parseFloat(rectMatch![1])).toBeLessThanOrEqual(0.16);
+
+        store.toolSettings.highlighterCursor = 'chisel';
+        store.toolSettings.highlighterTipShape = 'chisel';
+        const chiselSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
+        expect(chiselSpec).not.toBeNull();
+        expect(chiselSpec!.svg).toContain('<rect');
+        expect(chiselSpec!.svg).not.toContain('<polygon');
+        const chiselMatch = chiselSpec!.svg.match(/fill-opacity="([0-9.]+)"/);
+        expect(chiselMatch).not.toBeNull();
+        expect(parseFloat(chiselMatch![1])).toBeLessThanOrEqual(0.16);
+
+        store.toolSettings.highlighterCursor = 'dot';
+        const dotSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
+        expect(dotSpec).not.toBeNull();
+        const dotMatch = dotSpec!.svg.match(/fill-opacity="([0-9.]+)"/);
+        expect(dotMatch).not.toBeNull();
+        expect(parseFloat(dotMatch![1])).toBeLessThanOrEqual(0.18);
+      });
+    } finally {
+      store.toolSettings.highlighterCursor = prevHlCursor;
+      store.toolSettings.highlighterTipShape = prevHlTip;
+      store.toolSettings.highlighterOpacity = prevHlOpacity;
+      store.toolSettings.highlighterWidth = prevHlWidth;
+    }
+  });
 });

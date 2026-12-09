@@ -150,6 +150,11 @@ export interface HighlighterAnnotation extends BaseAnnotation {
   straightLine?: boolean;
   quadPoints?: Point[][];
   tipShape?: 'chisel' | 'round';
+  pressureEnabled?: boolean;
+  pressureCurve?: 'linear' | 'soft' | 'firm' | 'exponential';
+  pressureStrength?: 'light' | 'balanced' | 'strong';
+  strokeSmoothing?: 'none' | 'subtle' | 'medium' | 'high';
+  preSmoothed?: boolean;
 }
 
 export interface ShapeAnnotation extends BaseAnnotation {
@@ -584,6 +589,8 @@ export interface DocumentSession {
    * to this path without a dialog.
    */
   nativeFilePath?: string;
+  /** True when the document is opened from or stored in the built-in Library (IndexedDB). */
+  fromLibrary?: boolean;
   /** True when opened as a non-editable read-only view alongside an active session. */
   readOnly?: boolean;
   /** Original document ID when this session is a read-only view of an open document. */

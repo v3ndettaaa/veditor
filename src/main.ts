@@ -120,6 +120,8 @@ class VeditorApp {
     container: HTMLElement;
     pdfCanvas: HTMLCanvasElement;
     chunkCanvas?: HTMLCanvasElement;
+    hlCanvas: HTMLCanvasElement;
+    hlChunkCanvas?: HTMLCanvasElement;
     annotCanvas: HTMLCanvasElement;
     annotChunkCanvas?: HTMLCanvasElement;
     scratchCanvas: HTMLCanvasElement;
@@ -139,6 +141,8 @@ class VeditorApp {
     needsRepaint?: boolean;
     /** Lightweight full-page base annotation preview needs a quiet background refresh. */
     annotBaseDirty?: boolean;
+    /** Lightweight full-page base highlighter preview needs a quiet background refresh. */
+    hlBaseDirty?: boolean;
   }> = new Map();
   /** Lightweight zero-VRAM placeholder page shells kept mounted ahead of fast scrolls. */
   private _pageShells: Map<number, HTMLElement> = new Map();
@@ -652,7 +656,16 @@ class VeditorApp {
           fileHandle?: FileSystemFileHandle | null,
           nativeFilePath?: string
         ) => {
-          const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, nativeFilePath, targetFolderId);
+          const isWelcomeSample = !nativeFilePath && !fileHandle && (Boolean(notebook) || name === 'Welcome to veditor.pdf');
+          const docId = await this.loadPDF(
+            name,
+            bytes,
+            undefined,
+            notebook,
+            isWelcomeSample ? { fromLibrary: true } : undefined,
+            nativeFilePath,
+            targetFolderId
+          );
           if (docId && fileHandle) {
             rememberFileHandle(docId, fileHandle);
           }
@@ -680,7 +693,8 @@ class VeditorApp {
               savedScrollLeft: session.savedScrollLeft,
               annotations: session.annotations,
               userBookmarks: session.userBookmarks,
-              formValues: session.formValues
+              formValues: session.formValues,
+              fromLibrary: true
             },
             session.nativeFilePath
           );
@@ -873,7 +887,16 @@ class VeditorApp {
         nativeFilePath?: string
       ) => {
         close();
-        const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, nativeFilePath, targetFolderId);
+        const isWelcomeSample = !nativeFilePath && !fileHandle && (Boolean(notebook) || name === 'Welcome to veditor.pdf');
+        const docId = await this.loadPDF(
+          name,
+          bytes,
+          undefined,
+          notebook,
+          isWelcomeSample ? { fromLibrary: true } : undefined,
+          nativeFilePath,
+          targetFolderId
+        );
         if (docId && fileHandle) {
           rememberFileHandle(docId, fileHandle);
         }
@@ -902,7 +925,8 @@ class VeditorApp {
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
             userBookmarks: session.userBookmarks,
-            formValues: session.formValues
+            formValues: session.formValues,
+            fromLibrary: true
           },
           session.nativeFilePath
         );
@@ -1141,6 +1165,7 @@ class VeditorApp {
       formValues?: DocumentSession['formValues'];
       readOnly?: boolean;
       sourceDocId?: string;
+      fromLibrary?: boolean;
     },
     nativeFilePath?: string,
     targetFolderId?: string | null
@@ -1275,6 +1300,7 @@ class VeditorApp {
         lastSavedAt: Date.now(),
         notebook,
         nativeFilePath: isReadOnly ? undefined : (nativeFilePath ?? existingSession?.nativeFilePath),
+        ...(initialState?.fromLibrary || existingSession?.fromLibrary ? { fromLibrary: true } : {}),
         ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
       // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
@@ -1484,6 +1510,10 @@ class VeditorApp {
       if (p.chunkCanvas) {
         p.chunkCanvas.width = 0; p.chunkCanvas.height = 0;
       }
+      p.hlCanvas.width = 0; p.hlCanvas.height = 0;
+      if (p.hlChunkCanvas) {
+        p.hlChunkCanvas.width = 0; p.hlChunkCanvas.height = 0;
+      }
       p.annotCanvas.width = 0; p.annotCanvas.height = 0;
       if (p.annotChunkCanvas) {
         p.annotChunkCanvas.width = 0; p.annotChunkCanvas.height = 0;
@@ -1519,6 +1549,8 @@ class VeditorApp {
       if (pageIndex >= newPageCount) {
         p.pdfCanvas.width = 0; p.pdfCanvas.height = 0;
         if (p.chunkCanvas) { p.chunkCanvas.width = 0; p.chunkCanvas.height = 0; }
+        p.hlCanvas.width = 0; p.hlCanvas.height = 0;
+        if (p.hlChunkCanvas) { p.hlChunkCanvas.width = 0; p.hlChunkCanvas.height = 0; }
         p.annotCanvas.width = 0; p.annotCanvas.height = 0;
         if (p.annotChunkCanvas) { p.annotChunkCanvas.width = 0; p.annotChunkCanvas.height = 0; }
         p.scratchCanvas.width = 0; p.scratchCanvas.height = 0;
@@ -1534,6 +1566,7 @@ class VeditorApp {
         p.needsRaster = true;
         p.needsRepaint = true;
         p.annotBaseDirty = true;
+        p.hlBaseDirty = true;
       }
     }
     for (const [pageIndex, shell] of Array.from(this._pageShells.entries())) {
@@ -2288,7 +2321,12 @@ class VeditorApp {
    * from ever double-compositing while allowing instant 0ms scroll fallback.
    */
   private setAnnotationLayerVisibility(
-    p: { annotCanvas: HTMLCanvasElement; annotChunkCanvas?: HTMLCanvasElement },
+    p: {
+      hlCanvas: HTMLCanvasElement;
+      hlChunkCanvas?: HTMLCanvasElement;
+      annotCanvas: HTMLCanvasElement;
+      annotChunkCanvas?: HTMLCanvasElement;
+    },
     mode: 'chunk' | 'base'
   ): void {
     if (mode === 'chunk') {
@@ -2298,12 +2336,24 @@ class VeditorApp {
       if (p.annotChunkCanvas && p.annotChunkCanvas.style.display !== 'block') {
         p.annotChunkCanvas.style.display = 'block';
       }
+      if (p.hlCanvas.style.opacity !== '0') {
+        p.hlCanvas.style.opacity = '0';
+      }
+      if (p.hlChunkCanvas && p.hlChunkCanvas.style.display !== 'block') {
+        p.hlChunkCanvas.style.display = 'block';
+      }
     } else {
       if (p.annotChunkCanvas && p.annotChunkCanvas.style.display !== 'none') {
         p.annotChunkCanvas.style.display = 'none';
       }
       if (p.annotCanvas.style.opacity !== '') {
         p.annotCanvas.style.opacity = '';
+      }
+      if (p.hlChunkCanvas && p.hlChunkCanvas.style.display !== 'none') {
+        p.hlChunkCanvas.style.display = 'none';
+      }
+      if (p.hlCanvas.style.opacity !== '') {
+        p.hlCanvas.style.opacity = '';
       }
     }
   }
@@ -2342,7 +2392,7 @@ class VeditorApp {
       this._pendingBaseAnnotSyncPages.clear();
       for (const idx of pagesToSync) {
         const p = this._renderedPages.get(idx);
-        if (!p || !p.annotBaseDirty) continue;
+        if (!p || (!p.annotBaseDirty && !p.hlBaseDirty)) continue;
         const rot = store.pageRotations[idx] || 0;
         const useChunk = pdfEngine.needsViewportChunk(idx, store.zoom, rot);
         this.paintBaseAnnotationCanvas(idx, p, useChunk, null);
@@ -2376,17 +2426,17 @@ class VeditorApp {
       if (chunkActive) {
         if (!this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 0)) {
           if (
-            this.pageNeedsAnnotationCanvas(pageIndex) &&
-            (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)
+            (this.pageNeedsAnnotationCanvas(pageIndex) && (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) ||
+            (this.pageNeedsHighlighterCanvas(pageIndex) && (p.hlBaseDirty || p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1))
           ) {
             this.paintBaseAnnotationCanvas(pageIndex, p, true, null);
           }
           this.setAnnotationLayerVisibility(p, 'base');
         }
-      } else if (p.annotCanvas.style.opacity === '0') {
+      } else if (p.annotCanvas.style.opacity === '0' || p.hlCanvas.style.opacity === '0') {
         if (
-          this.pageNeedsAnnotationCanvas(pageIndex) &&
-          (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)
+          (this.pageNeedsAnnotationCanvas(pageIndex) && (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) ||
+          (this.pageNeedsHighlighterCanvas(pageIndex) && (p.hlBaseDirty || p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1))
         ) {
           const rot = store.pageRotations[pageIndex] || 0;
           this.paintBaseAnnotationCanvas(pageIndex, p, pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot), null);
@@ -2436,34 +2486,52 @@ class VeditorApp {
           p.annotChunkCanvas.height = 0;
           delete p.annotChunkCanvas.dataset.annotKey;
         }
+        if (p.hlChunkCanvas && p.hlChunkCanvas.style.display !== 'none') {
+          p.hlChunkCanvas.style.display = 'none';
+          p.hlChunkCanvas.width = 0;
+          p.hlChunkCanvas.height = 0;
+          delete p.hlChunkCanvas.dataset.hlKey;
+        }
         if (p.scratchChunkCanvas && p.scratchChunkCanvas.style.display !== 'none') {
           p.scratchChunkCanvas.style.display = 'none';
           p.scratchChunkCanvas.width = 0;
           p.scratchChunkCanvas.height = 0;
           delete p.scratchChunkCanvas.dataset.gpuPrimed;
         }
+        const needsAnnot = Boolean(layout && this.pageNeedsAnnotationCanvas(pageIndex));
+        const needsHl = Boolean(layout && this.pageNeedsHighlighterCanvas(pageIndex));
         const wasAnnotZero = p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1;
-        if (layout && !this.pageNeedsAnnotationCanvas(pageIndex)) {
+        const wasHlZero = p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1;
+        if (layout && !needsAnnot && !needsHl) {
           if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
             p.annotCanvas.width = 0;
             p.annotCanvas.height = 0;
           }
-          p.annotBaseDirty = false;
-          if (p.annotCanvas.style.opacity !== '') {
-            p.annotCanvas.style.opacity = '';
+          if (p.hlCanvas.width > 0 || p.hlCanvas.height > 0) {
+            p.hlCanvas.width = 0;
+            p.hlCanvas.height = 0;
           }
+          p.annotBaseDirty = false;
+          p.hlBaseDirty = false;
+          this.setAnnotationLayerVisibility(p, 'base');
           continue;
         }
-        if (layout && (!this._isFastScrolling || wasAnnotZero)) {
+        if (layout) {
           const dpr = resolveInteractiveCanvasDpr(layout.width, layout.height);
           const w = Math.max(1, Math.round(layout.width * dpr));
           const h = Math.max(1, Math.round(layout.height * dpr));
-          if (p.annotCanvas.width !== w || p.annotCanvas.height !== h || p.annotCanvas.style.opacity !== '' || p.annotBaseDirty) {
+          const annotMismatch = needsAnnot
+            ? (p.annotCanvas.width !== w || p.annotCanvas.height !== h || p.annotCanvas.style.opacity !== '' || p.annotBaseDirty)
+            : (p.annotCanvas.width > 0 || p.annotCanvas.height > 0);
+          const hlMismatch = needsHl
+            ? (p.hlCanvas.width !== w || p.hlCanvas.height !== h || p.hlCanvas.style.opacity !== '' || p.hlBaseDirty)
+            : (p.hlCanvas.width > 0 || p.hlCanvas.height > 0);
+          if ((!this._isFastScrolling || wasAnnotZero || wasHlZero) && (annotMismatch || hlMismatch)) {
             this.setAnnotationLayerVisibility(p, 'base');
             this.paintBaseAnnotationCanvas(pageIndex, p, false, null);
+          } else {
+            this.setAnnotationLayerVisibility(p, 'base');
           }
-        } else if (p.annotCanvas.style.opacity !== '') {
-          p.annotCanvas.style.opacity = '';
         }
         continue;
       }
@@ -2483,6 +2551,12 @@ class VeditorApp {
           p.annotChunkCanvas.height = 0;
           delete p.annotChunkCanvas.dataset.annotKey;
         }
+        if (p.hlChunkCanvas && p.hlChunkCanvas.style.display !== 'none') {
+          p.hlChunkCanvas.style.display = 'none';
+          p.hlChunkCanvas.width = 0;
+          p.hlChunkCanvas.height = 0;
+          delete p.hlChunkCanvas.dataset.hlKey;
+        }
         if (p.scratchChunkCanvas && p.scratchChunkCanvas.style.display !== 'none') {
           p.scratchChunkCanvas.style.display = 'none';
           p.scratchChunkCanvas.width = 0;
@@ -2493,8 +2567,8 @@ class VeditorApp {
         // off-screen mounted pages so scrolling back onto them shows notes on frame 0.
         this.setAnnotationLayerVisibility(p, 'base');
         if (
-          this.pageNeedsAnnotationCanvas(pageIndex) &&
-          (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) &&
+          ((this.pageNeedsAnnotationCanvas(pageIndex) && (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) ||
+            (this.pageNeedsHighlighterCanvas(pageIndex) && (p.hlBaseDirty || p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1))) &&
           !this._isFastScrolling
         ) {
           this.paintBaseAnnotationCanvas(pageIndex, p, true, null);
@@ -2506,14 +2580,20 @@ class VeditorApp {
         !p.annotChunkCanvas ||
         p.annotChunkCanvas.style.display !== 'block' ||
         p.annotChunkCanvas.width <= 1 ||
-        p.annotChunkCanvas.height <= 1;
+        p.annotChunkCanvas.height <= 1 ||
+        (this.pageNeedsHighlighterCanvas(pageIndex) && (
+          !p.hlChunkCanvas ||
+          p.hlChunkCanvas.style.display !== 'block' ||
+          p.hlChunkCanvas.width <= 1 ||
+          p.hlChunkCanvas.height <= 1
+        ));
 
       if (this._isFastScrolling && !forceUpdate && !annotMissing) {
         continue;
       }
 
       const annotCovered = !forceUpdate && this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 32);
-      if (!annotCovered) {
+      if (!annotCovered || annotMissing) {
         this.updateAnnotationChunkGeometry(pageIndex, p, chunkRect, false);
       }
 
@@ -2561,6 +2641,8 @@ class VeditorApp {
   private updateAnnotationChunkGeometry(
     pageIndex: number,
     p: {
+      hlCanvas: HTMLCanvasElement;
+      hlChunkCanvas?: HTMLCanvasElement;
       annotCanvas: HTMLCanvasElement;
       annotChunkCanvas?: HTMLCanvasElement;
       scratchCanvas: HTMLCanvasElement;
@@ -2570,6 +2652,7 @@ class VeditorApp {
     allocateScratch: boolean = false
   ): void {
     const annotChunk = p.annotChunkCanvas;
+    const hlChunk = p.hlChunkCanvas;
     const scratchChunk = p.scratchChunkCanvas;
     if (!annotChunk || !scratchChunk) return;
 
@@ -2580,8 +2663,11 @@ class VeditorApp {
     const pw = Math.max(1, Math.round(chunkRect.width * nativeDpr));
     const ph = Math.max(1, Math.round(chunkRect.height * nativeDpr));
 
+    const needsHl = this.pageNeedsHighlighterCanvas(pageIndex);
     const isStrokeOnPage = pointerHandler.isPointerDown && pageIndex === pointerHandler.activePageIndex;
-    const targets = isStrokeOnPage ? [annotChunk] : [annotChunk, scratchChunk];
+    const targets: HTMLCanvasElement[] = [annotChunk];
+    if (hlChunk && needsHl) targets.push(hlChunk);
+    if (!isStrokeOnPage) targets.push(scratchChunk);
 
     for (const c of targets) {
       c.style.left = `${chunkRect.x}px`;
@@ -2596,6 +2682,15 @@ class VeditorApp {
       c.dataset.baseHeight = String(chunkRect.height);
       c.dataset.offsetX = String(chunkRect.x);
       c.dataset.offsetY = String(chunkRect.y);
+    }
+
+    if (hlChunk && !needsHl) {
+      if (hlChunk.style.display !== 'none') hlChunk.style.display = 'none';
+      if (hlChunk.width > 0 || hlChunk.height > 0) {
+        hlChunk.width = 0;
+        hlChunk.height = 0;
+        delete hlChunk.dataset.hlKey;
+      }
     }
 
     if (!isStrokeOnPage) {
@@ -2641,6 +2736,20 @@ class VeditorApp {
         this.scheduleBaseAnnotationSync(pageIndex, 140);
       }
     }
+    if (!needsHl) {
+      if (p.hlCanvas.width > 0 || p.hlCanvas.height > 0) {
+        p.hlCanvas.width = 0;
+        p.hlCanvas.height = 0;
+      }
+      const rendered = this._renderedPages.get(pageIndex);
+      if (rendered) rendered.hlBaseDirty = false;
+    } else {
+      const rendered = this._renderedPages.get(pageIndex);
+      if (rendered && (rendered.hlBaseDirty || p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1)) {
+        rendered.hlBaseDirty = true;
+        this.scheduleBaseAnnotationSync(pageIndex, 140);
+      }
+    }
 
     const annotKey = `${store.zoom.toFixed(4)}|${chunkRect.x},${chunkRect.y},${pw},${ph}`;
     const sizeChanged = annotChunk.width !== pw || annotChunk.height !== ph;
@@ -2648,8 +2757,16 @@ class VeditorApp {
       annotChunk.width = pw;
       annotChunk.height = ph;
     }
-    if (sizeChanged || annotChunk.dataset.annotKey !== annotKey) {
+    const hlNeedsSync = Boolean(
+      hlChunk && needsHl && (hlChunk.width !== pw || hlChunk.height !== ph || hlChunk.dataset.hlKey !== annotKey)
+    );
+    if (hlChunk && needsHl && (hlChunk.width !== pw || hlChunk.height !== ph)) {
+      hlChunk.width = pw;
+      hlChunk.height = ph;
+    }
+    if (sizeChanged || annotChunk.dataset.annotKey !== annotKey || hlNeedsSync) {
       annotChunk.dataset.annotKey = annotKey;
+      if (hlChunk && needsHl) hlChunk.dataset.hlKey = annotKey;
       this.repaintAnnotationChunk(pageIndex, p);
       const rendered = this._renderedPages.get(pageIndex);
       if (rendered) {
@@ -2945,7 +3062,12 @@ class VeditorApp {
 
   private repaintAnnotationChunk(
     pageIndex: number,
-    p: { annotCanvas: HTMLCanvasElement; annotChunkCanvas?: HTMLCanvasElement },
+    p: {
+      hlCanvas: HTMLCanvasElement;
+      hlChunkCanvas?: HTMLCanvasElement;
+      annotCanvas: HTMLCanvasElement;
+      annotChunkCanvas?: HTMLCanvasElement;
+    },
     dirtyPageBox?: { x: number; y: number; width: number; height: number } | null
   ): void {
     const chunk = p.annotChunkCanvas;
@@ -2964,6 +3086,17 @@ class VeditorApp {
     const layout = viewportManager.getLayout(pageIndex);
     const fullW = layout ? Math.round((layout.width / Math.max(store.zoom, 0.0001)) * scale) : chunk.width;
     const fullH = layout ? Math.round((layout.height / Math.max(store.zoom, 0.0001)) * scale) : chunk.height;
+
+    const hlChunk = p.hlChunkCanvas;
+    const needsHl = this.pageNeedsHighlighterCanvas(pageIndex);
+    const hlCtx = hlChunk && needsHl && hlChunk.style.display === 'block' && hlChunk.width > 1 && hlChunk.height > 1
+      ? getAnalyticalAA2DContext(hlChunk)
+      : null;
+    if (hlChunk && !needsHl && (hlChunk.width > 0 || hlChunk.height > 0)) {
+      hlChunk.width = 0;
+      hlChunk.height = 0;
+      delete hlChunk.dataset.hlKey;
+    }
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -2991,8 +3124,20 @@ class VeditorApp {
         notebookController.isNotebook() ? 'none' : store.appSettings.backgroundPattern,
         scale
       );
-      annotationEngine.renderAnnotationsToCanvas(ctx, pageIndex, scale, dragIds, dirtyPageBox);
+      annotationEngine.renderAnnotationsToCanvas(ctx, pageIndex, scale, dragIds, dirtyPageBox, 'non-highlighter');
       ctx.restore();
+
+      if (hlCtx && hlChunk) {
+        hlCtx.save();
+        hlCtx.setTransform(1, 0, 0, 1, 0, 0);
+        hlCtx.beginPath();
+        hlCtx.rect(dx, dy, dw, dh);
+        hlCtx.clip();
+        hlCtx.clearRect(dx, dy, dw, dh);
+        hlCtx.translate(-ox * dpr, -oy * dpr);
+        annotationEngine.renderAnnotationsToCanvas(hlCtx, pageIndex, scale, dragIds, dirtyPageBox, 'highlighter-only');
+        hlCtx.restore();
+      }
       return;
     }
 
@@ -3022,7 +3167,16 @@ class VeditorApp {
         }
       : null;
 
-    annotationEngine.renderAnnotationsToCanvas(ctx, pageIndex, scale, dragIds, chunkCullBox);
+    annotationEngine.renderAnnotationsToCanvas(ctx, pageIndex, scale, dragIds, chunkCullBox, 'non-highlighter');
+
+    if (hlCtx && hlChunk) {
+      hlCtx.save();
+      hlCtx.setTransform(1, 0, 0, 1, 0, 0);
+      hlCtx.clearRect(0, 0, hlChunk.width, hlChunk.height);
+      hlCtx.translate(-ox * dpr, -oy * dpr);
+      annotationEngine.renderAnnotationsToCanvas(hlCtx, pageIndex, scale, dragIds, chunkCullBox, 'highlighter-only');
+      hlCtx.restore();
+    }
 
     // During a lifted drag, the scratchpad canvas paints the dragged items & selection handles on top.
     if (!dragIds || dragIds.size === 0) {
@@ -3411,6 +3565,10 @@ class VeditorApp {
         if (p.chunkCanvas) {
           p.chunkCanvas.width = 0; p.chunkCanvas.height = 0;
         }
+        p.hlCanvas.width = 0; p.hlCanvas.height = 0;
+        if (p.hlChunkCanvas) {
+          p.hlChunkCanvas.width = 0; p.hlChunkCanvas.height = 0;
+        }
         p.annotCanvas.width = 0; p.annotCanvas.height = 0;
         if (p.annotChunkCanvas) {
           p.annotChunkCanvas.width = 0; p.annotChunkCanvas.height = 0;
@@ -3422,7 +3580,7 @@ class VeditorApp {
 
         // Strip canvas/link layers and revert container to its placeholder shell
         p.container.classList.remove('is-page-rendered');
-        for (const el of [p.pdfCanvas, p.chunkCanvas, p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas, p.linkLayer]) {
+        for (const el of [p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas, p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas, p.linkLayer]) {
           if (el && el.parentNode === p.container) {
             p.container.removeChild(el);
           }
@@ -3475,7 +3633,9 @@ class VeditorApp {
             pageIndex <= maxOnScreenIdx + 1;
           const canWarmCheaply =
             isImmediateNeighbor &&
-            (pdfEngine.hasCachedBitmap(pageIndex) || this.pageNeedsAnnotationCanvas(pageIndex));
+            (pdfEngine.hasCachedBitmap(pageIndex) ||
+              this.pageNeedsAnnotationCanvas(pageIndex) ||
+              this.pageNeedsHighlighterCanvas(pageIndex));
           if (!canWarmCheaply) {
             continue;
           }
@@ -3505,6 +3665,14 @@ class VeditorApp {
         chunkCanvas.dataset.pageIndex = String(pageIndex);
         chunkCanvas.dataset.docId = docId;
 
+        const hlCanvas = document.createElement('canvas');
+        hlCanvas.width = 0; hlCanvas.height = 0;
+        hlCanvas.className = 'annotation-canvas highlighter-canvas';
+
+        const hlChunkCanvas = document.createElement('canvas');
+        hlChunkCanvas.width = 0; hlChunkCanvas.height = 0;
+        hlChunkCanvas.className = 'annotation-canvas hl-chunk-canvas';
+
         const annotCanvas = document.createElement('canvas');
         annotCanvas.width = 0; annotCanvas.height = 0;
         annotCanvas.className = 'annotation-canvas';
@@ -3532,6 +3700,8 @@ class VeditorApp {
 
         container.appendChild(pdfCanvas);
         container.appendChild(chunkCanvas);
+        container.appendChild(hlCanvas);
+        container.appendChild(hlChunkCanvas);
         container.appendChild(annotCanvas);
         container.appendChild(annotChunkCanvas);
         container.appendChild(scratchCanvas);
@@ -3542,6 +3712,8 @@ class VeditorApp {
           container,
           pdfCanvas,
           chunkCanvas,
+          hlCanvas,
+          hlChunkCanvas,
           annotCanvas,
           annotChunkCanvas,
           scratchCanvas,
@@ -3744,6 +3916,8 @@ class VeditorApp {
       container: HTMLElement;
       pdfCanvas: HTMLCanvasElement;
       chunkCanvas?: HTMLCanvasElement;
+      hlCanvas: HTMLCanvasElement;
+      hlChunkCanvas?: HTMLCanvasElement;
       annotCanvas: HTMLCanvasElement;
       annotChunkCanvas?: HTMLCanvasElement;
       scratchCanvas: HTMLCanvasElement;
@@ -3752,6 +3926,7 @@ class VeditorApp {
       needsRaster?: boolean;
       needsRepaint?: boolean;
       annotBaseDirty?: boolean;
+      hlBaseDirty?: boolean;
     },
     layout: { top: number; left: number; width: number; height: number },
     docId: string
@@ -3776,7 +3951,7 @@ class VeditorApp {
 
     // Scale any active High-DPI Viewport Chunks proportionally with the page
     // so they stay locked to their page region while zooming before the new chunk renders.
-    for (const chunk of [p.chunkCanvas, p.annotChunkCanvas, p.scratchChunkCanvas]) {
+    for (const chunk of [p.chunkCanvas, p.hlChunkCanvas, p.annotChunkCanvas, p.scratchChunkCanvas]) {
       if (chunk && chunk.style.display === 'block') {
         const baseZoom = parseFloat(chunk.dataset.baseZoom || '0');
         if (baseZoom > 0) {
@@ -3796,6 +3971,8 @@ class VeditorApp {
     // ALWAYS update CSS width/height on annotation and scratchpad canvases so
     // they cover 100% of the page even when the pixel backing store hits the
     // adaptive VRAM ceiling!
+    p.hlCanvas.style.width = `${layout.width}px`;
+    p.hlCanvas.style.height = `${layout.height}px`;
     p.annotCanvas.style.width = `${layout.width}px`;
     p.annotCanvas.style.height = `${layout.height}px`;
     p.scratchCanvas.style.width = `${layout.width}px`;
@@ -3812,6 +3989,7 @@ class VeditorApp {
     const w = Math.max(1, Math.round(layout.width * dpr));
     const h = Math.max(1, Math.round(layout.height * dpr));
     const needsAnnot = this.pageNeedsAnnotationCanvas(pageIndex);
+    const needsHl = this.pageNeedsHighlighterCanvas(pageIndex);
 
     if (!useChunk) {
       if (!this._isFastScrolling || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) {
@@ -3830,35 +4008,72 @@ class VeditorApp {
           p.annotCanvas.style.opacity = '';
         }
       }
+      if (!this._isFastScrolling || p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1) {
+        if (needsHl) {
+          if (p.hlCanvas.width !== w || p.hlCanvas.height !== h) {
+            p.hlCanvas.width = w;
+            p.hlCanvas.height = h;
+            p.needsRepaint = true;
+          }
+        } else if (p.hlCanvas.width > 0 || p.hlCanvas.height > 0) {
+          p.hlCanvas.width = 0;
+          p.hlCanvas.height = 0;
+          p.hlBaseDirty = false;
+        }
+        if (p.hlCanvas.style.opacity !== '') {
+          p.hlCanvas.style.opacity = '';
+        }
+      }
     } else {
       // High-DPI chunk mode: keep a lightweight full-page annotation preview
       // pre-painted on annotated pages (off-screen & behind active chunks) so
       // scrolling into a loaded page or across a chunk edge shows notes on frame 0.
+      const baseDpr = resolveChunkBaseAnnotationDpr(layout.width, layout.height);
+      const lw = Math.max(1, Math.round(layout.width * baseDpr));
+      const lh = Math.max(1, Math.round(layout.height * baseDpr));
+      const chunkVisible = Boolean(p.annotChunkCanvas && p.annotChunkCanvas.style.display === 'block' && p.annotChunkCanvas.width > 1);
+
       if (!needsAnnot) {
         if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
           p.annotCanvas.width = 0;
           p.annotCanvas.height = 0;
         }
         p.annotBaseDirty = false;
+      } else if (chunkVisible) {
+        if (p.annotCanvas.width !== lw || p.annotCanvas.height !== lh || p.geomKey !== geomKey) {
+          p.annotBaseDirty = true;
+        }
       } else {
-        const baseDpr = resolveChunkBaseAnnotationDpr(layout.width, layout.height);
-        const lw = Math.max(1, Math.round(layout.width * baseDpr));
-        const lh = Math.max(1, Math.round(layout.height * baseDpr));
-        const chunkVisible = Boolean(p.annotChunkCanvas && p.annotChunkCanvas.style.display === 'block' && p.annotChunkCanvas.width > 1);
-        if (chunkVisible) {
-          if (p.annotCanvas.width !== lw || p.annotCanvas.height !== lh || p.geomKey !== geomKey) {
-            p.annotBaseDirty = true;
-          }
-        } else {
-          if (p.annotCanvas.width !== lw || p.annotCanvas.height !== lh) {
-            p.annotCanvas.width = lw;
-            p.annotCanvas.height = lh;
-            p.needsRepaint = true;
-            p.annotBaseDirty = true;
-          }
-          if (p.annotCanvas.style.opacity !== '') {
-            p.annotCanvas.style.opacity = '';
-          }
+        if (p.annotCanvas.width !== lw || p.annotCanvas.height !== lh) {
+          p.annotCanvas.width = lw;
+          p.annotCanvas.height = lh;
+          p.needsRepaint = true;
+          p.annotBaseDirty = true;
+        }
+        if (p.annotCanvas.style.opacity !== '') {
+          p.annotCanvas.style.opacity = '';
+        }
+      }
+
+      if (!needsHl) {
+        if (p.hlCanvas.width > 0 || p.hlCanvas.height > 0) {
+          p.hlCanvas.width = 0;
+          p.hlCanvas.height = 0;
+        }
+        p.hlBaseDirty = false;
+      } else if (chunkVisible) {
+        if (p.hlCanvas.width !== lw || p.hlCanvas.height !== lh || p.geomKey !== geomKey) {
+          p.hlBaseDirty = true;
+        }
+      } else {
+        if (p.hlCanvas.width !== lw || p.hlCanvas.height !== lh) {
+          p.hlCanvas.width = lw;
+          p.hlCanvas.height = lh;
+          p.needsRepaint = true;
+          p.hlBaseDirty = true;
+        }
+        if (p.hlCanvas.style.opacity !== '') {
+          p.hlCanvas.style.opacity = '';
         }
       }
     }
@@ -3879,6 +4094,7 @@ class VeditorApp {
       p.needsRaster = true;
       p.needsRepaint = true;
       p.annotBaseDirty = true;
+      p.hlBaseDirty = true;
     }
   }
 
@@ -3904,15 +4120,38 @@ class VeditorApp {
   /**
    * O(1) incremental stroke commit: stamps a single newly committed pen or
    * highlighter annotation directly onto the target page's active annotation
-   * canvas (full-page or High-DPI viewport chunk) without clearing or
-   * redrawing existing annotations.
+   * or dedicated highlighter canvas without clearing or redrawing existing items.
    */
   private stampAnnotationIncremental(pageIndex: number, ann: Annotation): boolean {
     if (store.selectedAnnotationIds.size > 0) return false;
     const p = this._renderedPages.get(pageIndex);
     if (!p) return false;
 
-    const chunk = p.annotChunkCanvas;
+    const isHl = ann.type === 'highlighter';
+    const baseCanvas = isHl ? p.hlCanvas : p.annotCanvas;
+    const chunk = isHl ? p.hlChunkCanvas : p.annotChunkCanvas;
+    const refChunk = p.annotChunkCanvas;
+
+    // If a high-DPI viewport chunk session is active on this page, ensure the highlighter
+    // chunk exists and matches annotChunk geometry before stamping the first highlighter stroke.
+    if (isHl && refChunk && refChunk.style.display === 'block' && refChunk.width > 1 && chunk && chunk.width <= 1) {
+      chunk.style.left = refChunk.style.left;
+      chunk.style.top = refChunk.style.top;
+      chunk.style.width = refChunk.style.width;
+      chunk.style.height = refChunk.style.height;
+      chunk.style.display = 'block';
+      chunk.dataset.baseZoom = refChunk.dataset.baseZoom || String(store.zoom);
+      chunk.dataset.baseLeft = refChunk.dataset.baseLeft || '0';
+      chunk.dataset.baseTop = refChunk.dataset.baseTop || '0';
+      chunk.dataset.baseWidth = refChunk.dataset.baseWidth || '0';
+      chunk.dataset.baseHeight = refChunk.dataset.baseHeight || '0';
+      chunk.dataset.offsetX = refChunk.dataset.offsetX || '0';
+      chunk.dataset.offsetY = refChunk.dataset.offsetY || '0';
+      chunk.dataset.hlKey = refChunk.dataset.annotKey || '';
+      chunk.width = refChunk.width;
+      chunk.height = refChunk.height;
+    }
+
     if (chunk && chunk.style.display === 'block' && chunk.width > 1 && chunk.height > 1) {
       const baseW = parseFloat(chunk.dataset.baseWidth || '') || parseFloat(chunk.style.width) || chunk.width;
       const baseZoom = parseFloat(chunk.dataset.baseZoom || '') || store.zoom;
@@ -3930,12 +4169,13 @@ class VeditorApp {
 
       // Keep the lightweight full-page fallback preview in sync at O(1) cost so
       // newly drawn strokes stay visible immediately if the user fast-scrolls.
-      if (p.annotCanvas.width > 1 && p.annotCanvas.height > 1 && !p.annotBaseDirty) {
+      const baseDirty = isHl ? p.hlBaseDirty : p.annotBaseDirty;
+      if (baseCanvas.width > 1 && baseCanvas.height > 1 && !baseDirty) {
         const layout = viewportManager.getLayout(pageIndex);
-        const cssW = layout ? layout.width : (parseFloat(p.annotCanvas.style.width) || p.annotCanvas.width);
+        const cssW = layout ? layout.width : (parseFloat(baseCanvas.style.width) || baseCanvas.width);
         const basePageW = cssW / Math.max(store.zoom, 0.0001);
-        const baseScale = basePageW > 0 ? p.annotCanvas.width / basePageW : scale;
-        const baseCtx = getAnalyticalAA2DContext(p.annotCanvas);
+        const baseScale = basePageW > 0 ? baseCanvas.width / basePageW : scale;
+        const baseCtx = getAnalyticalAA2DContext(baseCanvas);
         if (baseCtx) {
           baseCtx.save();
           baseCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3943,21 +4183,32 @@ class VeditorApp {
           baseCtx.restore();
         }
       } else {
-        p.annotBaseDirty = true;
+        if (isHl) p.hlBaseDirty = true;
+        else p.annotBaseDirty = true;
         this.scheduleBaseAnnotationSync(pageIndex, 140);
       }
       return true;
     }
 
-    if (p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1) return false;
-    const layout = viewportManager.getLayout(pageIndex);
-    const cssW = layout ? layout.width : (parseFloat(p.annotCanvas.style.width) || p.annotCanvas.width);
-    const baseW = cssW / Math.max(store.zoom, 0.0001);
-    const scale = baseW > 0 && p.annotCanvas.width > 1
-      ? p.annotCanvas.width / baseW
-      : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : p.annotCanvas.height);
+    // Lazily allocate the dedicated highlighter base canvas on the first highlighter stroke on this page
+    if (isHl && (baseCanvas.width <= 1 || baseCanvas.height <= 1)) {
+      const layout = viewportManager.getLayout(pageIndex);
+      if (layout) {
+        const dpr = resolveInteractiveCanvasDpr(layout.width, layout.height);
+        baseCanvas.width = Math.max(1, Math.round(layout.width * dpr));
+        baseCanvas.height = Math.max(1, Math.round(layout.height * dpr));
+      }
+    }
 
-    const annCtx = getAnalyticalAA2DContext(p.annotCanvas);
+    if (baseCanvas.width <= 1 || baseCanvas.height <= 1) return false;
+    const layout = viewportManager.getLayout(pageIndex);
+    const cssW = layout ? layout.width : (parseFloat(baseCanvas.style.width) || baseCanvas.width);
+    const baseW = cssW / Math.max(store.zoom, 0.0001);
+    const scale = baseW > 0 && baseCanvas.width > 1
+      ? baseCanvas.width / baseW
+      : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : baseCanvas.height);
+
+    const annCtx = getAnalyticalAA2DContext(baseCanvas);
     if (!annCtx) return false;
     annCtx.save();
     annCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3966,13 +4217,21 @@ class VeditorApp {
     return true;
   }
 
+  private pageNeedsHighlighterCanvas(pageIndex: number): boolean {
+    const doc = store.activeDocument;
+    if (!doc) return false;
+    const pageAnns = doc.annotations?.[pageIndex];
+    return Boolean(pageAnns && pageAnns.some(a => a.type === 'highlighter'));
+  }
+
   private pageNeedsAnnotationCanvas(pageIndex: number): boolean {
     const doc = store.activeDocument;
     if (!doc) return false;
     if (!notebookController.isNotebook() && store.appSettings.backgroundPattern !== 'none') {
       return true;
     }
-    if ((doc.annotations?.[pageIndex]?.length ?? 0) > 0) {
+    const pageAnns = doc.annotations?.[pageIndex];
+    if (pageAnns && pageAnns.some(a => a.type !== 'highlighter')) {
       return true;
     }
     if (store.textSelection?.pageIndex === pageIndex) {
@@ -3987,13 +4246,74 @@ class VeditorApp {
   private paintBaseAnnotationCanvas(
     pageIndex: number,
     p: {
+      hlCanvas: HTMLCanvasElement;
       annotCanvas: HTMLCanvasElement;
       annotBaseDirty?: boolean;
+      hlBaseDirty?: boolean;
     },
     lightweight: boolean,
     dirtyPageBox?: { x: number; y: number; width: number; height: number } | null
   ): void {
-    if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
+    const layout = viewportManager.getLayout(pageIndex);
+    const needsAnnot = this.pageNeedsAnnotationCanvas(pageIndex);
+    const needsHl = this.pageNeedsHighlighterCanvas(pageIndex);
+    const dragIds = pointerHandler.getSelectDragExcludedIds(pageIndex);
+
+    // 1. Dedicated Highlighter Layer (composited over PDF raster via multiply / screen CSS blend)
+    if (!needsHl) {
+      if (p.hlCanvas.width > 0 || p.hlCanvas.height > 0) {
+        p.hlCanvas.width = 0;
+        p.hlCanvas.height = 0;
+      }
+      p.hlBaseDirty = false;
+    } else {
+      let hlResized = false;
+      if (layout) {
+        const dpr = lightweight
+          ? resolveChunkBaseAnnotationDpr(layout.width, layout.height)
+          : resolveInteractiveCanvasDpr(layout.width, layout.height);
+        const targetW = Math.max(1, Math.round(layout.width * dpr));
+        const targetH = Math.max(1, Math.round(layout.height * dpr));
+        if (p.hlCanvas.width !== targetW || p.hlCanvas.height !== targetH) {
+          p.hlCanvas.width = targetW;
+          p.hlCanvas.height = targetH;
+          hlResized = true;
+        }
+      }
+      const cssW = layout ? layout.width : (parseFloat(p.hlCanvas.style.width) || p.hlCanvas.width);
+      const baseW = cssW / Math.max(store.zoom, 0.0001);
+      const hlScale = baseW > 0 && p.hlCanvas.width > 1
+        ? p.hlCanvas.width / baseW
+        : store.zoom * resolveInteractiveCanvasDpr(cssW, layout ? layout.height : p.hlCanvas.height);
+      const hlCtx = getAnalyticalAA2DContext(p.hlCanvas);
+      if (hlCtx && p.hlCanvas.width > 1 && p.hlCanvas.height > 1) {
+        if (!hlResized && dirtyPageBox && (store.selectedAnnotationIds.size === 0 || (isElectron() && Boolean(dragIds && dragIds.size > 0)))) {
+          const dx = Math.max(0, Math.floor(dirtyPageBox.x * hlScale) - 6);
+          const dy = Math.max(0, Math.floor(dirtyPageBox.y * hlScale) - 6);
+          const dr = Math.min(p.hlCanvas.width, Math.ceil((dirtyPageBox.x + dirtyPageBox.width) * hlScale) + 6);
+          const db = Math.min(p.hlCanvas.height, Math.ceil((dirtyPageBox.y + dirtyPageBox.height) * hlScale) + 6);
+          const dw = dr - dx;
+          const dh = db - dy;
+          if (dw > 0 && dh > 0) {
+            hlCtx.save();
+            hlCtx.setTransform(1, 0, 0, 1, 0, 0);
+            hlCtx.beginPath();
+            hlCtx.rect(dx, dy, dw, dh);
+            hlCtx.clip();
+            hlCtx.clearRect(dx, dy, dw, dh);
+            annotationEngine.renderAnnotationsToCanvas(hlCtx, pageIndex, hlScale, dragIds, dirtyPageBox, 'highlighter-only');
+            hlCtx.restore();
+          }
+        } else {
+          hlCtx.clearRect(0, 0, p.hlCanvas.width, p.hlCanvas.height);
+          annotationEngine.renderAnnotationsToCanvas(hlCtx, pageIndex, hlScale, dragIds, null, 'highlighter-only');
+        }
+      }
+      p.hlBaseDirty = false;
+    }
+
+    // 2. Non-highlighter Annotation Layer (paper pattern, pen, text, shapes, sticky notes, selection UI)
+    if (!needsAnnot) {
       if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
         p.annotCanvas.width = 0;
         p.annotCanvas.height = 0;
@@ -4002,7 +4322,6 @@ class VeditorApp {
       return;
     }
 
-    const layout = viewportManager.getLayout(pageIndex);
     let resized = false;
     if (layout) {
       const dpr = lightweight
@@ -4025,8 +4344,6 @@ class VeditorApp {
 
     const annCtx = getAnalyticalAA2DContext(p.annotCanvas);
     if (annCtx && p.annotCanvas.width > 1 && p.annotCanvas.height > 1) {
-      const dragIds = pointerHandler.getSelectDragExcludedIds(pageIndex);
-
       if (!resized && dirtyPageBox && (store.selectedAnnotationIds.size === 0 || (isElectron() && Boolean(dragIds && dragIds.size > 0)))) {
         const dx = Math.max(0, Math.floor(dirtyPageBox.x * scale) - 6);
         const dy = Math.max(0, Math.floor(dirtyPageBox.y * scale) - 6);
@@ -4048,7 +4365,7 @@ class VeditorApp {
             notebookController.isNotebook() ? 'none' : store.appSettings.backgroundPattern,
             scale
           );
-          annotationEngine.renderAnnotationsToCanvas(annCtx, pageIndex, scale, dragIds, dirtyPageBox);
+          annotationEngine.renderAnnotationsToCanvas(annCtx, pageIndex, scale, dragIds, dirtyPageBox, 'non-highlighter');
           annCtx.restore();
         }
         p.annotBaseDirty = false;
@@ -4068,8 +4385,8 @@ class VeditorApp {
         scale
       );
 
-      // 2. Committed Annotations (excluding items temporarily lifted onto scratchCanvas during drag)
-      annotationEngine.renderAnnotationsToCanvas(annCtx, pageIndex, scale, dragIds);
+      // 2. Committed non-highlighter Annotations (excluding items temporarily lifted onto scratchCanvas during drag)
+      annotationEngine.renderAnnotationsToCanvas(annCtx, pageIndex, scale, dragIds, null, 'non-highlighter');
 
       // Render selection handles when not lifted onto scratchCanvas
       if (!dragIds || dragIds.size === 0) {
@@ -4089,10 +4406,13 @@ class VeditorApp {
   private repaintPageAnnotations(
     pageIndex: number,
     p: {
+      hlCanvas: HTMLCanvasElement;
+      hlChunkCanvas?: HTMLCanvasElement;
       annotCanvas: HTMLCanvasElement;
       annotChunkCanvas?: HTMLCanvasElement;
       scratchCanvas: HTMLCanvasElement;
       annotBaseDirty?: boolean;
+      hlBaseDirty?: boolean;
     },
     dirtyPageBox?: { x: number; y: number; width: number; height: number } | null
   ) {
@@ -4100,6 +4420,23 @@ class VeditorApp {
     // chunk immediately and defer the lightweight base fallback refresh to idle
     // so live drawing/dragging stays zero-overhead while scrolling stays instant.
     if (p.annotChunkCanvas && p.annotChunkCanvas.style.display === 'block' && p.annotChunkCanvas.width > 1) {
+      if (this.pageNeedsHighlighterCanvas(pageIndex) && p.hlChunkCanvas && p.hlChunkCanvas.width <= 1) {
+        p.hlChunkCanvas.style.left = p.annotChunkCanvas.style.left;
+        p.hlChunkCanvas.style.top = p.annotChunkCanvas.style.top;
+        p.hlChunkCanvas.style.width = p.annotChunkCanvas.style.width;
+        p.hlChunkCanvas.style.height = p.annotChunkCanvas.style.height;
+        p.hlChunkCanvas.style.display = 'block';
+        p.hlChunkCanvas.dataset.baseZoom = p.annotChunkCanvas.dataset.baseZoom || String(store.zoom);
+        p.hlChunkCanvas.dataset.baseLeft = p.annotChunkCanvas.dataset.baseLeft || '0';
+        p.hlChunkCanvas.dataset.baseTop = p.annotChunkCanvas.dataset.baseTop || '0';
+        p.hlChunkCanvas.dataset.baseWidth = p.annotChunkCanvas.dataset.baseWidth || '0';
+        p.hlChunkCanvas.dataset.baseHeight = p.annotChunkCanvas.dataset.baseHeight || '0';
+        p.hlChunkCanvas.dataset.offsetX = p.annotChunkCanvas.dataset.offsetX || '0';
+        p.hlChunkCanvas.dataset.offsetY = p.annotChunkCanvas.dataset.offsetY || '0';
+        p.hlChunkCanvas.dataset.hlKey = p.annotChunkCanvas.dataset.annotKey || '';
+        p.hlChunkCanvas.width = p.annotChunkCanvas.width;
+        p.hlChunkCanvas.height = p.annotChunkCanvas.height;
+      }
       this.repaintAnnotationChunk(pageIndex, p, dirtyPageBox);
       if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
         if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
@@ -4109,6 +4446,16 @@ class VeditorApp {
         p.annotBaseDirty = false;
       } else {
         p.annotBaseDirty = true;
+        this.scheduleBaseAnnotationSync(pageIndex, 160);
+      }
+      if (!this.pageNeedsHighlighterCanvas(pageIndex)) {
+        if (p.hlCanvas.width > 0 || p.hlCanvas.height > 0) {
+          p.hlCanvas.width = 0;
+          p.hlCanvas.height = 0;
+        }
+        p.hlBaseDirty = false;
+      } else {
+        p.hlBaseDirty = true;
         this.scheduleBaseAnnotationSync(pageIndex, 160);
       }
       return;
@@ -6201,7 +6548,8 @@ class VeditorApp {
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
             userBookmarks: session.userBookmarks,
-            formValues: session.formValues
+            formValues: session.formValues,
+            fromLibrary: true
           },
           session.nativeFilePath
         );
@@ -6256,7 +6604,8 @@ class VeditorApp {
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
             userBookmarks: session.userBookmarks,
-            formValues: session.formValues
+            formValues: session.formValues,
+            fromLibrary: true
           },
           session.nativeFilePath
         );

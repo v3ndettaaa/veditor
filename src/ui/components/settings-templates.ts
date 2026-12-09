@@ -881,7 +881,7 @@ function renderInputTab(tools: ToolSettings): string {
   const pressureEnabled = tools.pressureSensitivityEnabled !== false;
   const currentCurve = tools.pressureCurve || 'linear';
   const currentStrength = tools.pressureStrength || 'balanced';
-  const currentSmoothing = tools.strokeSmoothing || 'medium';
+  const currentSmoothing = tools.strokeSmoothing || 'subtle';
 
   const curves: {
     id: ToolSettings['pressureCurve'];

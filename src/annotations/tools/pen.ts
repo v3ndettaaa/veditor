@@ -18,7 +18,7 @@ export class PenTool {
   private _pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear';
   private _pressureEnabled: boolean = true;
   private _strength: 'light' | 'balanced' | 'strong' = 'balanced';
-  private _smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'medium';
+  private _smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle';
 
   // O(1) incremental bounding box, causal One-Euro filter, & zero-blit streaming renderer
   private _minX: number = Infinity;
@@ -36,7 +36,7 @@ export class PenTool {
     curve: 'linear' | 'soft' | 'firm' | 'exponential',
     pressureEnabled: boolean = true,
     strength: 'light' | 'balanced' | 'strong' = 'balanced',
-    smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'medium'
+    smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle'
   ) {
     this._filter.reset(smoothing);
     const first = this._filter.filter(

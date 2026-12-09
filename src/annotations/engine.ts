@@ -145,7 +145,8 @@ export class AnnotationEngine {
     pageIndex: number,
     scale: number = 1.0,
     excludeIds?: Set<string> | null,
-    cullBox?: BoundingBox | null
+    cullBox?: BoundingBox | null,
+    filterMode: 'all' | 'highlighter-only' | 'non-highlighter' = 'all'
   ): void {
     const doc = store.activeDocument;
     if (!doc) return;
@@ -156,6 +157,8 @@ export class AnnotationEngine {
     const visibleAnnotations = doc.annotations[pageIndex] || [];
 
     for (const ann of visibleAnnotations) {
+      if (filterMode === 'highlighter-only' && ann.type !== 'highlighter') continue;
+      if (filterMode === 'non-highlighter' && ann.type === 'highlighter') continue;
       if (excludeIds && excludeIds.has(ann.id)) continue;
       if (this._editingAnnotationId && ann.id === this._editingAnnotationId && ann.type !== 'sticky-note') continue;
       if (cullBox && ann.box) {
@@ -177,14 +180,15 @@ export class AnnotationEngine {
       // live preview). Every other type uses opacity as the single source.
       ctx.globalAlpha = ann.type === 'highlighter' && !ann.quadPoints ? 1.0 : (ann.opacity ?? 1.0);
       if (ann.blendMode && ann.type !== 'highlighter') {
-        // Highlighters always render with translucent source-over (see
-        // spline.ts): legacy annotations may still carry `multiply`, which
-        // cannot blend across the separate overlay/PDF canvases.
         ctx.globalCompositeOperation = ann.blendMode;
       }
 
       this.renderSingleAnnotation(ctx, ann, scale);
       ctx.restore();
+    }
+
+    if (filterMode === 'highlighter-only') {
+      return;
     }
 
     // Paint sidebar search matches in translucent yellow (active match emphasized)
@@ -280,7 +284,7 @@ export class AnnotationEngine {
           penAnn.pressureEnabled !== false,
           penAnn.pressureStrength || 'balanced',
           'round',
-          penAnn.strokeSmoothing || 'medium',
+          penAnn.strokeSmoothing || 'subtle',
           penAnn.preSmoothed === true
         );
         ctx.restore();
@@ -307,7 +311,19 @@ export class AnnotationEngine {
           }
           ctx.fill();
         } else {
-          renderSmoothStroke(ctx, ann.points, ann.color, ann.strokeWidth, 'linear', true, false, 'balanced', ann.tipShape || 'round');
+          renderSmoothStroke(
+            ctx,
+            ann.points,
+            ann.color,
+            ann.strokeWidth,
+            ann.pressureCurve || 'linear',
+            true,
+            ann.pressureEnabled !== false,
+            ann.pressureStrength || 'balanced',
+            ann.tipShape || 'round',
+            ann.strokeSmoothing || 'subtle',
+            ann.preSmoothed === true
+          );
         }
         ctx.restore();
         break;

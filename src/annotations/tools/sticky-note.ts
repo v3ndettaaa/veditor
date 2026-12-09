@@ -1085,7 +1085,7 @@ export class StickyNoteTool {
     pressureEnabled: boolean = true,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
     tipShape: 'chisel' | 'round' = 'round',
-    smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'medium'
+    smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'subtle'
   ): void {
     if (ann.collapsed || points.length === 0) return;
     const b = ann.box;
@@ -1123,6 +1123,7 @@ export class StickyNoteTool {
         mappedSmoothing
       );
     } else {
+      ctx.globalCompositeOperation = 'multiply';
       renderSmoothStroke(
         ctx,
         points,
@@ -1130,10 +1131,11 @@ export class StickyNoteTool {
         strokeWidth || 2,
         pressureCurve,
         true,
-        false,
+        pressureEnabled,
         pressureStrength,
         tipShape,
-        mappedSmoothing
+        mappedSmoothing,
+        true
       );
     }
     ctx.restore();
@@ -1162,7 +1164,7 @@ export class StickyNoteTool {
     pressureEnabled: boolean = true,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
     tipShape: 'chisel' | 'round' = 'round',
-    smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'medium'
+    smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'subtle'
   ): void {
     if (typeof optionsOrIsHighlighter === 'object' && optionsOrIsHighlighter !== null) {
       const isHigh = optionsOrIsHighlighter.tool === 'highlighter';
@@ -1179,7 +1181,7 @@ export class StickyNoteTool {
         optionsOrIsHighlighter.pressureEnabled !== false,
         optionsOrIsHighlighter.pressureStrength || 'balanced',
         optionsOrIsHighlighter.tipShape || (isHigh ? 'chisel' : 'round'),
-        optionsOrIsHighlighter.smoothing || 'medium'
+        optionsOrIsHighlighter.smoothing || 'subtle'
       );
       return;
     }
@@ -1458,10 +1460,12 @@ export class StickyNoteTool {
           if (stroke.points && stroke.points.length > 0) {
             const isHl = stroke.tool === 'highlighter';
             ctx.save();
-            if (!isHl && stroke.opacity !== undefined) {
+            if (isHl) {
+              ctx.globalCompositeOperation = 'multiply';
+            } else if (stroke.opacity !== undefined) {
               ctx.globalAlpha = (ann.opacity ?? 1) * stroke.opacity;
             }
-            const rawSm = stroke.smoothing || stroke.strokeSmoothing || 'medium';
+            const rawSm = stroke.smoothing || stroke.strokeSmoothing || 'subtle';
             const mappedSm: 'none' | 'subtle' | 'medium' | 'high' =
               rawSm === 'light' ? 'subtle' : rawSm === 'heavy' ? 'high' : rawSm;
             renderSmoothStroke(
@@ -1471,11 +1475,11 @@ export class StickyNoteTool {
               stroke.strokeWidth || 2.0,
               stroke.pressureCurve || 'linear',
               isHl,
-              isHl ? false : (stroke.pressureEnabled !== false),
+              stroke.pressureEnabled !== false,
               stroke.pressureStrength || 'balanced',
               stroke.tipShape || 'round',
               mappedSm,
-              !isHl && stroke.preSmoothed === true
+              stroke.preSmoothed === true
             );
             ctx.restore();
           }
@@ -1600,13 +1604,14 @@ export class StickyNoteTool {
         item.pressureEnabled !== false,
         item.pressureStrength || 'balanced',
         'round',
-        item.strokeSmoothing || 'medium',
+        item.strokeSmoothing || 'subtle',
         item.preSmoothed === true
       );
       ctx.restore();
       return;
     }
     if (item.type === 'highlighter') {
+      ctx.globalCompositeOperation = item.blendMode === 'source-over' ? 'source-over' : 'multiply';
       if (item.quadPoints && item.quadPoints.length > 0) {
         ctx.fillStyle = item.color;
         ctx.beginPath();
@@ -1629,11 +1634,13 @@ export class StickyNoteTool {
           item.points,
           item.color,
           item.strokeWidth,
-          'linear',
+          item.pressureCurve || 'linear',
           true,
-          false,
-          'balanced',
-          item.tipShape || 'round'
+          item.pressureEnabled !== false,
+          item.pressureStrength || 'balanced',
+          item.tipShape || 'round',
+          item.strokeSmoothing || 'subtle',
+          item.preSmoothed === true
         );
       }
       ctx.restore();
