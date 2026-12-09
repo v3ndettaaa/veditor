@@ -671,12 +671,12 @@ export class ViewControlsComponent {
 
     this._container.querySelector('#view-zoom-in')?.addEventListener('click', () => {
       this._activeFit = null;
-      viewportManager.zoomByFactor(1.15);
+      viewportManager.animateZoomByFactor(1.15);
     });
 
     this._container.querySelector('#view-zoom-out')?.addEventListener('click', () => {
       this._activeFit = null;
-      viewportManager.zoomByFactor(1 / 1.15);
+      viewportManager.animateZoomByFactor(1 / 1.15);
     });
 
     // Page navigation

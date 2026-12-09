@@ -61,13 +61,17 @@ interface VeditorDB extends DBSchema {
     key: string;
     value: CustomNotebookCover;
   };
+  fileHandles: {
+    key: string;
+    value: { docId: string; handle: any };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<VeditorDB>> | null = null;
 
 function getDB() {
   if (!dbPromise) {
-    dbPromise = openDB<VeditorDB>('veditor-db', 3, {
+    dbPromise = openDB<VeditorDB>('veditor-db', 4, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('documents')) {
           db.createObjectStore('documents', { keyPath: 'id' });
@@ -86,6 +90,9 @@ function getDB() {
         }
         if (!db.objectStoreNames.contains('customCovers')) {
           db.createObjectStore('customCovers', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('fileHandles')) {
+          db.createObjectStore('fileHandles', { keyPath: 'docId' });
         }
       }
     });
@@ -221,20 +228,21 @@ export async function saveDocumentSession(
     try {
       const db = await getDB();
       let fileData = session.fileData;
-      if (!opts?.includeBytes) {
-        // Autosave / metadata path: never rewrite large PDF bytes when already stored.
-        // Preserve whatever is already stored so annotation saves stay cheap, while
-        // falling back to session.fileData if this is the first write for this ID.
+      let existing: DocumentSession | undefined;
+      if (!opts?.includeBytes || !session.nativeFilePath) {
         try {
-          const existing = await db.get('documents', session.id);
-          if (existing?.fileData && existing.fileData.byteLength > 0) {
-            fileData = existing.fileData;
-          }
+          existing = await db.get('documents', session.id);
         } catch (_) {}
       }
+      if (!opts?.includeBytes && existing?.fileData && existing.fileData.byteLength > 0) {
+        // Autosave / metadata path: preserve already stored PDF bytes so annotation saves stay cheap.
+        fileData = existing.fileData;
+      }
+      const resolvedNativeFilePath = session.nativeFilePath ?? existing?.nativeFilePath;
       const cleanSession: DocumentSession = {
         ...session,
-        fileData
+        fileData,
+        nativeFilePath: resolvedNativeFilePath
       };
       await db.put('documents', cleanSession);
 
@@ -420,9 +428,41 @@ export async function deleteRecentDocument(docId: string): Promise<void> {
     const db = await getDB();
     await db.delete('recent', docId);
     await db.delete('documents', docId);
+    try {
+      await db.delete('fileHandles', docId);
+    } catch (_) {}
   } catch (err) {
     console.warn('Could not delete recent document:', err);
   }
+}
+
+export async function savePersistedFileHandle(docId: string, handle: any): Promise<void> {
+  if (!docId || !handle) return;
+  try {
+    const db = await getDB();
+    await db.put('fileHandles', { docId, handle });
+  } catch (_) {
+    // Handles or IndexedDB may not be structured-cloneable in all test/browser environments.
+  }
+}
+
+export async function getPersistedFileHandle(docId: string): Promise<any | undefined> {
+  if (!docId) return undefined;
+  try {
+    const db = await getDB();
+    const record = await db.get('fileHandles', docId);
+    return record?.handle;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function deletePersistedFileHandle(docId: string): Promise<void> {
+  if (!docId) return;
+  try {
+    const db = await getDB();
+    await db.delete('fileHandles', docId);
+  } catch (_) {}
 }
 
 export async function toggleStarRecentDocument(docId: string, starred: boolean): Promise<void> {

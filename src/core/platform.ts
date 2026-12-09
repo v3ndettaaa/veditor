@@ -46,6 +46,7 @@ export interface ElectronBridge {
   renameFile(oldPath: string, newPath: string): Promise<boolean>;
   removeFile(targetPath: string): Promise<boolean>;
   revealPath(targetPath: string): Promise<boolean>;
+  getPathForFile?(file: File): string;
   isFullscreen(): Promise<boolean>;
   setFullscreen(active: boolean): Promise<boolean>;
   minimizeWindow?(): Promise<void>;

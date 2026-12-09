@@ -23,6 +23,7 @@ import {
   saveDocumentSession
 } from '../../io/storage';
 import { rememberFileHandle } from '../../io/save';
+import { getNativePathForDroppedFile } from '../../io/native-fs';
 import { generateSamplePDF } from '../../io/sample-pdf';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
 import {
@@ -85,7 +86,8 @@ export interface LandingPageCallbacks {
     bytes: Uint8Array,
     notebook?: NotebookSpec,
     targetFolderId?: string | null,
-    fileHandle?: FileSystemFileHandle | null
+    fileHandle?: FileSystemFileHandle | null,
+    nativeFilePath?: string
   ) => Promise<void>;
   onOpenRecent: (docId: string) => Promise<void>;
 }
@@ -2260,7 +2262,8 @@ export class LandingPageComponent {
     if (openIfSingle && pdfEntries.length === 1) {
       const { file, handle } = pdfEntries[0];
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await this._callbacks.onOpenBytes(file.name, bytes, undefined, targetFolderId, handle);
+      const nativePath = getNativePathForDroppedFile(file);
+      await this._callbacks.onOpenBytes(file.name, bytes, undefined, targetFolderId, handle, nativePath);
       return;
     }
 
@@ -2272,6 +2275,7 @@ export class LandingPageComponent {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (bytes.byteLength < 8) continue;
+        const nativePath = getNativePathForDroppedFile(file);
 
         let pageCount = 0;
         try {
@@ -2295,7 +2299,8 @@ export class LandingPageComponent {
           activePageIndex: 0,
           createdAt: now,
           lastModifiedAt: now,
-          lastSavedAt: now
+          lastSavedAt: now,
+          nativeFilePath: nativePath
         };
         await saveDocumentSession(session, {
           includeBytes: true,

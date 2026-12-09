@@ -12,7 +12,7 @@
  */
 
 import { store } from '../core/store';
-import { DrawingCursorType, ToolType } from '../core/types';
+import { DrawingCursorType, ToolSettings, ToolType } from '../core/types';
 import { isElectron, isTauri, detectUserOs } from '../core/platform';
 import { getDevicePixelRatio } from '../utils/dpi';
 
@@ -703,6 +703,28 @@ export function buildFloatingToolCursorSpec(
  * The CSS `cursor` value for the scratchpad canvas, given the active tool,
  * the user's cursor preference, and the zoom the page is drawn at.
  */
+export function buildDrawingCursorSignature(
+  tool: ToolType,
+  zoom: number,
+  ts: Pick<
+    ToolSettings,
+    | 'drawingCursor'
+    | 'penWidth'
+    | 'penColor'
+    | 'eraserWidth'
+    | 'eraserCursor'
+    | 'highlighterWidth'
+    | 'highlighterCursor'
+    | 'highlighterColor'
+    | 'highlighterOpacity'
+  > = store.toolSettings,
+  activeToolbarSlotId: string | null = store.activeToolbarSlotId
+): string {
+  const style = ts.drawingCursor || 'pen';
+  const zoomKey = (Number.isFinite(zoom) && zoom > 0 ? zoom : 1).toFixed(3);
+  return `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.penColor}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${activeToolbarSlotId || ''}|${getCrossCursorAssetVersion()}`;
+}
+
 export function drawingCursorValue(
   tool: ToolType,
   style: DrawingCursorType,

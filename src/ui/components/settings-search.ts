@@ -8,6 +8,8 @@
 import type { SettingsTab, ToolbarLayoutEntry } from './settings-templates';
 import {
   TOOL_SLOT_SHORTCUT_ACTIONS,
+  TAB_SHORTCUT_ACTIONS,
+  formatShortcutKeyLabel,
   getShortcutActionLabel,
   type ShortcutAction,
 } from '../../input/shortcuts';
@@ -332,6 +334,19 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     ],
   },
   {
+    id: 'shortcuts-tabs',
+    tab: 'shortcuts',
+    icon: 'bookOpen',
+    titleEn: 'Switch Open PDF Tabs (Next / Previous)',
+    titleFa: 'جابه‌جایی بین تب‌های باز PDF (بعدی / قبلی)',
+    descEn: 'Configure shortcuts to switch between open documents (default Alt+[ and Alt+], plus Ctrl+Tab)',
+    descFa: 'تعیین کلید میانبر برای رفتن به تب بعدی و قبلی در بین فایل‌های باز',
+    keywords: [
+      'tab', 'tabs', 'next', 'prev', 'previous', 'switch', 'document', 'pdf',
+      'تب', 'بعدی', 'قبلی', 'سوییچ', 'جابجایی', 'فایل باز',
+    ],
+  },
+  {
     id: 'shortcuts-actions',
     tab: 'shortcuts',
     icon: 'command',
@@ -596,9 +611,9 @@ export function buildDynamicShortcutItems(
 ): SettingsSearchItem[] {
   if (!bindings) return [];
   const visibleTools = toolbarLayout.filter((t) => t.visible);
-  return TOOL_SLOT_SHORTCUT_ACTIONS.map((action, idx) => {
+  const toolItems: SettingsSearchItem[] = TOOL_SLOT_SHORTCUT_ACTIONS.map((action, idx) => {
     const rawKey = bindings[action] || '';
-    const keyDisplay = rawKey === 'space' ? 'Space' : rawKey ? rawKey.toUpperCase() : '—';
+    const keyDisplay = formatShortcutKeyLabel(rawKey);
     const item = visibleTools[idx];
     const toolLabelEn = item
       ? item.customSlot
@@ -633,6 +648,32 @@ export function buildDynamicShortcutItems(
       shortcutKey: keyDisplay,
     };
   });
+  const tabItems: SettingsSearchItem[] = TAB_SHORTCUT_ACTIONS.map((action) => {
+    const rawKey = bindings[action] || '';
+    const keyDisplay = formatShortcutKeyLabel(rawKey);
+    const actionLabelEn = getShortcutActionLabel(action, 'en');
+    const actionLabelFa = getShortcutActionLabel(action, 'fa');
+    return {
+      id: `shortcut-${action}`,
+      tab: 'shortcuts',
+      icon: 'bookOpen',
+      titleEn: actionLabelEn,
+      titleFa: actionLabelFa,
+      descEn: rawKey
+        ? `Switch open PDF tab with [${keyDisplay}]`
+        : 'No shortcut assigned yet',
+      descFa: rawKey
+        ? `جابه‌جایی بین تب‌های باز با کلید [${keyDisplay}]`
+        : 'کلید میانبری تعیین نشده است',
+      keywords: [
+        'shortcut', 'tab', 'next', 'prev', 'switch', action, rawKey, keyDisplay,
+        'تب', 'بعدی', 'قبلی', 'سوییچ', 'میانبر',
+      ],
+      shortcutAction: action,
+      shortcutKey: keyDisplay,
+    };
+  });
+  return [...toolItems, ...tabItems];
 }
 
 export function searchSettings(

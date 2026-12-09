@@ -1097,6 +1097,87 @@ export function toOpaqueHighlighterColor(color: string): { opaqueColor: string; 
   return { opaqueColor: c, alpha: 0.3 };
 }
 
+const CHISEL_ANGLE = (-Math.PI * 65) / 180;
+const CHISEL_COS = Math.cos(CHISEL_ANGLE);
+const CHISEL_SIN = Math.sin(CHISEL_ANGLE);
+
+function computeChiselNibVectors(baseWidth: number): {
+  ux: number;
+  uy: number;
+  vx: number;
+  vy: number;
+  radius: number;
+} {
+  const r = Math.max(1, baseWidth * 0.54);
+  const ux = r * CHISEL_COS;
+  const uy = r * CHISEL_SIN;
+  const rawMinor = Math.max(1.1, r * 0.22);
+  const vx = (-CHISEL_SIN) * rawMinor;
+  const vy = CHISEL_COS * rawMinor;
+  return { ux, uy, vx, vy, radius: r + rawMinor };
+}
+
+/**
+ * Appends a single slanted chisel nib rectangle (positive CCW winding) to a path.
+ */
+export function addChiselTapToPath(
+  path: CanvasPath,
+  x: number,
+  y: number,
+  baseWidth: number
+): void {
+  const { ux, uy, vx, vy } = computeChiselNibVectors(baseWidth);
+  path.moveTo(x - ux - vx, y - uy - vy);
+  path.lineTo(x + ux - vx, y + uy - vy);
+  path.lineTo(x + ux + vx, y + uy + vy);
+  path.lineTo(x - ux + vx, y - uy + vy);
+  path.closePath();
+}
+
+/**
+ * Appends the 6-vertex Minkowski convex hull of sweeping a slanted chisel rectangle
+ * from `(ax, ay)` to `(bx, by)` in strictly positive CCW winding order.
+ */
+export function addChiselSegmentToPath(
+  path: CanvasPath,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  baseWidth: number
+): void {
+  const dx = bx - ax;
+  const dy = by - ay;
+  if (Math.hypot(dx, dy) < 1e-4) {
+    addChiselTapToPath(path, ax, ay, baseWidth);
+    return;
+  }
+  const { ux, uy, vx, vy } = computeChiselNibVectors(baseWidth);
+  const sU = dx * ux + dy * uy >= 0 ? 1 : -1;
+  const sV = dx * vx + dy * vy >= 0 ? 1 : -1;
+  const sux = sU * ux;
+  const suy = sU * uy;
+  const svx = sV * vx;
+  const svy = sV * vy;
+
+  if (sU * sV > 0) {
+    path.moveTo(ax - sux - svx, ay - suy - svy);
+    path.lineTo(ax + sux - svx, ay + suy - svy);
+    path.lineTo(bx + sux - svx, by + suy - svy);
+    path.lineTo(bx + sux + svx, by + suy + svy);
+    path.lineTo(bx - sux + svx, by - suy + svy);
+    path.lineTo(ax - sux + svx, ay - suy + svy);
+  } else {
+    path.moveTo(ax - sux - svx, ay - suy - svy);
+    path.lineTo(ax - sux + svx, ay - suy + svy);
+    path.lineTo(bx - sux + svx, by - suy + svy);
+    path.lineTo(bx + sux + svx, by + suy + svy);
+    path.lineTo(bx + sux - svx, by + suy - svy);
+    path.lineTo(ax + sux - svx, ay + suy - svy);
+  }
+  path.closePath();
+}
+
 /**
  * Strictly O(1) append-only live highlighter renderer for freehand highlighting.
  * Paints solid opaque capsules directly onto the scratchpad canvas while setting
@@ -1111,6 +1192,7 @@ export class StreamingHighlighterRenderer {
   private _lastScale = 0;
   private _lastOffsetX = 0;
   private _lastOffsetY = 0;
+  private _lastTipShape: 'chisel' | 'round' = 'round';
   private _appliedOpacityCanvas: HTMLCanvasElement | null = null;
   private _dirtyMinX = Infinity;
   private _dirtyMinY = Infinity;
@@ -1122,6 +1204,7 @@ export class StreamingHighlighterRenderer {
     this._lastScale = 0;
     this._lastOffsetX = 0;
     this._lastOffsetY = 0;
+    this._lastTipShape = 'round';
     this._dirtyMinX = Infinity;
     this._dirtyMinY = Infinity;
     this._dirtyMaxX = -Infinity;
@@ -1171,7 +1254,8 @@ export class StreamingHighlighterRenderer {
     scale: number,
     offsetPxX: number,
     offsetPxY: number,
-    clipCallback?: ((ctx: CanvasRenderingContext2D) => void) | null
+    clipCallback?: ((ctx: CanvasRenderingContext2D) => void) | null,
+    tipShape: 'chisel' | 'round' = 'round'
   ): void {
     const n = points.length;
     if (n === 0) return;
@@ -1190,6 +1274,7 @@ export class StreamingHighlighterRenderer {
       Math.abs(this._lastScale - scale) > 1e-4 ||
       Math.abs(this._lastOffsetX - offsetPxX) > 0.5 ||
       Math.abs(this._lastOffsetY - offsetPxY) > 0.5 ||
+      this._lastTipShape !== tipShape ||
       n < this._drawnEnd;
 
     if (geometryChanged) {
@@ -1204,16 +1289,44 @@ export class StreamingHighlighterRenderer {
       this._lastScale = scale;
       this._lastOffsetX = offsetPxX;
       this._lastOffsetY = offsetPxY;
+      this._lastTipShape = tipShape;
     }
 
     const r = Math.max(1, baseWidth * 0.5);
-    const pad = r + 3;
+    const pad = tipShape === 'chisel' ? Math.max(1, baseWidth * 0.54) * 1.25 + 4 : r + 3;
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.translate(-offsetPxX, -offsetPxY);
     ctx.scale(scale, scale);
     if (clipCallback) clipCallback(ctx);
+
+    if (tipShape === 'chisel') {
+      if (n === 1 && this._drawnEnd === 0) {
+        const p0 = points[0];
+        ctx.fillStyle = opaqueColor;
+        ctx.beginPath();
+        addChiselTapToPath(ctx, p0.x, p0.y, baseWidth);
+        ctx.fill('nonzero');
+        this.expandDirtyPx(p0.x, p0.y, pad, scale, offsetPxX, offsetPxY);
+        this._drawnEnd = 1;
+      } else if (n >= 2 && n > this._drawnEnd) {
+        const startIdx = Math.max(0, this._drawnEnd - 1);
+        ctx.fillStyle = opaqueColor;
+        ctx.beginPath();
+        for (let i = startIdx; i < n - 1; i++) {
+          const a = points[i];
+          const b = points[i + 1];
+          addChiselSegmentToPath(ctx, a.x, a.y, b.x, b.y, baseWidth);
+          this.expandDirtyPx(a.x, a.y, pad, scale, offsetPxX, offsetPxY);
+          this.expandDirtyPx(b.x, b.y, pad, scale, offsetPxX, offsetPxY);
+        }
+        ctx.fill('nonzero');
+        this._drawnEnd = n;
+      }
+      ctx.restore();
+      return;
+    }
 
     if (n === 1 && this._drawnEnd === 0) {
       const p0 = points[0];

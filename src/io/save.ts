@@ -13,7 +13,13 @@ import type { PDFExportOptions } from './export-pdf';
 import { imageExporter } from './export-image';
 import { dataExporter } from './export-data';
 import { buildZipBlob } from './zip';
-import { saveDocumentSession, cancelPendingAutoSave } from './storage';
+import {
+  saveDocumentSession,
+  cancelPendingAutoSave,
+  getDocumentSession,
+  savePersistedFileHandle,
+  getPersistedFileHandle
+} from './storage';
 import { showToast } from '../ui/components/toast';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
 import { isDesktop } from '../core/platform';
@@ -86,7 +92,10 @@ function persistSessionInBackground(doc: any): void {
 }
 
 export function rememberFileHandle(docId: string, handle: any): void {
-  if (handle) fileHandles.set(docId, handle);
+  if (handle) {
+    fileHandles.set(docId, handle);
+    void savePersistedFileHandle(docId, handle);
+  }
 }
 
 export function forgetFileHandle(docId: string): void {
@@ -212,8 +221,22 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
   const isDirty = (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
   if (!isDirty) return false;
 
-  const desktopPath = isDesktop() ? doc.nativeFilePath : undefined;
-  const browserHandle = !desktopPath ? fileHandles.get(doc.id) : undefined;
+  let desktopPath = isDesktop() ? doc.nativeFilePath : undefined;
+  if (isDesktop() && !desktopPath) {
+    const stored = await getDocumentSession(doc.id);
+    if (stored?.nativeFilePath) {
+      desktopPath = stored.nativeFilePath;
+      doc.nativeFilePath = desktopPath;
+    }
+  }
+  let browserHandle = !desktopPath ? fileHandles.get(doc.id) : undefined;
+  if (!desktopPath && !browserHandle) {
+    const persisted = await getPersistedFileHandle(doc.id);
+    if (persisted) {
+      fileHandles.set(doc.id, persisted);
+      browserHandle = persisted;
+    }
+  }
   if (!desktopPath && !browserHandle) return false;
 
   // On browser handles, verify permission up front before doing PDF export work.
@@ -282,10 +305,25 @@ export async function saveActiveDocument(): Promise<boolean> {
   try {
     // 1. Resolve target destination first so cancelling the dialog leaves state untouched
     let desktopPath = doc.nativeFilePath;
+    if (isDesktop() && !desktopPath) {
+      const stored = await getDocumentSession(doc.id);
+      if (stored?.nativeFilePath) {
+        desktopPath = stored.nativeFilePath;
+        doc.nativeFilePath = desktopPath;
+      }
+    }
     let browserHandle = fileHandles.get(doc.id);
+    if (!desktopPath && !browserHandle) {
+      const persisted = await getPersistedFileHandle(doc.id);
+      if (persisted) {
+        fileHandles.set(doc.id, persisted);
+        browserHandle = persisted;
+      }
+    }
+    const isLibraryNotebookOnly = Boolean(doc.notebook) && !desktopPath && !browserHandle;
 
     if (isDesktop()) {
-      if (!desktopPath) {
+      if (!desktopPath && !isLibraryNotebookOnly) {
         const filename = doc.name.endsWith('.pdf') ? doc.name : `${doc.name}.pdf`;
         desktopPath = (await nativeSaveAsDialog(filename)) ?? undefined;
         if (!desktopPath) {
@@ -293,7 +331,7 @@ export async function saveActiveDocument(): Promise<boolean> {
           return false;
         }
       }
-    } else if (!browserHandle && typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+    } else if (!browserHandle && !isLibraryNotebookOnly && typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
       try {
         const filename = doc.name.endsWith('.pdf') ? doc.name : `${doc.name}.pdf`;
         browserHandle = await (window as any).showSaveFilePicker({
@@ -347,6 +385,16 @@ export async function saveActiveDocument(): Promise<boolean> {
       '2 / 2'
     );
     await yieldForPaint();
+
+    if (isLibraryNotebookOnly) {
+      const now = Date.now();
+      doc.lastModifiedAt = now;
+      doc.lastSavedAt = now;
+      persistSessionInBackground(doc);
+      showToast(tr('Saved to Library', 'در کتابخانه ذخیره شد'), 'success');
+      store.notify();
+      return true;
+    }
 
     if (isDesktop() && desktopPath) {
       const wrote = await nativeWriteFile(desktopPath, diskBytes);

@@ -152,7 +152,9 @@ export class HighlighterTool {
       this._width,
       scale,
       offsetPxX,
-      offsetPxY
+      offsetPxY,
+      null,
+      this._tipShape
     );
     return true;
   }

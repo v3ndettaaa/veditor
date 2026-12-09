@@ -16,6 +16,9 @@ import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import {
   shortcutManager,
   getShortcutActionLabel,
+  isTabShortcutAction,
+  shortcutComboFromEvent,
+  formatShortcutKeyLabel,
   type ShortcutAction,
 } from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
@@ -1297,6 +1300,28 @@ export class SettingsModalComponent {
             return;
           }
 
+          if (isTabShortcutAction(action)) {
+            const combo = shortcutComboFromEvent(e);
+            if (!combo) {
+              refreshShortcutsPane();
+              return;
+            }
+            const conflict = shortcutManager.set(action, combo);
+            if (conflict) {
+              const keyLabel = formatShortcutKeyLabel(combo);
+              const conflictLabel = getShortcutActionLabel(conflict, store.appSettings.language);
+              refreshShortcutsPane(
+                tr(
+                  `“${keyLabel}” is already assigned to ${conflictLabel}.`,
+                  `کلید «${keyLabel}» قبلاً برای «${conflictLabel}» ثبت شده است.`
+                )
+              );
+              return;
+            }
+            refreshShortcutsPane();
+            return;
+          }
+
           if (e.ctrlKey || e.metaKey || e.altKey) {
             refreshShortcutsPane(
               tr(
@@ -1309,7 +1334,7 @@ export class SettingsModalComponent {
 
           const conflict = shortcutManager.set(action, e.key === ' ' ? 'space' : e.key);
           if (conflict) {
-            const keyLabel = e.key === ' ' ? 'Space' : e.key.toUpperCase();
+            const keyLabel = formatShortcutKeyLabel(e.key === ' ' ? 'space' : e.key);
             const conflictLabel = getShortcutActionLabel(conflict, store.appSettings.language);
             refreshShortcutsPane(
               tr(

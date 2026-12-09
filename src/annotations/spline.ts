@@ -8,6 +8,8 @@ import {
   buildAnalyticalRibbonPath2D,
   buildUnifiedPenPathPlan,
   StreamingInkRenderer,
+  addChiselTapToPath,
+  addChiselSegmentToPath,
   INK_MIN_WIDTH,
   INK_MIN_DOT_WIDTH,
   type RibbonSample
@@ -936,6 +938,7 @@ export function buildInkRibbonPath2D(
 interface CachedStrokePath {
   key: string;
   highlighterPath?: Path2D;
+  highlighterIsFill?: boolean;
   penPlan?: VectorPenRenderPlan;
 }
 
@@ -1045,12 +1048,24 @@ export function renderSmoothStroke(
       if (isHighlighter) {
         const pts = prepareHighlighterPoints(points);
         const path = new Path2D();
-        if (pts.length === 1) {
-          path.arc(pts[0].x, pts[0].y, baseWidth / 2, 0, Math.PI * 2);
+        const isChisel = tipShape === 'chisel';
+        if (isChisel) {
+          if (pts.length === 1) {
+            addChiselTapToPath(path, pts[0].x, pts[0].y, baseWidth);
+          } else {
+            for (let i = 0; i < pts.length - 1; i++) {
+              addChiselSegmentToPath(path, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, baseWidth);
+            }
+          }
+          cached = { key: cacheKey, highlighterPath: path, highlighterIsFill: true };
         } else {
-          traceHighlighterSpinePath(path, pts, baseWidth);
+          if (pts.length === 1) {
+            path.arc(pts[0].x, pts[0].y, baseWidth / 2, 0, Math.PI * 2);
+          } else {
+            traceHighlighterSpinePath(path, pts, baseWidth);
+          }
+          cached = { key: cacheKey, highlighterPath: path, highlighterIsFill: false };
         }
-        cached = { key: cacheKey, highlighterPath: path };
       } else {
         const penPlan = preSmoothed
           ? buildUnifiedPenPathPlan(
@@ -1074,8 +1089,7 @@ export function renderSmoothStroke(
     }
 
     ctx.save();
-    const isStraightChisel = isHighlighter && tipShape === 'chisel' && points.length <= 2;
-    ctx.lineCap = isStraightChisel ? 'butt' : 'round';
+    ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.imageSmoothingEnabled = true;
     if ('imageSmoothingQuality' in ctx) {
@@ -1084,9 +1098,9 @@ export function renderSmoothStroke(
     if (isHighlighter && cached.highlighterPath) {
       ctx.globalCompositeOperation = 'source-over';
       const hlColor = normalizeHighlighterColor(color);
-      if (points.length === 1) {
+      if (cached.highlighterIsFill || points.length === 1) {
         ctx.fillStyle = hlColor;
-        ctx.fill(cached.highlighterPath);
+        ctx.fill(cached.highlighterPath, 'nonzero');
       } else {
         ctx.strokeStyle = hlColor;
         ctx.lineWidth = baseWidth;
@@ -1113,15 +1127,25 @@ export function renderSmoothStroke(
     : (preSmoothed ? points : smoothStrokePoints(points, smoothing));
 
   ctx.save();
-  const isStraightChisel = isHighlighter && tipShape === 'chisel' && pts.length <= 2;
-  ctx.lineCap = isStraightChisel ? 'butt' : 'round';
+  ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.imageSmoothingEnabled = true;
 
   if (isHighlighter) {
     ctx.globalCompositeOperation = 'source-over';
     const hlColor = normalizeHighlighterColor(color);
-    if (pts.length === 1) {
+    if (tipShape === 'chisel') {
+      ctx.fillStyle = hlColor;
+      ctx.beginPath();
+      if (pts.length === 1) {
+        addChiselTapToPath(ctx, pts[0].x, pts[0].y, baseWidth);
+      } else {
+        for (let i = 0; i < pts.length - 1; i++) {
+          addChiselSegmentToPath(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, baseWidth);
+        }
+      }
+      ctx.fill('nonzero');
+    } else if (pts.length === 1) {
       ctx.fillStyle = hlColor;
       ctx.beginPath();
       ctx.arc(pts[0].x, pts[0].y, baseWidth / 2, 0, Math.PI * 2);

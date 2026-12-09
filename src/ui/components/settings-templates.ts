@@ -15,6 +15,8 @@ import { resolveRenderDpr, clampRenderMultiplier } from '../../utils/dpi';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import {
   TOOL_SLOT_SHORTCUT_ACTIONS,
+  TAB_SHORTCUT_ACTIONS,
+  formatShortcutKeyLabel,
   getShortcutActionLabel,
   type ShortcutAction,
 } from '../../input/shortcuts';
@@ -1172,11 +1174,7 @@ function renderShortcutsTab(
   tools?: ToolSettings,
   toolbarLayout: ToolbarLayoutEntry[] = []
 ): string {
-  const formatKeycap = (raw: string) => {
-    if (!raw) return '—';
-    if (raw === 'space') return 'Space';
-    return raw.length === 1 ? raw.toUpperCase() : raw;
-  };
+  const formatKeycap = (raw: string) => formatShortcutKeyLabel(raw);
 
   const visibleTools = toolbarLayout.filter((item) => item.visible);
 
@@ -1184,6 +1182,7 @@ function renderShortcutsTab(
     const raw = bindings[action] || '';
     const keyLabel = formatKeycap(raw);
     const isSpace = raw === 'space';
+    const isCombo = raw.includes('+');
     const slotTitle = getShortcutActionLabel(action, tools ? (document.documentElement.dir === 'rtl' ? 'fa' : 'en') : 'en');
     const item = visibleTools[idx];
     const iconName = item ? (TOOLBAR_ICONS[item.tool] ?? 'pen') : 'pen';
@@ -1200,13 +1199,36 @@ function renderShortcutsTab(
           <span class="sc-row-desc">${itemLabel}</span>
         </span>
         <span class="sc-row-key">
-          <kbd class="sc-keycap ${isSpace ? 'is-wide' : ''}">${keyLabel}</kbd>
+          <kbd class="sc-keycap ${isSpace || isCombo ? 'is-wide' : ''}">${keyLabel}</kbd>
+        </span>
+      </button>`;
+  };
+
+  const renderTabRow = (action: ShortcutAction) => {
+    const raw = bindings[action] || '';
+    const keyLabel = formatKeycap(raw);
+    const isPrev = action === 'prevTab';
+    const lang = document.documentElement.dir === 'rtl' ? 'fa' : 'en';
+    const title = getShortcutActionLabel(action, lang);
+    const desc = isPrev
+      ? tr('Switch to the previous open document tab', 'رفتن به تب پی‌دی‌اف قبلی')
+      : tr('Switch to the next open document tab', 'رفتن به تب پی‌دی‌اف بعدی');
+    return `
+      <button type="button" class="sc-row" data-rebind="${action}" aria-label="${title} — ${desc} (${keyLabel})">
+        <span class="sc-row-icon">${getIconSvg(isPrev ? 'arrowLeft' : 'arrowRight', 15)}</span>
+        <span class="sc-row-info">
+          <span class="sc-row-title">${title}</span>
+          <span class="sc-row-desc">${desc}</span>
+        </span>
+        <span class="sc-row-key">
+          <kbd class="sc-keycap ${raw.includes('+') ? 'is-wide' : ''}">${keyLabel}</kbd>
         </span>
       </button>`;
   };
 
   const isHoldHand = tools?.spacebarBehavior === 'hold-hand';
   const systemHints = [
+    { labelEn: 'Next / Previous PDF Tab', labelFa: 'تب پی‌دی‌اف بعدی / قبلی', keys: ['Ctrl + Tab', 'Ctrl + Shift + Tab'] },
     { labelEn: 'Undo / Redo', labelFa: 'بازگشت / تکرار عمل', keys: ['Ctrl + Z', 'Ctrl + Shift + Z'] },
     { labelEn: 'Print Document', labelFa: 'چاپ سند', keys: ['Ctrl + P'] },
     { labelEn: 'Lock Aspect Ratio', labelFa: 'حفظ تناسب اندازه', keys: ['Shift + Drag'] },
@@ -1235,6 +1257,16 @@ function renderShortcutsTab(
           </div>
           <div class="sc-grid">
             ${TOOL_SLOT_SHORTCUT_ACTIONS.map((action, idx) => renderRow(action, idx)).join('')}
+          </div>
+        </section>
+
+        <section class="sc-group" data-setting-key="shortcuts-tabs">
+          <div class="sc-group-header">
+            <span class="sc-group-icon">${getIconSvg('bookOpen', 13)}</span>
+            <span class="sc-group-title">${tr('Open Document Tabs', 'تب‌های باز شده')}</span>
+          </div>
+          <div class="sc-grid">
+            ${TAB_SHORTCUT_ACTIONS.map((action) => renderTabRow(action)).join('')}
           </div>
         </section>
 

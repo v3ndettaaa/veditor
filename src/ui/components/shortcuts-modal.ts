@@ -6,6 +6,7 @@ import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import {
   TOOL_SLOT_SHORTCUT_ACTIONS,
+  formatShortcutKeyLabel,
   getShortcutActionLabel,
   shortcutManager,
 } from '../../input/shortcuts';
@@ -78,6 +79,7 @@ export class ShortcutsModalComponent {
         title: tr('View & navigation', 'نمایش و پیمایش'),
         icon: 'eye',
         items: [
+          { key: `${formatShortcutKeyLabel(bindings.prevTab || 'alt+[')} / ${formatShortcutKeyLabel(bindings.nextTab || 'alt+]')}`, desc: tr('Previous / Next open PDF tab (or Ctrl+Tab)', 'رفتن به تب پی‌دی‌اف قبلی / بعدی (یا Ctrl+Tab)') },
           { key: 'Ctrl / Cmd  +', desc: tr('Zoom in', 'بزرگ‌نمایی') },
           { key: 'Ctrl / Cmd  −', desc: tr('Zoom out', 'کوچک‌نمایی') },
           { key: 'Double-click', desc: tr('Toggle 200% / fit width', 'تغییر بین بزرگ‌نمایی ۲۰۰٪ و عرض صفحه') },

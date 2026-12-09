@@ -79,7 +79,11 @@ import {
 import { floatingPropsBar } from '../ui/components/floating-props';
 import { openInlineEditor } from '../ui/components/inline-editor';
 import { openLinkDialog } from '../ui/components/link-dialog';
-import { drawingCursorValue, isWritingCursorTool, getCrossCursorAssetVersion } from '../ui/cursor';
+import {
+  drawingCursorValue,
+  buildDrawingCursorSignature,
+  isWritingCursorTool,
+} from '../ui/cursor';
 import { isElectron } from '../core/platform';
 import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
 
@@ -560,6 +564,44 @@ export class PointerHandler {
     }
     const cssH = parseFloat(c.dataset.baseHeight || '') || parseFloat(c.style.height) || c.clientHeight || c.height;
     return resolveInteractiveCanvasDpr(cssW, cssH);
+  }
+
+  private clearFullScratchCanvas(canvas: HTMLCanvasElement, ctx?: CanvasRenderingContext2D | null): void {
+    const targetCtx = ctx ?? getLowLatency2DContext(canvas) ?? canvas.getContext('2d');
+    if (!targetCtx) return;
+    targetCtx.save();
+    targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+    targetCtx.clearRect(0, 0, canvas.width, canvas.height);
+    targetCtx.restore();
+  }
+
+  private clearPolygonScratchSurface(fallbackCanvas?: HTMLCanvasElement | null): void {
+    this.cancelScratchRaf();
+    this._snapTarget = null;
+    this._cachedShapeVertices = null;
+    this._scratchDirtyRect = null;
+    if (this._pageScratchCanvas) {
+      this.clearFullScratchCanvas(this._pageScratchCanvas, this._pageScratchCtx);
+    }
+    if (fallbackCanvas && fallbackCanvas !== this._pageScratchCanvas) {
+      this.clearFullScratchCanvas(fallbackCanvas);
+    }
+    this._pageScratchCanvas = null;
+    this._pageScratchCtx = null;
+    this._isPointerDown = false;
+    this._strokeTool = null;
+    this._activePageIndex = -1;
+    this._predictedPtsBuffer.length = 0;
+  }
+
+  private snapTargetDirtyBox(target: Point): BoundingBox {
+    const snapPad = Math.ceil(14 / Math.max(store.zoom, 0.1)) + 4;
+    return {
+      x: target.x - snapPad,
+      y: target.y - snapPad,
+      width: snapPad * 2,
+      height: snapPad * 2
+    };
   }
 
   /** Clears either the dirty sub-rectangle or the full scratchpad canvas. */
@@ -1379,10 +1421,8 @@ export class PointerHandler {
                 history.execute(new ModifyAnnotationCommand(pageIndex, note, updatedNote));
               }
               this._activeStickyPolygonNoteId = null;
-              this._snapTarget = null;
-              if (this._pageScratchCtx && this._pageScratchCanvas) {
-                this.clearScratchpadDirty(this._pageScratchCtx, this._pageScratchCanvas);
-              }
+              this._activeStickyStroke = null;
+              this.clearPolygonScratchSurface(renderCanvas);
               onNeedRepaint();
               return;
             }
@@ -1580,7 +1620,8 @@ export class PointerHandler {
               rs,
               ox,
               oy,
-              (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, note)
+              (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, note),
+              this._activeStickyStroke.tipShape || 'round'
             );
           } else {
             this.clearScratchpadDirty(c, cv);
@@ -1707,8 +1748,6 @@ export class PointerHandler {
           const closed = shapesTool.addPolygonVertex(placed);
           if (closed) {
             const polyAnn = shapesTool.finish(defaultLayerId);
-            this._snapTarget = null;
-            this._cachedShapeVertices = null;
             if (isElectron()) {
               if (polyAnn) {
                 history.execute(
@@ -1716,25 +1755,13 @@ export class PointerHandler {
                   { kind: 'incremental-annotation', pageIndex, annotation: polyAnn }
                 );
               }
-              if (this._pageScratchCtx && this._pageScratchCanvas) {
-                this.clearScratchpadDirty(this._pageScratchCtx, this._pageScratchCanvas);
-              }
-              this._isPointerDown = false;
-              this._strokeTool = null;
-              this._activePageIndex = -1;
-              this._pageScratchCanvas = null;
-              this._pageScratchCtx = null;
-              this._scratchDirtyRect = null;
-              this._predictedPtsBuffer.length = 0;
+              this.clearPolygonScratchSurface(renderCanvas);
               return;
             }
             if (polyAnn) {
               history.execute(new AddAnnotationCommand(pageIndex, polyAnn));
             }
-            if (this._pageScratchCtx && this._pageScratchCanvas) {
-              this.clearScratchpadDirty(this._pageScratchCtx, this._pageScratchCanvas);
-              this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-            }
+            this.clearPolygonScratchSurface(renderCanvas);
             onNeedRepaint();
             return;
           }
@@ -1753,12 +1780,7 @@ export class PointerHandler {
             if (isElectron()) {
               let dirtyBox = shapesTool.getLiveBoundingBox();
               if (this._snapTarget) {
-                const snapBox: BoundingBox = {
-                  x: this._snapTarget.x - 16,
-                  y: this._snapTarget.y - 16,
-                  width: 32,
-                  height: 32
-                };
+                const snapBox = this.snapTargetDirtyBox(this._snapTarget);
                 dirtyBox = dirtyBox ? mergeBoundingBoxes([dirtyBox, snapBox]) : snapBox;
               }
               this.setScratchpadDirtyFromPageBox(dirtyBox, rs);
@@ -2247,12 +2269,7 @@ export class PointerHandler {
           });
           let polyDirty = shapesTool.getLiveBoundingBox();
           if (this._snapTarget) {
-            const snapBox: BoundingBox = {
-              x: this._snapTarget.x - 16,
-              y: this._snapTarget.y - 16,
-              width: 32,
-              height: 32
-            };
+            const snapBox = this.snapTargetDirtyBox(this._snapTarget);
             polyDirty = polyDirty ? mergeBoundingBoxes([polyDirty, snapBox]) : snapBox;
           }
           this.setScratchpadDirtyFromPageBox(polyDirty, rs);
@@ -2621,7 +2638,8 @@ export class PointerHandler {
                 rs,
                 ox,
                 oy,
-                (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, currentNote)
+                (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, currentNote),
+                s.tipShape || 'round'
               );
             } else {
               this._stickyHighlighterRenderer.restoreCanvasOpacity();
@@ -3159,6 +3177,10 @@ export class PointerHandler {
       case 'arrow':
       case 'polygon':
       case 'freeform-shape': {
+        if (tool === 'polygon' && !shapesTool.isPolygonActive()) {
+          this._snapTarget = null;
+          break;
+        }
         const snapAngle = shiftKey || this.toolOpt(tool, 'snapAngle15');
         const circleConstrain = tool === 'ellipse' && Boolean(
           store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
@@ -3188,12 +3210,7 @@ export class PointerHandler {
           if (isElectron()) {
             let dirtyBox = shapesTool.getLiveBoundingBox();
             if (magnetic && this._snapTarget) {
-              const snapBox: BoundingBox = {
-                x: this._snapTarget.x - 16,
-                y: this._snapTarget.y - 16,
-                width: 32,
-                height: 32
-              };
+              const snapBox = this.snapTargetDirtyBox(this._snapTarget);
               dirtyBox = dirtyBox ? mergeBoundingBoxes([dirtyBox, snapBox]) : snapBox;
             }
             this.setScratchpadDirtyFromPageBox(dirtyBox, rs);
@@ -4031,7 +4048,12 @@ export class PointerHandler {
     }
   }
 
-  public finishPolygon(pageIndex: number, defaultLayerId: string = 'layer-default', onNeedRepaint?: () => void): boolean {
+  public finishPolygon(
+    pageIndex: number,
+    defaultLayerId: string = 'layer-default',
+    onNeedRepaint?: () => void,
+    fallbackCanvas?: HTMLCanvasElement | null
+  ): boolean {
     if (measureTool.isMultiPointActive()) {
       const measureAnn = measureTool.finish(defaultLayerId);
       const stickyNoteId = this._activeStickyMeasureNoteId;
@@ -4055,22 +4077,12 @@ export class PointerHandler {
         } else {
           history.execute(new AddAnnotationCommand(pageIndex, measureAnn));
         }
-        if (this._pageScratchCtx && this._pageScratchCanvas) {
-          this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-        }
-        this._pageScratchCanvas = null;
-        this._pageScratchCtx = null;
-        this._scratchDirtyRect = null;
-        this._cachedShapeVertices = null;
+        this.clearPolygonScratchSurface(fallbackCanvas);
         onNeedRepaint?.();
         return true;
       }
       measureTool.cancel();
-      if (this._pageScratchCtx && this._pageScratchCanvas) {
-        this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-      }
-      this._scratchDirtyRect = null;
-      this._cachedShapeVertices = null;
+      this.clearPolygonScratchSurface(fallbackCanvas);
       return false;
     }
     if (shapesTool.isPolygonActive()) {
@@ -4092,13 +4104,7 @@ export class PointerHandler {
             updatedAt: Date.now()
           };
           history.execute(new ModifyAnnotationCommand(pageIndex, targetNote, updatedNote));
-          if (this._pageScratchCtx && this._pageScratchCanvas) {
-            this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-          }
-          this._pageScratchCanvas = null;
-          this._pageScratchCtx = null;
-          this._scratchDirtyRect = null;
-          this._cachedShapeVertices = null;
+          this.clearPolygonScratchSurface(fallbackCanvas);
           onNeedRepaint?.();
           return true;
         }
@@ -4107,26 +4113,15 @@ export class PointerHandler {
             new AddAnnotationCommand(pageIndex, polyAnn),
             { kind: 'incremental-annotation', pageIndex, annotation: polyAnn }
           );
-          if (this._pageScratchCtx && this._pageScratchCanvas) {
-            this.clearScratchpadDirty(this._pageScratchCtx, this._pageScratchCanvas);
-          }
-          this._pageScratchCanvas = null;
-          this._pageScratchCtx = null;
-          this._scratchDirtyRect = null;
-          this._cachedShapeVertices = null;
+          this.clearPolygonScratchSurface(fallbackCanvas);
           return true;
         }
         history.execute(new AddAnnotationCommand(pageIndex, polyAnn));
-        if (this._pageScratchCtx && this._pageScratchCanvas) {
-          this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-        }
-        this._pageScratchCanvas = null;
-        this._pageScratchCtx = null;
-        this._scratchDirtyRect = null;
-        this._cachedShapeVertices = null;
+        this.clearPolygonScratchSurface(fallbackCanvas);
         onNeedRepaint?.();
         return true;
       }
+      this.clearPolygonScratchSurface(fallbackCanvas);
     }
     return false;
   }
@@ -4664,13 +4659,7 @@ export class PointerHandler {
       cancelled = true;
     }
     if (cancelled) {
-      if (this._pageScratchCtx && this._pageScratchCanvas) {
-        this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-      }
-      this._pageScratchCanvas = null;
-      this._pageScratchCtx = null;
-      this._scratchDirtyRect = null;
-      this._cachedShapeVertices = null;
+      this.clearPolygonScratchSurface();
     }
   }
 
@@ -4756,8 +4745,7 @@ export class PointerHandler {
     const tool = toolOverride ?? store.activeTool;
     const ts = store.toolSettings;
     const style = ts.drawingCursor || 'pen';
-    const zoomKey = Math.round((store.zoom || 1) * 100);
-    const sig = `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${getCrossCursorAssetVersion()}`;
+    const sig = buildDrawingCursorSignature(tool, store.zoom, ts, store.activeToolbarSlotId);
     if (sig !== this._hoverCursorSig) {
       this._hoverCursorSig = sig;
       this._hoverCursorValue = drawingCursorValue(tool, style, store.zoom);

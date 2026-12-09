@@ -71,6 +71,28 @@ export async function nativeOpenPdfDialog(): Promise<{ path: string; bytes: Uint
   return { path, bytes };
 }
 
+/**
+ * Extracts a native disk path from a dropped `File` (Electron `webUtils.getPathForFile`
+ * with legacy `.path` fallback). Returns `undefined` when unavailable (web/extension).
+ */
+export function getNativePathForDroppedFile(file: File | null | undefined): string | undefined {
+  if (!file) return undefined;
+  const electron = getElectronBridge();
+  if (typeof electron?.getPathForFile === 'function') {
+    try {
+      const p = electron.getPathForFile(file);
+      if (typeof p === 'string' && p.trim().length > 0) return p;
+    } catch {
+      // Fall back to legacy File.path below
+    }
+  }
+  const legacyPath = (file as File & { path?: unknown }).path;
+  if (typeof legacyPath === 'string' && legacyPath.trim().length > 0) {
+    return legacyPath;
+  }
+  return undefined;
+}
+
 export async function nativeReadFile(path: string): Promise<Uint8Array | null> {
   const electron = getElectronBridge();
   if (electron) {

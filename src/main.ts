@@ -14,7 +14,9 @@ import {
   classifyScrollFastMode,
   stepZoomGestureTransform,
   computeZoomCommitTarget,
-  ZoomGestureTransformState
+  computeAnimatedZoomStep,
+  ZoomGestureTransformState,
+  type AnimatedZoomOptions
 } from './core/viewport';
 import { annotationEngine } from './annotations/engine';
 import { getAnalyticalAA2DContext, getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
@@ -64,10 +66,10 @@ import { initAppearanceSync } from './ui/theme';
 import {
   drawingCursorValue,
   buildFloatingToolCursorSpec,
+  buildDrawingCursorSignature,
   shouldUseFloatingToolCursor,
   isWritingCursorTool,
-  onCrossCursorAssetReady,
-  getCrossCursorAssetVersion
+  onCrossCursorAssetReady
 } from './ui/cursor';
 import { showUnsavedCloseDialog } from './ui/components/app-dialog';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
@@ -86,7 +88,12 @@ import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
 import { palmRejection } from './input/palm-rejection';
 import { classifyTouchPointerDown, resolveSpacebarTogglePan } from './input/input-helpers';
-import { getToolSlotIndex, shortcutManager } from './input/shortcuts';
+import {
+  getAdjacentTabId,
+  getToolSlotIndex,
+  isTabShortcutAction,
+  shortcutManager,
+} from './input/shortcuts';
 import { isDesktop, isElectron } from './core/platform';
 import {
   nativeOpenPdfDialog,
@@ -94,7 +101,8 @@ import {
   onNativeOpenFilePath,
   onWindowCloseRequested,
   takeStartupFilePath,
-  nativeConfirm
+  nativeConfirm,
+  getNativePathForDroppedFile
 } from './io/native-fs';
 
 
@@ -171,6 +179,12 @@ class VeditorApp {
   private _zoomGestureRect: { left: number; top: number; width: number; height: number } | null = null;
   private _zoomGestureLastFocal: { x: number; y: number } | null = null;
   private _zoomGestureTargets: Array<{ container: HTMLElement; left: number; top: number; promoted: boolean }> = [];
+  private _zoomAnimRafId: number | null = null;
+  private _zoomAnimStartZoom: number = 1;
+  private _zoomAnimCurrentZoom: number = 1;
+  private _zoomAnimTargetZoom: number = 1;
+  private _zoomAnimAlignScrollLeft: boolean = false;
+  private _viewModeTransitionTimer: number | null = null;
   /** Most recently drawn page whose scratchpad backing store stays pooled to avoid per-stroke Cairo allocations. */
   private _warmScratchPageIndex: number = -1;
   private _scratchPrewarmTimer: number | null = null;
@@ -215,6 +229,17 @@ class VeditorApp {
   /** Remembered non-hand tool + custom slot for Spacebar Toggle Pan (or held Space temporary hand). */
   private _spacePrevTool: ToolType | null = null;
   private _spacePrevSlotId: string | null = null;
+
+  private switchAdjacentDocumentTab(delta: 1 | -1): boolean {
+    const targetId = getAdjacentTabId(
+      store.documentTabs,
+      store.activeDocument?.id ?? null,
+      delta
+    );
+    if (!targetId) return false;
+    store.switchDocumentTab(targetId);
+    return true;
+  }
 
   private activateToolOrSlot(tool: ToolType, slotId: string | null): void {
     if (slotId && store.getCustomToolbarSlot(slotId)) {
@@ -388,6 +413,7 @@ class VeditorApp {
       this._pagesWrapper,
       (visibleIndices) => this.renderVisiblePages(visibleIndices)
     );
+    viewportManager.setAnimatedZoomHandler((targetZoom, opts) => this.animateZoomTo(targetZoom, opts));
     viewportManager.setImmediateScrollListener((scrollTop, viewH) => {
       if (this._isZoomGestureActive || store.isDocSwitching || store.isZoomAdjusting) return;
       const doc = store.activeDocument;
@@ -623,9 +649,10 @@ class VeditorApp {
           bytes: Uint8Array,
           notebook?: NotebookSpec,
           targetFolderId?: string | null,
-          fileHandle?: FileSystemFileHandle | null
+          fileHandle?: FileSystemFileHandle | null,
+          nativeFilePath?: string
         ) => {
-          const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
+          const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, nativeFilePath, targetFolderId);
           if (docId && fileHandle) {
             rememberFileHandle(docId, fileHandle);
           }
@@ -642,14 +669,21 @@ class VeditorApp {
             void this._landingPage?.render();
             return;
           }
-          const loadedId = await this.loadPDF(session.name, session.fileData, docId, session.notebook, {
-            activePageIndex: session.activePageIndex || 0,
-            savedScrollTop: session.savedScrollTop,
-            savedScrollLeft: session.savedScrollLeft,
-            annotations: session.annotations,
-            userBookmarks: session.userBookmarks,
-            formValues: session.formValues
-          });
+          const loadedId = await this.loadPDF(
+            session.name,
+            session.fileData,
+            docId,
+            session.notebook,
+            {
+              activePageIndex: session.activePageIndex || 0,
+              savedScrollTop: session.savedScrollTop,
+              savedScrollLeft: session.savedScrollLeft,
+              annotations: session.annotations,
+              userBookmarks: session.userBookmarks,
+              formValues: session.formValues
+            },
+            session.nativeFilePath
+          );
           if (!loadedId) {
             await deleteRecentDocument(docId).catch(() => {});
             void this._landingPage?.render();
@@ -835,10 +869,11 @@ class VeditorApp {
         bytes: Uint8Array,
         notebook?: NotebookSpec,
         targetFolderId?: string | null,
-        fileHandle?: FileSystemFileHandle | null
+        fileHandle?: FileSystemFileHandle | null,
+        nativeFilePath?: string
       ) => {
         close();
-        const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, undefined, targetFolderId);
+        const docId = await this.loadPDF(name, bytes, undefined, notebook, undefined, nativeFilePath, targetFolderId);
         if (docId && fileHandle) {
           rememberFileHandle(docId, fileHandle);
         }
@@ -856,14 +891,21 @@ class VeditorApp {
           void this._landingPage?.render();
           return;
         }
-        const loadedId = await this.loadPDF(session.name, session.fileData, docId, session.notebook, {
-          activePageIndex: session.activePageIndex || 0,
-          savedScrollTop: session.savedScrollTop,
-          savedScrollLeft: session.savedScrollLeft,
-          annotations: session.annotations,
-          userBookmarks: session.userBookmarks,
-          formValues: session.formValues
-        });
+        const loadedId = await this.loadPDF(
+          session.name,
+          session.fileData,
+          docId,
+          session.notebook,
+          {
+            activePageIndex: session.activePageIndex || 0,
+            savedScrollTop: session.savedScrollTop,
+            savedScrollLeft: session.savedScrollLeft,
+            annotations: session.annotations,
+            userBookmarks: session.userBookmarks,
+            formValues: session.formValues
+          },
+          session.nativeFilePath
+        );
         if (!loadedId) {
           await deleteRecentDocument(docId).catch(() => {});
           void this._landingPage?.render();
@@ -1025,7 +1067,8 @@ class VeditorApp {
         const file = e.dataTransfer.files[0];
         if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
           const bytes = new Uint8Array(await file.arrayBuffer());
-          const docId = await this.loadPDF(file.name, bytes);
+          const droppedPath = getNativePathForDroppedFile(file);
+          const docId = await this.loadPDF(file.name, bytes, undefined, undefined, undefined, droppedPath);
           if (docId && fileHandle) {
             rememberFileHandle(docId, fileHandle);
           }
@@ -1231,7 +1274,7 @@ class VeditorApp {
         lastModifiedAt: Date.now(),
         lastSavedAt: Date.now(),
         notebook,
-        nativeFilePath: isReadOnly ? undefined : nativeFilePath,
+        nativeFilePath: isReadOnly ? undefined : (nativeFilePath ?? existingSession?.nativeFilePath),
         ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
       // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
@@ -1687,6 +1730,7 @@ class VeditorApp {
         this._scrollContainer.scrollLeft = 0;
         viewportManager.clearVisible();
         this.clearRenderedPages();
+        this.triggerViewModeTransition();
       } else if (rotationChanged) {
         this.resetZoomPreviewState();
         this.invalidateRenderedPagesInPlace(store.activeDocument.pageCount);
@@ -1722,9 +1766,179 @@ class VeditorApp {
     }
   }
 
+  private cancelZoomAnimation(): void {
+    if (this._zoomAnimRafId !== null) {
+      window.cancelAnimationFrame(this._zoomAnimRafId);
+      this._zoomAnimRafId = null;
+    }
+    this._zoomAnimAlignScrollLeft = false;
+  }
+
+  private triggerViewModeTransition(): void {
+    const wrapper = this._pagesWrapper;
+    if (!wrapper) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+    if (this._viewModeTransitionTimer !== null) {
+      window.clearTimeout(this._viewModeTransitionTimer);
+      this._viewModeTransitionTimer = null;
+    }
+    wrapper.classList.remove('viewport-mode-transition');
+    void wrapper.offsetWidth;
+    wrapper.classList.add('viewport-mode-transition');
+    this._viewModeTransitionTimer = window.setTimeout(() => {
+      this._viewModeTransitionTimer = null;
+      wrapper.classList.remove('viewport-mode-transition');
+    }, 240);
+  }
+
+  private ensureZoomGestureSession(): void {
+    if (this._isZoomGestureActive && this._zoomGestureState && this._zoomGestureRect) return;
+    const rect = this._scrollContainer.getBoundingClientRect();
+    this._isZoomGestureActive = true;
+    this._zoomGestureScrollLeft = this._scrollContainer.scrollLeft;
+    this._zoomGestureScrollTop = this._scrollContainer.scrollTop;
+    this._zoomGestureRect = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height
+    };
+    this._zoomGestureState = {
+      baseZoom: store.zoom,
+      scale: 1,
+      panX: 0,
+      panY: 0
+    };
+    this._pagesWrapper.classList.add('is-zoom-previewing');
+
+    const centerPage = viewportManager.findCenterPageForScroll(
+      this._zoomGestureScrollTop,
+      this._scrollContainer.clientHeight
+    );
+    const targets: Array<{ container: HTMLElement; left: number; top: number; promoted: boolean }> = [];
+    const seen = new Set<number>();
+
+    for (const [pageIndex, p] of this._renderedPages) {
+      const layout = viewportManager.getLayout(pageIndex);
+      if (!layout) continue;
+      seen.add(pageIndex);
+      p.container.style.transformOrigin = '0 0';
+      p.container.classList.add('is-zoom-target');
+      targets.push({ container: p.container, left: layout.left, top: layout.top, promoted: true });
+    }
+    for (const [pageIndex, shell] of this._pageShells) {
+      if (seen.has(pageIndex) || Math.abs(pageIndex - centerPage) > 16) continue;
+      const layout = viewportManager.getLayout(pageIndex);
+      if (!layout) continue;
+      shell.style.transformOrigin = '0 0';
+      targets.push({ container: shell, left: layout.left, top: layout.top, promoted: false });
+    }
+    this._zoomGestureTargets = targets;
+  }
+
+  /**
+   * Smoothly animates between fit/zoom modes (Fit to Width, Fit to Page, Fit to Height,
+   * toolbar zoom steppers) using GPU transforms and commits crisp PDF layout once done.
+   */
+  public animateZoomTo(targetZoom: number, opts?: AnimatedZoomOptions): boolean {
+    if (!store.activeDocument || !this._scrollContainer) return false;
+    if (store.isDocSwitching || pointerHandler.isPointerDown || this._handPan) return false;
+    if (this._renderedPages.size === 0) return false;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return false;
+    }
+
+    const clampedTarget = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
+    const activeVisualZoom =
+      this._isZoomGestureActive && this._zoomGestureState
+        ? this._zoomGestureState.baseZoom * this._zoomGestureState.scale
+        : store.zoom;
+    if (!Number.isFinite(clampedTarget) || Math.abs(clampedTarget - activeVisualZoom) < 0.002) {
+      return false;
+    }
+
+    if (this._zoomCommitTimer !== null) {
+      window.clearTimeout(this._zoomCommitTimer);
+      this._zoomCommitTimer = null;
+    }
+    if (this._previewRafId !== null) {
+      window.cancelAnimationFrame(this._previewRafId);
+      this._previewRafId = null;
+      this._previewPendingFactor = 1;
+      this._previewPendingCenter = null;
+    }
+    this.cancelZoomAnimation();
+
+    this.ensureZoomGestureSession();
+    const state = this._zoomGestureState;
+    if (!state) return false;
+
+    const fx = opts?.focal && Number.isFinite(opts.focal.x)
+      ? opts.focal.x
+      : this._scrollContainer.clientWidth / 2;
+    const fy = opts?.focal && Number.isFinite(opts.focal.y)
+      ? opts.focal.y
+      : this._scrollContainer.clientHeight / 2;
+
+    this._zoomGestureLastFocal = { x: fx, y: fy };
+    this._zoomAnimStartZoom = state.baseZoom * state.scale;
+    this._zoomAnimCurrentZoom = this._zoomAnimStartZoom;
+    this._zoomAnimTargetZoom = clampedTarget;
+    this._zoomAnimAlignScrollLeft = Boolean(opts?.alignScrollLeft);
+
+    const durationMs = Math.max(80, Math.min(400, opts?.durationMs ?? 210));
+    const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    const tick = (now: number) => {
+      if (!store.activeDocument || store.isDocSwitching || !this._isZoomGestureActive || !this._zoomGestureState) {
+        this._zoomAnimRafId = null;
+        return;
+      }
+      const elapsed = Math.max(0, now - startTime);
+      const t = Math.min(1, elapsed / durationMs);
+      const nextZoom = computeAnimatedZoomStep(this._zoomAnimStartZoom, this._zoomAnimTargetZoom, t);
+      const factor = nextZoom / Math.max(1e-6, this._zoomAnimCurrentZoom);
+      this._zoomAnimCurrentZoom = nextZoom;
+
+      this._zoomGestureState = stepZoomGestureTransform(
+        this._zoomGestureState,
+        factor,
+        fx,
+        fy,
+        this._zoomGestureScrollLeft,
+        this._zoomGestureScrollTop,
+        MIN_ZOOM,
+        MAX_ZOOM
+      );
+      this.applyZoomGestureTransforms();
+      const expandLabel = document.getElementById('view-expand-label');
+      if (expandLabel && this._zoomGestureState) {
+        expandLabel.textContent = `${Math.round(this._zoomGestureState.baseZoom * this._zoomGestureState.scale * 100)}%`;
+      }
+
+      if (t < 1) {
+        this._zoomAnimRafId = window.requestAnimationFrame(tick);
+      } else {
+        this._zoomAnimRafId = null;
+        const alignLeft = this._zoomAnimAlignScrollLeft;
+        this._zoomAnimAlignScrollLeft = false;
+        this.commitZoomPreview();
+        if (alignLeft && this._scrollContainer) {
+          this._scrollContainer.scrollLeft = 0;
+        }
+      }
+    };
+
+    this._zoomAnimRafId = window.requestAnimationFrame(tick);
+    return true;
+  }
+
   private previewZoomBy(factor: number, centerClient: { x: number; y: number }): void {
     if (!store.activeDocument) return;
     if (!Number.isFinite(factor) || factor <= 0) return;
+    this.cancelZoomAnimation();
 
     this._previewPendingFactor *= factor;
     this._previewPendingCenter = { x: centerClient.x, y: centerClient.y };
@@ -1866,6 +2080,7 @@ class VeditorApp {
 
   /** Drops any in-flight pinch/trackpad preview so a tab switch starts 1:1. */
   private resetZoomPreviewState(): void {
+    this.cancelZoomAnimation();
     if (this._zoomCommitTimer !== null) {
       window.clearTimeout(this._zoomCommitTimer);
       this._zoomCommitTimer = null;
@@ -1896,6 +2111,7 @@ class VeditorApp {
    * atomic layout + focal-locked scroll commit + crisp PDF & High-DPI chunk render.
    */
   private commitZoomPreview(): void {
+    this.cancelZoomAnimation();
     if (this._zoomCommitTimer !== null) {
       window.clearTimeout(this._zoomCommitTimer);
       this._zoomCommitTimer = null;
@@ -4294,7 +4510,7 @@ class VeditorApp {
 
     canvas.addEventListener('dblclick', (e) => {
       e.preventDefault();
-      const finished = pointerHandler.finishPolygon(pageIndex, 'layer-default', onRepaint);
+      const finished = pointerHandler.finishPolygon(pageIndex, 'layer-default', onRepaint, canvas);
       if (finished) {
         this.releasePageScratchpad(pageIndex);
         return;
@@ -4621,7 +4837,12 @@ class VeditorApp {
 
     const ts = store.toolSettings;
     const cursorStyle = ts.drawingCursor || 'pen';
-    const sig = `${store.activeTool}|${cursorStyle}|${store.zoom.toFixed(3)}|${ts.penWidth}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${getCrossCursorAssetVersion()}`;
+    const sig = buildDrawingCursorSignature(
+      store.activeTool,
+      store.zoom,
+      ts,
+      store.activeToolbarSlotId
+    );
     if (force || sig !== this._lastCursorSig || !this._lastCursorValue) {
       this._lastCursorSig = sig;
       this._lastCursorValue = drawingCursorValue(
@@ -5581,6 +5802,29 @@ class VeditorApp {
         return;
       }
 
+      // Universal + configurable open PDF tab switching shortcuts
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === 'Tab' || e.code === 'Tab') {
+          if (this.switchAdjacentDocumentTab(e.shiftKey ? -1 : 1)) {
+            e.preventDefault();
+            return;
+          }
+        } else if (e.key === 'PageDown' || e.key === 'PageUp' || e.code === 'PageDown' || e.code === 'PageUp') {
+          const isNext = e.key === 'PageDown' || e.code === 'PageDown';
+          if (this.switchAdjacentDocumentTab(isNext ? 1 : -1)) {
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+
+      const shortcutAction = shortcutManager.actionForEvent(e);
+      if (shortcutAction && isTabShortcutAction(shortcutAction)) {
+        e.preventDefault();
+        this.switchAdjacentDocumentTab(shortcutAction === 'nextTab' ? 1 : -1);
+        return;
+      }
+
       // Spacebar quick action:
       // - Default ('toggle-pan'): tap Space to switch to Hand (Pan) and tap again to return to previous tool.
       // - Optional ('hold-hand'): hold Space for temporary Hand pan, release to restore.
@@ -5608,9 +5852,15 @@ class VeditorApp {
       }
 
       if (e.key === 'Enter') {
-        const handled = pointerHandler.finishPolygon(store.activePageIndex, 'layer-default', () => {
-          this.repaintAllRenderedAnnotations();
-        });
+        const activeScratch = this._renderedPages.get(store.activePageIndex)?.scratchCanvas ?? null;
+        const handled = pointerHandler.finishPolygon(
+          store.activePageIndex,
+          'layer-default',
+          () => {
+            this.repaintAllRenderedAnnotations();
+          },
+          activeScratch
+        );
         if (handled) {
           e.preventDefault();
           return;
@@ -5715,7 +5965,6 @@ class VeditorApp {
       }
 
       // Tool keys resolve through the positional toolbar slot shortcut registry (shortcutManager)
-      const shortcutAction = shortcutManager.actionForEvent(e);
       if (shortcutAction) {
         const visibleTools = store.toolbarLayout.filter((item) => item.visible);
         const item = visibleTools[getToolSlotIndex(shortcutAction)];
@@ -5941,14 +6190,21 @@ class VeditorApp {
     if (docId) {
       const session = await getDocumentSession(docId);
       if (session && session.fileData && this.hasValidPdfHeader(session.fileData)) {
-        await this.loadPDF(session.name, session.fileData, docId, session.notebook, {
-          activePageIndex: session.activePageIndex || 0,
-          savedScrollTop: session.savedScrollTop,
-          savedScrollLeft: session.savedScrollLeft,
-          annotations: session.annotations,
-          userBookmarks: session.userBookmarks,
-          formValues: session.formValues
-        });
+        await this.loadPDF(
+          session.name,
+          session.fileData,
+          docId,
+          session.notebook,
+          {
+            activePageIndex: session.activePageIndex || 0,
+            savedScrollTop: session.savedScrollTop,
+            savedScrollLeft: session.savedScrollLeft,
+            annotations: session.annotations,
+            userBookmarks: session.userBookmarks,
+            formValues: session.formValues
+          },
+          session.nativeFilePath
+        );
         return;
       }
     }
@@ -5989,14 +6245,21 @@ class VeditorApp {
     if (savedSessionId) {
       const session = await getDocumentSession(savedSessionId);
       if (session && session.fileData && this.hasValidPdfHeader(session.fileData)) {
-        await this.loadPDF(session.name, session.fileData, savedSessionId, session.notebook, {
-          activePageIndex: session.activePageIndex || 0,
-          savedScrollTop: session.savedScrollTop,
-          savedScrollLeft: session.savedScrollLeft,
-          annotations: session.annotations,
-          userBookmarks: session.userBookmarks,
-          formValues: session.formValues
-        });
+        await this.loadPDF(
+          session.name,
+          session.fileData,
+          savedSessionId,
+          session.notebook,
+          {
+            activePageIndex: session.activePageIndex || 0,
+            savedScrollTop: session.savedScrollTop,
+            savedScrollLeft: session.savedScrollLeft,
+            annotations: session.annotations,
+            userBookmarks: session.userBookmarks,
+            formValues: session.formValues
+          },
+          session.nativeFilePath
+        );
       } else if (session) {
         await deleteRecentDocument(savedSessionId).catch(() => {});
       }

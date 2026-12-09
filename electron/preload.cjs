@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 
 // Unlock Chromium's renderer-side visual pinch gesture synthesis immediately so
 // Wayland/touchpad two-finger pinches are delivered as ctrl+wheel events.
@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
   removeFile: (targetPath) => ipcRenderer.invoke('fs:remove', targetPath),
   revealPath: (targetPath) => ipcRenderer.invoke('shell:reveal-path', targetPath),
+  getPathForFile: (file) => {
+    try {
+      return typeof webUtils?.getPathForFile === 'function' ? webUtils.getPathForFile(file) || '' : '';
+    } catch {
+      return '';
+    }
+  },
 
   isFullscreen: () => ipcRenderer.invoke('window:is-fullscreen'),
   setFullscreen: (active) => ipcRenderer.invoke('window:set-fullscreen', active),

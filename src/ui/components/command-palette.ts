@@ -16,6 +16,7 @@ import { showToast } from './toast';
 import { getIconSvg } from '../../utils/icons';
 import { escapeHtml } from '../../utils/html';
 import { toggleFullscreen } from '../fullscreen';
+import { getAdjacentTabId, formatShortcutKeyLabel, shortcutManager } from '../../input/shortcuts';
 import { t, tr } from '../i18n';
 import { resolveEffectiveTheme } from '../theme';
 
@@ -186,6 +187,26 @@ export class CommandPaletteComponent {
           void pageActions.extractPagesToFile(sel).then(ok => {
             if (ok) showToast(t('sidebar.pages.extracted', { count: sel.length }), 'success');
           });
+        }
+      },
+      {
+        id: 'tab-next',
+        title: tr('Next Open PDF Tab', 'تب پی‌دی‌اف بعدی'),
+        category: catView,
+        shortcut: formatShortcutKeyLabel(shortcutManager.all().nextTab || 'alt+]'),
+        action: () => {
+          const id = getAdjacentTabId(store.documentTabs, store.activeDocument?.id ?? null, 1);
+          if (id) store.switchDocumentTab(id);
+        }
+      },
+      {
+        id: 'tab-prev',
+        title: tr('Previous Open PDF Tab', 'تب پی‌دی‌اف قبلی'),
+        category: catView,
+        shortcut: formatShortcutKeyLabel(shortcutManager.all().prevTab || 'alt+['),
+        action: () => {
+          const id = getAdjacentTabId(store.documentTabs, store.activeDocument?.id ?? null, -1);
+          if (id) store.switchDocumentTab(id);
         }
       },
       { id: 'nav-jump-back', title: tr('Jump Back to Previous Page', 'بازگشت به مکان قبلی پس از پرش صفحه'), category: catView, shortcut: 'Alt+←', action: () => { viewportManager.popAndRestoreJump(); } },

@@ -194,6 +194,40 @@ export function computeZoomCommitTarget(
   };
 }
 
+export interface AnimatedZoomOptions {
+  focal?: { x: number; y: number };
+  durationMs?: number;
+  alignScrollLeft?: boolean;
+}
+
+export type AnimatedZoomHandler = (
+  targetZoom: number,
+  opts?: AnimatedZoomOptions
+) => boolean;
+
+/** Standard cubic ease-out curve clamped to `[0, 1]`. */
+export function easeOutCubic(t: number): number {
+  if (!Number.isFinite(t)) return 1;
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3);
+}
+
+/**
+ * Interpolates zoom exponentially during an animated fit/zoom transition so
+ * equal time steps correspond to uniform visual magnification speed.
+ */
+export function computeAnimatedZoomStep(
+  startZoom: number,
+  targetZoom: number,
+  progress: number
+): number {
+  const safeStart = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, startZoom || 1));
+  const safeTarget = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom || 1));
+  const eased = easeOutCubic(progress);
+  if (Math.abs(safeTarget - safeStart) < 1e-6) return safeTarget;
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, safeStart * Math.pow(safeTarget / safeStart, eased)));
+}
+
 export class ViewportManager {
   private _scrollContainer: HTMLElement | null = null;
   private _pagesWrapper: HTMLElement | null = null;
@@ -224,6 +258,11 @@ export class ViewportManager {
   private _programmaticScrollUntil: number = 0;
   private _programmaticPageLock: { pageIndex: number; expiresAt: number } | null = null;
   private _activePageTimer: number | null = null;
+  private _animatedZoomHandler: AnimatedZoomHandler | null = null;
+
+  public setAnimatedZoomHandler(handler: AnimatedZoomHandler | null): void {
+    this._animatedZoomHandler = handler;
+  }
 
   public setPreviewScale(scale: number): void {
     this._previewScale = scale > 0 && Number.isFinite(scale) ? scale : 1;
@@ -797,7 +836,7 @@ export class ViewportManager {
     return layouts[lo]?.pageIndex ?? 0;
   }
 
-  public fitToWidth(focal?: { x: number; y: number }): void {
+  public fitToWidth(focal?: { x: number; y: number }, opts?: { animate?: boolean }): void {
     const doc = store.activeDocument;
     if (!doc || !this._scrollContainer) return;
     const activeIdx = Math.min(doc.pages.length - 1, Math.max(0, store.activePageIndex || 0));
@@ -825,13 +864,19 @@ export class ViewportManager {
       store.setZoom(targetZoom);
       return;
     }
+    if (
+      opts?.animate !== false &&
+      this._animatedZoomHandler?.(targetZoom, { focal, alignScrollLeft: !focal })
+    ) {
+      return;
+    }
     this.zoomByFactor(targetZoom / store.zoom, focal);
     if (!focal && this._scrollContainer) {
       this._scrollContainer.scrollLeft = 0;
     }
   }
 
-  public fitToPage() {
+  public fitToPage(opts?: { animate?: boolean }) {
     const doc = store.activeDocument;
     if (!doc || !this._scrollContainer) return;
     const activePage = doc.pages[store.activePageIndex || 0] || doc.pages[0];
@@ -844,10 +889,13 @@ export class ViewportManager {
       store.setZoom(targetZoom);
       return;
     }
+    if (opts?.animate !== false && this._animatedZoomHandler?.(targetZoom)) {
+      return;
+    }
     this.zoomByFactor(targetZoom / store.zoom);
   }
 
-  public fitToHeight() {
+  public fitToHeight(opts?: { animate?: boolean }) {
     const doc = store.activeDocument;
     if (!doc || !this._scrollContainer) return;
     const activeIdx = Math.min(doc.pages.length - 1, Math.max(0, store.activePageIndex || 0));
@@ -860,7 +908,24 @@ export class ViewportManager {
       store.setZoom(targetZoom);
       return;
     }
+    if (opts?.animate !== false && this._animatedZoomHandler?.(targetZoom)) {
+      return;
+    }
     this.zoomByFactor(targetZoom / store.zoom);
+  }
+
+  public animateZoomByFactor(
+    factor: number,
+    focal?: { x: number; y: number },
+    durationMs: number = 170
+  ): void {
+    const doc = store.activeDocument;
+    if (!this._scrollContainer || !doc || !Number.isFinite(factor) || factor <= 0) return;
+    const targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, store.zoom * factor));
+    if (this._animatedZoomHandler?.(targetZoom, { focal, durationMs })) {
+      return;
+    }
+    this.zoomByFactor(factor, focal);
   }
 
   /**
