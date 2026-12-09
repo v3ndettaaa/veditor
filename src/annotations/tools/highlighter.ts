@@ -164,7 +164,9 @@ export class HighlighterTool {
       this._pressureStrength,
       this._tipShape,
       this._smoothing,
-      true
+      true,
+      undefined,
+      this._blendMode
     );
     ctx.restore();
   }
@@ -205,7 +207,9 @@ export class HighlighterTool {
       this._pressureCurve,
       this._pressureEnabled,
       this._pressureStrength,
-      calculateStrokeWidth
+      calculateStrokeWidth,
+      undefined,
+      this._blendMode
     );
     return true;
   }

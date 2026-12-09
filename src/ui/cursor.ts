@@ -15,6 +15,7 @@ import { store } from '../core/store';
 import { DrawingCursorType, ToolSettings, ToolType } from '../core/types';
 import { isElectron, isTauri, detectUserOs } from '../core/platform';
 import { getDevicePixelRatio } from '../utils/dpi';
+import { resolveHighlighterPaint } from '../annotations/highlighter-color';
 
 /** Largest cursor image a browser will accept, in physical px. */
 const MAX_CURSOR_PX = 128;
@@ -111,8 +112,29 @@ function buildDotSvg(diameter: number, ink: string, fillAlpha: number = 1): { sv
   return { svg, size, hotspot: c };
 }
 
+function isPdfDarkModeActive(): boolean {
+  return (
+    (typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'))) ||
+    Boolean(store.appSettings.invertDocumentOled)
+  );
+}
+
 function highlighterCursorFillAlpha(alpha: number): number {
-  return Math.min(0.16, Math.max(0.05, alpha * 0.24));
+  return Math.min(0.20, Math.max(0.08, alpha * 0.34));
+}
+
+function resolveHighlighterCursorPaint(
+  rawColor: string,
+  alpha: number,
+  darkMode: boolean = isPdfDarkModeActive(),
+  blendMode: 'multiply' | 'source-over' = store.toolSettings.highlighterBlendMode || 'multiply'
+): { fillInk: string; fillAlpha: number; modeKey: string } {
+  const paint = resolveHighlighterPaint(rawColor, alpha, { darkMode, blendMode });
+  return {
+    fillInk: paint.opaqueColor,
+    fillAlpha: highlighterCursorFillAlpha(paint.alpha),
+    modeKey: `${darkMode ? 'd' : 'l'}|${blendMode === 'source-over' ? 's' : 'm'}`
+  };
 }
 
 function buildRectangleSvg(
@@ -129,10 +151,10 @@ function buildRectangleSvg(
   const y = 4;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = highlighterCursorFillAlpha(alpha);
+  const { fillInk, fillAlpha } = resolveHighlighterCursorPaint(ink, alpha);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${sizeW}" height="${sizeH}" viewBox="0 0 ${sizeW} ${sizeH}">` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${fillInk}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="none" stroke="#0f172a" stroke-width="0.95" stroke-opacity="0.58"/>` +
     `<circle cx="${cx}" cy="${cy}" r="0.85" fill="#0f172a" fill-opacity="0.58"/>` +
     `</svg>`;
@@ -153,10 +175,10 @@ function buildChiselSvg(
   const y = (sizeH - h) / 2;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = highlighterCursorFillAlpha(alpha);
+  const { fillInk, fillAlpha } = resolveHighlighterCursorPaint(ink, alpha);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${sizeW}" height="${sizeH}" viewBox="0 0 ${sizeW} ${sizeH}">` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${ink}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fillInk}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#0f172a" stroke-width="0.95" stroke-opacity="0.58"/>` +
     `<circle cx="${cx}" cy="${cy}" r="0.85" fill="#0f172a" fill-opacity="0.58"/>` +
     `</svg>`;
@@ -335,8 +357,8 @@ function rectangleCursor(hPx: number, ink: string, alpha: number): string {
   const y = 4;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = highlighterCursorFillAlpha(alpha);
-  const key = `rect|${w}x${Math.round(h * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
+  const { fillInk, fillAlpha, modeKey } = resolveHighlighterCursorPaint(ink, alpha);
+  const key = `rect|${w}x${Math.round(h * 2)}|${fillInk}|${fillAlpha.toFixed(2)}|${modeKey}`;
   return renderPngCursor(
     key,
     sizeW,
@@ -361,7 +383,7 @@ function rectangleCursor(hPx: number, ink: string, alpha: number): string {
       ctx.save();
       traceRoundedRect();
       ctx.globalAlpha = fillAlpha;
-      ctx.fillStyle = ink;
+      ctx.fillStyle = fillInk;
       ctx.fill();
       ctx.globalAlpha = 0.5;
       ctx.strokeStyle = '#ffffff';
@@ -392,8 +414,8 @@ function chiselCursor(hPx: number, ink: string, alpha: number): string {
   const y = (sizeH - h) / 2;
   const cx = sizeW / 2;
   const cy = sizeH / 2;
-  const fillAlpha = highlighterCursorFillAlpha(alpha);
-  const key = `chisel|${w}x${Math.round(h * 2)}|${ink}|${fillAlpha.toFixed(2)}`;
+  const { fillInk, fillAlpha, modeKey } = resolveHighlighterCursorPaint(ink, alpha);
+  const key = `chisel|${w}x${Math.round(h * 2)}|${fillInk}|${fillAlpha.toFixed(2)}|${modeKey}`;
   return renderPngCursor(
     key,
     sizeW,
@@ -408,7 +430,7 @@ function chiselCursor(hPx: number, ink: string, alpha: number): string {
       ctx.save();
       traceChisel();
       ctx.globalAlpha = fillAlpha;
-      ctx.fillStyle = ink;
+      ctx.fillStyle = fillInk;
       ctx.fill();
       ctx.globalAlpha = 0.5;
       ctx.strokeStyle = '#ffffff';
@@ -669,19 +691,19 @@ export function buildFloatingToolCursorSpec(
     }
     if (hlCursor === 'chisel') {
       const { svg, hotspotX, hotspotY } = buildChiselSvg(onScreen, color, opacity, MAX_FLOATING_CURSOR_PX);
-      return { svg, hotspotX, hotspotY, sig: `hl|chisel|${sizeKey}|${color}|${opacity}` };
+      return { svg, hotspotX, hotspotY, sig: `hl|chisel|${sizeKey}|${color}|${opacity}|${isPdfDarkModeActive() ? 'd' : 'l'}` };
     }
     if (hlCursor === 'circle') {
       const { svg, hotspot } = buildRingSvg(onScreen);
       return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `hl|circle|${sizeKey}` };
     }
     if (hlCursor === 'dot') {
-      const fillAlpha = Math.min(0.18, Math.max(0.06, opacity * 0.25));
-      const { svg, hotspot } = buildDotSvg(onScreen, color, fillAlpha);
-      return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `hl|dot|${sizeKey}|${color}|${fillAlpha.toFixed(2)}` };
+      const { fillInk, fillAlpha, modeKey } = resolveHighlighterCursorPaint(color, opacity);
+      const { svg, hotspot } = buildDotSvg(onScreen, fillInk, fillAlpha);
+      return { svg, hotspotX: hotspot, hotspotY: hotspot, sig: `hl|dot|${sizeKey}|${fillInk}|${fillAlpha.toFixed(2)}|${modeKey}` };
     }
     const { svg, hotspotX, hotspotY } = buildRectangleSvg(onScreen, color, opacity, MAX_FLOATING_CURSOR_PX);
-    return { svg, hotspotX, hotspotY, sig: `hl|rect|${sizeKey}|${color}|${opacity}` };
+    return { svg, hotspotX, hotspotY, sig: `hl|rect|${sizeKey}|${color}|${opacity}|${isPdfDarkModeActive() ? 'd' : 'l'}` };
   }
 
   if (tool === 'pen') {
@@ -733,7 +755,7 @@ export function buildDrawingCursorSignature(
 ): string {
   const style = ts.drawingCursor || 'pen';
   const zoomKey = (Number.isFinite(zoom) && zoom > 0 ? zoom : 1).toFixed(3);
-  return `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.penColor}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${activeToolbarSlotId || ''}|${getCrossCursorAssetVersion()}`;
+  return `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.penColor}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${isPdfDarkModeActive() ? 'd' : 'l'}|${activeToolbarSlotId || ''}|${getCrossCursorAssetVersion()}`;
 }
 
 export function drawingCursorValue(
@@ -769,8 +791,10 @@ export function drawingCursorValue(
         return chiselCursor(onScreen, color, opacity);
       case 'circle':
         return ringCursor(onScreen);
-      case 'dot':
-        return dotCursor(onScreen, color, Math.min(0.18, Math.max(0.06, opacity * 0.25)));
+      case 'dot': {
+        const { fillInk, fillAlpha } = resolveHighlighterCursorPaint(color, opacity);
+        return dotCursor(onScreen, fillInk, fillAlpha);
+      }
       case 'crosshair':
       default:
         return crosshairCursor();

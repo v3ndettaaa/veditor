@@ -15,6 +15,7 @@ import {
 } from '../../core/types';
 import { isPointInBox, traceRoundedPolygon, fillLineRibbon, computeArrowHeadGeometry, drawArrowHead, distance, distanceToSegment } from '../../utils/geometry';
 import { renderSmoothStroke, renderLiveStroke } from '../spline';
+import { resolveHighlighterPaint } from '../highlighter-color';
 import { textTool } from './text';
 import { stampTool } from './stamp';
 import { signatureTool } from './signature';
@@ -1085,7 +1086,8 @@ export class StickyNoteTool {
     pressureEnabled: boolean = true,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
     tipShape: 'chisel' | 'round' = 'round',
-    smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'subtle'
+    smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'subtle',
+    blendMode: 'multiply' | 'source-over' = 'multiply'
   ): void {
     if (ann.collapsed || points.length === 0) return;
     const b = ann.box;
@@ -1123,7 +1125,7 @@ export class StickyNoteTool {
         mappedSmoothing
       );
     } else {
-      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalCompositeOperation = blendMode === 'source-over' ? 'source-over' : 'multiply';
       renderSmoothStroke(
         ctx,
         points,
@@ -1135,7 +1137,9 @@ export class StickyNoteTool {
         pressureStrength,
         tipShape,
         mappedSmoothing,
-        true
+        true,
+        false,
+        blendMode
       );
     }
     ctx.restore();
@@ -1181,7 +1185,8 @@ export class StickyNoteTool {
         optionsOrIsHighlighter.pressureEnabled !== false,
         optionsOrIsHighlighter.pressureStrength || 'balanced',
         optionsOrIsHighlighter.tipShape || (isHigh ? 'chisel' : 'round'),
-        optionsOrIsHighlighter.smoothing || 'subtle'
+        optionsOrIsHighlighter.smoothing || 'subtle',
+        optionsOrIsHighlighter.blendMode || 'multiply'
       );
       return;
     }
@@ -1459,9 +1464,11 @@ export class StickyNoteTool {
           const stroke = entry.stroke;
           if (stroke.points && stroke.points.length > 0) {
             const isHl = stroke.tool === 'highlighter';
+            const hlBlend = stroke.blendMode === 'source-over' ? 'source-over' : 'multiply';
             ctx.save();
             if (isHl) {
-              ctx.globalCompositeOperation = 'multiply';
+              ctx.globalCompositeOperation = hlBlend;
+              ctx.globalAlpha = 1.0;
             } else if (stroke.opacity !== undefined) {
               ctx.globalAlpha = (ann.opacity ?? 1) * stroke.opacity;
             }
@@ -1479,7 +1486,9 @@ export class StickyNoteTool {
               stroke.pressureStrength || 'balanced',
               stroke.tipShape || 'round',
               mappedSm,
-              stroke.preSmoothed === true
+              stroke.preSmoothed === true,
+              false,
+              hlBlend
             );
             ctx.restore();
           }
@@ -1611,9 +1620,15 @@ export class StickyNoteTool {
       return;
     }
     if (item.type === 'highlighter') {
-      ctx.globalCompositeOperation = item.blendMode === 'source-over' ? 'source-over' : 'multiply';
+      const hlBlend = item.blendMode === 'source-over' ? 'source-over' : 'multiply';
+      ctx.globalCompositeOperation = hlBlend;
+      ctx.globalAlpha = 1.0;
       if (item.quadPoints && item.quadPoints.length > 0) {
-        ctx.fillStyle = item.color;
+        const hlPaint = resolveHighlighterPaint(item.color, item.opacity ?? 0.35, {
+          darkMode: false,
+          blendMode: hlBlend
+        });
+        ctx.fillStyle = hlPaint.rgbaColor;
         ctx.beginPath();
         for (const quad of item.quadPoints) {
           const cx = quad.reduce((sum, p) => sum + p.x, 0) / quad.length;
@@ -1640,7 +1655,9 @@ export class StickyNoteTool {
           item.pressureStrength || 'balanced',
           item.tipShape || 'round',
           item.strokeSmoothing || 'subtle',
-          item.preSmoothed === true
+          item.preSmoothed === true,
+          false,
+          hlBlend
         );
       }
       ctx.restore();

@@ -33,6 +33,7 @@ import type {
   SignatureAnnotation
 } from './types';
 import { computeArrowHeadGeometry } from '../utils/geometry';
+import { resolveHighlighterPaint } from '../annotations/highlighter-color';
 import { parseColorAlpha, parseColorRgb } from './native-ink';
 import {
   addChiselTapToPath,
@@ -521,12 +522,19 @@ export function flattenVectorAnnotationsToPage(
 
     if (ann.type === 'highlighter') {
       const hl = ann as HighlighterAnnotation;
-      const [r, g, b] = parseColorRgb(hl.color || '#fde047');
       const colorAlpha = parseColorAlpha(hl.color);
-      const bm: 'Normal' | 'Multiply' = hl.blendMode === 'source-over' ? 'Normal' : 'Multiply';
+      const bmMode: 'multiply' | 'source-over' = hl.blendMode === 'source-over' ? 'source-over' : 'multiply';
+      const bm: 'Normal' | 'Multiply' = bmMode === 'source-over' ? 'Normal' : 'Multiply';
+      const fallbackAlpha =
+        colorAlpha !== null ? colorAlpha : (typeof hl.opacity === 'number' && hl.opacity < 1 ? hl.opacity : 0.35);
+      const hlPaint = resolveHighlighterPaint(hl.color || '#fde047', fallbackAlpha, {
+        darkMode: false,
+        blendMode: bmMode
+      });
+      const [r, g, b] = parseColorRgb(hlPaint.opaqueColor);
 
       if (Array.isArray(hl.quadPoints) && hl.quadPoints.length > 0) {
-        const alpha = Math.max(0.05, Math.min(1, baseOpacity * (colorAlpha ?? 0.35)));
+        const alpha = Math.max(0.05, Math.min(1, baseOpacity * hlPaint.alpha));
         const gs = getGsName(alpha, alpha, bm);
         ops += `q\n/${gs} gs\n${fmt(r)} ${fmt(g)} ${fmt(b)} rg\n`;
         for (const quad of hl.quadPoints) {
@@ -544,13 +552,7 @@ export function flattenVectorAnnotationsToPage(
         }
         ops += `f\nQ\n`;
       } else if (Array.isArray(hl.points) && hl.points.length >= 1) {
-        const alpha = Math.max(
-          0.05,
-          Math.min(
-            1,
-            colorAlpha !== null ? colorAlpha : (typeof hl.opacity === 'number' && hl.opacity < 1 ? hl.opacity : 0.35)
-          )
-        );
+        const alpha = Math.max(0.05, Math.min(1, baseOpacity * hlPaint.alpha));
         const gs = getGsName(alpha, alpha, bm);
         const baseW = Math.max(1, hl.strokeWidth || 14);
         const pts = prepareHighlighterPoints(hl.points);

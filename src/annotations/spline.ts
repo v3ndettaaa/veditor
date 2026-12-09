@@ -16,6 +16,7 @@ import {
   INK_MIN_DOT_WIDTH,
   type RibbonSample
 } from './ink-engine';
+import { resolveHighlighterPaint } from './highlighter-color';
 
 const MIN_INK_WIDTH = INK_MIN_WIDTH;
 const MIN_DOT_WIDTH = INK_MIN_DOT_WIDTH;
@@ -1040,7 +1041,9 @@ export function renderSmoothStroke(
   strength: 'light' | 'balanced' | 'strong' = 'balanced',
   tipShape: 'chisel' | 'round' = 'round',
   smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle',
-  preSmoothed = false
+  preSmoothed = false,
+  darkModeOverride?: boolean,
+  blendMode: 'multiply' | 'source-over' = 'multiply'
 ): void {
   if (points.length === 0) return;
 
@@ -1133,7 +1136,11 @@ export function renderSmoothStroke(
       ctx.imageSmoothingQuality = 'high';
     }
     if (isHighlighter && cached.highlighterPath) {
-      const hlColor = normalizeHighlighterColor(color);
+      const isDark =
+        typeof darkModeOverride === 'boolean'
+          ? darkModeOverride
+          : typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'));
+      const hlColor = resolveHighlighterPaint(color, 0.3, { darkMode: isDark, blendMode }).rgbaColor;
       if (cached.highlighterIsFill || points.length === 1) {
         ctx.fillStyle = hlColor;
         ctx.fill(cached.highlighterPath, 'nonzero');
@@ -1170,7 +1177,11 @@ export function renderSmoothStroke(
   ctx.imageSmoothingEnabled = true;
 
   if (isHighlighter) {
-    const hlColor = normalizeHighlighterColor(color);
+    const isDark =
+      typeof darkModeOverride === 'boolean'
+        ? darkModeOverride
+        : typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'));
+    const hlColor = resolveHighlighterPaint(color, 0.3, { darkMode: isDark, blendMode }).rgbaColor;
     const { widths, hasVariation } = resolveHighlighterWidths(pts);
     if (tipShape === 'chisel') {
       ctx.fillStyle = hlColor;

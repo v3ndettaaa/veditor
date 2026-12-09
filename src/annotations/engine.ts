@@ -21,6 +21,7 @@ import { traceRoundedPolygon, fillLineRibbon, computeArrowHeadGeometry, drawArro
 /** Default fillet radius (page pt) for shape corners; ~”a little radius”. */
 export const SHAPE_CORNER_RADIUS = 0.75;
 import { renderSmoothStroke } from './spline';
+import { resolveHighlighterPaint } from './highlighter-color';
 import { textTool } from './tools/text';
 import { stickyNoteTool } from './tools/sticky-note';
 import { linkTool } from './tools/link';
@@ -97,6 +98,7 @@ export class AnnotationEngine {
    * Renders all committed annotations onto the page's annotation canvas.
    */
   private _editingAnnotationId: string | null = null;
+  private _darkModeOverride: boolean | null = null;
 
   public setEditingAnnotationId(id: string | null): void {
     this._editingAnnotationId = id;
@@ -104,6 +106,15 @@ export class AnnotationEngine {
 
   public get editingAnnotationId(): string | null {
     return this._editingAnnotationId;
+  }
+
+  public setDarkModeOverride(darkMode: boolean | null): void {
+    this._darkModeOverride = darkMode;
+  }
+
+  private resolveHighlightDarkMode(): boolean {
+    if (this._darkModeOverride !== null) return this._darkModeOverride;
+    return typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'));
   }
 
   /**
@@ -117,10 +128,9 @@ export class AnnotationEngine {
   ): void {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    // Highlighter ink already carries its translucency in the color alpha;
-    // applying `opacity` again would double-fade it (and diverge from the
-    // live preview). Every other type uses opacity as the single source.
-    ctx.globalAlpha = ann.type === 'highlighter' && !ann.quadPoints ? 1.0 : (ann.opacity ?? 1.0);
+    // Calibrated highlighter ink already carries its compositing alpha in RGBA;
+    // applying `opacity` again would double-fade it (and diverge from live preview).
+    ctx.globalAlpha = ann.type === 'highlighter' ? 1.0 : (ann.opacity ?? 1.0);
     if (ann.blendMode && ann.type !== 'highlighter') {
       ctx.globalCompositeOperation = ann.blendMode;
     }
@@ -175,10 +185,9 @@ export class AnnotationEngine {
         }
       }
       ctx.save();
-      // Highlighter ink already carries its translucency in the color alpha;
-      // applying `opacity` again would double-fade it (and diverge from the
-      // live preview). Every other type uses opacity as the single source.
-      ctx.globalAlpha = ann.type === 'highlighter' && !ann.quadPoints ? 1.0 : (ann.opacity ?? 1.0);
+      // Calibrated highlighter ink already carries its compositing alpha in RGBA;
+      // applying `opacity` again would double-fade it (and diverge from live preview).
+      ctx.globalAlpha = ann.type === 'highlighter' ? 1.0 : (ann.opacity ?? 1.0);
       if (ann.blendMode && ann.type !== 'highlighter') {
         ctx.globalCompositeOperation = ann.blendMode;
       }
@@ -291,11 +300,17 @@ export class AnnotationEngine {
         break;
       }
 
-      case 'highlighter':
+      case 'highlighter': {
+        const isDarkHl = this.resolveHighlightDarkMode();
+        const hlBlend = ann.blendMode === 'source-over' ? 'source-over' : 'multiply';
         ctx.save();
         ctx.scale(scale, scale);
         if (ann.quadPoints) {
-          ctx.fillStyle = ann.color;
+          const quadPaint = resolveHighlighterPaint(ann.color, ann.opacity ?? 0.3, {
+            darkMode: isDarkHl,
+            blendMode: hlBlend
+          });
+          ctx.fillStyle = quadPaint.rgbaColor;
           ctx.beginPath();
           for (const quad of ann.quadPoints) {
             const cx = quad.reduce((sum, p) => sum + p.x, 0) / quad.length;
@@ -322,11 +337,14 @@ export class AnnotationEngine {
             ann.pressureStrength || 'balanced',
             ann.tipShape || 'round',
             ann.strokeSmoothing || 'subtle',
-            ann.preSmoothed === true
+            ann.preSmoothed === true,
+            isDarkHl,
+            hlBlend
           );
         }
         ctx.restore();
         break;
+      }
 
       case 'rectangle':
       case 'ellipse':

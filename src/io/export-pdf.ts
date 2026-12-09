@@ -253,11 +253,16 @@ export class PDFExporter {
             darkCtx.filter = 'none';
 
             if (options.flatten && pageAnnotations.length > 0) {
-              annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'non-highlighter');
-              darkCtx.save();
-              darkCtx.globalCompositeOperation = 'screen';
-              annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'highlighter-only');
-              darkCtx.restore();
+              annotationEngine.setDarkModeOverride(true);
+              try {
+                annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'non-highlighter');
+                darkCtx.save();
+                darkCtx.globalCompositeOperation = 'screen';
+                annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'highlighter-only');
+                darkCtx.restore();
+              } finally {
+                annotationEngine.setDarkModeOverride(null);
+              }
             }
 
             const orientedCanvas = orientCanvasForPdfPage(darkCanvas, pageRot);

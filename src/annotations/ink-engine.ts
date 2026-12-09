@@ -19,6 +19,7 @@
  */
 
 import { StrokePoint, BoundingBox } from '../core/types';
+import { resolveHighlighterPaint } from './highlighter-color';
 
 /**
  * Width floor (in page points) so fine hairlines keep crisp optical weight
@@ -1348,12 +1349,20 @@ export class StreamingHighlighterRenderer {
     pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
     pressureEnabled: boolean = false,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
-    calcWidth: WidthCalcFn = DEFAULT_HIGHLIGHTER_WIDTH_CALC
+    calcWidth: WidthCalcFn = DEFAULT_HIGHLIGHTER_WIDTH_CALC,
+    darkModeOverride?: boolean,
+    blendMode: 'multiply' | 'source-over' = 'multiply'
   ): void {
     const n = points.length;
     if (n === 0) return;
 
-    const { opaqueColor, alpha } = toOpaqueHighlighterColor(color);
+    const isDark =
+      typeof darkModeOverride === 'boolean'
+        ? darkModeOverride
+        : typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'));
+    const paint = resolveHighlighterPaint(color, 0.3, { darkMode: isDark, blendMode });
+    const opaqueColor = paint.opaqueColor;
+    const alpha = paint.alpha;
     if (this._appliedOpacityCanvas && this._appliedOpacityCanvas !== canvas) {
       this._appliedOpacityCanvas.style.opacity = '';
     }

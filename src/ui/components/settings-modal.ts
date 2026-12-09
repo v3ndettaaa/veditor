@@ -23,6 +23,7 @@ import {
 } from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
 import { checkLatestGitHubRelease } from '../../core/update-checker';
+import { autoUpdaterController } from '../../core/auto-updater';
 import { isDesktop } from '../../core/platform';
 import { showToast } from './toast';
 import { nativeConfirm, nativeSetDefaultPdfOpener } from '../../io/native-fs';
@@ -1209,11 +1210,21 @@ export class SettingsModalComponent {
           updateStatusBox.className = 'about-update-status is-visible is-update-available';
           updateStatusBox.innerHTML = `
             <span>${tr(`New version available: v${result.latestVersion}`, `نسخه جدید منتشر شده است: v${result.latestVersion}`)}</span>
-            <a href="${result.releaseUrl}" target="_blank" rel="noopener noreferrer" class="about-update-download-link">
-              <span>${tr('Download Release', 'دریافت نسخه جدید')}</span>
-              ${getIconSvg('externalLink', 12)}
-            </a>
+            <button type="button" class="about-update-download-link" id="settings-update-now-btn" style="background:var(--accent-color,#4f46e5);color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-weight:500;">
+              <span>${tr('Update Now', 'بروزرسانی')}</span>
+            </button>
           `;
+          updateStatusBox.querySelector('#settings-update-now-btn')?.addEventListener('click', () => {
+            updateStatusBox.textContent = tr('Starting update download…', 'در حال شروع دانلود بروزرسانی…');
+            autoUpdaterController.subscribe((info) => {
+              if (info.state === 'downloading' || info.state === 'verifying' || info.state === 'applying' || info.state === 'restarting') {
+                updateStatusBox.textContent = `${info.statusText} (${Math.round(info.percent)}%)`;
+              } else if (info.state === 'error') {
+                updateStatusBox.textContent = info.errorMsg || tr('Update failed.', 'بروزرسانی ناموفق بود.');
+              }
+            });
+            void autoUpdaterController.startUpdate(result);
+          });
         } else {
           updateStatusBox.className = 'about-update-status is-visible is-up-to-date';
           updateStatusBox.textContent = tr(

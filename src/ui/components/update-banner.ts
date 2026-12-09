@@ -15,6 +15,7 @@ import {
   shouldNotifyForUpdate,
   type ReleaseCheckResult
 } from '../../core/update-checker';
+import { autoUpdaterController, type UpdateProgressInfo } from '../../core/auto-updater';
 import { getIconSvg } from '../../utils/icons';
 import { escapeHtml } from '../../utils/html';
 import { tr } from '../i18n';
@@ -26,10 +27,10 @@ export class UpdateNotificationController {
   private _activeRelease: ReleaseCheckResult | null = null;
   private _checkedOnce = false;
   private _lastLang: 'en' | 'fa' = store.appSettings.language;
+  private _unsubscribeUpdater: (() => void) | null = null;
 
   public start(): void {
     store.subscribe(() => {
-      // If the user disables automatic update checks in Settings, remove any live banner immediately.
       if (store.appSettings.checkUpdatesOnStartup === false) {
         this.cancelTimer();
         this.dismissFromDom();
@@ -47,7 +48,6 @@ export class UpdateNotificationController {
       return;
     }
 
-    // Gentle settle delay so first paint & shelf animations stay completely unobstructed.
     this._timer = window.setTimeout(() => {
       this._timer = null;
       void this.runCheck();
@@ -87,7 +87,7 @@ export class UpdateNotificationController {
         this.renderBanner(result);
       }
     } catch (_) {
-      // Stay completely silent when offline or when GitHub rate-limits.
+      // Stay silent when offline
     }
   }
 
@@ -107,6 +107,45 @@ export class UpdateNotificationController {
     const safeLatest = escapeHtml(release.latestVersion);
     const safeCurrent = escapeHtml(release.currentVersion);
     const safeUrl = escapeHtml(release.releaseUrl);
+
+    const updateDomWithProgress = (info: UpdateProgressInfo) => {
+      const actionsEl = card.querySelector<HTMLElement>('.update-banner-actions');
+      const descEl = card.querySelector<HTMLElement>('.update-banner-desc');
+      if (!actionsEl || !descEl) return;
+
+      if (info.state === 'downloading' || info.state === 'verifying' || info.state === 'applying' || info.state === 'restarting') {
+        const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
+        descEl.textContent = info.statusText || tr('Downloading update in background…', 'در حال دانلود بروزرسانی در پس‌زمینه…');
+        actionsEl.innerHTML = `
+          <div class="update-banner-progress-wrap" style="width:100%;">
+            <div class="update-banner-progress-bar-bg" style="width:100%;height:6px;background:rgba(255,255,255,0.12);border-radius:3px;overflow:hidden;margin-bottom:8px;">
+              <div class="update-banner-progress-bar-fill" style="width:${pct}%;height:100%;background:var(--accent-color, #4f46e5);transition:width 0.2s ease;"></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;opacity:0.85;">
+              <span class="tabular-nums">${pct}%</span>
+              <button type="button" class="update-banner-secondary" data-update-retry style="padding:2px 8px;font-size:11px;">${tr('Cancel', 'لغو')}</button>
+            </div>
+          </div>
+        `;
+        actionsEl.querySelector('[data-update-retry]')?.addEventListener('click', () => {
+          autoUpdaterController.reset();
+          this.renderBanner(release);
+        });
+      } else if (info.state === 'error') {
+        descEl.textContent = info.errorMsg || tr('Update download failed.', 'خطا در دانلود بروزرسانی.');
+        actionsEl.innerHTML = `
+          <button type="button" class="update-banner-primary" data-update-retry>
+            <span>${tr('Retry Update', 'تلاش مجدد')}</span>
+          </button>
+          <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="update-banner-secondary" style="text-align:center;padding:6px 12px;">
+            ${tr('Manual Download', 'دانلود دستی')}
+          </a>
+        `;
+        actionsEl.querySelector('[data-update-retry]')?.addEventListener('click', () => {
+          void autoUpdaterController.startUpdate(release);
+        });
+      }
+    };
 
     card.innerHTML = `
       <div class="update-banner-accent" aria-hidden="true"></div>
@@ -141,16 +180,14 @@ export class UpdateNotificationController {
       </p>
 
       <div class="update-banner-actions">
-        <a
-          href="${safeUrl}"
-          target="_blank"
-          rel="noopener noreferrer"
+        <button
+          type="button"
           class="update-banner-primary"
           data-update-download
         >
-          <span>${tr('Download Update', 'دریافت نسخه جدید')}</span>
-          ${getIconSvg('externalLink', 13, 2)}
-        </a>
+          <span>${tr('Update Now', 'بروزرسانی اکنون')}</span>
+          ${getIconSvg('refresh', 13, 2)}
+        </button>
         <button type="button" class="update-banner-secondary" data-update-skip>
           ${tr('Skip Version', 'نادیده گرفتن')}
         </button>
@@ -165,19 +202,30 @@ export class UpdateNotificationController {
     `;
 
     card.querySelector('[data-update-close]')?.addEventListener('click', () => {
+      this._unsubscribeUpdater?.();
       this.dismissFromDom(true);
     });
 
     card.querySelector('[data-update-skip]')?.addEventListener('click', () => {
       dismissUpdateVersion(release.latestVersion);
       this._activeRelease = null;
+      this._unsubscribeUpdater?.();
       this.dismissFromDom(true);
     });
 
     card.querySelector('[data-update-settings]')?.addEventListener('click', () => {
+      this._unsubscribeUpdater?.();
       this.dismissFromDom(true);
       store.settingsTabRequest = 'about';
       store.setSettingsModalOpen(true);
+    });
+
+    card.querySelector('[data-update-download]')?.addEventListener('click', () => {
+      this._unsubscribeUpdater?.();
+      this._unsubscribeUpdater = autoUpdaterController.subscribe((info) => {
+        updateDomWithProgress(info);
+      });
+      void autoUpdaterController.startUpdate(release);
     });
 
     document.body.appendChild(card);

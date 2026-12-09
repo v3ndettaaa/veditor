@@ -1630,7 +1630,9 @@ export class PointerHandler {
               this._activeStickyStroke.pressureCurve || 'linear',
               this._activeStickyStroke.pressureEnabled !== false,
               this._activeStickyStroke.pressureStrength || 'balanced',
-              calculateStrokeWidth
+              calculateStrokeWidth,
+              false,
+              this._activeStickyStroke.blendMode || 'multiply'
             );
           } else {
             this.clearScratchpadDirty(c, cv);
@@ -2658,7 +2660,9 @@ export class PointerHandler {
                 s.pressureCurve || 'linear',
                 s.pressureEnabled !== false,
                 s.pressureStrength || 'balanced',
-                calculateStrokeWidth
+                calculateStrokeWidth,
+                false,
+                s.blendMode || 'multiply'
               );
             } else {
               this._stickyHighlighterRenderer.restoreCanvasOpacity();

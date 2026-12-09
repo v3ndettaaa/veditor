@@ -2629,8 +2629,15 @@ class VeditorApp {
       if (p.chunkCanvas) {
         delete p.chunkCanvas.dataset.chunkKey;
       }
+      if (this.pageNeedsHighlighterCanvas(pageIndex)) {
+        if (p.hlChunkCanvas) {
+          delete p.hlChunkCanvas.dataset.hlKey;
+        }
+        this.repaintPageAnnotations(pageIndex, p);
+      }
     }
     this.updateVisiblePageChunks(true, true);
+    this.updateCanvasCursors(true);
   }
 
   /**
