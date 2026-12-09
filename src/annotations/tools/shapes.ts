@@ -6,6 +6,7 @@
 import { Point, ShapeAnnotation, ToolType, BoundingBox } from '../../core/types';
 import { computePointsBoundingBox, traceRoundedPolygon, fillLineRibbon, computeArrowHeadGeometry, drawArrowHead } from '../../utils/geometry';
 import { SHAPE_CORNER_RADIUS } from '../engine';
+import { resolveHighlighterPaint } from '../highlighter-color';
 
 export type ConstrainedShapeType = 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'freeform-shape';
 
@@ -29,8 +30,8 @@ export function constrainShapePoint(
   if (type === 'rectangle' || type === 'ellipse') {
     if (dx === 0 && dy === 0) return { ...current };
     const side = Math.max(Math.abs(dx), Math.abs(dy));
-    const sx = dx === 0 ? (type === 'ellipse' ? 1 : 0) : Math.sign(dx);
-    const sy = dy === 0 ? (type === 'ellipse' ? 1 : 0) : Math.sign(dy);
+    const sx = dx === 0 ? 1 : Math.sign(dx);
+    const sy = dy === 0 ? 1 : Math.sign(dy);
     return {
       x: start.x + sx * side,
       y: start.y + sy * side
@@ -69,6 +70,7 @@ export class ShapesTool {
   private _fillOpacity: number = 1.0;
   private _strokeWidth: number = 2;
   private _outline: boolean = true;
+  private _highlightMode: boolean = false;
   private _strokeStyle: 'solid' | 'dashed' | 'dotted' = 'solid';
   private _cornerRadius: number = SHAPE_CORNER_RADIUS;
   /** True while Shift is held: preview and finish a regular shape. */
@@ -86,7 +88,8 @@ export class ShapesTool {
     strokeStyle: 'solid' | 'dashed' | 'dotted',
     outline: boolean = true,
     fillOpacity: number = 1.0,
-    cornerRadius: number = SHAPE_CORNER_RADIUS
+    cornerRadius: number = SHAPE_CORNER_RADIUS,
+    highlightMode: boolean = false
   ) {
     this._startPoint = point;
     this._currentPoint = point;
@@ -97,6 +100,7 @@ export class ShapesTool {
     this._fillOpacity = Math.max(0, Math.min(1, fillOpacity));
     this._strokeWidth = strokeWidth;
     this._outline = outline;
+    this._highlightMode = highlightMode;
     this._strokeStyle = strokeStyle;
     this._cornerRadius = Math.max(0, Number.isFinite(cornerRadius) ? cornerRadius : SHAPE_CORNER_RADIUS);
     this._constrain = false;
@@ -105,6 +109,14 @@ export class ShapesTool {
     if (type === 'polygon' || type === 'freeform-shape') {
       this._polygonPoints.push(point);
     }
+  }
+
+  public isHighlightMode(): boolean {
+    return this._highlightMode && this._type !== 'line' && this._type !== 'arrow';
+  }
+
+  public getPolygonPoints(): readonly Point[] {
+    return this._polygonPoints;
   }
 
   public move(point: Point, constrain: boolean = false, snapAngle: boolean = false): void {
@@ -199,12 +211,30 @@ export class ShapesTool {
     this.applyStyle(ctx);
 
     const sp = this._startPoint;
+    const highlightMode = this.isHighlightMode();
 
-    // Lines and arrows are pure stroke; closed shapes honor the outline toggle.
-    const outline = this._outline || this._type === 'line' || this._type === 'arrow';
-    const hasFill = Boolean(this._fillColor && this._fillColor !== 'transparent' && this._fillOpacity > 0);
+    // Lines and arrows are pure stroke; closed shapes honor Highlight Mode / outline toggle.
+    const outline = highlightMode ? false : (this._outline || this._type === 'line' || this._type === 'arrow');
+    const hlPaint = highlightMode
+      ? resolveHighlighterPaint(
+          (this._fillColor && this._fillColor !== 'transparent') ? this._fillColor : (this._strokeColor || '#fef08a'),
+          Math.max(0.05, Math.min(0.95, this._fillOpacity ?? 0.35)),
+          {
+            darkMode: typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document')),
+            blendMode: 'multiply'
+          }
+        )
+      : null;
+    const hasFill = highlightMode || Boolean(this._fillColor && this._fillColor !== 'transparent' && this._fillOpacity > 0);
     const fillInterior = () => {
       if (!hasFill) return;
+      if (hlPaint) {
+        ctx.save();
+        ctx.fillStyle = hlPaint.rgbaColor;
+        ctx.fill();
+        ctx.restore();
+        return;
+      }
       ctx.save();
       ctx.globalAlpha *= this._fillOpacity;
       ctx.fillStyle = this._fillColor;
@@ -270,9 +300,22 @@ export class ShapesTool {
         const previewPts = cp ? [...this._polygonPoints, cp] : [...this._polygonPoints];
         ctx.lineJoin = this._cornerRadius === 0 ? 'miter' : 'round';
         ctx.beginPath();
-        traceRoundedPolygon(ctx, previewPts, this._cornerRadius, false);
-        fillInterior();
-        if (outline) ctx.stroke();
+        traceRoundedPolygon(ctx, previewPts, this._cornerRadius, highlightMode && previewPts.length >= 3);
+        if (highlightMode) {
+          if (previewPts.length >= 3) {
+            fillInterior();
+          } else if (hlPaint) {
+            ctx.save();
+            ctx.strokeStyle = hlPaint.opaqueColor;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 4]);
+            ctx.stroke();
+            ctx.restore();
+          }
+        } else {
+          fillInterior();
+          if (outline) ctx.stroke();
+        }
 
         // If hovering near start point (closing threshold), highlight start point
         if (cp && this._polygonPoints.length >= 3) {
@@ -332,6 +375,7 @@ export class ShapesTool {
       box = computePointsBoundingBox(points, this._strokeWidth);
     }
 
+    const highlightMode = this.isHighlightMode();
     const annotation: ShapeAnnotation = {
       id: Math.random().toString(36).substring(2, 9),
       pageIndex: this._pageIndex,
@@ -342,7 +386,8 @@ export class ShapesTool {
       fillColor: this._fillColor,
       fillOpacity: this._fillOpacity,
       strokeWidth: this._strokeWidth,
-      outline: this._outline,
+      outline: highlightMode ? false : this._outline,
+      ...(highlightMode ? { highlightMode: true } : {}),
       strokeStyle: this._strokeStyle,
       ...(this._type === 'rectangle' || this._type === 'polygon' || this._type === 'freeform-shape'
         ? { cornerRadius: this._cornerRadius }
@@ -363,6 +408,7 @@ export class ShapesTool {
     this._currentPoint = null;
     this._polygonPoints = [];
     this._constrain = false;
+    this._highlightMode = false;
   }
 
   private applyStyle(ctx: CanvasRenderingContext2D) {

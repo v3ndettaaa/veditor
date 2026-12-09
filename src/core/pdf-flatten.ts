@@ -555,7 +555,7 @@ export function flattenVectorAnnotationsToPage(
         const alpha = Math.max(0.05, Math.min(1, baseOpacity * hlPaint.alpha));
         const gs = getGsName(alpha, alpha, bm);
         const baseW = Math.max(1, hl.strokeWidth || 14);
-        const pts = prepareHighlighterPoints(hl.points);
+        const pts = prepareHighlighterPoints(hl.points, hl.tipShape || 'round');
         const pEnabled = hl.pressureEnabled !== false;
         const pCurve = hl.pressureCurve || 'linear';
         const pStrength = hl.pressureStrength || 'balanced';
@@ -691,9 +691,10 @@ export function flattenVectorAnnotationsToPage(
     ) {
       const sh = ann as ShapeAnnotation;
       const w = Math.max(0.5, sh.strokeWidth || 2);
-      const outline = sh.type === 'line' || sh.type === 'arrow' || sh.outline !== false;
+      const isHighlightShape = sh.highlightMode === true && sh.type !== 'line' && sh.type !== 'arrow';
+      const outline = !isHighlightShape && (sh.type === 'line' || sh.type === 'arrow' || sh.outline !== false);
       const fillAlphaRaw = Math.max(0, Math.min(1, sh.fillOpacity ?? 1));
-      const hasFill = Boolean(sh.fillColor && sh.fillColor !== 'transparent' && fillAlphaRaw > 0 && sh.type !== 'line' && sh.type !== 'arrow');
+      const hasFill = isHighlightShape || Boolean(sh.fillColor && sh.fillColor !== 'transparent' && fillAlphaRaw > 0 && sh.type !== 'line' && sh.type !== 'arrow');
       const [sr, sg, sb] = parseColorRgb(sh.strokeColor || '#000000');
       const strokeAlpha = Math.max(0.01, Math.min(1, baseOpacity * (parseColorAlpha(sh.strokeColor) ?? 1)));
 
@@ -755,7 +756,15 @@ export function flattenVectorAnnotationsToPage(
 
       if (!pathOps) continue;
 
-      if (hasFill && sh.fillColor) {
+      if (isHighlightShape) {
+        const hlBase = (sh.fillColor && sh.fillColor !== 'transparent') ? sh.fillColor : (sh.strokeColor || '#fef08a');
+        const hlPaint = resolveHighlighterPaint(hlBase, Math.max(0.05, Math.min(0.95, baseOpacity * fillAlphaRaw)), {
+          darkMode: false,
+          blendMode: 'multiply'
+        });
+        const gsHl = getGsName(hlPaint.alpha, hlPaint.alpha, 'Multiply');
+        ops += `q\n/${gsHl} gs\n${fmt(hlPaint.pdfRgb[0])} ${fmt(hlPaint.pdfRgb[1])} ${fmt(hlPaint.pdfRgb[2])} rg\n${pathOps}f\nQ\n`;
+      } else if (hasFill && sh.fillColor) {
         const [fr, fg, fb] = parseColorRgb(sh.fillColor);
         const fillAlpha = Math.max(0.01, Math.min(1, baseOpacity * fillAlphaRaw * (parseColorAlpha(sh.fillColor) ?? 1)));
         const gsFill = getGsName(fillAlpha, fillAlpha, 'Normal');

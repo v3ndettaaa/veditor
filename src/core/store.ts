@@ -60,8 +60,10 @@ const DEFAULT_SHAPE_TOOL_SETTINGS: ShapeToolSettings = {
   shapeFillOpacity: 1.0,
   shapeWidth: 2,
   shapeOutline: true,
+  shapeHighlightMode: false,
   shapeStyle: 'solid',
   shapeCornerRadius: 0,
+  rectangleSquareMode: false,
   ellipseCircleMode: false,
 };
 
@@ -71,8 +73,10 @@ const SHAPE_SETTING_KEYS: ReadonlyArray<keyof ShapeToolSettings> = [
   'shapeFillOpacity',
   'shapeWidth',
   'shapeOutline',
+  'shapeHighlightMode',
   'shapeStyle',
   'shapeCornerRadius',
+  'rectangleSquareMode',
   'ellipseCircleMode',
 ];
 
@@ -151,8 +155,10 @@ class StateStore {
     shapeFillOpacity: 1.0,
     shapeWidth: 2,
     shapeOutline: true,
+    shapeHighlightMode: false,
     shapeStyle: 'solid',
     shapeCornerRadius: 0,
+    rectangleSquareMode: false,
     ellipseCircleMode: false,
     shapeToolSettings: createDefaultShapeToolSettingsMap(),
     textColor: '#111827',
@@ -1112,8 +1118,10 @@ class StateStore {
       shapeFillOpacity: 1.0,
       shapeWidth: 2,
       shapeOutline: true,
+      shapeHighlightMode: false,
       shapeStyle: 'solid',
       shapeCornerRadius: 0,
+      rectangleSquareMode: false,
       ellipseCircleMode: false,
       shapeToolSettings: createDefaultShapeToolSettingsMap(),
       textColor: '#111827',

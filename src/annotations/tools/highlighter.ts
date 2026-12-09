@@ -42,15 +42,17 @@ export class HighlighterTool {
     pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
     pressureEnabled: boolean = true,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
-    smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle'
+    smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle',
+    zoom: number = 1
   ) {
     this._filter.reset(smoothing);
+    const effZoom = Math.max(0.25, zoom);
     const first = this._filter.filter(
       point.x,
       point.y,
       point.pressure ?? 0.5,
       point.time ?? (typeof performance !== 'undefined' ? performance.now() : 0),
-      1,
+      effZoom,
       point.tiltX,
       point.tiltY
     );

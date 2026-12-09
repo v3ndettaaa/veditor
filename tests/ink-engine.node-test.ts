@@ -223,7 +223,7 @@ test('StreamingInkRenderer is strictly O(1) append-only with zero mid-stroke cle
   assert.equal(getStats().clearCalls, 1, 'clearSettledDirtyOnCanvas should issue exactly 1 tight clearRect');
 });
 
-test('StreamingHighlighterRenderer paints append-only with CSS opacity and restores opacity cleanly', () => {
+test('StreamingHighlighterRenderer clears tight dirty rect per frame, renders unified single pass with CSS opacity, and restores opacity cleanly', () => {
   const { ctx, canvas, getStats } = createMockCanvasAndCtx();
   const renderer = new StreamingHighlighterRenderer();
   const pts: StrokePoint[] = [
@@ -234,10 +234,12 @@ test('StreamingHighlighterRenderer paints append-only with CSS opacity and resto
 
   renderer.render(ctx, canvas, pts.slice(0, 1), 'rgba(250, 204, 21, 0.35)', 18, 2.0, 0, 0);
   assert.equal(canvas.style.opacity, '0.35');
+  assert.equal(getStats().clearCalls, 0);
+
   renderer.render(ctx, canvas, pts, 'rgba(250, 204, 21, 0.35)', 18, 2.0, 0, 0);
-  assert.equal(getStats().clearCalls, 0, 'Highlighter streaming must not clear mid-stroke');
+  assert.equal(getStats().clearCalls, 1, 'Updating live stroke must clear tight prior dirty rect for unified single-pass redraw');
 
   renderer.clearDirtyOnCanvas(ctx, canvas);
   assert.equal(canvas.style.opacity, '', 'Canvas CSS opacity must be restored after clear');
-  assert.equal(getStats().clearCalls, 1);
+  assert.equal(getStats().clearCalls, 2);
 });

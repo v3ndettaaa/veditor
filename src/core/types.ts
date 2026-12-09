@@ -59,8 +59,12 @@ export interface ShapeToolSettings {
   shapeFillOpacity: number;
   shapeWidth: number;
   shapeOutline: boolean;
+  /** When true on closed shapes, hides border and composites interior fill as a highlighter. */
+  shapeHighlightMode?: boolean;
   shapeStyle: 'solid' | 'dashed' | 'dotted';
   shapeCornerRadius: number;
+  /** When true on the rectangle tool, constrains drawn shapes to a 1:1 square. */
+  rectangleSquareMode?: boolean;
   /** When true on the ellipse tool, constrains drawn shapes to a 1:1 circle. */
   ellipseCircleMode?: boolean;
 }
@@ -166,6 +170,8 @@ export interface ShapeAnnotation extends BaseAnnotation {
   strokeWidth: number;
   /** False = fill-only shape with no outline stroke (ignored by line/arrow). */
   outline?: boolean;
+  /** True = borderless translucent highlighter fill blended behind/across PDF text (closed shapes only). */
+  highlightMode?: boolean;
   strokeStyle: 'solid' | 'dashed' | 'dotted';
   /** Optional radius in page points. Zero preserves legacy square corners. */
   cornerRadius?: number;
@@ -671,8 +677,12 @@ export interface ToolSettings {
   shapeFillOpacity: number;
   shapeWidth: number;
   shapeOutline: boolean;
+  /** When true on closed shapes, hides border and composites interior fill as a highlighter. */
+  shapeHighlightMode?: boolean;
   shapeStyle: 'solid' | 'dashed' | 'dotted';
   shapeCornerRadius: number;
+  /** When true on the rectangle tool, constrains drawn shapes to a 1:1 square. */
+  rectangleSquareMode?: boolean;
   /** When true on the ellipse tool, constrains drawn shapes to a 1:1 circle. */
   ellipseCircleMode?: boolean;
   /** Independent persisted settings for each shape tool (rectangle, ellipse, line, arrow, polygon, freeform-shape). */

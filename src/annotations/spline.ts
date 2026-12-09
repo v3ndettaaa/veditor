@@ -8,15 +8,15 @@ import {
   buildAnalyticalRibbonPath2D,
   buildUnifiedPenPathPlan,
   StreamingInkRenderer,
-  addChiselTapToPath,
-  addChiselSegmentToPath,
-  addChiselJoinToPath,
-  addTangentCapsuleToPath,
+  prepareHighlighterPoints,
+  traceUnifiedHighlighterStroke,
   INK_MIN_WIDTH,
   INK_MIN_DOT_WIDTH,
   type RibbonSample
 } from './ink-engine';
 import { resolveHighlighterPaint } from './highlighter-color';
+
+export { prepareHighlighterPoints };
 
 const MIN_INK_WIDTH = INK_MIN_WIDTH;
 const MIN_DOT_WIDTH = INK_MIN_DOT_WIDTH;
@@ -834,89 +834,6 @@ export function traceInkRibbonPath(target: CanvasPath, segments: CurveSegment[])
 }
 
 /**
- * Traces a smooth, non-shifting, cusp-free spine for Highlighter strokes.
- * Uses `quadraticCurveTo` only when the local radius of curvature exceeds the half-width
- * of the marker, and falls back to `lineTo` (with `ctx.lineJoin = 'round'`) on tight turns
- * so Canvas 2D's Bezier offsetter NEVER folds over into sharp triangular spikes or edges.
- */
-function traceHighlighterSpinePath(target: CanvasPath, pts: StrokePoint[], baseWidth: number = 20): void {
-  if (pts.length === 0) return;
-  target.moveTo(pts[0].x, pts[0].y);
-  if (pts.length === 1) return;
-  if (pts.length === 2) {
-    target.lineTo(pts[1].x, pts[1].y);
-    return;
-  }
-
-  const halfW = Math.max(2, baseWidth * 0.5);
-  let curX = (pts[0].x + pts[1].x) * 0.5;
-  let curY = (pts[0].y + pts[1].y) * 0.5;
-  target.lineTo(curX, curY);
-
-  for (let i = 1; i < pts.length - 1; i++) {
-    const px = pts[i].x;
-    const py = pts[i].y;
-    const nextMidX = (px + pts[i + 1].x) * 0.5;
-    const nextMidY = (py + pts[i + 1].y) * 0.5;
-
-    const ux = px - curX;
-    const uy = py - curY;
-    const vx = nextMidX - px;
-    const vy = nextMidY - py;
-    const len1 = Math.hypot(ux, uy);
-    const len2 = Math.hypot(vx, vy);
-
-    if (len1 > 1e-3 && len2 > 1e-3) {
-      const cosTheta = (ux * vx + uy * vy) / (len1 * len2);
-      const sinHalf = Math.sqrt(Math.max(0, (1 - cosTheta) * 0.5));
-      const minLeg = Math.min(len1, len2);
-      const approxRadius = sinHalf > 1e-3 ? (minLeg * 0.5) / sinHalf : 1e6;
-
-      if (cosTheta > 0.78 && approxRadius > halfW * 1.15) {
-        target.quadraticCurveTo(px, py, nextMidX, nextMidY);
-      } else {
-        target.lineTo(px, py);
-        target.lineTo(nextMidX, nextMidY);
-      }
-    } else {
-      target.lineTo(nextMidX, nextMidY);
-    }
-
-    curX = nextMidX;
-    curY = nextMidY;
-  }
-
-  const last = pts[pts.length - 1];
-  target.lineTo(last.x, last.y);
-}
-
-/**
- * Filters only sub-pixel duplicate points (< 0.45 page pt) for Highlighter strokes
- * so points lock into place immediately without delayed distance-threshold jumping.
- */
-export function prepareHighlighterPoints(points: StrokePoint[]): StrokePoint[] {
-  if (points.length <= 2) return points;
-  const out: StrokePoint[] = [points[0]];
-  for (let i = 1; i < points.length - 1; i++) {
-    const prev = out[out.length - 1];
-    if (Math.hypot(points[i].x - prev.x, points[i].y - prev.y) >= 0.65) {
-      out.push(points[i]);
-    }
-  }
-  const last = points[points.length - 1];
-  const prev = out[out.length - 1];
-  if (Math.hypot(last.x - prev.x, last.y - prev.y) >= 0.65 || out.length === 1) {
-    out.push(last);
-  } else {
-    out[out.length - 1] = {
-      ...last,
-      pressure: last.pressure ?? prev.pressure
-    };
-  }
-  return out;
-}
-
-/**
  * Builds a reusable `Path2D` for a slice of stroke points.
  */
 export function buildInkRibbonPath2D(
@@ -945,6 +862,7 @@ interface CachedStrokePath {
   key: string;
   highlighterPath?: Path2D;
   highlighterIsFill?: boolean;
+  highlighterStrokeWidth?: number;
   penPlan?: VectorPenRenderPlan;
 }
 
@@ -1047,21 +965,6 @@ export function renderSmoothStroke(
 ): void {
   if (points.length === 0) return;
 
-  const resolveHighlighterWidths = (pts: StrokePoint[]): { widths: number[]; hasVariation: boolean } => {
-    const widths: number[] = new Array(pts.length);
-    let minW = Infinity;
-    let maxW = -Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const w = pressureEnabled
-        ? calculateStrokeWidth(baseWidth, pts[i].pressure ?? 0.5, pressureCurve, true, strength)
-        : Math.max(MIN_INK_WIDTH, baseWidth);
-      widths[i] = w;
-      if (w < minW) minW = w;
-      if (w > maxW) maxW = w;
-    }
-    return { widths, hasVariation: pressureEnabled && pts.length >= 2 && (maxW - minW > 0.05) };
-  };
-
   if (canUsePath2D(ctx) && points.length >= 1) {
     const first = points[0];
     const last = points[points.length - 1];
@@ -1069,43 +972,23 @@ export function renderSmoothStroke(
     let cached = committedStrokePathCache.get(points);
     if (!cached || cached.key !== cacheKey) {
       if (isHighlighter) {
-        const pts = prepareHighlighterPoints(points);
-        const { widths, hasVariation } = resolveHighlighterWidths(pts);
         const path = new Path2D();
-        const isChisel = tipShape === 'chisel';
-        if (isChisel) {
-          if (pts.length === 1) {
-            addChiselTapToPath(path, pts[0].x, pts[0].y, widths[0]);
-          } else {
-            for (let i = 0; i < pts.length - 1; i++) {
-              if (i > 0) {
-                addChiselJoinToPath(path, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, widths[i]);
-              }
-              addChiselSegmentToPath(path, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, widths[i], widths[i + 1]);
-            }
-          }
-          cached = { key: cacheKey, highlighterPath: path, highlighterIsFill: true };
-        } else if (hasVariation) {
-          for (let i = 0; i < pts.length - 1; i++) {
-            addTangentCapsuleToPath(
-              path,
-              pts[i].x,
-              pts[i].y,
-              Math.max(MIN_INK_WIDTH * 0.5, widths[i] * 0.5),
-              pts[i + 1].x,
-              pts[i + 1].y,
-              Math.max(MIN_INK_WIDTH * 0.5, widths[i + 1] * 0.5)
-            );
-          }
-          cached = { key: cacheKey, highlighterPath: path, highlighterIsFill: true };
-        } else {
-          if (pts.length === 1) {
-            path.arc(pts[0].x, pts[0].y, widths[0] / 2, 0, Math.PI * 2);
-          } else {
-            traceHighlighterSpinePath(path, pts, widths[0]);
-          }
-          cached = { key: cacheKey, highlighterPath: path, highlighterIsFill: false };
-        }
+        const traced = traceUnifiedHighlighterStroke(
+          path,
+          points,
+          baseWidth,
+          tipShape,
+          pressureCurve,
+          pressureEnabled,
+          strength,
+          calculateStrokeWidth
+        );
+        cached = {
+          key: cacheKey,
+          highlighterPath: path,
+          highlighterIsFill: traced.mode === 'fill',
+          highlighterStrokeWidth: traced.strokeWidth
+        };
       } else {
         const penPlan = preSmoothed
           ? buildUnifiedPenPathPlan(
@@ -1146,9 +1029,7 @@ export function renderSmoothStroke(
         ctx.fill(cached.highlighterPath, 'nonzero');
       } else {
         ctx.strokeStyle = hlColor;
-        ctx.lineWidth = pressureEnabled
-          ? calculateStrokeWidth(baseWidth, points[0].pressure ?? 0.5, pressureCurve, true, strength)
-          : baseWidth;
+        ctx.lineWidth = cached.highlighterStrokeWidth ?? baseWidth;
         ctx.stroke(cached.highlighterPath);
       }
     } else if (cached.penPlan) {
@@ -1167,68 +1048,40 @@ export function renderSmoothStroke(
   }
 
   // Fallback for unit-test mock contexts without Path2D
-  const pts = isHighlighter
-    ? prepareHighlighterPoints(points)
-    : (preSmoothed ? points : smoothStrokePoints(points, smoothing));
-
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.imageSmoothingEnabled = true;
-
   if (isHighlighter) {
     const isDark =
       typeof darkModeOverride === 'boolean'
         ? darkModeOverride
         : typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'));
     const hlColor = resolveHighlighterPaint(color, 0.3, { darkMode: isDark, blendMode }).rgbaColor;
-    const { widths, hasVariation } = resolveHighlighterWidths(pts);
-    if (tipShape === 'chisel') {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.imageSmoothingEnabled = true;
+    ctx.beginPath();
+    const traced = traceUnifiedHighlighterStroke(
+      ctx,
+      points,
+      baseWidth,
+      tipShape,
+      pressureCurve,
+      pressureEnabled,
+      strength,
+      calculateStrokeWidth
+    );
+    if (traced.mode === 'fill') {
       ctx.fillStyle = hlColor;
-      ctx.beginPath();
-      if (pts.length === 1) {
-        addChiselTapToPath(ctx, pts[0].x, pts[0].y, widths[0]);
-      } else {
-        for (let i = 0; i < pts.length - 1; i++) {
-          if (i > 0) {
-            addChiselJoinToPath(ctx, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, widths[i]);
-          }
-          addChiselSegmentToPath(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, widths[i], widths[i + 1]);
-        }
-      }
       ctx.fill('nonzero');
-    } else if (hasVariation) {
-      ctx.fillStyle = hlColor;
-      ctx.beginPath();
-      for (let i = 0; i < pts.length - 1; i++) {
-        addTangentCapsuleToPath(
-          ctx,
-          pts[i].x,
-          pts[i].y,
-          Math.max(MIN_INK_WIDTH * 0.5, widths[i] * 0.5),
-          pts[i + 1].x,
-          pts[i + 1].y,
-          Math.max(MIN_INK_WIDTH * 0.5, widths[i + 1] * 0.5)
-        );
-      }
-      ctx.fill('nonzero');
-    } else if (pts.length === 1) {
-      ctx.fillStyle = hlColor;
-      ctx.beginPath();
-      ctx.arc(pts[0].x, pts[0].y, widths[0] / 2, 0, Math.PI * 2);
-      ctx.fill();
     } else {
       ctx.strokeStyle = hlColor;
-      ctx.lineWidth = widths[0];
-      ctx.beginPath();
-      traceHighlighterSpinePath(ctx, pts, widths[0]);
+      ctx.lineWidth = traced.strokeWidth;
       ctx.stroke();
     }
     ctx.restore();
     return;
   }
 
-  ctx.restore();
+  const pts = preSmoothed ? points : smoothStrokePoints(points, smoothing);
   renderInkRibbon(ctx, pts, color, baseWidth, pressureCurve, pressureEnabled, strength);
 }
 

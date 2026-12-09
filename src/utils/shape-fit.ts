@@ -1466,3 +1466,283 @@ export function adjustFittedShapeTip(
 ): FittedShape {
   return adjustFittedShapeWithGuides(shape, handle, targetPt, opts).shape;
 }
+
+export interface PolygonDrawGuideOptions {
+  zoom?: number;
+  snapAngle15?: boolean;
+  /** When true, evaluates guides on `cursorPt` without moving it (e.g. after magnetic vertex snap). */
+  disablePointSnap?: boolean;
+  referenceVertices?: readonly Point[];
+  referenceEdges?: readonly ReferenceEdge[];
+}
+
+export interface PolygonDrawGuideResult {
+  point: Point;
+  guides: ShapeAdjustmentGuides;
+}
+
+/**
+ * Evaluates contextual smart guides (straight horizontal/vertical alignment,
+ * existing vertex alignment, 90° right-angle corner indicators, and triangle/quad
+ * symmetry axes) while interactively drawing a multi-point polygon.
+ */
+export function computePolygonDrawGuides(
+  placedPoints: readonly Point[],
+  cursorPt: Point,
+  opts: PolygonDrawGuideOptions = {}
+): PolygonDrawGuideResult {
+  const guides = emptyShapeGuides();
+  const n = placedPoints.length;
+  if (n === 0) {
+    return { point: { ...cursorPt }, guides };
+  }
+
+  const zoom = Math.max(0.25, opts.zoom ?? 1);
+  const alignTol = 5.5 / zoom;
+  const prev = placedPoints[n - 1];
+  const p0 = placedPoints[0];
+
+  // Preserve the 14pt start-ring closing magnet while still showing any active symmetry / 90° guides.
+  if (n >= 3 && distance(cursorPt, p0) < 14) {
+    const symAxes = collectPolygonSymmetryAxes(placedPoints, zoom);
+    for (let i = 0; i < symAxes.length; i++) guides.lines.push(symAxes[i]);
+    const rightMarkers = collectInteriorRightAngles(placedPoints, new Set<number>([0, n - 1]), 1.2);
+    for (let i = 0; i < rightMarkers.length; i++) guides.rightAngles.push(rightMarkers[i]);
+    return { point: { ...cursorPt }, guides };
+  }
+
+  let V: Point = { ...cursorPt };
+  let alignedRefX: Point | null = null;
+  let alignedRefY: Point | null = null;
+  const refVerts = opts.referenceVertices ?? [];
+
+  if (!opts.disablePointSnap) {
+    if (opts.snapAngle15) {
+      V = snapEndpoint15Deg(prev, V);
+    } else {
+      let lockedX = false;
+      let lockedY = false;
+
+      // 1. Horizontal / vertical cardinal alignment against previous vertex (and start vertex when >= 2)
+      const tryCardinalTo = (refPt: Point) => {
+        const dx = V.x - refPt.x;
+        const dy = V.y - refPt.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 10 / zoom) return;
+        const angDeg = (Math.abs(Math.atan2(dy, dx)) * 180) / Math.PI;
+        if (!lockedY && (angDeg <= 3.8 || Math.abs(angDeg - 180) <= 3.8 || Math.abs(dy) <= alignTol)) {
+          V.y = refPt.y;
+          lockedY = true;
+        }
+        if (!lockedX && (Math.abs(angDeg - 90) <= 3.8 || Math.abs(dx) <= alignTol)) {
+          V.x = refPt.x;
+          lockedX = true;
+        }
+      };
+
+      tryCardinalTo(prev);
+      if (n >= 2) {
+        tryCardinalTo(p0);
+      }
+
+      // 2. Symmetry snap for tentative triangle (n === 2) and tentative quad (n === 3)
+      if (!(lockedX && lockedY)) {
+        if (n === 2) {
+          const baseDx = p0.x - prev.x;
+          const baseDy = p0.y - prev.y;
+          const baseLen = Math.hypot(baseDx, baseDy);
+          if (baseLen >= 12) {
+            const u = { x: baseDx / baseLen, y: baseDy / baseLen };
+            const nrm = { x: -u.y, y: u.x };
+            const mid = { x: (prev.x + p0.x) * 0.5, y: (prev.y + p0.y) * 0.5 };
+            const offAlongBase = (V.x - mid.x) * u.x + (V.y - mid.y) * u.y;
+            const symTol = Math.max(6 / zoom, baseLen * 0.045);
+            if (Math.abs(offAlongBase) <= symTol) {
+              let proj = (V.x - mid.x) * nrm.x + (V.y - mid.y) * nrm.y;
+              const eqH = (Math.sqrt(3) * 0.5) * baseLen;
+              if (Math.abs(Math.abs(proj) - eqH) <= 6 / zoom) {
+                proj = (proj >= 0 ? 1 : -1) * eqH;
+              }
+              V = { x: mid.x + nrm.x * proj, y: mid.y + nrm.y * proj };
+              lockedX = true;
+              lockedY = true;
+            } else {
+              const dVP = distance(V, prev);
+              const dV0 = distance(V, p0);
+              const legTol = 5.5 / zoom;
+              if (dVP >= 12 && Math.abs(dVP - baseLen) <= legTol) {
+                const s = baseLen / dVP;
+                V = { x: prev.x + (V.x - prev.x) * s, y: prev.y + (V.y - prev.y) * s };
+                lockedX = true;
+                lockedY = true;
+              } else if (dV0 >= 12 && Math.abs(dV0 - baseLen) <= legTol) {
+                const s = baseLen / dV0;
+                V = { x: p0.x + (V.x - p0.x) * s, y: p0.y + (V.y - p0.y) * s };
+                lockedX = true;
+                lockedY = true;
+              }
+            }
+          }
+        } else if (n === 3) {
+          const O = placedPoints[1];
+          const symPtTol = 7 / zoom;
+          const candMid1 = reflectPointAcrossPerpBisector(prev, p0, O);
+          const candMid2 = reflectPointAcrossPerpBisector(p0, prev, O);
+          if (distance(V, candMid1) <= symPtTol) {
+            V = candMid1;
+            lockedX = true;
+            lockedY = true;
+          } else if (distance(V, candMid2) <= symPtTol) {
+            V = candMid2;
+            lockedX = true;
+            lockedY = true;
+          } else {
+            const p0PrevLen = distance(prev, p0);
+            if (p0PrevLen >= 12) {
+              const u = { x: (p0.x - prev.x) / p0PrevLen, y: (p0.y - prev.y) / p0PrevLen };
+              const nrm = { x: -u.y, y: u.x };
+              const mid = { x: (prev.x + p0.x) * 0.5, y: (prev.y + p0.y) * 0.5 };
+              const oOff = Math.abs((O.x - mid.x) * u.x + (O.y - mid.y) * u.y);
+              if (oOff <= 3.5 / zoom) {
+                const vOff = Math.abs((V.x - mid.x) * u.x + (V.y - mid.y) * u.y);
+                if (vOff <= 6 / zoom) {
+                  const proj = (V.x - mid.x) * nrm.x + (V.y - mid.y) * nrm.y;
+                  V = { x: mid.x + nrm.x * proj, y: mid.y + nrm.y * proj };
+                  lockedX = true;
+                  lockedY = true;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 3. 90° Right-angle snap at prev, p0, or V itself when n >= 2
+      if (!(lockedX && lockedY) && n >= 2) {
+        const rightTolDeg = 3.5;
+        const PPrev = placedPoints[n - 2];
+        const P0Next = placedPoints[1];
+
+        let perpLinePrev: { origin: Point; dir: Point } | null = null;
+        const ppDx = PPrev.x - prev.x;
+        const ppDy = PPrev.y - prev.y;
+        const ppLen = Math.hypot(ppDx, ppDy);
+        const vpLen = distance(V, prev);
+        if (ppLen >= 12 && vpLen >= 14 / zoom) {
+          const dotP = ((V.x - prev.x) * ppDx + (V.y - prev.y) * ppDy) / (vpLen * ppLen);
+          const degP = (Math.acos(Math.max(-1, Math.min(1, dotP))) * 180) / Math.PI;
+          if (Math.abs(degP - 90) <= rightTolDeg) {
+            perpLinePrev = { origin: prev, dir: { x: -ppDy / ppLen, y: ppDx / ppLen } };
+          }
+        }
+
+        let perpLineStart: { origin: Point; dir: Point } | null = null;
+        if (n >= 3) {
+          const sDx = P0Next.x - p0.x;
+          const sDy = P0Next.y - p0.y;
+          const sLen = Math.hypot(sDx, sDy);
+          const vsLen = distance(V, p0);
+          if (sLen >= 12 && vsLen >= 14 / zoom) {
+            const dotS = ((V.x - p0.x) * sDx + (V.y - p0.y) * sDy) / (vsLen * sLen);
+            const degS = (Math.acos(Math.max(-1, Math.min(1, dotS))) * 180) / Math.PI;
+            if (Math.abs(degS - 90) <= rightTolDeg) {
+              perpLineStart = { origin: p0, dir: { x: -sDy / sLen, y: sDx / sLen } };
+            }
+          }
+        }
+
+        if (perpLinePrev && perpLineStart) {
+          const hit = intersectLines(perpLinePrev.origin, perpLinePrev.dir, perpLineStart.origin, perpLineStart.dir);
+          if (hit && distance(hit, V) <= 24 / zoom) {
+            V = hit;
+            lockedX = true;
+            lockedY = true;
+          }
+        } else if (perpLinePrev) {
+          V = projectPointOntoLine(V, perpLinePrev.origin, perpLinePrev.dir);
+          lockedX = true;
+          lockedY = true;
+        } else if (perpLineStart) {
+          V = projectPointOntoLine(V, perpLineStart.origin, perpLineStart.dir);
+          lockedX = true;
+          lockedY = true;
+        } else if (n >= 3) {
+          const v0Len = distance(V, p0);
+          if (vpLen >= 14 / zoom && v0Len >= 14 / zoom) {
+            const dotV = ((prev.x - V.x) * (p0.x - V.x) + (prev.y - V.y) * (p0.y - V.y)) / (vpLen * v0Len);
+            const degV = (Math.acos(Math.max(-1, Math.min(1, dotV))) * 180) / Math.PI;
+            if (Math.abs(degV - 90) <= rightTolDeg) {
+              const midSpan = { x: (prev.x + p0.x) * 0.5, y: (prev.y + p0.y) * 0.5 };
+              const r = distance(prev, p0) * 0.5;
+              const dFromMid = distance(V, midSpan);
+              if (r >= 8 && dFromMid > 1e-3) {
+                V = {
+                  x: midSpan.x + ((V.x - midSpan.x) / dFromMid) * r,
+                  y: midSpan.y + ((V.y - midSpan.y) / dFromMid) * r
+                };
+                lockedX = true;
+                lockedY = true;
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Alignment with earlier polygon vertices or page reference vertices
+      if (!lockedX || !lockedY) {
+        const candidates: Point[] = [];
+        for (let i = 0; i < n - 1; i++) candidates.push(placedPoints[i]);
+        for (let i = 0; i < refVerts.length; i++) candidates.push(refVerts[i]);
+
+        let bestDx = alignTol;
+        let bestDy = alignTol;
+        for (let i = 0; i < candidates.length; i++) {
+          const rv = candidates[i];
+          if (!lockedX && Math.abs(V.x - rv.x) < bestDx) {
+            bestDx = Math.abs(V.x - rv.x);
+            alignedRefX = rv;
+          }
+          if (!lockedY && Math.abs(V.y - rv.y) < bestDy) {
+            bestDy = Math.abs(V.y - rv.y);
+            alignedRefY = rv;
+          }
+        }
+        if (alignedRefX) V.x = alignedRefX.x;
+        if (alignedRefY) V.y = alignedRefY.y;
+      }
+    }
+  }
+
+  // Emit ONLY contextual guides whose geometric conditions are actively satisfied
+  const edgeExt = 18 / zoom;
+  const incidentRefs = n >= 2 ? [prev, p0] : [prev];
+  for (let i = 0; i < incidentRefs.length; i++) {
+    const refPt = incidentRefs[i];
+    const len = distance(refPt, V);
+    if (len < 10 / zoom) continue;
+    if (Math.abs(V.y - refPt.y) <= 0.3 || Math.abs(V.x - refPt.x) <= 0.3) {
+      const seg = extendGuideSegment(refPt, V, edgeExt);
+      guides.lines.push({ from: seg.from, to: seg.to, kind: 'alignment' });
+    }
+  }
+  if (alignedRefX) {
+    guides.lines.push({ from: { ...alignedRefX }, to: { ...V }, kind: 'alignment' });
+  }
+  if (alignedRefY) {
+    guides.lines.push({ from: { ...alignedRefY }, to: { ...V }, kind: 'alignment' });
+  }
+
+  if (n >= 2) {
+    const tentative = [...placedPoints, V];
+    const symAxes = collectPolygonSymmetryAxes(tentative, zoom);
+    for (let i = 0; i < symAxes.length; i++) {
+      guides.lines.push(symAxes[i]);
+    }
+    const rightMarkers = collectInteriorRightAngles(tentative, new Set<number>([0, n - 1, n]), 1.2);
+    for (let i = 0; i < rightMarkers.length; i++) {
+      guides.rightAngles.push(rightMarkers[i]);
+    }
+  }
+
+  return { point: V, guides };
+}

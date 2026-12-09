@@ -138,15 +138,20 @@ function renderMeasurePreviewSvg(mode: string, unit: string, scale: number): str
 }
 
 function renderShapePreviewSvg(s: ToolSettings, shapeType: ToolType): string {
-  const showOutline = s.shapeOutline !== false;
+  const highlightOn = Boolean(s.shapeHighlightMode) && shapeType !== 'line' && shapeType !== 'arrow';
+  const showOutline = !highlightOn && s.shapeOutline !== false;
   const strokeCol =
     shapeType === 'line' || shapeType === 'arrow'
       ? s.shapeColor
       : showOutline
         ? s.shapeColor
         : 'none';
-  const fillCol = s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor;
-  const fillOp = s.shapeFillOpacity ?? 1;
+  const fillCol = highlightOn
+    ? (s.shapeFillColor === 'transparent' ? s.shapeColor : s.shapeFillColor)
+    : (s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor);
+  const fillOp = highlightOn
+    ? Math.max(0.15, Math.min(0.95, s.shapeFillOpacity ?? 0.35))
+    : (s.shapeFillOpacity ?? 1);
   const sw = shapePreviewStrokeWidth(s.shapeWidth);
   const dash = shapeDashArray(s.shapeStyle || 'solid', s.shapeWidth);
   const dashAttr = dash === 'none' ? '' : `stroke-dasharray="${dash}"`;
@@ -154,17 +159,19 @@ function renderShapePreviewSvg(s: ToolSettings, shapeType: ToolType): string {
   const joinAttr = cornerRad === 0 ? 'miter' : 'round';
 
   if (shapeType === 'rectangle') {
+    const isSquare = Boolean(s.rectangleSquareMode);
     return `
       <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-        <rect class="gn-shape-preview-el" x="68" y="13" width="124" height="40" rx="${Math.min(20, cornerRad)}"
+        <rect class="gn-shape-preview-el gn-rect-preview-el" x="${isSquare ? 108 : 68}" y="${isSquare ? 11 : 13}" width="${isSquare ? 44 : 124}" height="${isSquare ? 44 : 40}" rx="${Math.min(20, cornerRad)}"
               stroke="${strokeCol}" fill="${fillCol}" fill-opacity="${fillOp}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="${joinAttr}" ${dashAttr}/>
       </svg>
     `;
   }
   if (shapeType === 'ellipse') {
+    const isCircle = Boolean(s.ellipseCircleMode);
     return `
       <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-        <ellipse class="gn-shape-preview-el" cx="130" cy="33" rx="60" ry="21"
+        <ellipse class="gn-shape-preview-el gn-ellipse-preview-el" cx="130" cy="33" rx="${isCircle ? 22 : 60}" ry="${isCircle ? 22 : 21}"
                  stroke="${strokeCol}" fill="${fillCol}" fill-opacity="${fillOp}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" ${dashAttr}/>
       </svg>
     `;
@@ -633,6 +640,38 @@ export function openCustomToolConfigModal(
           ${renderShapePreviewSvg(draft, tool)}
         </div>
 
+        ${tool === 'rectangle' ? `
+          <div class="gn-section">
+            <div class="gn-tile-grid cols-2">
+              <button type="button" class="gn-icon-tile mode-toggle-btn ${!draft.rectangleSquareMode ? 'active' : ''}" data-m-rect-mode="rectangle" aria-pressed="${!draft.rectangleSquareMode}">
+                <span class="gn-tile-icon">${getIconSvg('rectFree', 20)}</span>
+                <span class="gn-tile-label">${tr('Rectangle', 'مستطیل')}</span>
+              </button>
+              <button type="button" class="gn-icon-tile mode-toggle-btn ${draft.rectangleSquareMode ? 'active' : ''}" data-m-rect-mode="square" aria-pressed="${Boolean(draft.rectangleSquareMode)}">
+                <span class="gn-tile-icon">${getIconSvg('rectSquare', 20)}</span>
+                <span class="gn-tile-label">${tr('Square', 'مربع')}</span>
+              </button>
+            </div>
+          </div>
+          <div class="gn-divider"></div>
+        ` : ''}
+
+        ${tool === 'ellipse' ? `
+          <div class="gn-section">
+            <div class="gn-tile-grid cols-2">
+              <button type="button" class="gn-icon-tile mode-toggle-btn ${!draft.ellipseCircleMode ? 'active' : ''}" data-m-ellipse-mode="ellipse" aria-pressed="${!draft.ellipseCircleMode}">
+                <span class="gn-tile-icon">${getIconSvg('ellipseOval', 20)}</span>
+                <span class="gn-tile-label">${tr('Ellipse', 'بیضی')}</span>
+              </button>
+              <button type="button" class="gn-icon-tile mode-toggle-btn ${draft.ellipseCircleMode ? 'active' : ''}" data-m-ellipse-mode="circle" aria-pressed="${Boolean(draft.ellipseCircleMode)}">
+                <span class="gn-tile-icon">${getIconSvg('ellipseCircle', 20)}</span>
+                <span class="gn-tile-label">${tr('Circle', 'دایره')}</span>
+              </button>
+            </div>
+          </div>
+          <div class="gn-divider"></div>
+        ` : ''}
+
         <div class="gn-section">
           <div class="gn-tile-grid cols-3">
             ${([
@@ -757,12 +796,13 @@ export function openCustomToolConfigModal(
                 ${
                   hasClosedArea
                     ? `
-                      <button type="button" class="gn-setting-row" data-m-shape-outline aria-pressed="${draft.shapeOutline !== false}">
+                      <button type="button" class="gn-setting-row" data-m-shape-highlight aria-pressed="${Boolean(draft.shapeHighlightMode)}"
+                              title="${tr('Hide shape border and render interior fill like a translucent highlighter', 'حذف حاشیه شکل و هایلایت شفاف داخل آن')}">
                         <span class="gn-setting-label">
-                          ${getIconSvg('outlineOn', 15)}
-                          <span>${tr('Shape Border (Outline)', 'حاشیه و کادر دور شکل')}</span>
+                          ${getIconSvg('highlighter', 15)}
+                          <span>${tr('Highlight Mode', 'حالت هایلایتر')}</span>
                         </span>
-                        <span class="gn-switch ${draft.shapeOutline !== false ? 'is-on' : ''}">
+                        <span class="gn-switch ${draft.shapeHighlightMode ? 'is-on' : ''}">
                           <span class="gn-switch-thumb"></span>
                         </span>
                       </button>
@@ -1254,6 +1294,16 @@ export function openCustomToolConfigModal(
       overlay.querySelectorAll<HTMLElement>('[data-m-shape-fill]').forEach((b) => {
         b.classList.toggle('active', (b.dataset.mShapeFill || '').toLowerCase() === draft.shapeFillColor.toLowerCase());
       });
+      overlay.querySelectorAll<HTMLElement>('[data-m-rect-mode]').forEach((b) => {
+        const active = b.dataset.mRectMode === (draft.rectangleSquareMode ? 'square' : 'rectangle');
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      overlay.querySelectorAll<HTMLElement>('[data-m-ellipse-mode]').forEach((b) => {
+        const active = b.dataset.mEllipseMode === (draft.ellipseCircleMode ? 'circle' : 'ellipse');
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
     } else if (tool === 'text') {
       const sample = overlay.querySelector<HTMLElement>('.gn-text-preview-sample');
       if (sample) {
@@ -1612,11 +1662,37 @@ export function openCustomToolConfigModal(
       draft.shapeFillOpacity = Math.max(0, Math.min(100, parseInt(fOpSlider.value, 10) || 100)) / 100;
       syncLivePreviewAndMeta();
     });
-    overlay.querySelector<HTMLElement>('[data-m-shape-outline]')?.addEventListener('click', (e) => {
-      draft.shapeOutline = draft.shapeOutline === false;
+    overlay.querySelectorAll<HTMLElement>('[data-m-rect-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.rectangleSquareMode = btn.dataset.mRectMode === 'square';
+        syncLivePreviewAndMeta();
+      });
+    });
+    overlay.querySelectorAll<HTMLElement>('[data-m-ellipse-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.ellipseCircleMode = btn.dataset.mEllipseMode === 'circle';
+        syncLivePreviewAndMeta();
+      });
+    });
+    overlay.querySelector<HTMLElement>('[data-m-shape-highlight]')?.addEventListener('click', (e) => {
+      const nextOn = !draft.shapeHighlightMode;
+      if (nextOn) {
+        draft.shapeHighlightMode = true;
+        draft.shapeOutline = false;
+        if (draft.shapeFillColor === 'transparent') {
+          draft.shapeFillColor = draft.shapeColor || '#fef08a';
+        }
+        const curOp = draft.shapeFillOpacity ?? 1;
+        if (curOp >= 0.85 || curOp <= 0.05) {
+          draft.shapeFillOpacity = 0.35;
+        }
+      } else {
+        draft.shapeHighlightMode = false;
+        draft.shapeOutline = true;
+      }
       const row = e.currentTarget as HTMLElement;
-      row.setAttribute('aria-pressed', String(draft.shapeOutline !== false));
-      row.querySelector('.gn-switch')?.classList.toggle('is-on', draft.shapeOutline !== false);
+      row.setAttribute('aria-pressed', String(nextOn));
+      row.querySelector('.gn-switch')?.classList.toggle('is-on', nextOn);
       syncLivePreviewAndMeta();
     });
     overlay.querySelectorAll<HTMLElement>('[data-m-shape-opt]').forEach((row) => {

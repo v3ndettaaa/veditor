@@ -14,6 +14,7 @@ import {
   adjustFittedShapeWithGuides,
   buildInitialHoldGuides,
   getFittedShapeActiveTip,
+  computePolygonDrawGuides,
   type FittedShape,
   type HoldAdjustHandle
 } from '../utils/shape-fit';
@@ -273,6 +274,7 @@ export class PointerHandler {
   private _holdShape: FittedShape | null = null;
   private _holdAdjustHandle: HoldAdjustHandle | null = null;
   private _holdGuides: ShapeAdjustmentGuides | null = null;
+  private _polygonGuides: ShapeAdjustmentGuides | null = null;
   private _holdFireTip: Point | null = null;
   private _holdDragEngaged: boolean = false;
   private _hoverCursorSig: string = '';
@@ -580,12 +582,15 @@ export class PointerHandler {
   private clearPolygonScratchSurface(fallbackCanvas?: HTMLCanvasElement | null): void {
     this.cancelScratchRaf();
     this._snapTarget = null;
+    this._polygonGuides = null;
     this._cachedShapeVertices = null;
     this._scratchDirtyRect = null;
     if (this._pageScratchCanvas) {
+      this._pageScratchCanvas.classList?.remove('is-highlighter-blending');
       this.clearFullScratchCanvas(this._pageScratchCanvas, this._pageScratchCtx);
     }
     if (fallbackCanvas && fallbackCanvas !== this._pageScratchCanvas) {
+      fallbackCanvas.classList?.remove('is-highlighter-blending');
       this.clearFullScratchCanvas(fallbackCanvas);
     }
     this._pageScratchCanvas = null;
@@ -594,6 +599,51 @@ export class PointerHandler {
     this._strokeTool = null;
     this._activePageIndex = -1;
     this._predictedPtsBuffer.length = 0;
+  }
+
+  private mergeGuideDirtyBox(
+    baseBox: BoundingBox | null,
+    guides: ShapeAdjustmentGuides | null
+  ): BoundingBox | null {
+    if (!guides || (guides.lines.length === 0 && guides.rightAngles.length === 0)) {
+      return baseBox;
+    }
+    const pts: Point[] = [];
+    for (let i = 0; i < guides.lines.length; i++) {
+      pts.push(guides.lines[i].from, guides.lines[i].to);
+    }
+    for (let i = 0; i < guides.rightAngles.length; i++) {
+      pts.push(guides.rightAngles[i].vertex);
+    }
+    const gBox = computePointsBoundingBox(pts, Math.ceil(24 / Math.max(0.25, store.zoom)));
+    return baseBox ? mergeBoundingBoxes([baseBox, gBox]) : gBox;
+  }
+
+  private resolvePolygonPointWithGuides(
+    rawPt: Point,
+    pageIndex: number,
+    snapAngle15: boolean,
+    polyNote?: StickyNoteAnnotation
+  ): Point {
+    if (polyNote) {
+      const clamped = stickyNoteTool.clampPointToNote(polyNote, rawPt, 2);
+      const res = computePolygonDrawGuides(shapesTool.getPolygonPoints(), clamped, {
+        zoom: store.zoom,
+        snapAngle15
+      });
+      this._polygonGuides = res.guides;
+      return stickyNoteTool.clampPointToNote(polyNote, res.point, 2);
+    }
+    const snapped = this.snapToVertex(rawPt, pageIndex);
+    const res = computePolygonDrawGuides(shapesTool.getPolygonPoints(), snapped, {
+      zoom: store.zoom,
+      snapAngle15,
+      disablePointSnap: Boolean(this._snapTarget),
+      referenceVertices: this._cachedShapeVertices || [],
+      referenceEdges: this._cachedShapeEdges || []
+    });
+    this._polygonGuides = res.guides;
+    return this._snapTarget ? snapped : res.point;
   }
 
   private snapTargetDirtyBox(target: Point): BoundingBox {
@@ -1409,8 +1459,9 @@ export class PointerHandler {
         if (sTool === 'polygon') {
           const polySnap = e.shiftKey || this.toolOpt('polygon', 'snapAngle15');
           if (shapesTool.isPolygonActive() && this._activeStickyPolygonNoteId === note.id) {
-            shapesTool.move(clampedPt, e.shiftKey, polySnap);
-            const closed = shapesTool.addPolygonVertex(clampedPt);
+            const guided = this.resolvePolygonPointWithGuides(clampedPt, pageIndex, polySnap, note);
+            shapesTool.move(guided, e.shiftKey, polySnap);
+            const closed = shapesTool.addPolygonVertex(guided);
             if (closed) {
               const polyAnn = shapesTool.finish(defaultLayerId);
               if (polyAnn) {
@@ -1431,12 +1482,14 @@ export class PointerHandler {
             if (this._pageScratchCtx && this._pageScratchCanvas) {
               const c = this._pageScratchCtx;
               const cv = this._pageScratchCanvas;
+              cv.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
               const rs = store.zoom * this.renderDpr();
               this.clearScratchpadDirty(c, cv);
               this.withScratchOffset(c, cv, () => {
                 stickyNoteTool.withNoteClip(c, note, rs, () => {
                   shapesTool.renderScratchpad(c, rs);
                 });
+                renderShapeAdjustmentGuides(c, this._polygonGuides, rs, store.zoom);
               });
               this.setScratchpadDirtyFromPageBox({
                 x: note.box.x - 16,
@@ -1450,6 +1503,7 @@ export class PointerHandler {
 
           this._activeStickyPolygonNoteId = note.id;
           this._snapTarget = null;
+          this._polygonGuides = null;
           shapesTool.start(
             clampedPt,
             pageIndex,
@@ -1460,8 +1514,10 @@ export class PointerHandler {
             shapeS.shapeStyle,
             shapeS.shapeOutline !== false,
             shapeS.shapeFillOpacity ?? 1.0,
-            shapeS.shapeCornerRadius ?? 0
+            shapeS.shapeCornerRadius ?? 0,
+            shapeS.shapeHighlightMode === true
           );
+          renderCanvas.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
           this._activeStickyStroke = {
             pageIndex,
             noteId: note.id,
@@ -1485,8 +1541,10 @@ export class PointerHandler {
           shapeS.shapeStyle,
           shapeS.shapeOutline !== false,
           shapeS.shapeFillOpacity ?? 1.0,
-          shapeS.shapeCornerRadius ?? 0
+          shapeS.shapeCornerRadius ?? 0,
+          shapeS.shapeHighlightMode === true
         );
+        renderCanvas.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
         this._activeStickyStroke = {
           pageIndex,
           noteId: note.id,
@@ -1700,7 +1758,8 @@ export class PointerHandler {
           tSettings.pressureCurve || 'linear',
           tSettings.pressureSensitivityEnabled !== false,
           tSettings.pressureStrength || 'balanced',
-          tSettings.strokeSmoothing || 'subtle'
+          tSettings.strokeSmoothing || 'subtle',
+          store.zoom
         );
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
@@ -1759,7 +1818,7 @@ export class PointerHandler {
           this._cachedShapeVertices = this.collectShapeVertices(pageIndex);
         }
         if (shapesTool.isPolygonActive()) {
-          const placed = this.snapToVertex(pt, pageIndex);
+          const placed = this.resolvePolygonPointWithGuides(pt, pageIndex, polySnap);
           // move() records the snap-angle flag that addPolygonVertex reads.
           shapesTool.move(placed, e.shiftKey, polySnap);
           const closed = shapesTool.addPolygonVertex(placed);
@@ -1785,6 +1844,7 @@ export class PointerHandler {
           if (this._pageScratchCtx && this._pageScratchCanvas) {
             const c = this._pageScratchCtx;
             const cv = this._pageScratchCanvas;
+            cv.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
             const rs = store.zoom * this.renderDpr();
             if (isElectron()) {
               this.clearScratchpadDirty(c, cv);
@@ -1793,9 +1853,10 @@ export class PointerHandler {
             }
             this.withScratchOffset(c, cv, () => {
               shapesTool.renderScratchpad(c, rs);
+              renderShapeAdjustmentGuides(c, this._polygonGuides, rs, store.zoom);
             });
             if (isElectron()) {
-              let dirtyBox = shapesTool.getLiveBoundingBox();
+              let dirtyBox = this.mergeGuideDirtyBox(shapesTool.getLiveBoundingBox(), this._polygonGuides);
               if (this._snapTarget) {
                 const snapBox = this.snapTargetDirtyBox(this._snapTarget);
                 dirtyBox = dirtyBox ? mergeBoundingBoxes([dirtyBox, snapBox]) : snapBox;
@@ -1807,6 +1868,7 @@ export class PointerHandler {
         }
 
         this._snapTarget = null;
+        this._polygonGuides = null;
         if (isElectron()) {
           this._cachedShapeVertices = this.collectShapeVertices(pageIndex);
         }
@@ -1821,8 +1883,10 @@ export class PointerHandler {
           polyS.shapeStyle,
           polyS.shapeOutline !== false,
           polyS.shapeFillOpacity ?? 1.0,
-          polyS.shapeCornerRadius ?? 0
+          polyS.shapeCornerRadius ?? 0,
+          polyS.shapeHighlightMode === true
         );
+        renderCanvas.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
         break;
       }
 
@@ -1845,8 +1909,10 @@ export class PointerHandler {
           shapeS.shapeStyle,
           shapeS.shapeOutline !== false,
           shapeS.shapeFillOpacity ?? 1.0,
-          shapeS.shapeCornerRadius ?? 0
+          shapeS.shapeCornerRadius ?? 0,
+          shapeS.shapeHighlightMode === true
         );
+        renderCanvas.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
         break;
       }
 
@@ -2268,10 +2334,9 @@ export class PointerHandler {
                 (a): a is StickyNoteAnnotation => a.id === this._activeStickyPolygonNoteId && a.type === 'sticky-note'
               )
             : undefined;
-          const placed = polyNote
-            ? stickyNoteTool.clampPointToNote(polyNote, hoverPt, 2)
-            : this.snapToVertex(hoverPt, pageIndex);
+          const placed = this.resolvePolygonPointWithGuides(hoverPt, pageIndex, snapAngle, polyNote);
           shapesTool.move(placed, shiftKey, snapAngle);
+          renderCanvas.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
           const rs = store.zoom * this.renderDpr();
           this.clearScratchpadDirty(ctx, renderCanvas);
           this.withScratchOffset(ctx, renderCanvas, () => {
@@ -2279,12 +2344,14 @@ export class PointerHandler {
               stickyNoteTool.withNoteClip(ctx, polyNote, rs, () => {
                 shapesTool.renderScratchpad(ctx, rs);
               });
+              renderShapeAdjustmentGuides(ctx, this._polygonGuides, rs, store.zoom);
             } else {
               shapesTool.renderScratchpad(ctx, rs);
+              renderShapeAdjustmentGuides(ctx, this._polygonGuides, rs, store.zoom);
               this.renderSnapTarget(ctx, rs);
             }
           });
-          let polyDirty = shapesTool.getLiveBoundingBox();
+          let polyDirty = this.mergeGuideDirtyBox(shapesTool.getLiveBoundingBox(), this._polygonGuides);
           if (this._snapTarget) {
             const snapBox = this.snapTargetDirtyBox(this._snapTarget);
             polyDirty = polyDirty ? mergeBoundingBoxes([polyDirty, snapBox]) : snapBox;
@@ -2304,10 +2371,10 @@ export class PointerHandler {
               (a): a is StickyNoteAnnotation => a.id === this._activeStickyPolygonNoteId && a.type === 'sticky-note'
             )
           : undefined;
-        const placed = polyNote
-          ? stickyNoteTool.clampPointToNote(polyNote, hoverPt, 2)
-          : this.snapToVertex(hoverPt, pageIndex);
-        shapesTool.move(placed, e.shiftKey, e.shiftKey || this.toolOpt('polygon', 'snapAngle15'));
+        const polySnap = e.shiftKey || this.toolOpt('polygon', 'snapAngle15');
+        const placed = this.resolvePolygonPointWithGuides(hoverPt, pageIndex, polySnap, polyNote);
+        shapesTool.move(placed, e.shiftKey, polySnap);
+        renderCanvas.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
         ctx.clearRect(0, 0, renderCanvas.width, renderCanvas.height);
         const rs = store.zoom * this.renderDpr();
         this.withScratchOffset(ctx, renderCanvas, () => {
@@ -2315,8 +2382,10 @@ export class PointerHandler {
             stickyNoteTool.withNoteClip(ctx, polyNote, rs, () => {
               shapesTool.renderScratchpad(ctx, rs);
             });
+            renderShapeAdjustmentGuides(ctx, this._polygonGuides, rs, store.zoom);
           } else {
             shapesTool.renderScratchpad(ctx, rs);
+            renderShapeAdjustmentGuides(ctx, this._polygonGuides, rs, store.zoom);
             this.renderSnapTarget(ctx, rs);
           }
         });
@@ -2498,16 +2567,21 @@ export class PointerHandler {
         } else if (s.mode === 'shape' && s.shapeTool) {
           if (s.shapeTool !== 'polygon') {
             const snapAngle = shiftKey || this.toolOpt(s.shapeTool, 'snapAngle15');
-            const circleConstrain = s.shapeTool === 'ellipse' && Boolean(
-              store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
-            );
+            const aspectConstrain =
+              (s.shapeTool === 'ellipse' && Boolean(
+                store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
+              )) ||
+              (s.shapeTool === 'rectangle' && Boolean(
+                store.getEffectiveShapeSettings('rectangle', store.activeToolbarSlotId).rectangleSquareMode
+              ));
             const clamped = stickyNoteTool.clampPointToNote(currentNote, lastPt, Math.max(2, s.strokeWidth / 2));
-            shapesTool.move(clamped, shiftKey || circleConstrain, snapAngle);
+            shapesTool.move(clamped, shiftKey || aspectConstrain, snapAngle);
           }
           this.scheduleLiveInkPaint(() => {
             if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;
             const c = this._pageScratchCtx;
             const cv = this._pageScratchCanvas;
+            cv.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
             const rs = store.zoom * this.renderDpr();
             this.clearScratchpadDirty(c, cv);
             this.withScratchOffset(c, cv, () => {
@@ -3202,12 +3276,17 @@ export class PointerHandler {
       case 'freeform-shape': {
         if (tool === 'polygon' && !shapesTool.isPolygonActive()) {
           this._snapTarget = null;
+          this._polygonGuides = null;
           break;
         }
         const snapAngle = shiftKey || this.toolOpt(tool, 'snapAngle15');
-        const circleConstrain = tool === 'ellipse' && Boolean(
-          store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
-        );
+        const aspectConstrain =
+          (tool === 'ellipse' && Boolean(
+            store.getEffectiveShapeSettings('ellipse', store.activeToolbarSlotId).ellipseCircleMode
+          )) ||
+          (tool === 'rectangle' && Boolean(
+            store.getEffectiveShapeSettings('rectangle', store.activeToolbarSlotId).rectangleSquareMode
+          ));
         const magnetic = tool === 'line' || tool === 'arrow' ||
           tool === 'polygon' || tool === 'freeform-shape';
         this._snapTarget = null;
@@ -3216,22 +3295,31 @@ export class PointerHandler {
             const p = i === pts.length - 1 ? this.snapToVertex(pts[i], pageIndex) : pts[i];
             shapesTool.move(p, shiftKey, snapAngle);
           }
+        } else if (tool === 'polygon') {
+          const p = this.resolvePolygonPointWithGuides(lastPt, pageIndex, snapAngle);
+          shapesTool.move(p, shiftKey || aspectConstrain, snapAngle);
         } else {
           const p = magnetic ? this.snapToVertex(lastPt, pageIndex) : lastPt;
-          shapesTool.move(p, shiftKey || circleConstrain, snapAngle);
+          shapesTool.move(p, shiftKey || aspectConstrain, snapAngle);
         }
         this.scheduleLiveInkPaint(() => {
           if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;
           const c = this._pageScratchCtx;
           const cv = this._pageScratchCanvas;
+          cv.classList?.toggle('is-highlighter-blending', shapesTool.isHighlightMode());
           const rs = store.zoom * this.renderDpr();
           this.clearScratchpadDirty(c, cv);
           this.withScratchOffset(c, cv, () => {
             shapesTool.renderScratchpad(c, rs);
+            if (tool === 'polygon') {
+              renderShapeAdjustmentGuides(c, this._polygonGuides, rs, store.zoom);
+            }
             if (magnetic) this.renderSnapTarget(c, rs);
           });
           if (isElectron()) {
-            let dirtyBox = shapesTool.getLiveBoundingBox();
+            let dirtyBox = tool === 'polygon'
+              ? this.mergeGuideDirtyBox(shapesTool.getLiveBoundingBox(), this._polygonGuides)
+              : shapesTool.getLiveBoundingBox();
             if (magnetic && this._snapTarget) {
               const snapBox = this.snapTargetDirtyBox(this._snapTarget);
               dirtyBox = dirtyBox ? mergeBoundingBoxes([dirtyBox, snapBox]) : snapBox;
@@ -3370,11 +3458,16 @@ export class PointerHandler {
               stickyNoteTool.withNoteClip(c, polyNote, rs, () => {
                 shapesTool.renderScratchpad(c, rs);
               });
+              renderShapeAdjustmentGuides(c, this._polygonGuides, rs, store.zoom);
             } else {
               shapesTool.renderScratchpad(c, rs);
+              renderShapeAdjustmentGuides(c, this._polygonGuides, rs, store.zoom);
             }
           });
-          this.setScratchpadDirtyFromPageBox(shapesTool.getLiveBoundingBox(), rs);
+          this.setScratchpadDirtyFromPageBox(
+            this.mergeGuideDirtyBox(shapesTool.getLiveBoundingBox(), this._polygonGuides),
+            rs
+          );
         }
         this._predictedPtsBuffer.length = 0;
         this.restoreStylusEraserCursor(_e);
@@ -3512,6 +3605,7 @@ export class PointerHandler {
             stickyNoteTool.withNoteClip(c, currentNote, rs, () => {
               shapesTool.renderScratchpad(c, rs);
             });
+            renderShapeAdjustmentGuides(c, this._polygonGuides, rs, store.zoom);
           });
         }
         return;
@@ -3852,6 +3946,9 @@ export class PointerHandler {
         const scratchCtx = this._pageScratchCtx;
         const scratchCv = this._pageScratchCanvas;
         const shapeAnn = shapesTool.finish(defaultLayerId);
+        if (scratchCv) {
+          scratchCv.classList?.remove('is-highlighter-blending');
+        }
         if (shapeAnn) {
           // "Connect Lines": fold coincident line/arrow endpoints into one
           // continuous multi-point path instead of stacking separate objects.
@@ -4969,7 +5066,10 @@ export class PointerHandler {
       highlighterTool.cancel();
       // Keep finished polygon vertices; a mid-click rubber band is harmless
       // to drop since the next click re-renders it.
-      if (!shapesTool.isPolygonActive()) shapesTool.reset();
+      if (!shapesTool.isPolygonActive()) {
+        shapesTool.reset();
+        this._polygonGuides = null;
+      }
       measureTool.cancel();
     }
 

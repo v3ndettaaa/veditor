@@ -18,7 +18,7 @@ import {
   ZoomGestureTransformState,
   type AnimatedZoomOptions
 } from './core/viewport';
-import { annotationEngine } from './annotations/engine';
+import { annotationEngine, isHighlighterLayerAnnotation } from './annotations/engine';
 import { getAnalyticalAA2DContext, getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
 import { pointerHandler } from './input/pointer-handler';
 import { HeaderComponent } from './ui/components/header';
@@ -34,10 +34,24 @@ import { SettingsModalComponent } from './ui/components/settings-modal';
 import { SignatureDialogComponent } from './ui/components/signature-dialog';
 import { FloatingPropsBarComponent, floatingPropsBar } from './ui/components/floating-props';
 import { AnnotationContextMenu } from './ui/components/context-menu';
+import { installCustomColorPickerInterceptor } from './ui/components/color-picker';
 import { showToast } from './ui/components/toast';
 import { updateNotificationController } from './ui/components/update-banner';
 import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter } from './io/storage';
-import { saveActiveDocument, saveActiveDocumentAs, autoSaveDocumentToDisk, forgetFileHandle, rememberFileHandle, isDocumentDirty, flushPendingSessionSave } from './io/save';
+import {
+  saveActiveDocument,
+  saveActiveDocumentAs,
+  autoSaveDocumentToDisk,
+  forgetFileHandle,
+  rememberFileHandle,
+  isDocumentDirty,
+  flushPendingSessionSave,
+  captureSavedSnapshot,
+  discardDocumentChanges,
+  wasDocumentDiscarded,
+  clearDiscardedFlag,
+  forgetSavedSnapshot
+} from './io/save';
 import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
 import { openPrintDialog } from './ui/components/print-dialog';
 import { promptPdfPassword } from './ui/components/password-dialog';
@@ -293,6 +307,7 @@ class VeditorApp {
     //    preventDefault() themselves; this is just the fallback for every
     //    other surface (empty chrome, header, body) that doesn't.
     document.addEventListener('contextmenu', (e) => e.preventDefault());
+    installCustomColorPickerInterceptor();
     void preloadBundledPersianFonts().then(() => {
       this.repaintAllRenderedAnnotations();
     });
@@ -526,8 +541,15 @@ class VeditorApp {
       clearFormFieldsCache(tabId);
       history.removeDocument(tabId);
       forgetFileHandle(tabId);
+      const wasDiscarded = wasDocumentDiscarded(tabId);
+      if (wasDiscarded) {
+        clearDiscardedFlag(tabId);
+      }
+      forgetSavedSnapshot(tabId);
       if (closedDoc) {
-        void flushAutoSave(closedDoc.id, closedDoc);
+        if (!wasDiscarded) {
+          void flushAutoSave(closedDoc.id, closedDoc);
+        }
         void flushDocPosition(closedDoc);
       }
       // Nothing left open: the landing page is about to show. Reset the
@@ -1306,6 +1328,7 @@ class VeditorApp {
       // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
       // saveDocumentSession race that could wipe nativeFilePath, pageCount, and annotations).
       if (!isReadOnly) {
+        captureSavedSnapshot(session);
         void saveDocumentSession(session, {
           includeBytes: !existingDocId,
           ...(targetFolderId ? { folderId: targetFolderId } : {})
@@ -4134,7 +4157,7 @@ class VeditorApp {
     const p = this._renderedPages.get(pageIndex);
     if (!p) return false;
 
-    const isHl = ann.type === 'highlighter';
+    const isHl = isHighlighterLayerAnnotation(ann);
     const baseCanvas = isHl ? p.hlCanvas : p.annotCanvas;
     const chunk = isHl ? p.hlChunkCanvas : p.annotChunkCanvas;
     const refChunk = p.annotChunkCanvas;
@@ -4228,7 +4251,7 @@ class VeditorApp {
     const doc = store.activeDocument;
     if (!doc) return false;
     const pageAnns = doc.annotations?.[pageIndex];
-    return Boolean(pageAnns && pageAnns.some(a => a.type === 'highlighter'));
+    return Boolean(pageAnns && pageAnns.some(a => isHighlighterLayerAnnotation(a)));
   }
 
   private pageNeedsAnnotationCanvas(pageIndex: number): boolean {
@@ -4238,7 +4261,7 @@ class VeditorApp {
       return true;
     }
     const pageAnns = doc.annotations?.[pageIndex];
-    if (pageAnns && pageAnns.some(a => a.type !== 'highlighter')) {
+    if (pageAnns && pageAnns.some(a => !isHighlighterLayerAnnotation(a))) {
       return true;
     }
     if (store.textSelection?.pageIndex === pageIndex) {
@@ -6293,8 +6316,9 @@ class VeditorApp {
               nativeConfirm(
                 tr('This document has unsaved changes. Close without saving?', 'این سند تغییرات ذخیره‌نشده دارد. بدون ذخیره‌سازی بسته شود؟'),
                 tr('Unsaved changes', 'تغییرات ذخیره‌نشده')
-              ).then(ok => {
+              ).then(async ok => {
                 if (ok) {
+                  await discardDocumentChanges(activeDoc.id);
                   forgetFileHandle(activeDoc.id);
                   store.closeDocumentTab(activeDoc.id);
                 }
@@ -6408,17 +6432,26 @@ class VeditorApp {
     if (this._closeConfirmInFlight) return false;
     this._closeConfirmInFlight = true;
     try {
-      await flushAutoSave();
-      await flushPendingSessionSave();
       for (const doc of store.openDocuments.values()) {
         await flushDocPosition(doc);
       }
       const dirty = [...store.openDocuments.values()].filter(doc => isDocumentDirty(doc.id));
-      if (dirty.length === 0) return true;
+      if (dirty.length === 0) {
+        await flushAutoSave();
+        await flushPendingSessionSave();
+        return true;
+      }
 
       const choice = await showUnsavedCloseDialog(dirty.map(d => d.name));
       if (choice === 'cancel') return false;
-      if (choice === 'discard') return true;
+      if (choice === 'discard') {
+        for (const doc of dirty) {
+          await discardDocumentChanges(doc.id);
+        }
+        await flushAutoSave();
+        await flushPendingSessionSave();
+        return true;
+      }
 
       // Save each dirty document before closing; cancel close if the user cancels a save dialog or saving fails.
       const prevActiveId = store.activeDocument?.id ?? null;
@@ -6434,6 +6467,8 @@ class VeditorApp {
           return false;
         }
       }
+      await flushAutoSave();
+      await flushPendingSessionSave();
       return true;
     } finally {
       this._closeConfirmInFlight = false;

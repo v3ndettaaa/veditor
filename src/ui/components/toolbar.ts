@@ -11,6 +11,7 @@ import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../
 import { t, tr } from '../i18n';
 import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
+import { COLOR_PICKER_POPOVER_ID, openCustomColorPickerForInput } from './color-picker';
 import {
   ALL_TOOLBAR_DROP_TARGETS,
   TOOLBAR_DRAG_THRESHOLD_PX,
@@ -241,6 +242,8 @@ export class ToolbarComponent {
     // Clicking anywhere outside the toolbar closes pinned cards
     document.addEventListener('pointerdown', (e) => {
       if (isSliderDragging()) return;
+      const target = e.target as Element | null;
+      if (target?.closest?.(`#${COLOR_PICKER_POPOVER_ID}`)) return;
       if (!this._container.contains(e.target as Node)) {
         this._lastToolClick = null;
         this.unpinAll();
@@ -2182,9 +2185,15 @@ export class ToolbarComponent {
     if (meta) meta.textContent = `${s.shapeWidth}px`;
 
     const dashArr = shapeDashArray(s.shapeStyle || 'solid', s.shapeWidth);
-    const showOutline = s.shapeOutline !== false;
+    const highlightOn = Boolean(s.shapeHighlightMode) && shapeTool !== 'line' && shapeTool !== 'arrow';
+    const showOutline = !highlightOn && s.shapeOutline !== false;
     const strokeCol = showOutline ? s.shapeColor : 'none';
-    const fillCol = s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor;
+    const fillCol = highlightOn
+      ? (s.shapeFillColor === 'transparent' ? s.shapeColor : s.shapeFillColor)
+      : (s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor);
+    const fillOp = highlightOn
+      ? Math.max(0.15, Math.min(0.95, s.shapeFillOpacity ?? 0.35))
+      : (s.shapeFillOpacity ?? 1);
     const previewSw = shapePreviewStrokeWidth(s.shapeWidth);
     const cornerRad = Math.max(0, Math.round(s.shapeCornerRadius ?? 0));
 
@@ -2195,9 +2204,14 @@ export class ToolbarComponent {
       } else {
         el.setAttribute('stroke', strokeCol);
         el.setAttribute('fill', fillCol);
-        el.setAttribute('fill-opacity', String(s.shapeFillOpacity ?? 1));
+        el.setAttribute('fill-opacity', String(fillOp));
       }
       if (kind === 'rectangle') {
+        const isSquare = Boolean(s.rectangleSquareMode);
+        el.setAttribute('x', isSquare ? '108' : '68');
+        el.setAttribute('y', isSquare ? '11' : '13');
+        el.setAttribute('width', isSquare ? '44' : '124');
+        el.setAttribute('height', isSquare ? '44' : '40');
         el.setAttribute('rx', String(Math.min(20, cornerRad)));
       }
       if (kind === 'ellipse') {
@@ -2210,6 +2224,13 @@ export class ToolbarComponent {
       el.setAttribute('stroke-linejoin', (kind === 'rectangle' || kind === 'polygon') && cornerRad === 0 ? 'miter' : 'round');
       if (dashArr === 'none') el.removeAttribute('stroke-dasharray');
       else el.setAttribute('stroke-dasharray', dashArr);
+    });
+
+    card.querySelectorAll<HTMLElement>('[data-rectangle-mode]').forEach(el => {
+      const isSquare = Boolean(s.rectangleSquareMode);
+      const active = el.getAttribute('data-rectangle-mode') === (isSquare ? 'square' : 'rectangle');
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-pressed', String(active));
     });
 
     card.querySelectorAll<HTMLElement>('[data-ellipse-mode]').forEach(el => {
@@ -2250,8 +2271,8 @@ export class ToolbarComponent {
       el.classList.toggle('active', st === s.shapeStyle);
     });
 
-    card.querySelectorAll<HTMLElement>('[data-shape-outline-toggle]').forEach(btn => {
-      const on = s.shapeOutline !== false;
+    card.querySelectorAll<HTMLElement>('[data-shape-highlight-toggle]').forEach(btn => {
+      const on = Boolean(s.shapeHighlightMode);
       btn.setAttribute('aria-pressed', String(on));
       btn.querySelector('.gn-switch')?.classList.toggle('is-on', on);
     });
@@ -2329,12 +2350,17 @@ export class ToolbarComponent {
   }
 
   private renderShapePreviewSvg(s: ShapeToolSettings, shapeType: string): string {
-    const showOutline = s.shapeOutline !== false;
+    const highlightOn = Boolean(s.shapeHighlightMode) && shapeType !== 'line' && shapeType !== 'arrow';
+    const showOutline = !highlightOn && s.shapeOutline !== false;
     const strokeCol = (shapeType === 'line' || shapeType === 'arrow')
       ? s.shapeColor
       : (showOutline ? s.shapeColor : 'none');
-    const fillCol = s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor;
-    const fillOp = s.shapeFillOpacity ?? 1;
+    const fillCol = highlightOn
+      ? (s.shapeFillColor === 'transparent' ? s.shapeColor : s.shapeFillColor)
+      : (s.shapeFillColor === 'transparent' ? 'none' : s.shapeFillColor);
+    const fillOp = highlightOn
+      ? Math.max(0.15, Math.min(0.95, s.shapeFillOpacity ?? 0.35))
+      : (s.shapeFillOpacity ?? 1);
     const sw = shapePreviewStrokeWidth(s.shapeWidth);
     const dash = shapeDashArray(s.shapeStyle || 'solid', s.shapeWidth);
     const dashAttr = dash === 'none' ? '' : `stroke-dasharray="${dash}"`;
@@ -2343,10 +2369,11 @@ export class ToolbarComponent {
     const joinAttr = cornerRad === 0 ? 'miter' : 'round';
 
     if (shapeType === 'rectangle') {
+      const isSquare = Boolean(s.rectangleSquareMode);
       return `
         <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-          <rect class="gn-shape-preview-el" data-preview-shape="rectangle"
-                x="68" y="13" width="124" height="40" rx="${Math.min(20, cornerRad)}"
+          <rect class="gn-shape-preview-el gn-rect-preview-el" data-preview-shape="rectangle"
+                x="${isSquare ? 108 : 68}" y="${isSquare ? 11 : 13}" width="${isSquare ? 44 : 124}" height="${isSquare ? 44 : 40}" rx="${Math.min(20, cornerRad)}"
                 stroke="${strokeCol}" fill="${fillCol}" fill-opacity="${fillOp}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="${joinAttr}" ${dashAttr}/>
         </svg>
       `;
@@ -2413,6 +2440,22 @@ export class ToolbarComponent {
       <div class="gn-preview-stage">
         ${this.renderShapePreviewSvg(s, shapeType)}
       </div>
+
+      ${shapeType === 'rectangle' ? `
+        <div class="gn-section">
+          <div class="gn-tile-grid cols-2" role="group" aria-label="${tr('Shape mode', 'حالت شکل')}">
+            <button type="button" class="gn-icon-tile mode-toggle-btn ${!s.rectangleSquareMode ? 'active' : ''}" data-rectangle-mode="rectangle" aria-pressed="${!s.rectangleSquareMode}" title="${tr('Free rectangle proportions', 'مستطیل با ابعاد آزاد')}">
+              <span class="gn-tile-icon">${getIconSvg('rectFree', 20)}</span>
+              <span class="gn-tile-label">${tr('Rectangle', 'مستطیل')}</span>
+            </button>
+            <button type="button" class="gn-icon-tile mode-toggle-btn ${s.rectangleSquareMode ? 'active' : ''}" data-rectangle-mode="square" aria-pressed="${Boolean(s.rectangleSquareMode)}" title="${tr('Constrain width and height to a perfect square while drawing', 'قفل نسبت ۱:۱ برای رسم مربع کامل')}">
+              <span class="gn-tile-icon">${getIconSvg('rectSquare', 20)}</span>
+              <span class="gn-tile-label">${tr('Square', 'مربع')}</span>
+            </button>
+          </div>
+        </div>
+        <div class="gn-divider"></div>
+      ` : ''}
 
       ${shapeType === 'ellipse' ? `
         <div class="gn-section">
@@ -2558,12 +2601,13 @@ export class ToolbarComponent {
         <div class="gn-section gn-settings-list">
           <span class="gn-section-label" style="margin-bottom:4px; display:block;">${tr('Settings', 'تنظیمات')}</span>
           ${hasClosedArea ? `
-            <button type="button" class="gn-setting-row" data-shape-outline-toggle aria-pressed="${s.shapeOutline !== false}">
+            <button type="button" class="gn-setting-row" data-shape-highlight-toggle aria-pressed="${Boolean(s.shapeHighlightMode)}"
+                    title="${tr('Hide shape border and render interior fill like a translucent highlighter', 'حذف حاشیه شکل و هایلایت شفاف داخل آن')}">
               <span class="gn-setting-label">
-                ${getIconSvg('outlineOn', 15)}
-                <span>${tr('Shape Border (Outline)', 'حاشیه و کادر دور شکل')}</span>
+                ${getIconSvg('highlighter', 15)}
+                <span>${tr('Highlight Mode', 'حالت هایلایتر')}</span>
               </span>
-              <span class="gn-switch ${s.shapeOutline !== false ? 'is-on' : ''}">
+              <span class="gn-switch ${s.shapeHighlightMode ? 'is-on' : ''}">
                 <span class="gn-switch-thumb"></span>
               </span>
             </button>
@@ -3131,19 +3175,57 @@ export class ToolbarComponent {
       }
     };
 
-    const applyShapeOutline = (el: Element, on: boolean) => {
+    const applyShapeHighlightMode = (el: Element, on: boolean) => {
       const target = this.resolveShapeCardTarget(el);
       if (!target) return;
-      store.updateShapeToolSettings(target.shapeTool, { shapeOutline: on }, target.slotId);
+      const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
+      if (on) {
+        const nextFillColor = cur.shapeFillColor === 'transparent'
+          ? (cur.shapeColor || '#fef08a')
+          : cur.shapeFillColor;
+        const curOp = cur.shapeFillOpacity ?? 1.0;
+        const nextFillOpacity = (curOp >= 0.85 || curOp <= 0.05) ? 0.35 : curOp;
+        store.updateShapeToolSettings(
+          target.shapeTool,
+          {
+            shapeHighlightMode: true,
+            shapeOutline: false,
+            shapeFillColor: nextFillColor,
+            shapeFillOpacity: nextFillOpacity,
+          },
+          target.slotId
+        );
+      } else {
+        store.updateShapeToolSettings(
+          target.shapeTool,
+          { shapeHighlightMode: false, shapeOutline: true },
+          target.slotId
+        );
+      }
       this.updateIndicators();
 
       const doc = store.activeDocument;
       if (doc && store.selectedAnnotationIds.size > 0) {
         for (const pageIdx in doc.annotations) {
           doc.annotations[pageIdx].forEach(ann => {
-            if (store.selectedAnnotationIds.has(ann.id) && 'outline' in ann) {
+            if (
+              store.selectedAnnotationIds.has(ann.id) &&
+              (ann.type === 'rectangle' || ann.type === 'ellipse' || ann.type === 'polygon' || ann.type === 'freeform-shape')
+            ) {
               const prev = { ...ann };
-              const next = { ...ann, outline: on };
+              const next = on
+                ? {
+                    ...ann,
+                    highlightMode: true,
+                    outline: false,
+                    fillColor: (!ann.fillColor || ann.fillColor === 'transparent')
+                      ? (ann.strokeColor || '#fef08a')
+                      : ann.fillColor,
+                    fillOpacity: ((ann.fillOpacity ?? 1.0) >= 0.85 || (ann.fillOpacity ?? 1.0) <= 0.05)
+                      ? 0.35
+                      : ann.fillOpacity,
+                  }
+                : { ...ann, highlightMode: false, outline: true };
               history.execute(new ModifyAnnotationCommand(parseInt(pageIdx, 10), prev, next));
             }
           });
@@ -3157,7 +3239,7 @@ export class ToolbarComponent {
       if (!target) return;
       const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
       const nextFillOp = (color !== 'transparent' && (cur.shapeFillOpacity ?? 1) === 0)
-        ? 1.0
+        ? (cur.shapeHighlightMode ? 0.35 : 1.0)
         : (cur.shapeFillOpacity ?? 1.0);
       store.updateShapeToolSettings(target.shapeTool, { shapeFillColor: color, shapeFillOpacity: nextFillOp }, target.slotId);
       this.updateIndicators();
@@ -3269,6 +3351,17 @@ export class ToolbarComponent {
       });
     });
 
+    this._container.querySelectorAll('[data-rectangle-mode]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = el.getAttribute('data-rectangle-mode');
+        const target = this.resolveShapeCardTarget(el);
+        if (!target || target.shapeTool !== 'rectangle') return;
+        store.updateShapeToolSettings('rectangle', { rectangleSquareMode: mode === 'square' }, target.slotId);
+        this.updateIndicators();
+      });
+    });
+
     this._container.querySelectorAll('[data-ellipse-mode]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -3288,13 +3381,13 @@ export class ToolbarComponent {
       });
     });
 
-    this._container.querySelectorAll('[data-shape-outline-toggle]').forEach(el => {
+    this._container.querySelectorAll('[data-shape-highlight-toggle]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const target = this.resolveShapeCardTarget(el);
         if (!target) return;
         const cur = store.getEffectiveShapeSettings(target.shapeTool, target.slotId);
-        applyShapeOutline(el, cur.shapeOutline === false);
+        applyShapeHighlightMode(el, !cur.shapeHighlightMode);
       });
     });
 
@@ -3572,7 +3665,7 @@ export class ToolbarComponent {
       store.clearSelection();
     });
 
-    // My Colors: "+" opens a native color picker whose choice is saved to
+    // My Colors: "+" opens our custom color picker whose choice is saved to
     // the shared palette; right-click on ANY swatch removes it.
     this._container.querySelectorAll<HTMLElement>('[data-add-palette-trigger]').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -3580,11 +3673,10 @@ export class ToolbarComponent {
         const input = btn.parentElement?.querySelector<HTMLInputElement>('[data-add-palette-input]')
           ?? btn.nextElementSibling as HTMLInputElement | null;
         if (!input) return;
-        try {
-          const picker = input as HTMLInputElement & { showPicker?: () => void };
-          if (typeof picker.showPicker === 'function') picker.showPicker();
-          else input.click();
-        } catch { input.click(); }
+        openCustomColorPickerForInput(input, btn, {
+          commitOnly: true,
+          title: tr('Add to My Colors', 'افزودن به رنگ‌های من'),
+        });
       });
     });
     this._container.querySelectorAll<HTMLInputElement>('[data-add-palette-input]').forEach(input => {

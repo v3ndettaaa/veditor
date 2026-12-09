@@ -259,6 +259,7 @@ export class FloatingPropsBarComponent {
     const currentWidth = Math.round(Number(first.strokeWidth || first.fontSize || 3));
     const currentOpacity = Math.round((first.opacity ?? 1.0) * 100);
     const hasFill = Boolean(first.fillColor && first.fillColor !== 'transparent');
+    const isHighlightShape = isShape && first.highlightMode === true;
     const firstShapeSettings = isShapeTool(first.type) ? store.getShapeToolSettings(first.type) : store.toolSettings;
     const currentFillColor = hasFill ? first.fillColor : (first.strokeColor || firstShapeSettings.shapeColor || '#6366f1');
     const currentFillOpacity = hasFill
@@ -314,6 +315,10 @@ export class FloatingPropsBarComponent {
         ${isShape ? `
           <div class="props-bar-divider"></div>
           <div class="props-bar-group props-slider-group">
+            <button class="props-pill-btn ${isHighlightShape ? 'active' : ''}" id="fp-highlight-mode-btn"
+                    title="${tr('Highlight Mode (borderless translucent highlight fill)', 'حالت هایلایتر (حذف کادر و هایلایت شفاف داخل شکل)')}">
+              ${tr('Highlight', 'هایلایت')}
+            </button>
             <button class="props-pill-btn ${hasFill ? 'active' : ''}" id="fp-fill-toggle" title="${tr('Toggle interior fill', 'فعال/غیرفعال کردن رنگ داخل شکل')}">
               ${tr('Fill', 'داخل')}
             </button>
@@ -547,6 +552,34 @@ export class FloatingPropsBarComponent {
       e.stopPropagation();
       const val = parseFloat((e.target as HTMLInputElement).value);
       if (Number.isFinite(val)) applyGeneralOpacity(val, false);
+    });
+
+    // Highlight Mode quick toggle
+    const hlModeBtn = this._container.querySelector<HTMLButtonElement>('#fp-highlight-mode-btn');
+    hlModeBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const currentSelected = this.getSelectedAnnotations();
+      currentSelected.forEach(ann => {
+        if (ann.type !== 'rectangle' && ann.type !== 'ellipse' && ann.type !== 'polygon' && ann.type !== 'freeform-shape') {
+          return;
+        }
+        const a = ann as any;
+        const nextOn = a.highlightMode !== true;
+        if (nextOn) {
+          const nextFill = (!a.fillColor || a.fillColor === 'transparent')
+            ? (a.strokeColor || '#fef08a')
+            : a.fillColor;
+          const curOp = a.fillOpacity ?? 1.0;
+          const nextOp = (curOp >= 0.85 || curOp <= 0.05) ? 0.35 : curOp;
+          const next = { ...a, highlightMode: true, outline: false, fillColor: nextFill, fillOpacity: nextOp, updatedAt: Date.now() };
+          history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+        } else {
+          const next = { ...a, highlightMode: false, outline: true, updatedAt: Date.now() };
+          history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+        }
+      });
+      store.setActivePageIndex(pageIndex);
+      this.renderContent();
     });
 
     // Shape Fill Toggle, Fill Color Picker, and Independent Fill Opacity Slider + Number Input

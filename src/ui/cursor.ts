@@ -161,25 +161,51 @@ function buildRectangleSvg(
   return { svg, sizeW, sizeH, hotspotX: cx, hotspotY: cy };
 }
 
+export function computeChiselCursorGeometry(
+  hPx: number,
+  maxCssPx: number
+): {
+  sizeW: number;
+  sizeH: number;
+  cx: number;
+  cy: number;
+  points: Array<[number, number]>;
+} {
+  const h = Math.max(10, Math.min(maxCssPx - 10, hPx));
+  const w = Math.max(6, Math.min(maxCssPx - 16, Math.round(h * 0.36)));
+  const slant = Math.max(3, Math.round(h * 0.22));
+  const bevel = Math.max(2, Math.round(w * 0.42));
+  const spanW = w + slant;
+  const sizeW = Math.ceil(spanW) + 10;
+  const sizeH = Math.ceil(h) + 10;
+  const cx = sizeW / 2;
+  const cy = sizeH / 2;
+  const hw = w / 2;
+  const hh = h / 2;
+  const hs = slant / 2;
+
+  const points: Array<[number, number]> = [
+    [cx - hw + hs, cy - hh],
+    [cx + hw + hs, cy - hh + bevel],
+    [cx + hw - hs, cy + hh],
+    [cx - hw - hs, cy + hh - bevel],
+  ];
+  return { sizeW, sizeH, cx, cy, points };
+}
+
 function buildChiselSvg(
   hPx: number,
   ink: string,
   alpha: number,
   maxCssPx: number
 ): { svg: string; sizeW: number; sizeH: number; hotspotX: number; hotspotY: number } {
-  const h = Math.max(8, Math.min(maxCssPx - 10, hPx));
-  const w = Math.max(6, Math.min(maxCssPx - 10, Math.round(h * 0.38)));
-  const sizeW = Math.ceil(w) + 8;
-  const sizeH = Math.ceil(h) + 8;
-  const x = (sizeW - w) / 2;
-  const y = (sizeH - h) / 2;
-  const cx = sizeW / 2;
-  const cy = sizeH / 2;
+  const { sizeW, sizeH, cx, cy, points } = computeChiselCursorGeometry(hPx, maxCssPx);
+  const ptsAttr = points.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
   const { fillInk, fillAlpha } = resolveHighlighterCursorPaint(ink, alpha);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${sizeW}" height="${sizeH}" viewBox="0 0 ${sizeW} ${sizeH}">` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fillInk}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.5"/>` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#0f172a" stroke-width="0.95" stroke-opacity="0.58"/>` +
+    `<polygon points="${ptsAttr}" fill="${fillInk}" fill-opacity="${fillAlpha}" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.55" stroke-linejoin="round"/>` +
+    `<polygon points="${ptsAttr}" fill="none" stroke="#0f172a" stroke-width="0.95" stroke-opacity="0.62" stroke-linejoin="round"/>` +
     `<circle cx="${cx}" cy="${cy}" r="0.85" fill="#0f172a" fill-opacity="0.58"/>` +
     `</svg>`;
   return { svg, sizeW, sizeH, hotspotX: cx, hotspotY: cy };
@@ -403,19 +429,12 @@ function rectangleCursor(hPx: number, ink: string, alpha: number): string {
   );
 }
 
-/** A crisp straight rectangular chisel-tip highlighter cursor matching the tip profile. */
+/** A slanted chisel-tip highlighter cursor matching the beveled chisel profile. */
 function chiselCursor(hPx: number, ink: string, alpha: number): string {
   const maxCssPx = effectiveMaxCssCursorPx();
-  const h = Math.max(8, Math.min(maxCssPx - 10, hPx));
-  const w = Math.max(6, Math.min(maxCssPx - 10, Math.round(h * 0.38)));
-  const sizeW = Math.ceil(w) + 8;
-  const sizeH = Math.ceil(h) + 8;
-  const x = (sizeW - w) / 2;
-  const y = (sizeH - h) / 2;
-  const cx = sizeW / 2;
-  const cy = sizeH / 2;
+  const { sizeW, sizeH, cx, cy, points } = computeChiselCursorGeometry(hPx, maxCssPx);
   const { fillInk, fillAlpha, modeKey } = resolveHighlighterCursorPaint(ink, alpha);
-  const key = `chisel|${w}x${Math.round(h * 2)}|${fillInk}|${fillAlpha.toFixed(2)}|${modeKey}`;
+  const key = `chisel-poly|${sizeW}x${sizeH}|${fillInk}|${fillAlpha.toFixed(2)}|${modeKey}`;
   return renderPngCursor(
     key,
     sizeW,
@@ -425,18 +444,23 @@ function chiselCursor(hPx: number, ink: string, alpha: number): string {
     (ctx) => {
       const traceChisel = () => {
         ctx.beginPath();
-        ctx.rect(x, y, w, h);
+        ctx.moveTo(points[0][0], points[0][1]);
+        for (let i = 1; i < points.length; i++) {
+          ctx.lineTo(points[i][0], points[i][1]);
+        }
+        ctx.closePath();
       };
       ctx.save();
+      ctx.lineJoin = 'round';
       traceChisel();
       ctx.globalAlpha = fillAlpha;
       ctx.fillStyle = fillInk;
       ctx.fill();
-      ctx.globalAlpha = 0.5;
+      ctx.globalAlpha = 0.55;
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.globalAlpha = 0.58;
+      ctx.globalAlpha = 0.62;
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 0.95;
       ctx.stroke();

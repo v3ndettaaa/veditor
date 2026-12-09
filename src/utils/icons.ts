@@ -41,25 +41,23 @@ export function renderInkToolIconSvg(
   const safeColor = sanitizeSvgColorAttr(color, fallback);
   const lum = getHexRelativeLuminance(safeColor);
   const isLight = lum !== null && lum >= 0.62;
-  const isDark = lum !== null && lum <= 0.06;
+  const isDark = lum !== null && lum <= 0.04;
   const contrastClass = isLight ? ' is-light-ink' : isDark ? ' is-dark-ink' : '';
   const body = tool === 'pen'
     ? '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/>'
     : '<path d="m9 11-6 6v3h3l6-6"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>';
 
   const outlineLayer = isLight
-    ? `<g class="ink-icon-contrast-outline" stroke="rgba(15,23,42,0.42)" stroke-width="${(strokeWidth + 1.15).toFixed(2)}" fill="none">${body}</g>`
-    : isDark
-      ? `<g class="ink-icon-contrast-outline ink-icon-contrast-dark" stroke-width="${(strokeWidth + 0.95).toFixed(2)}" fill="none">${body}</g>`
-      : '';
+    ? `<g class="ink-icon-contrast-outline" stroke="rgba(15,23,42,0.52)" stroke-width="${(strokeWidth + 1.35).toFixed(2)}" fill="none">${body}</g>`
+    : '';
 
-  return `<svg class="tool-ink-icon tool-ink-icon-${tool}${contrastClass}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${outlineLayer}<g stroke="${safeColor}" stroke-width="${strokeWidth}">${body}</g></svg>`;
+  return `<svg class="tool-ink-icon tool-ink-icon-${tool}${contrastClass}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${outlineLayer}<g class="ink-icon-body" stroke="${safeColor}" stroke-width="${strokeWidth}">${body}</g></svg>`;
 }
 
 /**
  * Renders a crisp SVG icon for a shape tool directly displaying its configured
- * stroke color, stroke style, fill color, fill opacity, outline toggle, and
- * corner radius on the icon itself.
+ * stroke color, stroke style, fill color, fill opacity, highlight/outline mode,
+ * square/circle mode, and corner radius on the icon itself.
  */
 export function renderShapeToolIconSvg(
   tool: ShapeToolType,
@@ -70,7 +68,8 @@ export function renderShapeToolIconSvg(
   const strokeColor = sanitizeSvgColorAttr(style.shapeColor, '#ef4444');
   const fillRaw = sanitizeSvgColorAttr(style.shapeFillColor, 'transparent');
   const fillOpacity = Math.max(0, Math.min(1, Number.isFinite(style.shapeFillOpacity) ? Number(style.shapeFillOpacity) : 1));
-  const outlineOn = style.shapeOutline !== false;
+  const highlightOn = style.shapeHighlightMode === true && tool !== 'line' && tool !== 'arrow';
+  const outlineOn = !highlightOn && style.shapeOutline !== false;
   const strokeStyle = style.shapeStyle || 'solid';
   const cornerRadius = Math.max(0, Number.isFinite(style.shapeCornerRadius) ? Number(style.shapeCornerRadius) : 0);
 
@@ -81,21 +80,52 @@ export function renderShapeToolIconSvg(
         ? ' stroke-dasharray="0.6 3.2"'
         : '';
 
+  const effectiveFillColor = highlightOn
+    ? (fillRaw.toLowerCase() !== 'transparent' ? fillRaw : strokeColor)
+    : fillRaw;
+  const hasVisibleFill = highlightOn || (fillRaw.toLowerCase() !== 'transparent' && fillOpacity > 0.02);
+  const iconFillOpacity = highlightOn
+    ? Math.max(0.42, Math.min(0.75, fillOpacity > 0.02 ? fillOpacity : 0.45))
+    : fillOpacity;
+
+  const isOpenLine = tool === 'line' || tool === 'arrow';
+  const primaryLum = isOpenLine
+    ? getHexRelativeLuminance(strokeColor)
+    : outlineOn
+      ? getHexRelativeLuminance(strokeColor)
+      : (hasVisibleFill ? getHexRelativeLuminance(effectiveFillColor) : null);
+  const isDark = primaryLum !== null && primaryLum <= 0.04;
+  const isLight = primaryLum !== null && primaryLum >= 0.68;
+  const contrastClass = isDark ? ' is-dark-shape' : isLight ? ' is-light-shape' : '';
+  const renderShapeContrastLayer = (geom: string, outlineW: number): string =>
+    isLight
+      ? `<g class="shape-icon-contrast-outline shape-icon-contrast-light" fill="none" stroke-width="${outlineW.toFixed(2)}">${geom}</g>`
+      : '';
+
   if (tool === 'line') {
-    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"${dashAttr}><line x1="4" y1="20" x2="20" y2="4"/></svg>`;
+    const geom = `<line x1="4" y1="20" x2="20" y2="4"${dashAttr}/>`;
+    const contrastLayer = renderShapeContrastLayer(geom, 3.15);
+    return `<svg class="tool-shape-icon${contrastClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${contrastLayer}<g class="shape-icon-stroke" stroke="${strokeColor}" stroke-width="2.25">${geom}</g></svg>`;
   }
 
   if (tool === 'arrow') {
-    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${strokeColor}" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="19" x2="18.5" y2="5.5"${dashAttr}/><polyline points="10 5 19 5 19 14"/></svg>`;
+    const geom = `<line x1="5" y1="19" x2="18.5" y2="5.5"${dashAttr}/><polyline points="10 5 19 5 19 14"/>`;
+    const contrastLayer = renderShapeContrastLayer(geom, 3.15);
+    return `<svg class="tool-shape-icon${contrastClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${contrastLayer}<g class="shape-icon-stroke" stroke="${strokeColor}" stroke-width="2.25">${geom}</g></svg>`;
   }
 
-  const hasVisibleFill = fillRaw.toLowerCase() !== 'transparent' && fillOpacity > 0.02;
+  const shapeElClassAttr = isDark
+    ? ` class="${outlineOn ? 'shape-icon-stroke' : 'shape-icon-fill-only'}"`
+    : '';
+
   const fillAttr = hasVisibleFill
-    ? `fill="${fillRaw}" fill-opacity="${Number(fillOpacity.toFixed(3))}"`
+    ? `fill="${effectiveFillColor}" fill-opacity="${Number(iconFillOpacity.toFixed(3))}"`
     : 'fill="none"';
 
   let strokeAttrs: string;
-  if (outlineOn) {
+  if (highlightOn) {
+    strokeAttrs = 'stroke="none"';
+  } else if (outlineOn) {
     strokeAttrs = `stroke="${strokeColor}" stroke-width="2.15"${dashAttr}`;
   } else if (hasVisibleFill) {
     strokeAttrs = fillOpacity < 0.2
@@ -107,18 +137,37 @@ export function renderShapeToolIconSvg(
 
   if (tool === 'rectangle') {
     const rx = cornerRadius > 0 ? Math.min(5, 1.8 + cornerRadius * 0.14).toFixed(1) : '2.2';
-    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="${rx}" ${fillAttr} ${strokeAttrs}/></svg>`;
+    const rectGeom = style.rectangleSquareMode
+      ? `x="4.5" y="4.5" width="15" height="15" rx="${rx}"`
+      : `x="3.5" y="4.5" width="17" height="15" rx="${rx}"`;
+    const contrastLayer = renderShapeContrastLayer(
+      `<rect ${rectGeom}${outlineOn ? dashAttr : ''}/>`,
+      2.95
+    );
+    return `<svg class="tool-shape-icon${contrastClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${contrastLayer}<rect${shapeElClassAttr} ${rectGeom} ${fillAttr} ${strokeAttrs}/></svg>`;
   }
 
   if (tool === 'ellipse') {
     if (style.ellipseCircleMode) {
-      return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2" ${fillAttr} ${strokeAttrs}/></svg>`;
+      const contrastLayer = renderShapeContrastLayer(
+        `<circle cx="12" cy="12" r="8.2"${outlineOn ? dashAttr : ''}/>`,
+        2.95
+      );
+      return `<svg class="tool-shape-icon${contrastClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${contrastLayer}<circle${shapeElClassAttr} cx="12" cy="12" r="8.2" ${fillAttr} ${strokeAttrs}/></svg>`;
     }
-    return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9" ry="7.2" ${fillAttr} ${strokeAttrs}/></svg>`;
+    const contrastLayer = renderShapeContrastLayer(
+      `<ellipse cx="12" cy="12" rx="9" ry="7.2"${outlineOn ? dashAttr : ''}/>`,
+      2.95
+    );
+    return `<svg class="tool-shape-icon${contrastClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${contrastLayer}<ellipse${shapeElClassAttr} cx="12" cy="12" rx="9" ry="7.2" ${fillAttr} ${strokeAttrs}/></svg>`;
   }
 
   // polygon / freeform-shape
-  return `<svg class="tool-shape-icon" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2.8 21 9 17.6 20 6.4 20 3 9" ${fillAttr} ${strokeAttrs}/></svg>`;
+  const contrastLayer = renderShapeContrastLayer(
+    `<polygon points="12 2.8 21 9 17.6 20 6.4 20 3 9"${outlineOn ? dashAttr : ''}/>`,
+    2.95
+  );
+  return `<svg class="tool-shape-icon${contrastClass}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${contrastLayer}<polygon${shapeElClassAttr} points="12 2.8 21 9 17.6 20 6.4 20 3 9" ${fillAttr} ${strokeAttrs}/></svg>`;
 }
 
 export function getIconSvg(name: string, size = 18, strokeWidth = 2): string {
@@ -219,6 +268,8 @@ export function getIconSvg(name: string, size = 18, strokeWidth = 2): string {
     chevronRight: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
     ellipseOval: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="9.2" ry="6.2"/></svg>`,
     ellipseCircle: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/></svg>`,
+    rectFree: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5.5" width="18" height="13" rx="2.2"/></svg>`,
+    rectSquare: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4.5" width="15" height="15" rx="2.2"/></svg>`,
     bookmark: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
     bookmarkFilled: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
     bookmarkPlus: `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>`,

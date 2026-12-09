@@ -93,6 +93,17 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
     case 'eraser':
       return ['eraserMode', 'eraserWidth', 'eraserCursor'];
     case 'rectangle':
+      return [
+        'shapeColor',
+        'shapeFillColor',
+        'shapeFillOpacity',
+        'shapeWidth',
+        'shapeOutline',
+        'shapeHighlightMode',
+        'shapeStyle',
+        'shapeCornerRadius',
+        'rectangleSquareMode',
+      ];
     case 'polygon':
     case 'freeform-shape':
       return [
@@ -101,6 +112,7 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
         'shapeFillOpacity',
         'shapeWidth',
         'shapeOutline',
+        'shapeHighlightMode',
         'shapeStyle',
         'shapeCornerRadius',
       ];
@@ -111,6 +123,7 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
         'shapeFillOpacity',
         'shapeWidth',
         'shapeOutline',
+        'shapeHighlightMode',
         'shapeStyle',
         'ellipseCircleMode',
       ];
@@ -143,8 +156,10 @@ export function getGroupSettingKeys(group: string): Array<keyof ToolSettings> {
       'shapeFillOpacity',
       'shapeWidth',
       'shapeOutline',
+      'shapeHighlightMode',
       'shapeStyle',
       'shapeCornerRadius',
+      'rectangleSquareMode',
       'ellipseCircleMode',
     ];
   }
@@ -448,8 +463,17 @@ export function formatSlotSummary(
     case 'arrow':
     case 'polygon':
     case 'freeform-shape':
+      if (slot.tool === 'rectangle' && s.rectangleSquareMode) {
+        parts.push(lang === 'fa' ? 'مربع' : 'Square');
+      }
       if (slot.tool === 'ellipse' && s.ellipseCircleMode) {
         parts.push(lang === 'fa' ? 'دایره' : 'Circle');
+      }
+      if (
+        (slot.tool === 'rectangle' || slot.tool === 'ellipse' || slot.tool === 'polygon' || slot.tool === 'freeform-shape') &&
+        s.shapeHighlightMode
+      ) {
+        parts.push(lang === 'fa' ? 'هایلایت' : 'Highlight');
       }
       if (s.shapeWidth !== undefined) parts.push(`${s.shapeWidth}px`);
       if (s.shapeStyle && s.shapeStyle !== 'solid') {

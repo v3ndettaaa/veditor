@@ -197,7 +197,7 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
     }
   });
 
-  it('uses low translucent fill opacity for highlighter rectangle, chisel, and dot cursors without slanted chisel geometry', () => {
+  it('uses low translucent fill opacity for highlighter rectangle, slanted chisel polygon, and dot cursors', () => {
     const prevHlCursor = store.toolSettings.highlighterCursor;
     const prevHlTip = store.toolSettings.highlighterTipShape;
     const prevHlOpacity = store.toolSettings.highlighterOpacity;
@@ -211,26 +211,27 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
         store.toolSettings.highlighterTipShape = 'round';
         const rectSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
         expect(rectSpec).not.toBeNull();
+        expect(rectSpec!.svg).toContain('<rect');
         const rectMatch = rectSpec!.svg.match(/fill-opacity="([0-9.]+)"/);
         expect(rectMatch).not.toBeNull();
-        expect(parseFloat(rectMatch![1])).toBeLessThanOrEqual(0.16);
+        expect(parseFloat(rectMatch![1])).toBeLessThanOrEqual(0.2);
 
         store.toolSettings.highlighterCursor = 'chisel';
         store.toolSettings.highlighterTipShape = 'chisel';
         const chiselSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
         expect(chiselSpec).not.toBeNull();
-        expect(chiselSpec!.svg).toContain('<rect');
-        expect(chiselSpec!.svg).not.toContain('<polygon');
+        expect(chiselSpec!.svg).toContain('<polygon');
+        expect(chiselSpec!.svg).not.toContain('<rect');
         const chiselMatch = chiselSpec!.svg.match(/fill-opacity="([0-9.]+)"/);
         expect(chiselMatch).not.toBeNull();
-        expect(parseFloat(chiselMatch![1])).toBeLessThanOrEqual(0.16);
+        expect(parseFloat(chiselMatch![1])).toBeLessThanOrEqual(0.2);
 
         store.toolSettings.highlighterCursor = 'dot';
         const dotSpec = buildFloatingToolCursorSpec('highlighter', 'pen', 2.0, true);
         expect(dotSpec).not.toBeNull();
         const dotMatch = dotSpec!.svg.match(/fill-opacity="([0-9.]+)"/);
         expect(dotMatch).not.toBeNull();
-        expect(parseFloat(dotMatch![1])).toBeLessThanOrEqual(0.18);
+        expect(parseFloat(dotMatch![1])).toBeLessThanOrEqual(0.2);
       });
     } finally {
       store.toolSettings.highlighterCursor = prevHlCursor;

@@ -24,13 +24,110 @@ import { showToast } from '../ui/components/toast';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
 import { isDesktop } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
-import type { DocumentSession } from '../core/types';
+import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
 import { nativeSaveAsDialog, nativeWriteFile } from './native-fs';
 import { tr } from '../ui/i18n';
 
+interface SavedDocumentSnapshot {
+  annotations: Record<number, Annotation[]>;
+  userBookmarks: UserBookmarkItem[];
+  formValues: Record<string, string | boolean>;
+  pages: PageInfo[];
+  pageCount: number;
+  notebook?: NotebookSpec;
+  name: string;
+  fileData: Uint8Array;
+  lastSavedAt: number;
+}
+
 const fileHandles = new Map<string, any>();
 const activeSavesByDocId = new Set<string>();
+const savedSnapshots = new Map<string, SavedDocumentSnapshot>();
+const discardedDocIds = new Set<string>();
 let pendingSessionPersist: Promise<void> = Promise.resolve();
+
+function cloneSnapshotData<T>(val: T): T {
+  try {
+    return structuredClone(val);
+  } catch {
+    return JSON.parse(JSON.stringify(val));
+  }
+}
+
+/**
+ * Records a clean baseline snapshot of the document at open or after a successful Save,
+ * so discarding unsaved changes rolls back IndexedDB and in-memory state cleanly.
+ */
+export function captureSavedSnapshot(doc: DocumentSession): void {
+  if (!doc || doc.readOnly || !doc.fileData) return;
+  discardedDocIds.delete(doc.id);
+  const cleanTimestamp = doc.lastSavedAt ?? doc.createdAt ?? Date.now();
+  savedSnapshots.set(doc.id, {
+    annotations: cloneSnapshotData(doc.annotations || {}),
+    userBookmarks: cloneSnapshotData(doc.userBookmarks || []),
+    formValues: cloneSnapshotData(doc.formValues || {}),
+    pages: cloneSnapshotData(doc.pages || []),
+    pageCount: doc.pageCount,
+    notebook: doc.notebook ? cloneSnapshotData(doc.notebook) : undefined,
+    name: doc.name,
+    fileData: doc.fileData,
+    lastSavedAt: cleanTimestamp
+  });
+}
+
+export function forgetSavedSnapshot(docId: string): void {
+  savedSnapshots.delete(docId);
+}
+
+export function wasDocumentDiscarded(docId: string): boolean {
+  return discardedDocIds.has(docId);
+}
+
+export function clearDiscardedFlag(docId: string): void {
+  discardedDocIds.delete(docId);
+}
+
+/**
+ * Discards all unsaved edits for `docId`: cancels pending autosave timers,
+ * reverts in-memory state + IndexedDB back to the last explicitly saved snapshot,
+ * and marks the doc discarded so tab-close handlers never re-flush dirty state.
+ */
+export async function discardDocumentChanges(docId: string): Promise<boolean> {
+  discardedDocIds.add(docId);
+  cancelPendingAutoSave(docId);
+  await pendingSessionPersist.catch(() => {});
+
+  const snapshot = savedSnapshots.get(docId);
+  const doc =
+    store.openDocuments.get(docId) ??
+    (store.activeDocument?.id === docId ? store.activeDocument : undefined);
+
+  if (!snapshot || !doc) {
+    return false;
+  }
+
+  const revertedAnnotations = cloneSnapshotData(snapshot.annotations);
+  const revertedBookmarks = cloneSnapshotData(snapshot.userBookmarks);
+  const revertedFormValues = cloneSnapshotData(snapshot.formValues);
+  const revertedPages = cloneSnapshotData(snapshot.pages);
+  const revertedNotebook = snapshot.notebook ? cloneSnapshotData(snapshot.notebook) : undefined;
+
+  doc.annotations = revertedAnnotations;
+  doc.userBookmarks = revertedBookmarks;
+  doc.formValues = revertedFormValues;
+  doc.pages = revertedPages;
+  doc.pageCount = snapshot.pageCount;
+  doc.notebook = revertedNotebook;
+  doc.name = snapshot.name;
+  doc.fileData = snapshot.fileData;
+  doc.lastSavedAt = snapshot.lastSavedAt;
+  doc.lastModifiedAt = snapshot.lastSavedAt;
+  doc.activePageIndex = Math.min(Math.max(0, doc.activePageIndex || 0), Math.max(0, snapshot.pageCount - 1));
+
+  await saveDocumentSession(doc, { includeBytes: true });
+  savedSnapshots.delete(docId);
+  return true;
+}
 
 function showSaveLoadingOverlay(
   filename: string,
@@ -277,6 +374,9 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
     // Advance lastSavedAt ONLY to the snapshot timestamp we exported. If the user
     // drew another stroke mid-export, lastModifiedAt > lastSavedAt stays true!
     doc.lastSavedAt = Math.max(doc.lastSavedAt ?? 0, snapshotModifiedAt);
+    if ((doc.lastModifiedAt ?? 0) <= doc.lastSavedAt) {
+      captureSavedSnapshot(doc);
+    }
     await saveDocumentSession(doc, { includeBytes: true });
     store.notify();
     return true;
@@ -391,6 +491,7 @@ export async function saveActiveDocument(): Promise<boolean> {
       const now = Date.now();
       doc.lastModifiedAt = now;
       doc.lastSavedAt = now;
+      captureSavedSnapshot(doc);
       persistSessionInBackground(doc);
       showToast(tr('Saved to Library', 'در کتابخانه ذخیره شد'), 'success');
       store.notify();
@@ -405,6 +506,7 @@ export async function saveActiveDocument(): Promise<boolean> {
         const now = Date.now();
         doc.lastModifiedAt = now;
         doc.lastSavedAt = now;
+        captureSavedSnapshot(doc);
         showToast(tr('Saved', 'ذخیره شد'), 'success');
         persistSessionInBackground(doc);
       } else {
@@ -424,6 +526,7 @@ export async function saveActiveDocument(): Promise<boolean> {
       doc.lastModifiedAt = now;
       if (wrote) {
         doc.lastSavedAt = now;
+        captureSavedSnapshot(doc);
         showToast(tr('Saved directly to original file', 'مستقیماً در فایل اصلی ذخیره شد'), 'success');
       } else {
         showToast(tr('Saved in session', 'در نشست برنامه ذخیره شد'), 'success');
@@ -434,6 +537,7 @@ export async function saveActiveDocument(): Promise<boolean> {
       const now = Date.now();
       doc.lastModifiedAt = now;
       doc.lastSavedAt = now;
+      captureSavedSnapshot(doc);
       showToast(tr('Saved', 'ذخیره شد'), 'success');
       persistSessionInBackground(doc);
     }

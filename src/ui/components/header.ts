@@ -7,7 +7,13 @@ import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { escapeHtml } from '../../utils/html';
-import { saveActiveDocument, saveActiveDocumentAs, isDocumentDirty, forgetFileHandle } from '../../io/save';
+import {
+  saveActiveDocument,
+  saveActiveDocumentAs,
+  isDocumentDirty,
+  forgetFileHandle,
+  discardDocumentChanges
+} from '../../io/save';
 import { openPrintDialog } from './print-dialog';
 import { isFullscreen, toggleFullscreen, initFullscreenSync } from '../fullscreen';
 import { showToast } from './toast';
@@ -472,7 +478,10 @@ export class HeaderComponent {
         ` : ''}
 
         <div class="header-save-group" ${!activeDoc || activeReadOnly ? 'style="display:none;"' : ''}>
-          <button id="header-save-btn" class="header-btn header-save-primary" title="${t('header.saveTooltip')}">
+          <button id="header-save-btn"
+                  class="header-btn header-save-primary ${activeDirty ? 'is-dirty' : 'is-clean'}"
+                  ${!activeDirty ? 'disabled aria-disabled="true"' : ''}
+                  title="${activeDirty ? t('header.saveTooltip') : (fa ? 'تغییر ذخیره‌نشده‌ای وجود ندارد' : 'No unsaved changes')}">
             ${getIconSvg('save', 14, 1.85)}
             <span>${t('actions.save')}</span>
           </button>
@@ -555,7 +564,7 @@ export class HeaderComponent {
     });
 
     this._container.querySelector('#header-save-btn')?.addEventListener('click', async () => {
-      if (!store.activeDocument) return;
+      if (!store.activeDocument || !isDocumentDirty(store.activeDocument.id)) return;
       await saveActiveDocument();
     });
 
@@ -704,6 +713,7 @@ export class HeaderComponent {
           : 'This document has unsaved changes. Close without saving?'
       );
       if (!ok) return;
+      await discardDocumentChanges(tabId);
     }
     forgetFileHandle(tabId);
     store.closeDocumentTab(tabId);
@@ -711,14 +721,17 @@ export class HeaderComponent {
 
   private async closeTabsWithConfirm(tabIds: string[]): Promise<void> {
     const fa = store.appSettings.language === 'fa';
-    const dirtyCount = tabIds.filter(isDocumentDirty).length;
-    if (dirtyCount > 0) {
+    const dirtyIds = tabIds.filter(isDocumentDirty);
+    if (dirtyIds.length > 0) {
       const ok = await nativeConfirm(
         fa
-          ? `${dirtyCount} سند دارای تغییرات ذخیره‌نشده هستند. بدون ذخیره‌سازی بسته شوند؟`
-          : `${dirtyCount} document${dirtyCount > 1 ? 's' : ''} have unsaved changes. Close without saving?`
+          ? `${dirtyIds.length} سند دارای تغییرات ذخیره‌نشده هستند. بدون ذخیره‌سازی بسته شوند؟`
+          : `${dirtyIds.length} document${dirtyIds.length > 1 ? 's' : ''} have unsaved changes. Close without saving?`
       );
       if (!ok) return;
+      for (const dirtyId of dirtyIds) {
+        await discardDocumentChanges(dirtyId);
+      }
     }
     for (const tabId of tabIds) {
       forgetFileHandle(tabId);

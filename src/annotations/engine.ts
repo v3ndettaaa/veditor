@@ -6,12 +6,41 @@
 import { Annotation, BackgroundPattern, BoundingBox, ShapeAnnotation, PenAnnotation } from '../core/types';
 
 /**
+ * Returns true when a closed shape annotation renders in Highlight Mode
+ * (borderless translucent fill composited on the highlighter layer).
+ */
+export function isShapeHighlightMode(
+  ann: Pick<ShapeAnnotation, 'type' | 'highlightMode'>
+): boolean {
+  if (ann.type === 'line' || ann.type === 'arrow') return false;
+  return ann.highlightMode === true;
+}
+
+/**
+ * Returns true when an annotation belongs on the dedicated `.highlighter-canvas`
+ * layer (multiply in light mode, screen in dark OLED mode).
+ */
+export function isHighlighterLayerAnnotation(ann: Annotation): boolean {
+  if (ann.type === 'highlighter') return true;
+  if (
+    ann.type === 'rectangle' ||
+    ann.type === 'ellipse' ||
+    ann.type === 'polygon' ||
+    ann.type === 'freeform-shape'
+  ) {
+    return ann.highlightMode === true;
+  }
+  return false;
+}
+
+/**
  * Whether a shape paints its outline stroke. Lines and arrows ARE their
- * outline, so the toggle only applies to closed shapes (fill-only mode).
+ * outline; Highlight Mode closed shapes suppress their outline border.
  * Pure helper, unit-tested.
  */
-export function shapeHasOutline(ann: Pick<ShapeAnnotation, 'type' | 'outline'>): boolean {
+export function shapeHasOutline(ann: Pick<ShapeAnnotation, 'type' | 'outline' | 'highlightMode'>): boolean {
   if (ann.type === 'line' || ann.type === 'arrow') return true;
+  if (ann.highlightMode === true) return false;
   return ann.outline !== false;
 }
 import { store } from '../core/store';
@@ -126,12 +155,13 @@ export class AnnotationEngine {
     ann: Annotation,
     scale: number = 1.0
   ): void {
+    const onHlLayer = isHighlighterLayerAnnotation(ann);
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     // Calibrated highlighter ink already carries its compositing alpha in RGBA;
     // applying `opacity` again would double-fade it (and diverge from live preview).
-    ctx.globalAlpha = ann.type === 'highlighter' ? 1.0 : (ann.opacity ?? 1.0);
-    if (ann.blendMode && ann.type !== 'highlighter') {
+    ctx.globalAlpha = onHlLayer ? 1.0 : (ann.opacity ?? 1.0);
+    if (ann.blendMode && !onHlLayer) {
       ctx.globalCompositeOperation = ann.blendMode;
     }
     this.renderSingleAnnotation(ctx, ann, scale);
@@ -167,8 +197,9 @@ export class AnnotationEngine {
     const visibleAnnotations = doc.annotations[pageIndex] || [];
 
     for (const ann of visibleAnnotations) {
-      if (filterMode === 'highlighter-only' && ann.type !== 'highlighter') continue;
-      if (filterMode === 'non-highlighter' && ann.type === 'highlighter') continue;
+      const onHlLayer = isHighlighterLayerAnnotation(ann);
+      if (filterMode === 'highlighter-only' && !onHlLayer) continue;
+      if (filterMode === 'non-highlighter' && onHlLayer) continue;
       if (excludeIds && excludeIds.has(ann.id)) continue;
       if (this._editingAnnotationId && ann.id === this._editingAnnotationId && ann.type !== 'sticky-note') continue;
       if (cullBox && ann.box) {
@@ -187,8 +218,8 @@ export class AnnotationEngine {
       ctx.save();
       // Calibrated highlighter ink already carries its compositing alpha in RGBA;
       // applying `opacity` again would double-fade it (and diverge from live preview).
-      ctx.globalAlpha = ann.type === 'highlighter' ? 1.0 : (ann.opacity ?? 1.0);
-      if (ann.blendMode && ann.type !== 'highlighter') {
+      ctx.globalAlpha = onHlLayer ? 1.0 : (ann.opacity ?? 1.0);
+      if (ann.blendMode && !onHlLayer) {
         ctx.globalCompositeOperation = ann.blendMode;
       }
 
@@ -406,11 +437,25 @@ export class AnnotationEngine {
     }
 
     const b = ann.box;
+    const highlightMode = isShapeHighlightMode(ann);
     const outline = shapeHasOutline(ann);
     const fillAlpha = Math.max(0, Math.min(1, ann.fillOpacity ?? 1));
-    const hasFill = Boolean(ann.fillColor && ann.fillColor !== 'transparent' && fillAlpha > 0);
+    const hasFill = highlightMode || Boolean(ann.fillColor && ann.fillColor !== 'transparent' && fillAlpha > 0);
     const fillInterior = () => {
       if (!hasFill) return;
+      if (highlightMode) {
+        const hlBase = (ann.fillColor && ann.fillColor !== 'transparent') ? ann.fillColor : (ann.strokeColor || '#fef08a');
+        const rawAlpha = Math.max(0.05, Math.min(0.95, (ann.fillOpacity ?? 0.35) * (ann.opacity ?? 1.0)));
+        const hlPaint = resolveHighlighterPaint(hlBase, rawAlpha, {
+          darkMode: this.resolveHighlightDarkMode(),
+          blendMode: 'multiply'
+        });
+        ctx.save();
+        ctx.fillStyle = hlPaint.rgbaColor;
+        ctx.fill();
+        ctx.restore();
+        return;
+      }
       ctx.save();
       ctx.globalAlpha *= fillAlpha;
       ctx.fillStyle = ann.fillColor;

@@ -1266,11 +1266,176 @@ const DEFAULT_HIGHLIGHTER_WIDTH_CALC: WidthCalcFn = (
   return Math.max(floorWidth, baseWidth * factor);
 };
 
+export interface UnifiedHighlighterTraceResult {
+  mode: 'fill' | 'stroke';
+  strokeWidth: number;
+}
+
 /**
- * Strictly O(1) append-only live highlighter renderer for freehand highlighting.
- * Paints solid opaque capsules/chisel quads directly onto the scratchpad canvas
- * while setting `canvas.style.opacity` to the highlighter alpha -> ZERO mid-stroke
- * clears, ZERO overlap darkening, and 0.05ms per frame!
+ * Normalizes raw highlighter points identically for both live preview and committed
+ * storage: deduplicates sub-pixel jitter (using a 2.0pt spacing step for chisel tips
+ * so perpendicular quads don't sawtooth on 1px digitizer noise) while always pinning
+ * the exact start and final pointer tip coordinates.
+ */
+export function prepareHighlighterPoints(
+  points: readonly StrokePoint[],
+  tipShape: 'chisel' | 'round' = 'round'
+): StrokePoint[] {
+  if (points.length <= 2) return [...points];
+  const minStep = tipShape === 'chisel' ? 2.0 : 0.65;
+  const out: StrokePoint[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = out[out.length - 1];
+    if (Math.hypot(points[i].x - prev.x, points[i].y - prev.y) >= minStep) {
+      out.push(points[i]);
+    }
+  }
+  const last = points[points.length - 1];
+  const prev = out[out.length - 1];
+  if (Math.hypot(last.x - prev.x, last.y - prev.y) >= minStep || out.length === 1) {
+    out.push(last);
+  } else {
+    out[out.length - 1] = {
+      ...last,
+      pressure: last.pressure ?? prev.pressure
+    };
+  }
+  return out;
+}
+
+/**
+ * Traces a smooth constant-width spine for round highlighters.
+ * Uses `quadraticCurveTo` only when the local radius of curvature exceeds the half-width
+ * of the marker, and falls back to `lineTo` (with `ctx.lineJoin = 'round'`) on tight turns
+ * so Canvas 2D's Bezier offsetter never folds over into sharp triangular spikes.
+ */
+export function traceHighlighterSpinePath(
+  target: CanvasPath,
+  pts: readonly StrokePoint[],
+  baseWidth: number = 20
+): void {
+  if (pts.length === 0) return;
+  target.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) return;
+  if (pts.length === 2) {
+    target.lineTo(pts[1].x, pts[1].y);
+    return;
+  }
+
+  const halfW = Math.max(2, baseWidth * 0.5);
+  let curX = (pts[0].x + pts[1].x) * 0.5;
+  let curY = (pts[0].y + pts[1].y) * 0.5;
+  target.lineTo(curX, curY);
+
+  for (let i = 1; i < pts.length - 1; i++) {
+    const px = pts[i].x;
+    const py = pts[i].y;
+    const nextMidX = (px + pts[i + 1].x) * 0.5;
+    const nextMidY = (py + pts[i + 1].y) * 0.5;
+
+    const ux = px - curX;
+    const uy = py - curY;
+    const vx = nextMidX - px;
+    const vy = nextMidY - py;
+    const len1 = Math.hypot(ux, uy);
+    const len2 = Math.hypot(vx, vy);
+
+    if (len1 > 1e-3 && len2 > 1e-3) {
+      const cosTheta = (ux * vx + uy * vy) / (len1 * len2);
+      const sinHalf = Math.sqrt(Math.max(0, (1 - cosTheta) * 0.5));
+      const minLeg = Math.min(len1, len2);
+      const approxRadius = sinHalf > 1e-3 ? (minLeg * 0.5) / sinHalf : 1e6;
+
+      if (cosTheta > 0.78 && approxRadius > halfW * 1.15) {
+        target.quadraticCurveTo(px, py, nextMidX, nextMidY);
+      } else {
+        target.lineTo(px, py);
+        target.lineTo(nextMidX, nextMidY);
+      }
+    } else {
+      target.lineTo(nextMidX, nextMidY);
+    }
+
+    curX = nextMidX;
+    curY = nextMidY;
+  }
+
+  const last = pts[pts.length - 1];
+  target.lineTo(last.x, last.y);
+}
+
+/**
+ * Shared single-pass vector path builder used by BOTH live `StreamingHighlighterRenderer`
+ * and committed `renderSmoothStroke` so live drawing and committed strokes match 1:1.
+ */
+export function traceUnifiedHighlighterStroke(
+  target: CanvasPath,
+  rawPoints: readonly StrokePoint[],
+  baseWidth: number,
+  tipShape: 'chisel' | 'round' = 'round',
+  pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
+  pressureEnabled: boolean = false,
+  pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
+  calcWidth: WidthCalcFn = DEFAULT_HIGHLIGHTER_WIDTH_CALC
+): UnifiedHighlighterTraceResult {
+  const pts = prepareHighlighterPoints(rawPoints, tipShape);
+  const widths: number[] = new Array(pts.length);
+  let minW = Infinity;
+  let maxW = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const w = pressureEnabled
+      ? calcWidth(baseWidth, pts[i].pressure ?? 0.5, pressureCurve, true, pressureStrength)
+      : Math.max(INK_MIN_WIDTH, baseWidth);
+    widths[i] = w;
+    if (w < minW) minW = w;
+    if (w > maxW) maxW = w;
+  }
+  const hasVariation = pressureEnabled && pts.length >= 2 && (maxW - minW > 0.05);
+
+  if (tipShape === 'chisel') {
+    if (pts.length === 1) {
+      addChiselTapToPath(target, pts[0].x, pts[0].y, widths[0]);
+    } else {
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (i > 0) {
+          addChiselJoinToPath(target, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, widths[i]);
+        }
+        addChiselSegmentToPath(target, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, widths[i], widths[i + 1]);
+      }
+    }
+    return { mode: 'fill', strokeWidth: widths[0] };
+  }
+
+  if (hasVariation) {
+    for (let i = 0; i < pts.length - 1; i++) {
+      addTangentCapsuleToPath(
+        target,
+        pts[i].x,
+        pts[i].y,
+        Math.max(INK_MIN_WIDTH * 0.5, widths[i] * 0.5),
+        pts[i + 1].x,
+        pts[i + 1].y,
+        Math.max(INK_MIN_WIDTH * 0.5, widths[i + 1] * 0.5)
+      );
+    }
+    return { mode: 'fill', strokeWidth: widths[0] };
+  }
+
+  if (pts.length === 1) {
+    target.arc(pts[0].x, pts[0].y, Math.max(INK_MIN_WIDTH * 0.5, widths[0] * 0.5), 0, Math.PI * 2, false);
+    return { mode: 'fill', strokeWidth: widths[0] };
+  }
+
+  traceHighlighterSpinePath(target, pts, widths[0]);
+  return { mode: 'stroke', strokeWidth: widths[0] };
+}
+
+/**
+ * Unified single-pass live highlighter renderer with tight dirty-rect clearing.
+ * Clears only the previous frame's bounding rect and paints the exact same unified
+ * vector path (`traceUnifiedHighlighterStroke`) used by committed rendering while
+ * setting `canvas.style.opacity` to the highlighter alpha -> ZERO AA seam steps,
+ * ZERO orphaned tap artifacts, and 1:1 visual parity on pen lift.
  */
 export class StreamingHighlighterRenderer {
   private _drawnEnd = 0;
@@ -1290,6 +1455,9 @@ export class StreamingHighlighterRenderer {
 
   public reset(): void {
     this._drawnEnd = 0;
+    this._lastCanvas = null;
+    this._lastW = 0;
+    this._lastH = 0;
     this._lastScale = 0;
     this._lastOffsetX = 0;
     this._lastOffsetY = 0;
@@ -1369,125 +1537,74 @@ export class StreamingHighlighterRenderer {
     canvas.style.opacity = String(alpha);
     this._appliedOpacityCanvas = canvas;
 
-    const pressureSig = `${pressureEnabled ? 1 : 0}|${pressureCurve}|${pressureStrength}|${baseWidth}`;
-    const geometryChanged =
-      this._lastCanvas !== canvas ||
-      this._lastW !== canvas.width ||
-      this._lastH !== canvas.height ||
-      Math.abs(this._lastScale - scale) > 1e-4 ||
-      Math.abs(this._lastOffsetX - offsetPxX) > 0.5 ||
-      Math.abs(this._lastOffsetY - offsetPxY) > 0.5 ||
-      this._lastTipShape !== tipShape ||
-      this._lastPressureSig !== pressureSig ||
-      n < this._drawnEnd;
+    const sameCanvas =
+      this._lastCanvas === canvas &&
+      this._lastW === canvas.width &&
+      this._lastH === canvas.height;
+    const hasPrevDirty = Number.isFinite(this._dirtyMinX) && this._dirtyMaxX > this._dirtyMinX;
 
-    if (geometryChanged) {
-      this._drawnEnd = 0;
-      this._dirtyMinX = Infinity;
-      this._dirtyMinY = Infinity;
-      this._dirtyMaxX = -Infinity;
-      this._dirtyMaxY = -Infinity;
-      this._lastCanvas = canvas;
-      this._lastW = canvas.width;
-      this._lastH = canvas.height;
-      this._lastScale = scale;
-      this._lastOffsetX = offsetPxX;
-      this._lastOffsetY = offsetPxY;
-      this._lastTipShape = tipShape;
-      this._lastPressureSig = pressureSig;
+    if (sameCanvas && hasPrevDirty) {
+      const x = Math.max(0, Math.floor(this._dirtyMinX) - 4);
+      const y = Math.max(0, Math.floor(this._dirtyMinY) - 4);
+      const w = Math.min(canvas.width - x, Math.ceil(this._dirtyMaxX - this._dirtyMinX) + 8);
+      const h = Math.min(canvas.height - y, Math.ceil(this._dirtyMaxY - this._dirtyMinY) + 8);
+      if (w > 0 && h > 0) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(x, y, w, h);
+        ctx.restore();
+      }
     }
 
-    const widthFor = (pt: StrokePoint): number =>
-      pressureEnabled
-        ? calcWidth(baseWidth, pt.pressure ?? 0.5, pressureCurve, true, pressureStrength)
-        : Math.max(INK_MIN_WIDTH, baseWidth);
+    this._dirtyMinX = Infinity;
+    this._dirtyMinY = Infinity;
+    this._dirtyMaxX = -Infinity;
+    this._dirtyMaxY = -Infinity;
+    this._lastCanvas = canvas;
+    this._lastW = canvas.width;
+    this._lastH = canvas.height;
+    this._lastScale = scale;
+    this._lastOffsetX = offsetPxX;
+    this._lastOffsetY = offsetPxY;
+    this._lastTipShape = tipShape;
+    this._lastPressureSig = `${pressureEnabled ? 1 : 0}|${pressureCurve}|${pressureStrength}|${baseWidth}`;
 
     const maxPossibleW = pressureEnabled ? baseWidth * 1.75 : baseWidth;
     const rBase = Math.max(1, baseWidth * 0.5);
-    const pad = Math.max(rBase, maxPossibleW * 0.6) + 4;
+    const pad = Math.max(rBase, maxPossibleW * 0.85) + 6;
+    for (let i = 0; i < n; i++) {
+      this.expandDirtyPx(points[i].x, points[i].y, pad, scale, offsetPxX, offsetPxY);
+    }
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.translate(-offsetPxX, -offsetPxY);
     ctx.scale(scale, scale);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.imageSmoothingEnabled = true;
     if (clipCallback) clipCallback(ctx);
 
-    if (tipShape === 'chisel') {
-      if (n === 1 && this._drawnEnd === 0) {
-        const p0 = points[0];
-        ctx.fillStyle = opaqueColor;
-        ctx.beginPath();
-        addChiselTapToPath(ctx, p0.x, p0.y, widthFor(p0));
-        ctx.fill('nonzero');
-        this.expandDirtyPx(p0.x, p0.y, pad, scale, offsetPxX, offsetPxY);
-        this._drawnEnd = 1;
-      } else if (n >= 2 && n > this._drawnEnd) {
-        const startIdx = Math.max(0, this._drawnEnd - 1);
-        ctx.fillStyle = opaqueColor;
-        ctx.beginPath();
-        for (let i = startIdx; i < n - 1; i++) {
-          const a = points[i];
-          const b = points[i + 1];
-          const wA = widthFor(a);
-          const wB = widthFor(b);
-          if (i > 0) {
-            const prev = points[i - 1];
-            addChiselJoinToPath(ctx, prev.x, prev.y, a.x, a.y, b.x, b.y, wA);
-          }
-          addChiselSegmentToPath(ctx, a.x, a.y, b.x, b.y, wA, wB);
-          this.expandDirtyPx(a.x, a.y, pad, scale, offsetPxX, offsetPxY);
-          this.expandDirtyPx(b.x, b.y, pad, scale, offsetPxX, offsetPxY);
-        }
-        ctx.fill('nonzero');
-        this._drawnEnd = n;
-      }
-      ctx.restore();
-      return;
-    }
-
-    if (n === 1 && this._drawnEnd === 0) {
-      const p0 = points[0];
-      const r0 = Math.max(1, widthFor(p0) * 0.5);
+    ctx.beginPath();
+    const traced = traceUnifiedHighlighterStroke(
+      ctx,
+      points,
+      baseWidth,
+      tipShape,
+      pressureCurve,
+      pressureEnabled,
+      pressureStrength,
+      calcWidth
+    );
+    if (traced.mode === 'fill') {
       ctx.fillStyle = opaqueColor;
-      ctx.beginPath();
-      ctx.arc(p0.x, p0.y, r0, 0, Math.PI * 2, false);
-      ctx.fill();
-      this.expandDirtyPx(p0.x, p0.y, pad, scale, offsetPxX, offsetPxY);
-      this._drawnEnd = 1;
-    } else if (n >= 2 && n > this._drawnEnd) {
-      const startIdx = Math.max(0, this._drawnEnd - 1);
-      if (!pressureEnabled && typeof ctx.stroke === 'function') {
-        ctx.strokeStyle = opaqueColor;
-        ctx.lineWidth = Math.max(2, baseWidth);
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        const first = points[startIdx];
-        ctx.moveTo(first.x, first.y);
-        this.expandDirtyPx(first.x, first.y, pad, scale, offsetPxX, offsetPxY);
-        for (let i = startIdx + 1; i < n; i++) {
-          const p = points[i];
-          ctx.lineTo(p.x, p.y);
-          this.expandDirtyPx(p.x, p.y, pad, scale, offsetPxX, offsetPxY);
-        }
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = opaqueColor;
-        ctx.beginPath();
-        for (let i = startIdx; i < n - 1; i++) {
-          const a = points[i];
-          const b = points[i + 1];
-          const rA = Math.max(INK_MIN_WIDTH * 0.5, widthFor(a) * 0.5);
-          const rB = Math.max(INK_MIN_WIDTH * 0.5, widthFor(b) * 0.5);
-          addTangentCapsuleToPath(ctx, a.x, a.y, rA, b.x, b.y, rB);
-          this.expandDirtyPx(a.x, a.y, pad, scale, offsetPxX, offsetPxY);
-          this.expandDirtyPx(b.x, b.y, pad, scale, offsetPxX, offsetPxY);
-        }
-        ctx.fill('nonzero');
-      }
-      this._drawnEnd = n;
+      ctx.fill('nonzero');
+    } else {
+      ctx.strokeStyle = opaqueColor;
+      ctx.lineWidth = traced.strokeWidth;
+      ctx.stroke();
     }
-
+    this._drawnEnd = n;
     ctx.restore();
   }
 }

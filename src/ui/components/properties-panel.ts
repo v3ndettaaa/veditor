@@ -97,7 +97,7 @@ export class PropertiesPanelComponent {
       ann.type === 'rectangle' || ann.type === 'polygon' || ann.type === 'freeform-shape'
     );
     const cornerRadiusVal = Math.max(0, Math.min(48, Math.round(Number.isFinite((firstAnn as any).cornerRadius) ? (firstAnn as any).cornerRadius : 0)));
-    const firstOutline = (firstAnn as any).outline !== false;
+    const firstHighlightMode = (firstAnn as any).highlightMode === true;
     const strokeCol = (firstAnn as any).color || (firstAnn as any).strokeColor || '#4f46e5';
     const isTextAnn = 'fontSize' in firstAnn;
     const isStickyNote = firstAnn.type === 'sticky-note';
@@ -264,15 +264,16 @@ export class PropertiesPanelComponent {
           </div>
         </div>
 
-        <!-- Outline Switch -->
+        <!-- Highlight Mode Switch -->
         ${hasOutlineToggle ? `
           <div class="prop-group">
-            <button type="button" class="gn-setting-row" id="prop-outline-switch" aria-pressed="${firstOutline}">
+            <button type="button" class="gn-setting-row" id="prop-highlight-switch" aria-pressed="${firstHighlightMode}"
+                    title="${tr('Remove shape border and render interior fill like a translucent highlighter', 'حذف کادر دور شکل و تبدیل رنگ داخلی به هایلایتر شفاف')}">
               <span class="gn-setting-label">
-                ${getIconSvg('outlineOn', 15)}
-                <span>${tr('Shape Border (Outline)', 'خط دور شکل (کادر)')}</span>
+                ${getIconSvg('highlighter', 15)}
+                <span>${tr('Highlight Mode', 'حالت هایلایتر')}</span>
               </span>
-              <span class="gn-switch ${firstOutline ? 'is-on' : ''}">
+              <span class="gn-switch ${firstHighlightMode ? 'is-on' : ''}">
                 <span class="gn-switch-thumb"></span>
               </span>
             </button>
@@ -668,17 +669,26 @@ export class PropertiesPanelComponent {
     opacityNum?.addEventListener('change', () => commitOpacityNum());
     opacityNum?.addEventListener('blur', () => commitOpacityNum());
 
-    // Outline switch
-    const outlineSwitch = this._container.querySelector<HTMLElement>('#prop-outline-switch');
-    outlineSwitch?.addEventListener('click', () => {
-      const currentlyOn = outlineSwitch.getAttribute('aria-pressed') === 'true';
+    // Highlight Mode switch (replaces Shape Border toggle for closed shapes)
+    const highlightSwitch = this._container.querySelector<HTMLElement>('#prop-highlight-switch');
+    highlightSwitch?.addEventListener('click', () => {
+      const currentlyOn = highlightSwitch.getAttribute('aria-pressed') === 'true';
       const nextOn = !currentlyOn;
-      outlineSwitch.setAttribute('aria-pressed', String(nextOn));
-      outlineSwitch.querySelector('.gn-switch')?.classList.toggle('is-on', nextOn);
+      highlightSwitch.setAttribute('aria-pressed', String(nextOn));
+      highlightSwitch.querySelector('.gn-switch')?.classList.toggle('is-on', nextOn);
       executeBatchModify(ann => {
         if (ann.type === 'rectangle' || ann.type === 'ellipse' || ann.type === 'polygon' ||
             ann.type === 'freeform-shape') {
-          return { ...ann, outline: nextOn };
+          const a = ann as any;
+          if (nextOn) {
+            const nextFill = (!a.fillColor || a.fillColor === 'transparent')
+              ? (a.strokeColor || '#fef08a')
+              : a.fillColor;
+            const curOp = a.fillOpacity ?? 1.0;
+            const nextOp = (curOp >= 0.85 || curOp <= 0.05) ? 0.35 : curOp;
+            return { ...ann, highlightMode: true, outline: false, fillColor: nextFill, fillOpacity: nextOp };
+          }
+          return { ...ann, highlightMode: false, outline: true };
         }
         return null;
       });

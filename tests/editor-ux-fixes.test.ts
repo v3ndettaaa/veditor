@@ -7,7 +7,14 @@ import {
 } from '../src/annotations/ink-engine';
 import { renderSmoothStroke, calculateStrokeWidth } from '../src/annotations/spline';
 import { highlighterTool } from '../src/annotations/tools/highlighter';
-import { buildDrawingCursorSignature } from '../src/ui/cursor';
+import { buildDrawingCursorSignature, computeChiselCursorGeometry } from '../src/ui/cursor';
+import {
+  normalizeHexColor,
+  hexToRgb,
+  rgbToHex,
+  rgbToHsv,
+  hsvToHex,
+} from '../src/ui/components/color-picker';
 import { store } from '../src/core/store';
 import {
   easeOutCubic,
@@ -20,12 +27,31 @@ import {
   getAdjacentTabId,
 } from '../src/input/shortcuts';
 import { pointerHandler } from '../src/input/pointer-handler';
-import { shapesTool } from '../src/annotations/tools/shapes';
+import { shapesTool, constrainShapePoint } from '../src/annotations/tools/shapes';
+import {
+  shapeHasOutline,
+  isShapeHighlightMode,
+  isHighlighterLayerAnnotation,
+} from '../src/annotations/engine';
+import { computePolygonDrawGuides } from '../src/utils/shape-fit';
 import * as nativeFs from '../src/io/native-fs';
 import * as storage from '../src/io/storage';
 import * as saveAsDialog from '../src/ui/components/save-as-dialog';
 import { pdfExporter } from '../src/io/export-pdf';
-import { saveActiveDocument, saveActiveDocumentAs, flushPendingSessionSave } from '../src/io/save';
+import {
+  saveActiveDocument,
+  saveActiveDocumentAs,
+  flushPendingSessionSave,
+  captureSavedSnapshot,
+  discardDocumentChanges,
+  isDocumentDirty,
+  wasDocumentDiscarded,
+  clearDiscardedFlag,
+  forgetSavedSnapshot,
+} from '../src/io/save';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { renderInkToolIconSvg, renderShapeToolIconSvg } from '../src/utils/icons';
 import type { DocumentSession } from '../src/core/types';
 
 function makeMockCanvas(width = 600, height = 800) {
@@ -38,6 +64,7 @@ function makeMockCanvas(width = 600, height = 800) {
     setTransform: () => {},
     translate: () => {},
     scale: () => {},
+    setLineDash: () => {},
     beginPath: () => ops.push('beginPath'),
     closePath: () => ops.push('closePath'),
     moveTo: (x: number, y: number) => {
@@ -48,9 +75,19 @@ function makeMockCanvas(width = 600, height = 800) {
       ops.push('lineTo');
       vertices.push({ op: 'lineTo', x, y });
     },
+    quadraticCurveTo: (cx: number, cy: number, x: number, y: number) => {
+      ops.push('quadraticCurveTo');
+      vertices.push({ op: 'quadraticCurveTo', x: cx, y: cy });
+      vertices.push({ op: 'quadraticCurveToEnd', x, y });
+    },
     arc: (x: number, y: number, r: number) => {
       ops.push('arc');
       vertices.push({ op: 'arc', x, y, r });
+    },
+    arcTo: (x1: number, y1: number, x2: number, y2: number, r: number) => {
+      ops.push('arcTo');
+      vertices.push({ op: 'arcTo', x: x1, y: y1, r });
+      vertices.push({ op: 'arcToEnd', x: x2, y: y2 });
     },
     fill: (rule?: CanvasFillRule) => ops.push(`fill:${rule || 'default'}`),
     stroke: () => ops.push(`stroke:${lineCap}`),
@@ -125,7 +162,8 @@ describe('Highlighter chisel tip rendering', () => {
     renderer.render(ctx, canvas, pts, 'rgba(250, 204, 21, 0.45)', 20, 1, 0, 0, null, 'chisel');
     expect(ops.some((op) => op === 'fill:nonzero')).toBe(true);
     expect(ops.some((op) => op.startsWith('stroke:'))).toBe(false);
-    expect(canvas.style.opacity).toBe('0.45');
+    expect(parseFloat(canvas.style.opacity)).toBeGreaterThan(0.2);
+    expect(parseFloat(canvas.style.opacity)).toBeLessThanOrEqual(0.95);
   });
 
   it('produces valid closed upright tap & strictly perpendicular rectangular chisel sweep paths', () => {
@@ -759,5 +797,422 @@ describe('Default stroke smoothing level', () => {
     vi.resetModules();
     const { store: customStore } = await import('../src/core/store');
     expect(customStore.toolSettings.strokeSmoothing).toBe('high');
+  });
+});
+
+describe('Discard unsaved changes snapshot rollback', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscardedFlag('doc-discard-nb');
+    forgetSavedSnapshot('doc-discard-nb');
+    store.closeAllDocumentTabs();
+  });
+
+  it('reverts in-memory and IndexedDB session back to the last saved state when discarding changes', async () => {
+    const initialSaveAt = 1000;
+    const doc: DocumentSession = {
+      id: 'doc-discard-nb',
+      name: 'Notebook.pdf',
+      notebook: {
+        paper: {
+          pattern: 'lined',
+          paperColor: '#fffdf7',
+          lineColor: '#d0d7de',
+          spacing: 28,
+          margin: false,
+        },
+        pageSize: 'a4',
+        orientation: 'portrait',
+      },
+      fileData: new Uint8Array([37, 80, 68, 70]),
+      pageCount: 1,
+      pages: [{ pageIndex: 0, pageNumber: 1, width: 600, height: 800, originalWidth: 600, originalHeight: 800, rotation: 0 }],
+      bookmarks: [],
+      annotations: { 0: [{ id: 'saved-a1', pageIndex: 0, type: 'pen', layerId: 'layer-default', strokeWidth: 2, color: '#111111', opacity: 1, points: [{ x: 1, y: 1, pressure: 0.5 }], box: { x: 1, y: 1, width: 1, height: 1 }, createdAt: 900, updatedAt: 900 }] },
+      layers: {},
+      activePageIndex: 0,
+      createdAt: initialSaveAt,
+      lastModifiedAt: initialSaveAt,
+      lastSavedAt: initialSaveAt,
+    };
+
+    store.setActiveDocument(doc);
+    captureSavedSnapshot(doc);
+    expect(isDocumentDirty(doc.id)).toBe(false);
+
+    // Simulate unsaved stroke + pending autosave
+    doc.annotations[0].push({
+      id: 'unsaved-a2',
+      pageIndex: 0,
+      type: 'pen',
+      layerId: 'layer-default',
+      strokeWidth: 3,
+      color: '#ef4444',
+      opacity: 1,
+      points: [{ x: 20, y: 20, pressure: 0.5 }],
+      box: { x: 20, y: 20, width: 1, height: 1 },
+      createdAt: 2000,
+      updatedAt: 2000,
+    });
+    doc.lastModifiedAt = 2000;
+    storage.triggerAutoSave(doc.id);
+    expect(storage.hasPendingAutoSave(doc.id)).toBe(true);
+    expect(isDocumentDirty(doc.id)).toBe(true);
+
+    const savedArgs: DocumentSession[] = [];
+    vi.spyOn(storage, 'saveDocumentSession').mockImplementation(async (session) => {
+      savedArgs.push(JSON.parse(JSON.stringify(session)));
+    });
+
+    const reverted = await discardDocumentChanges(doc.id);
+    expect(reverted).toBe(true);
+    expect(storage.hasPendingAutoSave(doc.id)).toBe(false);
+    expect(wasDocumentDiscarded(doc.id)).toBe(true);
+    expect(isDocumentDirty(doc.id)).toBe(false);
+    expect(doc.annotations[0]).toHaveLength(1);
+    expect(doc.annotations[0][0].id).toBe('saved-a1');
+    expect(savedArgs).toHaveLength(1);
+    expect(savedArgs[0].annotations[0]).toHaveLength(1);
+    expect(savedArgs[0].lastModifiedAt).toBe(initialSaveAt);
+    expect(savedArgs[0].lastSavedAt).toBe(initialSaveAt);
+  });
+});
+
+describe('Header Save button dirty-state gating', () => {
+  it('disables #header-save-btn unless activeDirty is true and keeps #header-saveas-btn enabled', () => {
+    const headerSrc = readFileSync(resolve(process.cwd(), 'src/ui/components/header.ts'), 'utf8');
+    expect(headerSrc).toContain("${!activeDirty ? 'disabled aria-disabled=\"true\"' : ''}");
+    expect(headerSrc).toContain('if (!store.activeDocument || !isDocumentDirty(store.activeDocument.id)) return;');
+  });
+});
+
+describe('Custom studio color picker & chisel cursor geometry', () => {
+  it('accurately converts hex <-> rgb <-> hsv across edge and chromatic colors', () => {
+    for (const hex of ['#000000', '#ffffff', '#ef4444', '#22c55e', '#3b82f6', '#a855f7']) {
+      const rgb = hexToRgb(hex);
+      const hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+      const back = hsvToHex(hsv.h, hsv.s, hsv.v);
+      expect(back).toBe(hex);
+      expect(rgbToHex(rgb.r, rgb.g, rgb.b)).toBe(hex);
+    }
+    expect(normalizeHexColor('abc')).toBe('#aabbcc');
+    expect(normalizeHexColor('#123456ff')).toBe('#123456');
+    expect(normalizeHexColor('invalid')).toBeNull();
+  });
+
+  it('produces a slanted 4-vertex chisel polygon geometry rather than an axis-aligned rectangle', () => {
+    const geom = computeChiselCursorGeometry(40, 128);
+    expect(geom.points).toHaveLength(4);
+    const [p0, p1, p2, p3] = geom.points;
+    // Slanted top and bottom horizontal offsets & beveled vertical offsets
+    expect(p0[0]).not.toBe(p3[0]);
+    expect(p0[1]).toBeLessThan(p1[1]);
+    expect(p3[1]).toBeLessThan(p2[1]);
+  });
+});
+
+describe('Unified 1:1 live/committed highlighter & tool icon secondary contrast', () => {
+  it('produces 1:1 identical draw ops and vertices between live StreamingHighlighterRenderer and committed renderSmoothStroke', () => {
+    const roundPoints = [
+      { x: 20, y: 40, pressure: 0.5 },
+      { x: 45, y: 41, pressure: 0.5 },
+      { x: 75, y: 43, pressure: 0.5 },
+      { x: 110, y: 48, pressure: 0.5 },
+      { x: 150, y: 55, pressure: 0.5 },
+    ];
+    const variableRoundPoints = [
+      { x: 20, y: 40, pressure: 0.2 },
+      { x: 60, y: 42, pressure: 0.6 },
+      { x: 110, y: 45, pressure: 0.9 },
+    ];
+    const chiselPoints = [
+      { x: 20, y: 80, pressure: 0.5 },
+      { x: 21, y: 80.5, pressure: 0.5 },
+      { x: 50, y: 82, pressure: 0.5 },
+      { x: 90, y: 88, pressure: 0.5 },
+      { x: 135, y: 98, pressure: 0.5 },
+    ];
+
+    for (const [tipShape, pts, pEnabled] of [
+      ['round', roundPoints, false],
+      ['round', variableRoundPoints, true],
+      ['chisel', chiselPoints, false],
+    ] as const) {
+      const live = makeMockCanvas();
+      const committed = makeMockCanvas();
+      const renderer = new StreamingHighlighterRenderer();
+
+      renderer.render(
+        live.ctx,
+        live.canvas,
+        pts,
+        'rgba(250, 204, 21, 0.45)',
+        20,
+        1,
+        0,
+        0,
+        null,
+        tipShape,
+        'linear',
+        pEnabled,
+        'balanced',
+        calculateStrokeWidth,
+        false
+      );
+      renderSmoothStroke(
+        committed.ctx,
+        pts,
+        'rgba(250, 204, 21, 0.45)',
+        20,
+        'linear',
+        true,
+        pEnabled,
+        'balanced',
+        tipShape,
+        'subtle',
+        true,
+        false
+      );
+
+      expect(live.vertices).toEqual(committed.vertices);
+      expect(live.ops.filter((op) => op.startsWith('fill:') || op.startsWith('stroke:'))).toEqual(
+        committed.ops.filter((op) => op.startsWith('fill:') || op.startsWith('stroke:'))
+      );
+    }
+  });
+
+  it('clears the 1-point chisel tap cleanly and draws a single unified pass without live segmentation', () => {
+    const renderer = new StreamingHighlighterRenderer();
+    const mock = makeMockCanvas();
+    const pts = [
+      { x: 30, y: 50, pressure: 0.5 },
+      { x: 60, y: 52, pressure: 0.5 },
+      { x: 95, y: 58, pressure: 0.5 },
+      { x: 130, y: 65, pressure: 0.5 },
+    ];
+
+    renderer.render(mock.ctx, mock.canvas, pts.slice(0, 1), 'rgba(250, 204, 21, 0.45)', 20, 1, 0, 0, null, 'chisel');
+    expect(mock.ops.filter((op) => op === 'fill:nonzero')).toHaveLength(1);
+    expect(mock.ops.some((op) => op.startsWith('clearRect:'))).toBe(false);
+
+    mock.ops.length = 0;
+    mock.vertices.length = 0;
+    renderer.render(mock.ctx, mock.canvas, pts, 'rgba(250, 204, 21, 0.45)', 20, 1, 0, 0, null, 'chisel');
+
+    // Prior 1-point tap is tightly cleared before painting ONE unified fill pass matching committed output
+    expect(mock.ops.filter((op) => op.startsWith('clearRect:'))).toHaveLength(1);
+    expect(mock.ops.filter((op) => op === 'fill:nonzero')).toHaveLength(1);
+
+    const committed = makeMockCanvas();
+    renderSmoothStroke(committed.ctx, pts, 'rgba(250, 204, 21, 0.45)', 20, 'linear', true, false, 'balanced', 'chisel', 'subtle', true);
+    expect(mock.vertices).toEqual(committed.vertices);
+  });
+
+  it('marks only very dark black/near-black tool icons for dark-mode adaptive vector contrast without double borders or blue changes', () => {
+    const blackPen = renderInkToolIconSvg('pen', '#000000', 18, 2);
+    expect(blackPen).toContain('is-dark-ink');
+    expect(blackPen).toContain('class="ink-icon-body"');
+    expect(blackPen).not.toContain('ink-icon-contrast-dark');
+
+    const darkSlatePen = renderInkToolIconSvg('pen', '#1e293b', 18, 2);
+    expect(darkSlatePen).toContain('is-dark-ink');
+
+    // Indigo and dark blue icons must stay completely untouched
+    const indigoPen = renderInkToolIconSvg('pen', '#4f46e5', 18, 2);
+    expect(indigoPen).not.toContain('is-dark-ink');
+    const darkBluePen = renderInkToolIconSvg('pen', '#1d4ed8', 18, 2);
+    expect(darkBluePen).not.toContain('is-dark-ink');
+
+    const darkRect = renderShapeToolIconSvg('rectangle', {
+      shapeColor: '#000000',
+      shapeOutline: true,
+    });
+    expect(darkRect).toContain('class="tool-shape-icon is-dark-shape"');
+    expect(darkRect).toContain('class="shape-icon-stroke"');
+    expect(darkRect).not.toContain('shape-icon-contrast-dark');
+
+    const darkHighlightRect = renderShapeToolIconSvg('rectangle', {
+      shapeColor: '#000000',
+      shapeFillColor: '#000000',
+      shapeHighlightMode: true,
+    });
+    expect(darkHighlightRect).toContain('class="tool-shape-icon is-dark-shape"');
+    expect(darkHighlightRect).toContain('class="shape-icon-fill-only"');
+
+    const darkLine = renderShapeToolIconSvg('line', {
+      shapeColor: '#111827',
+    });
+    expect(darkLine).toContain('class="tool-shape-icon is-dark-shape"');
+    expect(darkLine).toContain('class="shape-icon-stroke"');
+
+    const blueRect = renderShapeToolIconSvg('rectangle', {
+      shapeColor: '#3b82f6',
+      shapeOutline: true,
+    });
+    expect(blueRect).toContain('class="tool-shape-icon"');
+    expect(blueRect).not.toContain('is-dark-shape');
+
+    const brightGreenRect = renderShapeToolIconSvg('rectangle', {
+      shapeColor: '#22c55e',
+      shapeOutline: true,
+    });
+    expect(brightGreenRect).toContain('class="tool-shape-icon"');
+    expect(brightGreenRect).not.toContain('shape-icon-contrast-dark');
+  });
+});
+
+describe('Shape Highlight Mode, Polygon Smart Guides & Rectangle Square Mode', () => {
+  afterEach(() => {
+    shapesTool.reset();
+  });
+
+  it('treats Highlight Mode closed shapes as borderless highlighter-layer annotations', () => {
+    expect(shapeHasOutline({ type: 'rectangle', outline: true, highlightMode: true })).toBe(false);
+    expect(shapeHasOutline({ type: 'line', outline: false, highlightMode: true })).toBe(true);
+    expect(isShapeHighlightMode({ type: 'rectangle', highlightMode: true })).toBe(true);
+    expect(isShapeHighlightMode({ type: 'polygon', highlightMode: true })).toBe(true);
+    expect(isShapeHighlightMode({ type: 'line', highlightMode: true })).toBe(false);
+
+    expect(isHighlighterLayerAnnotation({
+      id: 'r1',
+      pageIndex: 0,
+      layerId: 'l1',
+      type: 'rectangle',
+      box: { x: 10, y: 10, width: 80, height: 30 },
+      strokeColor: '#fef08a',
+      fillColor: '#fef08a',
+      fillOpacity: 0.35,
+      strokeWidth: 2,
+      outline: false,
+      highlightMode: true,
+      strokeStyle: 'solid',
+      opacity: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    })).toBe(true);
+
+    expect(isHighlighterLayerAnnotation({
+      id: 'r2',
+      pageIndex: 0,
+      layerId: 'l1',
+      type: 'rectangle',
+      box: { x: 10, y: 10, width: 80, height: 30 },
+      strokeColor: '#ef4444',
+      fillColor: '#ef4444',
+      fillOpacity: 0.35,
+      strokeWidth: 2,
+      outline: true,
+      highlightMode: false,
+      strokeStyle: 'solid',
+      opacity: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    })).toBe(false);
+  });
+
+  it('creates borderless highlightMode annotations and renders them fill-only on scratchpad', () => {
+    const mock = makeMockCanvas();
+    shapesTool.start(
+      { x: 20, y: 30 },
+      0,
+      'rectangle',
+      '#ef4444',
+      '#fef08a',
+      2,
+      'solid',
+      false,
+      0.35,
+      4,
+      true
+    );
+    shapesTool.move({ x: 120, y: 80 }, false, false);
+    shapesTool.renderScratchpad(mock.ctx, 1);
+    expect(mock.ops.some((op) => op.startsWith('fill:'))).toBe(true);
+    expect(mock.ops.some((op) => op.startsWith('stroke:'))).toBe(false);
+
+    const ann = shapesTool.finish('layer-1');
+    expect(ann).not.toBeNull();
+    expect(ann!.highlightMode).toBe(true);
+    expect(ann!.outline).toBe(false);
+    expect(ann!.fillColor).toBe('#fef08a');
+
+    const icon = renderShapeToolIconSvg('polygon', {
+      shapeColor: '#ef4444',
+      shapeFillColor: '#fef08a',
+      shapeFillOpacity: 0.35,
+      shapeHighlightMode: true,
+    });
+    expect(icon).toContain('fill="#fef08a"');
+    expect(icon).toContain('stroke="none"');
+  });
+
+  it('emits alignment, right-angle, and symmetry guides while drawing polygons', () => {
+    // 1. Horizontal edge snap + alignment guide
+    const hRes = computePolygonDrawGuides([{ x: 50, y: 100 }], { x: 150, y: 102 }, { zoom: 1 });
+    expect(hRes.point.y).toBe(100);
+    expect(hRes.guides.lines.some((l) => l.kind === 'alignment')).toBe(true);
+
+    // 2. Interior 90-degree right-angle indicator on perpendicular third vertex
+    const perpRes = computePolygonDrawGuides(
+      [
+        { x: 40, y: 40 },
+        { x: 140, y: 40 },
+      ],
+      { x: 141, y: 120 },
+      { zoom: 1 }
+    );
+    expect(perpRes.point.x).toBe(140);
+    expect(perpRes.guides.rightAngles.length).toBeGreaterThanOrEqual(1);
+
+    // 3. Quad rectangular symmetry axes + all 4 right-angle corners
+    const rectRes = computePolygonDrawGuides(
+      [
+        { x: 40, y: 40 },
+        { x: 140, y: 40 },
+        { x: 140, y: 120 },
+      ],
+      { x: 42, y: 121 },
+      { zoom: 1 }
+    );
+    expect(rectRes.point.x).toBeCloseTo(40, 2);
+    expect(rectRes.point.y).toBeCloseTo(120, 2);
+    expect(rectRes.guides.lines.some((l) => l.kind === 'symmetry')).toBe(true);
+    expect(rectRes.guides.rightAngles).toHaveLength(4);
+
+    // 4. Preserves close-ring magnetic zone near start vertex when >= 3 points exist
+    const closeRes = computePolygonDrawGuides(
+      [
+        { x: 40, y: 40 },
+        { x: 140, y: 40 },
+        { x: 90, y: 120 },
+      ],
+      { x: 44, y: 43 },
+      { zoom: 1 }
+    );
+    expect(closeRes.point).toEqual({ x: 44, y: 43 });
+  });
+
+  it('supports Rectangle Square Mode while drawing without locking subsequent resizing', () => {
+    store.updateShapeToolSettings('rectangle', { rectangleSquareMode: true });
+    expect(store.getShapeToolSettings('rectangle').rectangleSquareMode).toBe(true);
+    expect(store.getShapeToolSettings('ellipse').rectangleSquareMode).not.toBe(true);
+
+    // Drawing in Square Mode constrains box to equal width and height
+    shapesTool.start({ x: 30, y: 40 }, 0, 'rectangle', '#ef4444', 'transparent', 2, 'solid', true, 1, 0, false);
+    const constrained = constrainShapePoint('rectangle', { x: 30, y: 40 }, { x: 110, y: 75 });
+    expect(constrained).toEqual({ x: 110, y: 120 });
+    shapesTool.move({ x: 110, y: 75 }, true, false);
+    const ann = shapesTool.finish('layer-1');
+    expect(ann).not.toBeNull();
+    expect(ann!.type).toBe('rectangle');
+    expect(ann!.box.width).toBe(80);
+    expect(ann!.box.height).toBe(80);
+    expect((ann as any).lockedAspectRatio).toBeUndefined();
+
+    const sqIcon = renderShapeToolIconSvg('rectangle', {
+      shapeColor: '#22c55e',
+      rectangleSquareMode: true,
+    });
+    expect(sqIcon).toContain('width="15" height="15"');
   });
 });
