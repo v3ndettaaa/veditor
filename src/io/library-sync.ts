@@ -1,0 +1,155 @@
+import { PDFFolder, RecentDocItem } from '../core/types';
+import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, FileNode } from './native-fs';
+import { getFolders, saveFolders, getRecentDocuments, saveRecentDocument, getStorageSafe } from './storage';
+
+const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
+
+export function getStoredLibraryFolderPath(): string | null {
+  const storage = getStorageSafe();
+  if (!storage) return null;
+  return storage.getItem(LIBRARY_PATH_STORAGE_KEY) || null;
+}
+
+export async function setStoredLibraryFolderPath(path: string | null): Promise<boolean> {
+  const storage = getStorageSafe();
+  if (storage) {
+    if (path) storage.setItem(LIBRARY_PATH_STORAGE_KEY, path);
+    else storage.removeItem(LIBRARY_PATH_STORAGE_KEY);
+  }
+  await nativeSetLibraryWatcherPath(path);
+  return true;
+}
+
+interface SyncOptions {
+  onStatus?: (statusText: string, syncing: boolean) => void;
+}
+
+/**
+ * Recursively syncs a file tree node (folders and PDF books) into IndexedDB storage.
+ */
+export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
+  const rootPath = getStoredLibraryFolderPath();
+  if (!rootPath) return;
+
+  options?.onStatus?.('Scanning library folder...', true);
+
+  try {
+    const tree = await nativeBuildFileTree(rootPath);
+    if (!tree) {
+      options?.onStatus?.('Library scan failed', false);
+      return;
+    }
+
+    const existingFolders = await getFolders();
+    const existingDocs = await getRecentDocuments();
+
+    const folderMapByPath = new Map<string, PDFFolder>();
+    for (const f of existingFolders) {
+      if (f.path) folderMapByPath.set(f.path, f);
+    }
+
+    const docMapByPath = new Map<string, RecentDocItem>();
+    for (const d of existingDocs) {
+      if (d.filePath) docMapByPath.set(d.filePath, d);
+    }
+
+    const updatedFolders: PDFFolder[] = [...existingFolders];
+    const updatedDocs: RecentDocItem[] = [...existingDocs];
+
+    // Helper to process nodes recursively
+    async function processNode(node: FileNode, parentFolderId: string | null) {
+      if (node.isDirectory) {
+        let folder = folderMapByPath.get(node.path);
+        if (!folder) {
+          folder = {
+            id: 'folder_' + Math.random().toString(36).substring(2, 11),
+            name: node.name,
+            color: '#3b82f6',
+            icon: 'folder',
+            createdAt: Date.now(),
+            parentId: parentFolderId,
+            order: updatedFolders.filter(f => f.parentId === parentFolderId).length,
+            path: node.path
+          };
+          updatedFolders.push(folder);
+          folderMapByPath.set(node.path, folder);
+        } else {
+          if (folder.name !== node.name) {
+            folder.name = node.name;
+          }
+          if (folder.parentId !== parentFolderId) {
+            folder.parentId = parentFolderId;
+          }
+        }
+
+        if (node.children && folder) {
+          for (const child of node.children) {
+            await processNode(child, folder.id);
+          }
+        }
+      } else if (node.name.toLowerCase().endsWith('.pdf')) {
+        let doc = docMapByPath.get(node.path);
+        const now = Date.now();
+        if (!doc) {
+          doc = {
+            id: 'doc_' + Math.random().toString(36).substring(2, 11),
+            name: node.name.replace(/\.[^/.]+$/, ''),
+            filePath: node.path,
+            folderId: parentFolderId,
+            lastOpenedAt: now,
+            pageCount: 1,
+            thumbnailDataUrl: '',
+            starred: false
+          };
+          updatedDocs.push(doc);
+          docMapByPath.set(node.path, doc);
+        } else {
+          if (doc.folderId !== parentFolderId) {
+            doc.folderId = parentFolderId;
+          }
+          const baseName = node.name.replace(/\.[^/.]+$/, '');
+          if (!doc.name || doc.name === node.name) {
+            doc.name = baseName;
+          }
+        }
+      }
+    }
+
+    if (tree.children) {
+      for (const child of tree.children) {
+        await processNode(child, null);
+      }
+    }
+
+    await saveFolders(updatedFolders);
+    for (const d of updatedDocs) {
+      await saveRecentDocument(d);
+    }
+
+    options?.onStatus?.('Library synced successfully', false);
+  } catch (err) {
+    console.error('Library synchronization error:', err);
+    options?.onStatus?.('Sync failed: ' + (err instanceof Error ? err.message : String(err)), false);
+  }
+}
+
+let debounceTimer: any = null;
+
+export function initLibraryWatcherAutoSync(onTriggerSync: () => void): () => void {
+  const rootPath = getStoredLibraryFolderPath();
+  if (rootPath) {
+    void nativeSetLibraryWatcherPath(rootPath);
+  }
+
+  const unlisten = onNativeLibraryFsEvent(() => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      onTriggerSync();
+    }, 1200);
+  });
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    unlisten();
+  };
+}

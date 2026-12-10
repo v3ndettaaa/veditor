@@ -419,6 +419,15 @@ export async function getRecentDocuments(): Promise<RecentDocItem[]> {
   }
 }
 
+export async function saveRecentDocument(doc: RecentDocItem): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.put('recent', doc);
+  } catch (err) {
+    console.warn('Could not save recent document:', err);
+  }
+}
+
 export async function deleteRecentDocument(docId: string): Promise<void> {
   try {
     const storage = getStorageSafe();
@@ -533,7 +542,7 @@ export const DEFAULT_FOLDERS: PDFFolder[] = [
 
 let _memoryFolders: PDFFolder[] | null = null;
 
-function getStorageSafe(): Storage | null {
+export function getStorageSafe(): Storage | null {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       return window.localStorage;

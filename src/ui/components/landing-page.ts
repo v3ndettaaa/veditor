@@ -23,7 +23,8 @@ import {
   saveDocumentSession
 } from '../../io/storage';
 import { rememberFileHandle } from '../../io/save';
-import { getNativePathForDroppedFile } from '../../io/native-fs';
+import { getNativePathForDroppedFile, nativePickDirectory } from '../../io/native-fs';
+import { getStoredLibraryFolderPath, setStoredLibraryFolderPath, syncLibraryFolder, initLibraryWatcherAutoSync } from '../../io/library-sync';
 import { generateSamplePDF } from '../../io/sample-pdf';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
 import {
@@ -142,6 +143,15 @@ export class LandingPageComponent {
     this._container = container;
     this._callbacks = callbacks;
     this.loadPreferences();
+
+    initLibraryWatcherAutoSync(() => {
+      void syncLibraryFolder({
+        onStatus: (msg) => {
+          showToast(msg, 'info');
+          void this.render();
+        }
+      });
+    });
 
     this._onDocKeyDownBound = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -477,7 +487,53 @@ export class LandingPageComponent {
           </button>
         </div>
       </div>
+
+      <div class="shelf-sidebar-library-sync" style="padding: 12px 16px; border-top: 1px solid var(--border-color, rgba(0,0,0,0.06)); margin-top: auto;">
+        <div style="font-size: 11px; font-weight: 600; color: var(--text-muted, #888); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em;">${tr('Library Folder', 'پوشه کتابخانه')}</div>
+        <div style="font-size: 12px; color: var(--text-color, #333); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px;" title="${escapeHtml(getStoredLibraryFolderPath() || '')}">
+          ${escapeHtml(getStoredLibraryFolderPath() ? getStoredLibraryFolderPath()!.split(/[\\/]/).pop() || getStoredLibraryFolderPath()! : tr('None selected', 'انتخاب نشده'))}
+        </div>
+        <div style="display: flex; gap: 6px;">
+          <button type="button" id="sidebar-choose-library-btn" class="shelf-btn-secondary" style="flex: 1; padding: 6px 10px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border-color, #ccc); background: var(--bg-surface, #fff); cursor: pointer;">
+            ${tr('Select Folder', 'انتخاب پوشه')}
+          </button>
+          <button type="button" id="sidebar-sync-library-btn" class="shelf-btn-primary" style="padding: 6px 10px; font-size: 12px; border-radius: 6px; background: var(--primary-color, #3b82f6); color: #fff; border: none; cursor: pointer;" title="${tr('Sync Library', 'همگام‌سازی')}">
+            ${getIconSvg('refresh', 14, 2)}
+          </button>
+        </div>
+      </div>
     `;
+
+    dynamicEl.querySelector<HTMLButtonElement>('#sidebar-choose-library-btn')?.addEventListener('click', async () => {
+      const picked = await nativePickDirectory();
+      if (picked) {
+        await setStoredLibraryFolderPath(picked);
+        showToast(tr('Library folder set. Syncing...', 'پوشه کتابخانه تنظیم شد. در حال همگام‌سازی...'), 'success');
+        await syncLibraryFolder({
+          onStatus: (msg) => {
+            showToast(msg, 'info');
+          }
+        });
+        await this.render();
+      }
+    });
+
+    dynamicEl.querySelector<HTMLButtonElement>('#sidebar-sync-library-btn')?.addEventListener('click', async () => {
+      const current = getStoredLibraryFolderPath();
+      if (!current) {
+        const picked = await nativePickDirectory();
+        if (!picked) return;
+        await setStoredLibraryFolderPath(picked);
+      }
+      showToast(tr('Syncing library folder...', 'در حال همگام‌سازی پوشه کتابخانه...'), 'info');
+      await syncLibraryFolder({
+        onStatus: (msg) => {
+          showToast(msg, 'info');
+        }
+      });
+      await this.render();
+      showToast(tr('Library sync complete', 'همگام‌سازی کتابخانه کامل شد'), 'success');
+    });
 
     dynamicEl.querySelectorAll<HTMLButtonElement>('[data-shelf-view]').forEach(btn => {
       btn.addEventListener('click', () => {

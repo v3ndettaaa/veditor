@@ -262,7 +262,52 @@ async function buildFileTree(rootPath) {
   };
 }
 
+let libraryWatcher = null;
+let currentLibraryPath = null;
+
 function registerIpcHandlers() {
+  ipcMain.handle('library:set-path', async (_event, folderPath) => {
+    if (libraryWatcher) {
+      try {
+        await libraryWatcher.close();
+      } catch (_) {}
+      libraryWatcher = null;
+    }
+    currentLibraryPath = folderPath;
+    if (!folderPath || typeof folderPath !== 'string' || !fs.existsSync(folderPath)) {
+      return { ok: false, error: 'Directory does not exist' };
+    }
+
+    try {
+      const chokidar = require('chokidar');
+      libraryWatcher = chokidar.watch(folderPath, {
+        ignored: /(^|[\\/\\])\../,
+        persistent: true,
+        ignoreInitial: true,
+        depth: 99
+      });
+
+      const notifyEvent = (eventType, filePath) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('library:fs-event', { eventType, filePath });
+        }
+      };
+
+      libraryWatcher.on('add', (p) => notifyEvent('add', p));
+      libraryWatcher.on('change', (p) => notifyEvent('change', p));
+      libraryWatcher.on('unlink', (p) => notifyEvent('unlink', p));
+      libraryWatcher.on('addDir', (p) => notifyEvent('addDir', p));
+      libraryWatcher.on('unlinkDir', (p) => notifyEvent('unlinkDir', p));
+
+      return { ok: true };
+    } catch (err) {
+      console.error('Failed to start library watcher:', err);
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('library:get-path', () => currentLibraryPath);
+
   ipcMain.handle('app:get-version', () => app.getVersion());
 
   ipcMain.handle('app:take-startup-file', () => {

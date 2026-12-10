@@ -796,6 +796,7 @@ export interface PDFFolder {
   parentId?: string | null;
   /** Persistent manual sort order within sibling folders. */
   order?: number;
+  path?: string;
 }
 
 export interface RecentDocItem {
@@ -810,5 +811,6 @@ export interface RecentDocItem {
   trashedAt?: number | null;
   /** Persistent manual sort order for shelf drag-and-drop reordering. */
   order?: number;
+  filePath?: string;
 }
 

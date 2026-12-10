@@ -89,6 +89,14 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
     const listener = (_event, info) => callback(info);
     ipcRenderer.on('updater:progress', listener);
     return () => ipcRenderer.removeListener('updater:progress', listener);
+  },
+
+  setLibraryPath: (folderPath) => ipcRenderer.invoke('library:set-path', folderPath),
+  getLibraryPath: () => ipcRenderer.invoke('library:get-path'),
+  onLibraryFsEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('library:fs-event', listener);
+    return () => ipcRenderer.removeListener('library:fs-event', listener);
   }
 });
 

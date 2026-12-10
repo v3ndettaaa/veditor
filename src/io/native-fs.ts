@@ -460,3 +460,25 @@ export async function nativeSetDefaultPdfOpener(): Promise<DefaultPdfOpenerResul
   }
 }
 
+export async function nativeSetLibraryWatcherPath(path: string | null): Promise<boolean> {
+  const electron = getElectronBridge();
+  if (electron && typeof electron.setLibraryPath === 'function') {
+    try {
+      const res = await electron.setLibraryPath(path);
+      return res?.ok ?? false;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function onNativeLibraryFsEvent(callback: (payload: { eventType: string; filePath: string }) => void): () => void {
+  const electron = getElectronBridge();
+  if (electron && typeof electron.onLibraryFsEvent === 'function') {
+    return electron.onLibraryFsEvent(callback);
+  }
+  return () => {};
+}
+
+

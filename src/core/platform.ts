@@ -80,6 +80,9 @@ export interface ElectronBridge {
     statusText: string;
     errorMsg?: string;
   }) => void): () => void;
+  setLibraryPath?(folderPath: string | null): Promise<{ ok: boolean; error?: string }>;
+  getLibraryPath?(): Promise<string | null>;
+  onLibraryFsEvent?(callback: (payload: { eventType: string; filePath: string }) => void): () => void;
 }
 
 declare global {
