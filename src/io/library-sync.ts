@@ -1,8 +1,22 @@
 import { PDFFolder, RecentDocItem } from '../core/types';
-import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, FileNode } from './native-fs';
+import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, nativeReadFile, FileNode } from './native-fs';
 import { getFolders, saveFolders, getRecentDocuments, saveRecentDocument, getStorageSafe } from './storage';
+import { renderPdfTemplateThumbnail } from './pdf-templates';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
+
+const FOLDER_PALETTE = [
+  '#3b82f6', // blue
+  '#10b981', // emerald
+  '#f59e0b', // amber
+  '#8b5cf6', // purple
+  '#ec4899', // pink
+  '#06b6d4', // cyan
+  '#f97316', // orange
+  '#6366f1', // indigo
+  '#14b8a6', // teal
+  '#eab308'  // yellow
+];
 
 export function getStoredLibraryFolderPath(): string | null {
   const storage = getStorageSafe();
@@ -25,7 +39,7 @@ interface SyncOptions {
 }
 
 /**
- * Recursively syncs a file tree node (folders and PDF books) into IndexedDB storage.
+ * Recursively syncs a file tree node (folders with distinct colors and PDF books with rendered cover thumbnails) into storage.
  */
 export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
   const rootPath = getStoredLibraryFolderPath();
@@ -61,10 +75,11 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
       if (node.isDirectory) {
         let folder = folderMapByPath.get(node.path);
         if (!folder) {
+          const colorIndex = updatedFolders.length % FOLDER_PALETTE.length;
           folder = {
             id: 'folder_' + Math.random().toString(36).substring(2, 11),
             name: node.name,
-            color: '#3b82f6',
+            color: FOLDER_PALETTE[colorIndex],
             icon: 'folder',
             createdAt: Date.now(),
             parentId: parentFolderId,
@@ -90,6 +105,19 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
       } else if (node.name.toLowerCase().endsWith('.pdf')) {
         let doc = docMapByPath.get(node.path);
         const now = Date.now();
+
+        let thumbnailDataUrl = doc?.thumbnailDataUrl || '';
+        if (!thumbnailDataUrl) {
+          try {
+            const bytes = await nativeReadFile(node.path);
+            if (bytes) {
+              thumbnailDataUrl = await renderPdfTemplateThumbnail(bytes, 400);
+            }
+          } catch (e) {
+            console.warn('Could not generate PDF cover preview for:', node.path, e);
+          }
+        }
+
         if (!doc) {
           doc = {
             id: 'doc_' + Math.random().toString(36).substring(2, 11),
@@ -98,7 +126,7 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
             folderId: parentFolderId,
             lastOpenedAt: now,
             pageCount: 1,
-            thumbnailDataUrl: '',
+            thumbnailDataUrl,
             starred: false
           };
           updatedDocs.push(doc);
@@ -110,6 +138,9 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
           const baseName = node.name.replace(/\.[^/.]+$/, '');
           if (!doc.name || doc.name === node.name) {
             doc.name = baseName;
+          }
+          if (!doc.thumbnailDataUrl && thumbnailDataUrl) {
+            doc.thumbnailDataUrl = thumbnailDataUrl;
           }
         }
       }
