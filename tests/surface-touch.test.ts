@@ -1,0 +1,154 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PalmRejectionEngine } from '../src/input/palm-rejection';
+import { GestureEngine } from '../src/input/gestures';
+import { classifyTouchPointerDown } from '../src/input/input-helpers';
+
+function makePointer(
+  overrides: Partial<PointerEvent> & { pointerId: number; pointerType: string }
+): PointerEvent {
+  return {
+    type: 'pointerdown',
+    clientX: 100,
+    clientY: 100,
+    width: 32,
+    height: 32,
+    buttons: 1,
+    ...overrides
+  } as PointerEvent;
+}
+
+describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('PalmRejectionEngine accepts Surface HID fingertip sizes (up to 56px) and rejects palms (> 56px)', () => {
+    const palm = new PalmRejectionEngine();
+
+    expect(palm.registerPointer(makePointer({ pointerId: 1, pointerType: 'touch', width: 24, height: 24 }))).toBe(false);
+    expect(palm.registerPointer(makePointer({ pointerId: 2, pointerType: 'touch', width: 44, height: 48 }))).toBe(false);
+    expect(palm.registerPointer(makePointer({ pointerId: 3, pointerType: 'touch', width: 56, height: 56 }))).toBe(false);
+
+    // Resting palm / wrist contact > 56px is rejected
+    expect(palm.registerPointer(makePointer({ pointerId: 4, pointerType: 'touch', width: 60, height: 40 }))).toBe(true);
+    expect(palm.registerPointer(makePointer({ pointerId: 5, pointerType: 'touch', width: 32, height: 64 }))).toBe(true);
+  });
+
+  it('PalmRejectionEngine tracks active stylus press/hover and releases after cooldown', () => {
+    const palm = new PalmRejectionEngine();
+
+    // Hovering stylus blocks resting palm touch
+    expect(palm.registerPointer(makePointer({
+      pointerId: 10,
+      pointerType: 'pen',
+      type: 'pointermove',
+      buttons: 0
+    }))).toBe(false);
+    expect(palm.registerPointer(makePointer({ pointerId: 11, pointerType: 'touch', width: 28, height: 28 }))).toBe(true);
+
+    // Hover expires after 350ms
+    vi.advanceTimersByTime(350);
+    expect(palm.registerPointer(makePointer({ pointerId: 12, pointerType: 'touch', width: 28, height: 28 }))).toBe(false);
+
+    // Active stylus press blocks touch even beyond 1s while nib is down
+    expect(palm.registerPointer(makePointer({
+      pointerId: 13,
+      pointerType: 'pen',
+      type: 'pointerdown',
+      buttons: 1
+    }))).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(palm.registerPointer(makePointer({ pointerId: 14, pointerType: 'touch', width: 16, height: 16 }))).toBe(true);
+
+    // Lifting stylus starts 650ms cooldown, after which touch panning works again
+    expect(palm.registerPointer(makePointer({
+      pointerId: 13,
+      pointerType: 'pen',
+      type: 'pointerup',
+      buttons: 0
+    }))).toBe(false);
+    expect(palm.registerPointer(makePointer({ pointerId: 15, pointerType: 'touch', width: 16, height: 16 }))).toBe(true);
+
+    vi.advanceTimersByTime(700);
+    expect(palm.registerPointer(makePointer({ pointerId: 16, pointerType: 'touch', width: 16, height: 16 }))).toBe(false);
+  });
+
+  it('GestureEngine tracks touch IDs accurately and supports smooth 2-finger pinch & pan', () => {
+    const engine = new GestureEngine();
+    const zooms: number[] = [];
+    const pans: Array<{ dx: number; dy: number }> = [];
+
+    expect(engine.handlePointerDown(makePointer({ pointerId: 101, pointerType: 'touch', clientX: 100, clientY: 100 }))).toBe(false);
+    expect(engine.hasTouch(101)).toBe(true);
+    expect(engine.hasTouch(999)).toBe(false);
+    expect(engine.isGestureActive).toBe(false);
+
+    expect(engine.handlePointerDown(makePointer({ pointerId: 102, pointerType: 'touch', clientX: 200, clientY: 100 }))).toBe(true);
+    expect(engine.hasTouch(102)).toBe(true);
+    expect(engine.isGestureActive).toBe(true);
+
+    engine.handlePointerMove(
+      makePointer({ pointerId: 102, pointerType: 'touch', type: 'pointermove', clientX: 220, clientY: 110 }),
+      {
+        onPinchZoom: (d) => zooms.push(d),
+        onPan: (dx, dy) => pans.push({ dx, dy })
+      }
+    );
+
+    expect(zooms.length).toBe(1);
+    expect(zooms[0]).toBeGreaterThan(1.1);
+    expect(pans.length).toBe(1);
+    expect(pans[0].dx).toBe(10);
+    expect(pans[0].dy).toBe(5);
+
+    engine.handlePointerUp(makePointer({ pointerId: 102, pointerType: 'touch', type: 'pointerup' }));
+    expect(engine.hasTouch(102)).toBe(false);
+    expect(engine.isGestureActive).toBe(false);
+
+    engine.reset();
+    expect(engine.hasTouch(101)).toBe(false);
+    expect(engine.activeTouchCount).toBe(0);
+  });
+
+  it('classifyTouchPointerDown routes single touch to touch-pan rather than drawing tools', () => {
+    expect(classifyTouchPointerDown({
+      palmRejected: false,
+      gestureStarted: false,
+      gestureActive: false,
+      touchPanEnabled: true
+    })).toBe('touch-pan');
+  });
+
+  it('guards drawing handler, CSS touch-action, Tauri drag region, and toolbar touch taps', () => {
+    const pointerHandlerSrc = readFileSync(resolve(__dirname, '../src/input/pointer-handler.ts'), 'utf8');
+    const mainSrc = readFileSync(resolve(__dirname, '../src/main.ts'), 'utf8');
+    const cssSrc = readFileSync(resolve(__dirname, '../src/ui/styles/main.css'), 'utf8');
+    const toolbarSrc = readFileSync(resolve(__dirname, '../src/ui/components/toolbar.ts'), 'utf8');
+
+    // Finger touch never draws when touchPanEnabled is on
+    expect(pointerHandlerSrc).toMatch(/if\s*\(e\.pointerType\s*===\s*'touch'\s*&&\s*tSettings\.touchPanEnabled\s*!==\s*false\)\s*\{\s*return;\s*\}/);
+
+    // Touch coordinator releases pointer capture when transitioning from 1-finger pan to pinch
+    expect(mainSrc).toContain('pan.canvas.releasePointerCapture(pan.pointerId)');
+    // Global touch end only swallows events belonging to an active pinch gesture
+    expect(mainSrc).toContain('const wasTracked = gestureEngine.hasTouch(e.pointerId);');
+    expect(mainSrc).toContain('if (wasTracked) {');
+    expect(mainSrc).toContain('if (wasGesture) {');
+
+    // Scroll container disables native browser touch gestures while UI buttons use manipulation
+    expect(cssSrc).toMatch(/\.document-scroll-container\s*\{[\s\S]*touch-action:\s*none/);
+    expect(cssSrc).toContain('touch-action: manipulation;');
+    expect(cssSrc).toMatch(/\.app-header[\s\S]*-webkit-app-region:\s*no-drag/);
+
+    // Toolbar supports touch tap fallback without suppressing fast double-taps
+    expect(toolbarSrc).toContain('fallbackActivatedToken');
+    expect(toolbarSrc).toContain('handledTouchToken');
+  });
+});

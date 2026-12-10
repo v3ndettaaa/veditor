@@ -23,6 +23,39 @@ textarea {
   font-family: inherit;
 }
 
+button:not(.toolbar-drag-handle),
+[role="button"],
+a,
+summary,
+select,
+input[type="checkbox"],
+input[type="radio"],
+.tool-btn,
+.header-btn,
+.header-win-btn,
+.header-docs-trigger,
+.header-logo,
+.doc-tab,
+.doc-tab-add,
+.doc-tab-close,
+.view-btn,
+.history-btn,
+.primary-btn,
+.secondary-btn,
+.danger-btn,
+.icon-btn,
+.mode-toggle-btn,
+.color-swatch,
+.gn-icon-tile,
+.gn-setting-row,
+.sidebar-tab-btn,
+.settings-tab-btn,
+.palette-item,
+.list-card.is-interactive {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 body.theme-dark {
   letter-spacing: 0.005em;
 }
@@ -101,13 +134,18 @@ body.focus-mode .header-hover-zone {
 }
 
 body.has-custom-titlebar .app-header {
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
   user-select: none;
   padding-inline-end: 10px;
 }
 
 body.has-custom-titlebar .header-left,
-body.has-custom-titlebar .header-right {
+body.has-custom-titlebar .header-right,
+body.has-custom-titlebar .header-btn,
+body.has-custom-titlebar .header-win-btn,
+body.has-custom-titlebar .header-docs-trigger,
+body.has-custom-titlebar .header-docs-menu,
+body.has-custom-titlebar .header-logo {
   -webkit-app-region: no-drag;
 }
 
@@ -1926,6 +1964,7 @@ body.theme-light .toolbar-drop-target.is-active {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  touch-action: pan-x;
 }
 
 .toolbar-scroll-area::-webkit-scrollbar {
@@ -1941,6 +1980,7 @@ body.theme-light .toolbar-drop-target.is-active {
   overflow-x: hidden;
   width: 100%;
   padding: 2px 4px;
+  touch-action: pan-y;
 }
 
 .floating-toolbar[data-dock='left'] .toolbar-group,
@@ -3968,6 +4008,7 @@ body.theme-light .gn-icon-tile.active {
   height: 100%;
   overflow: auto;
   overscroll-behavior: none;
+  touch-action: none;
   position: relative;
   direction: ltr;
   scrollbar-gutter: stable;
@@ -5477,6 +5518,7 @@ html, body, .app-container {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  touch-action: pan-y;
   width: 100%;
   box-sizing: border-box;
   color: var(--text-secondary);

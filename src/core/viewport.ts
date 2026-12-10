@@ -228,6 +228,224 @@ export function computeAnimatedZoomStep(
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, safeStart * Math.pow(safeTarget / safeStart, eased)));
 }
 
+export interface SinglePageWheelEvalInput {
+  now: number;
+  deltaX: number;
+  deltaY: number;
+  deltaMode?: number;
+  source?: 'wheel' | 'pan';
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  activePageIndex: number;
+  pageCount: number;
+}
+
+export interface SinglePagePanEvalInput {
+  now: number;
+  deltaX: number;
+  deltaY: number;
+  startScrollTop: number;
+  desiredScrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  activePageIndex: number;
+  pageCount: number;
+}
+
+export interface SinglePageWheelEvalResult {
+  action: 'none' | 'swallow' | 'flip';
+  targetPage?: number;
+  direction?: 1 | -1;
+}
+
+const SINGLE_PAGE_EDGE_EPS_PX = 2.5;
+const SINGLE_PAGE_GESTURE_PAUSE_MS = 115;
+const SINGLE_PAGE_FLIP_COOLDOWN_MS = 320;
+const SINGLE_PAGE_TRACKPAD_THRESHOLD_PX = 40;
+const SINGLE_PAGE_PAN_EDGE_THRESHOLD_PX = 40;
+const SINGLE_PAGE_PAN_OVERSHOOT_THRESHOLD_PX = 72;
+
+/**
+ * Coordinates mouse-wheel, trackpad, and pan-drag boundary page turns when
+ * continuous scrolling is turned off (`viewMode === 'single'`). Prevents
+ * single swipes from skipping past the bottom of tall pages or flipping
+ * multiple pages during post-flick inertia, while allowing immediate 1-notch
+ * mouse-wheel or deliberate pan page turns at the page edge.
+ */
+export class SinglePageEdgeScroller {
+  private _lastWheelAt = 0;
+  private _lastBlockedScrollAt = -Infinity;
+  private _lastFlipAt = -Infinity;
+  private _overscrollAccum = 0;
+  private _overscrollDir: -1 | 0 | 1 = 0;
+  private _inPostFlipInertia = false;
+  private _lastTailAbsDelta = 0;
+  private _edgeStreamLocked = false;
+
+  public reset(): void {
+    this._lastWheelAt = 0;
+    this._lastBlockedScrollAt = -Infinity;
+    this._lastFlipAt = -Infinity;
+    this._overscrollAccum = 0;
+    this._overscrollDir = 0;
+    this._inPostFlipInertia = false;
+    this._lastTailAbsDelta = 0;
+    this._edgeStreamLocked = false;
+  }
+
+  public markFlip(now: number): void {
+    this._lastFlipAt = now;
+    this._inPostFlipInertia = true;
+    this._overscrollAccum = 0;
+    this._edgeStreamLocked = false;
+  }
+
+  public evaluatePan(input: SinglePagePanEvalInput): SinglePageWheelEvalResult {
+    if (input.now - this._lastFlipAt < SINGLE_PAGE_FLIP_COOLDOWN_MS) {
+      return { action: 'none' };
+    }
+    if (!Number.isFinite(input.deltaY) || Math.abs(input.deltaY) < 1) {
+      return { action: 'none' };
+    }
+    if (Math.abs(input.deltaX) > Math.abs(input.deltaY) * 1.25) {
+      return { action: 'none' };
+    }
+
+    const maxScrollTop = Math.max(0, input.scrollHeight - input.clientHeight);
+    const pageFits = maxScrollTop <= SINGLE_PAGE_EDGE_EPS_PX;
+
+    let dir: 1 | -1 | 0 = 0;
+    let overscroll = 0;
+    let startedNearEdge = false;
+
+    if (input.desiredScrollTop > maxScrollTop && input.deltaY < 0) {
+      dir = 1;
+      overscroll = input.desiredScrollTop - maxScrollTop;
+      startedNearEdge = pageFits || input.startScrollTop >= maxScrollTop - 8;
+    } else if (input.desiredScrollTop < 0 && input.deltaY > 0) {
+      dir = -1;
+      overscroll = -input.desiredScrollTop;
+      startedNearEdge = pageFits || input.startScrollTop <= 8;
+    } else {
+      return { action: 'none' };
+    }
+
+    const targetPage = input.activePageIndex + dir;
+    if (targetPage < 0 || targetPage >= input.pageCount) {
+      return { action: 'none' };
+    }
+
+    const threshold = startedNearEdge
+      ? SINGLE_PAGE_PAN_EDGE_THRESHOLD_PX
+      : SINGLE_PAGE_PAN_OVERSHOOT_THRESHOLD_PX;
+    if (overscroll < threshold) {
+      return { action: 'none' };
+    }
+
+    this.markFlip(input.now);
+    return { action: 'flip', targetPage, direction: dir };
+  }
+
+  public evaluateWheel(input: SinglePageWheelEvalInput): SinglePageWheelEvalResult {
+    const deltaMode = input.deltaMode ?? 0;
+    const rawScale =
+      deltaMode === 1 ? 32 : deltaMode === 2 ? Math.max(240, input.clientHeight || 600) : 1;
+    const dy = input.deltaY * rawScale;
+    const dx = input.deltaX * (deltaMode === 1 ? 32 : 1);
+
+    if (!Number.isFinite(dy) || Math.abs(dy) < 0.5) {
+      return { action: 'none' };
+    }
+    if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+      return { action: 'none' };
+    }
+
+    const dir: 1 | -1 = dy > 0 ? 1 : -1;
+    const targetPage = input.activePageIndex + dir;
+    if (targetPage < 0 || targetPage >= input.pageCount) {
+      this._overscrollAccum = 0;
+      this._overscrollDir = 0;
+      return { action: 'none' };
+    }
+
+    const now = input.now;
+    const gap = this._lastWheelAt > 0 ? now - this._lastWheelAt : Infinity;
+    this._lastWheelAt = now;
+
+    const absDelta = Math.abs(dy);
+    const isDiscreteTick =
+      input.source !== 'pan' && (deltaMode !== 0 || (absDelta >= 44 && gap >= 45));
+
+    if (this._inPostFlipInertia) {
+      if (gap > SINGLE_PAGE_GESTURE_PAUSE_MS) {
+        this._inPostFlipInertia = false;
+      } else if (
+        now - this._lastFlipAt >= SINGLE_PAGE_FLIP_COOLDOWN_MS &&
+        (isDiscreteTick || absDelta > Math.max(24, this._lastTailAbsDelta * 1.55))
+      ) {
+        this._inPostFlipInertia = false;
+      } else {
+        this._lastTailAbsDelta = absDelta;
+        return { action: 'swallow' };
+      }
+    } else if (now - this._lastFlipAt < SINGLE_PAGE_FLIP_COOLDOWN_MS) {
+      this._lastTailAbsDelta = absDelta;
+      return { action: 'swallow' };
+    }
+
+    const maxScrollTop = Math.max(0, input.scrollHeight - input.clientHeight);
+    const pageFits = maxScrollTop <= SINGLE_PAGE_EDGE_EPS_PX;
+    const atTargetEdge =
+      pageFits ||
+      (dir > 0
+        ? input.scrollTop >= maxScrollTop - SINGLE_PAGE_EDGE_EPS_PX
+        : input.scrollTop <= SINGLE_PAGE_EDGE_EPS_PX);
+
+    if (this._overscrollDir !== 0 && this._overscrollDir !== dir) {
+      this._overscrollAccum = 0;
+      this._edgeStreamLocked = false;
+    }
+    this._overscrollDir = dir;
+
+    if (!atTargetEdge) {
+      this._lastBlockedScrollAt = now;
+      this._overscrollAccum = 0;
+      this._edgeStreamLocked = false;
+      return { action: 'none' };
+    }
+
+    if (gap > SINGLE_PAGE_GESTURE_PAUSE_MS) {
+      this._edgeStreamLocked = false;
+      this._overscrollAccum = 0;
+    } else if (
+      !pageFits &&
+      !isDiscreteTick &&
+      (this._edgeStreamLocked || now - this._lastBlockedScrollAt < 130)
+    ) {
+      // Same trackpad swipe just hit the page boundary: stop cleanly at the
+      // bottom/top of this page so the user can read it before another swipe flips.
+      this._edgeStreamLocked = true;
+      return { action: 'none' };
+    }
+
+    if (isDiscreteTick) {
+      this.markFlip(now);
+      this._lastTailAbsDelta = absDelta;
+      return { action: 'flip', targetPage, direction: dir };
+    }
+
+    this._overscrollAccum += absDelta;
+    if (this._overscrollAccum >= SINGLE_PAGE_TRACKPAD_THRESHOLD_PX) {
+      this.markFlip(now);
+      this._lastTailAbsDelta = absDelta;
+      return { action: 'flip', targetPage, direction: dir };
+    }
+
+    return { action: 'none' };
+  }
+}
+
 export class ViewportManager {
   private _scrollContainer: HTMLElement | null = null;
   private _pagesWrapper: HTMLElement | null = null;
@@ -760,28 +978,36 @@ export class ViewportManager {
     }, 80);
   }
 
-  public scrollToPage(pageIndex: number, opts?: { behavior?: ScrollBehavior; offsetYRatio?: number }) {
+  public scrollToPage(
+    pageIndex: number,
+    opts?: { behavior?: ScrollBehavior; offsetYRatio?: number; scrollToBottom?: boolean }
+  ) {
     if (!this._scrollContainer) return;
     this._zoomAnchor = null;
     const doc = store.activeDocument;
     if (doc) {
       pageIndex = Math.max(0, Math.min(doc.pageCount - 1, Math.floor(pageIndex)));
     }
+    const behavior = opts?.behavior
+      ?? (store.appSettings.smoothScroll !== false ? 'smooth' : 'auto');
     let layout = this._pageLayouts.find(p => p.pageIndex === pageIndex);
     if (!layout) {
       // Single / two-page modes only lay out the active spread, so a jump
       // target has no layout yet: activate it first, then lay out and scroll.
-      // (Previously this silently did nothing and the jump field reset.)
+      if (store.viewMode === 'single' && !opts?.scrollToBottom && !opts?.offsetYRatio && behavior === 'auto') {
+        this._scrollContainer.scrollTop = 0;
+      }
       store.setActivePageIndex(pageIndex);
       this.updateLayout(true);
       layout = this._pageLayouts.find(p => p.pageIndex === pageIndex);
     }
     if (layout) {
-      const behavior = opts?.behavior
-        ?? (store.appSettings.smoothScroll !== false ? 'smooth' : 'auto');
       const offsetPx = opts?.offsetYRatio && Number.isFinite(opts.offsetYRatio)
         ? Math.max(0, Math.min(layout.height - 40, opts.offsetYRatio * layout.height))
         : 0;
+      const targetTop = opts?.scrollToBottom
+        ? Math.max(0, this._scrollContainer.scrollHeight - this._scrollContainer.clientHeight)
+        : Math.max(0, layout.top + offsetPx - 20);
       if (this._activePageTimer !== null) {
         clearTimeout(this._activePageTimer);
         this._activePageTimer = null;
@@ -792,10 +1018,13 @@ export class ViewportManager {
         expiresAt: now + (behavior === 'smooth' ? 950 : 220)
       };
       this._scrollContainer.scrollTo({
-        top: Math.max(0, layout.top + offsetPx - 20),
+        top: targetTop,
         behavior
       });
       store.setActivePageIndex(pageIndex);
+      if (opts?.scrollToBottom) {
+        this.handleScroll(true);
+      }
       if (store.viewMode === 'single') {
         const container = this._pagesWrapper?.querySelector<HTMLElement>(
           `.pdf-page-container[data-page-index="${pageIndex}"]`

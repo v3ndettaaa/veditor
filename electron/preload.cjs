@@ -81,6 +81,14 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
     };
     ipcRenderer.on('window:close-requested', listener);
     return () => ipcRenderer.removeListener('window:close-requested', listener);
+  },
+
+  updaterCheckLatest: (timeoutMs) => ipcRenderer.invoke('updater:check-latest', timeoutMs),
+  updaterDownloadAndApply: (payload) => ipcRenderer.invoke('updater:download-and-apply', payload),
+  onUpdaterProgress: (callback) => {
+    const listener = (_event, info) => callback(info);
+    ipcRenderer.on('updater:progress', listener);
+    return () => ipcRenderer.removeListener('updater:progress', listener);
   }
 });
 
@@ -564,6 +572,7 @@ window.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('pointerdown', cancelAll, { passive: true, capture: true });
   window.addEventListener('keydown', cancelAll, { passive: true, capture: true });
   window.addEventListener('blur', cancelAll, { passive: true });
+  window.addEventListener('veditor:cancel-kinetic-scroll', cancelAll);
 });
 
 

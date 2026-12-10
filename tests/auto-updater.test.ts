@@ -1,7 +1,33 @@
-import { describe, it, expect } from 'vitest';
-import { isTrustedUpdateUrl, parseSha256SumsText, selectReleaseAsset } from '../src/core/auto-updater';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  autoUpdaterController,
+  isTrustedUpdateUrl,
+  parseSha256SumsText,
+  selectReleaseAsset
+} from '../src/core/auto-updater';
+import { isAllowedExternalUrl, openExternalUrl } from '../src/core/platform';
+import type { ReleaseCheckResult } from '../src/core/update-checker';
 
 describe('Auto-Updater Security & Asset Matching', () => {
+  const g = globalThis as unknown as { window?: Record<string, unknown> };
+  let prevWindow: Record<string, unknown> | undefined;
+
+  beforeEach(() => {
+    prevWindow = g.window;
+    g.window = { open: vi.fn() };
+    autoUpdaterController.reset();
+  });
+
+  afterEach(() => {
+    autoUpdaterController.reset();
+    if (prevWindow === undefined) {
+      delete g.window;
+    } else {
+      g.window = prevWindow;
+    }
+    vi.restoreAllMocks();
+  });
+
   it('allows trusted GitHub release URLs and rejects non-HTTPS or untrusted hosts', () => {
     expect(isTrustedUpdateUrl('https://github.com/v3ndettaaa/veditor/releases/download/v7.0.0/veditor.AppImage')).toBe(true);
     expect(isTrustedUpdateUrl('https://objects.githubusercontent.com/github-releases/release.AppImage')).toBe(true);
@@ -22,13 +48,77 @@ describe('Auto-Updater Security & Asset Matching', () => {
     expect(parseSha256SumsText(sums, 'nonexistent.AppImage')).toBeNull();
   });
 
-  it('selects correct release assets based on platform', () => {
+  it('selects correct release assets based on platform and architecture', () => {
     const assets = [
-      { name: 'veditor-windows-setup.exe', browserDownloadUrl: 'https://github.com/.../exe', size: 50000 },
+      { name: 'veditor_7.1.0_x64_en-US.msi', browserDownloadUrl: 'https://github.com/.../msi', size: 40000 },
+      { name: 'veditor_7.1.0_x64-setup.exe', browserDownloadUrl: 'https://github.com/.../exe', size: 50000 },
       { name: 'veditor-electron-7.0.0-linux-x64.AppImage', browserDownloadUrl: 'https://github.com/.../AppImage', size: 85000 },
-      { name: 'veditor_7.0.0_amd64.deb', browserDownloadUrl: 'https://github.com/.../deb', size: 80000 }
+      { name: 'veditor_7.0.0_amd64.deb', browserDownloadUrl: 'https://github.com/.../deb', size: 80000 },
+      { name: 'veditor_7.1.0_x64.dmg', browserDownloadUrl: 'https://github.com/.../x64.dmg', size: 90000 },
+      { name: 'veditor_7.1.0_aarch64.dmg', browserDownloadUrl: 'https://github.com/.../arm.dmg', size: 91000 }
     ];
-    const selectedLinux = selectReleaseAsset(assets, 'linux');
-    expect(selectedLinux?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
+    expect(selectReleaseAsset(assets, 'linux')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
+    expect(selectReleaseAsset(assets, 'windows')?.name).toBe('veditor_7.1.0_x64-setup.exe');
+    expect(selectReleaseAsset(assets, 'macos', 'arm64')?.name).toBe('veditor_7.1.0_aarch64.dmg');
+    expect(selectReleaseAsset(assets, 'macos', 'x64')?.name).toBe('veditor_7.1.0_x64.dmg');
+  });
+
+  it('transitions to error state if desktop GitHub download hangs while connecting', async () => {
+    vi.useFakeTimers();
+    try {
+      g.window!.__VEDITOR_ELECTRON__ = {
+        isElectron: true,
+        platform: 'win32',
+        updaterDownloadAndApply: () => new Promise(() => {})
+      };
+
+      const release: ReleaseCheckResult = {
+        currentVersion: '7.0.0',
+        latestVersion: '7.1.0',
+        releaseUrl: 'https://github.com/v3ndettaaa/veditor/releases/tag/v7.1.0',
+        releaseName: 'veditor 7.1.0',
+        isUpdateAvailable: true,
+        assets: [
+          {
+            name: 'veditor_7.1.0_x64-setup.exe',
+            browserDownloadUrl:
+              'https://github.com/v3ndettaaa/veditor/releases/download/v7.1.0/veditor_7.1.0_x64-setup.exe',
+            size: 40_000_000
+          }
+        ]
+      };
+
+      const updatePromise = autoUpdaterController.startUpdate(release, { connectTimeoutMs: 1200 });
+      expect(autoUpdaterController.state).toBe('downloading');
+
+      await vi.advanceTimersByTimeAsync(2300);
+      await updatePromise;
+
+      expect(autoUpdaterController.state).toBe('error');
+      expect(autoUpdaterController.progress.errorMsg).toMatch(/timed out/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('validates external URLs safely before opening', async () => {
+    expect(isAllowedExternalUrl('https://github.com/v3ndettaaa/veditor')).toBe(true);
+    expect(isAllowedExternalUrl('http://example.com')).toBe(true);
+    expect(isAllowedExternalUrl('mailto:test@example.com')).toBe(true);
+    expect(isAllowedExternalUrl('javascript:alert(1)')).toBe(false);
+    expect(isAllowedExternalUrl('file:///etc/passwd')).toBe(false);
+    expect(isAllowedExternalUrl('https://github.com\nbad')).toBe(false);
+
+    const openSpy = vi.fn();
+    g.window!.open = openSpy;
+    expect(await openExternalUrl('javascript:alert(1)')).toBe(false);
+    expect(openSpy).not.toHaveBeenCalled();
+
+    expect(await openExternalUrl('https://github.com/v3ndettaaa/veditor')).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://github.com/v3ndettaaa/veditor',
+      '_blank',
+      'noopener,noreferrer'
+    );
   });
 });

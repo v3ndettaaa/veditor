@@ -15,6 +15,7 @@ import {
   stepZoomGestureTransform,
   computeZoomCommitTarget,
   computeAnimatedZoomStep,
+  SinglePageEdgeScroller,
   ZoomGestureTransformState,
   type AnimatedZoomOptions
 } from './core/viewport';
@@ -108,7 +109,7 @@ import {
   isTabShortcutAction,
   shortcutManager,
 } from './input/shortcuts';
-import { isDesktop, isElectron } from './core/platform';
+import { isDesktop, isElectron, isTauri, openExternalUrl, isAllowedExternalUrl } from './core/platform';
 import {
   nativeOpenPdfDialog,
   nativeReadFile,
@@ -203,6 +204,7 @@ class VeditorApp {
   private _zoomAnimTargetZoom: number = 1;
   private _zoomAnimAlignScrollLeft: boolean = false;
   private _viewModeTransitionTimer: number | null = null;
+  private _singlePageEdgeScroller: SinglePageEdgeScroller = new SinglePageEdgeScroller();
   /** Most recently drawn page whose scratchpad backing store stays pooled to avoid per-stroke Cairo allocations. */
   private _warmScratchPageIndex: number = -1;
   private _scratchPrewarmTimer: number | null = null;
@@ -279,6 +281,7 @@ class VeditorApp {
   private _lastPrimaryPenAt: number = 0;
   /** Set when pointer leaves window or window blurs so re-entry forces fresh OS cursor IPC. */
   private _cursorNeedsReapply: boolean = false;
+  private _cursorReapplyRafId: number | null = null;
   /** Generation counter to cancel stale deferred text/link/Tier-2 preload work. */
   private _visibleRenderGen: number = 0;
 
@@ -313,22 +316,67 @@ class VeditorApp {
     });
     stampTool.onImageLoaded(() => this.repaintAllRenderedAnnotations());
     signatureTool.onImageLoaded(() => this.repaintAllRenderedAnnotations());
+    // 0b. In Tauri desktop (especially Windows WebView2), `<a target="_blank">` does not open
+    //     the OS default browser automatically; intercept external links and invoke native open.
+    if (isTauri()) {
+      document.addEventListener('click', (e) => {
+        if (e.defaultPrevented) return;
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const anchor = target.closest<HTMLAnchorElement>('a[href]');
+        if (!anchor) return;
+        const href = anchor.getAttribute('href') || '';
+        if (isAllowedExternalUrl(href)) {
+          e.preventDefault();
+          void openExternalUrl(href);
+        }
+      });
+    }
+
+    const markWindowCursorDirty = (clearLastPos: boolean) => {
+      this._cursorNeedsReapply = true;
+      this.resetCanvasCursorStyles();
+      this.hideFloatingToolCursor();
+      if (clearLastPos) {
+        this._floatingCursorLastClient = null;
+      }
+    };
+
+    const resetTransientTouchState = () => {
+      gestureEngine.reset();
+      palmRejection.reset();
+      this.endHandPan();
+      if (this._isZoomGestureActive) {
+        this.commitZoomPreview();
+      }
+    };
+
     window.addEventListener('blur', () => {
       store.clearInternalClipboardPreference();
-      this._cursorNeedsReapply = true;
-      this.resetCanvasCursorStyles();
-      this.hideFloatingToolCursor();
+      markWindowCursorDirty(false);
+      resetTransientTouchState();
     });
     window.addEventListener('focus', () => {
-      this.forceReapplyCanvasCursors();
+      this.forceReapplyCanvasCursors(false);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        markWindowCursorDirty(false);
+        resetTransientTouchState();
+      } else {
+        this.forceReapplyCanvasCursors(false);
+      }
     });
     document.documentElement.addEventListener('mouseleave', () => {
-      this._cursorNeedsReapply = true;
-      this.resetCanvasCursorStyles();
-      this.hideFloatingToolCursor();
+      markWindowCursorDirty(true);
+    });
+    document.documentElement.addEventListener('pointerleave', (e) => {
+      if (e.pointerType !== 'touch') {
+        markWindowCursorDirty(true);
+      }
     });
     document.documentElement.addEventListener('mouseenter', () => {
-      this.forceReapplyCanvasCursors();
+      this.forceReapplyCanvasCursors(false);
     });
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') {
@@ -341,10 +389,19 @@ class VeditorApp {
         return;
       }
       if (this.isTargetInPdfWritingArea(e.target, e.clientX, e.clientY)) {
+        if (
+          (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
+          store.toolSettings.palmRejectionEnabled
+        ) {
+          palmRejection.registerPointer(e);
+        }
         const scratchTarget =
           e.target instanceof HTMLCanvasElement && e.target.classList.contains('scratchpad-canvas')
             ? e.target
             : undefined;
+        if (scratchTarget && this._cursorNeedsReapply) {
+          this.forceReapplyCanvasCursors(true);
+        }
         const isStylusEraser = pointerHandler.isStylusEraserEvent(e);
         if (scratchTarget && !pointerHandler.isPointerDown) {
           const effTool: ToolType = isStylusEraser ? 'eraser' : store.activeTool;
@@ -1734,6 +1791,7 @@ class VeditorApp {
       store.beginDocSwitch();
       try {
         this.resetZoomPreviewState();
+        this._singlePageEdgeScroller.reset();
         // Reset scroll synchronously BEFORE layout so handleScroll can't map
         // the stale offset onto the new document's page rects.
         this._scrollContainer.scrollTop = 0;
@@ -1782,6 +1840,7 @@ class VeditorApp {
       this._lastRotationSig = rotationSig;
       if (viewModeChanged) {
         this.resetZoomPreviewState();
+        this._singlePageEdgeScroller.reset();
         this._scrollContainer.scrollTop = 0;
         this._scrollContainer.scrollLeft = 0;
         viewportManager.clearVisible();
@@ -3256,10 +3315,48 @@ class VeditorApp {
     this._scrollContainer.addEventListener('wheel', (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
+        this._singlePageEdgeScroller.reset();
         const factor = computeWheelZoomFactor(e.deltaY, e.deltaMode);
         this.previewZoomBy(factor, { x: e.clientX, y: e.clientY });
-      } else if (this._isZoomGestureActive) {
+        return;
+      }
+      if (this._isZoomGestureActive) {
         this.commitZoomPreview();
+      }
+      const doc = store.activeDocument;
+      if (
+        store.viewMode === 'single' &&
+        doc &&
+        !store.isDocSwitching &&
+        !pointerHandler.isPointerDown &&
+        !this._handPan &&
+        !this._isZoomGestureActive
+      ) {
+        const targetEl = e.target instanceof Element ? e.target : null;
+        if (targetEl?.closest('.modal-overlay, .sticky-note-editor, .inline-text-editor, textarea, select')) {
+          return;
+        }
+        const decision = this._singlePageEdgeScroller.evaluateWheel({
+          now: performance.now(),
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          scrollTop: this._scrollContainer.scrollTop,
+          scrollHeight: this._scrollContainer.scrollHeight,
+          clientHeight: this._scrollContainer.clientHeight,
+          activePageIndex: store.activePageIndex,
+          pageCount: doc.pageCount
+        });
+        if (decision.action === 'swallow') {
+          e.preventDefault();
+        } else if (decision.action === 'flip' && typeof decision.targetPage === 'number') {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
+          viewportManager.scrollToPage(decision.targetPage, {
+            behavior: 'auto',
+            scrollToBottom: decision.direction === -1
+          });
+        }
       }
     }, { passive: false });
 
@@ -3280,18 +3377,42 @@ class VeditorApp {
     // Surface / Tablet Touch Gesture Coordinator (capture phase on scroll container):
     // Handles 2-finger pinch-to-zoom & 2-finger pan seamlessly even when fingers span
     // across two pages or the grey margin, plus rejects accidental palm touches before
-    // they can draw or pan, and cleans up touch pointers globally on window pointerup.
+    // they can draw or pan, and cleans up tracked touch pointers on window pointerup.
     const isInteractiveTouchTarget = (target: EventTarget | null): boolean => {
       const el = target as HTMLElement | null;
       if (!el || typeof el.closest !== 'function') return false;
       return Boolean(
-        el.closest('button, input, textarea, select, a, .modal-overlay, .floating-toolbar, .side-panel, .inline-text-editor, .pdf-form-field, .pdf-link-hotspot')
+        el.closest(
+          'button, input, textarea, select, option, label, summary, a, [role="button"], [contenteditable="true"], .modal-overlay, .floating-toolbar, .floating-view-controls, .floating-history-controls, .floating-props-bar, .app-sidebar, .side-panel, .app-properties-panel, .inline-text-editor, .sticky-note-editor, .sticky-note-popup, .pdf-form-field, .pdf-link-hotspot, .context-menu, .empty-state-view, #jump-back-pill'
+        )
+      );
+    };
+
+    const isOnScrollContainerScrollbar = (e: PointerEvent): boolean => {
+      if (e.target !== this._scrollContainer) return false;
+      const rect = this._scrollContainer.getBoundingClientRect();
+      return (
+        e.clientX >= rect.left + this._scrollContainer.clientWidth ||
+        e.clientY >= rect.top + this._scrollContainer.clientHeight
       );
     };
 
     this._scrollContainer.addEventListener('pointerdown', (e) => {
-      if (!store.activeDocument || e.pointerType !== 'touch') return;
-      if (isInteractiveTouchTarget(e.target)) return;
+      if (!store.activeDocument) return;
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
+        if (store.toolSettings.palmRejectionEnabled) {
+          palmRejection.registerPointer(e);
+        }
+        if (this._handPan?.isTouchPan) {
+          this.endHandPan();
+        }
+        if (gestureEngine.activeTouchCount > 0) {
+          gestureEngine.reset();
+        }
+        return;
+      }
+      if (e.pointerType !== 'touch') return;
+      if (isInteractiveTouchTarget(e.target) || isOnScrollContainerScrollbar(e)) return;
 
       const palmRejected =
         store.toolSettings.palmRejectionEnabled &&
@@ -3342,7 +3463,7 @@ class VeditorApp {
 
     this._scrollContainer.addEventListener('pointermove', (e) => {
       if (!store.activeDocument || e.pointerType !== 'touch') return;
-      if (gestureEngine.isGestureActive || gestureEngine.activeTouchCount >= 2) {
+      if (gestureEngine.hasTouch(e.pointerId) && (gestureEngine.isGestureActive || gestureEngine.activeTouchCount >= 2)) {
         this.hideFloatingToolCursor();
         const consumed = gestureEngine.handlePointerMove(e, this.gestureCallbacks());
         if (consumed || gestureEngine.isGestureActive) {
@@ -3356,6 +3477,9 @@ class VeditorApp {
         const dx = e.clientX - this._handPan.startX;
         const dy = e.clientY - this._handPan.startY;
         if (Math.hypot(dx, dy) > 4) this._handPan.moved = true;
+        if (this.maybeFlipSinglePageOnHandPan(dx, dy, e.pointerId)) {
+          return;
+        }
         this._scrollContainer.scrollLeft = this._handPan.scrollL - dx;
         this._scrollContainer.scrollTop = this._handPan.scrollT - dy;
       }
@@ -3363,21 +3487,31 @@ class VeditorApp {
 
     const handleGlobalTouchEnd = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return;
+      const wasTracked = gestureEngine.hasTouch(e.pointerId);
       const wasGesture = gestureEngine.isGestureActive;
-      gestureEngine.handlePointerUp(e);
-      if (wasGesture) {
-        if (!gestureEngine.isGestureActive) {
-          this.commitZoomPreview();
+      if (wasTracked) {
+        gestureEngine.handlePointerUp(e);
+        if (wasGesture) {
+          if (!gestureEngine.isGestureActive) {
+            this.commitZoomPreview();
+          }
+          if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId) {
+            this.endHandPan();
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          return;
         }
-        e.preventDefault();
-        e.stopPropagation();
-        return;
       }
-      if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId && this._handPan.canvas === this._scrollContainer) {
-        try {
-          this._scrollContainer.releasePointerCapture(e.pointerId);
-        } catch (_) {}
-        this.endHandPan();
+      if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId) {
+        if (
+          this._handPan.canvas === this._scrollContainer ||
+          e.type === 'pointercancel' ||
+          !this._handPan.canvas.isConnected ||
+          e.target !== this._handPan.canvas
+        ) {
+          this.endHandPan();
+        }
       }
     };
     window.addEventListener('pointerup', handleGlobalTouchEnd, { capture: true });
@@ -4517,6 +4651,33 @@ class VeditorApp {
         }
         this._scrollContainer.scrollLeft -= dx;
         this._scrollContainer.scrollTop -= dy;
+        const doc = store.activeDocument;
+        if (
+          store.viewMode === 'single' &&
+          doc &&
+          !store.isDocSwitching &&
+          !this._isZoomGestureActive
+        ) {
+          const decision = this._singlePageEdgeScroller.evaluateWheel({
+            now: performance.now(),
+            deltaX: -dx,
+            deltaY: -dy,
+            deltaMode: 0,
+            source: 'pan',
+            scrollTop: this._scrollContainer.scrollTop,
+            scrollHeight: this._scrollContainer.scrollHeight,
+            clientHeight: this._scrollContainer.clientHeight,
+            activePageIndex: store.activePageIndex,
+            pageCount: doc.pageCount
+          });
+          if (decision.action === 'flip' && typeof decision.targetPage === 'number') {
+            window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
+            viewportManager.scrollToPage(decision.targetPage, {
+              behavior: 'auto',
+              scrollToBottom: decision.direction === -1
+            });
+          }
+        }
       }
     };
   }
@@ -4675,7 +4836,7 @@ class VeditorApp {
 
     canvas.addEventListener('pointerenter', (e) => {
       if (this._cursorNeedsReapply || e.relatedTarget === null) {
-        this.forceReapplyCanvasCursors();
+        this.forceReapplyCanvasCursors(true);
       }
       if (e.pointerType !== 'touch') {
         this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
@@ -4702,6 +4863,9 @@ class VeditorApp {
         const dy = e.clientY - this._handPan.startY;
         if (Math.hypot(dx, dy) > 4) {
           this._handPan.moved = true;
+        }
+        if (this.maybeFlipSinglePageOnHandPan(dx, dy, e.pointerId)) {
+          return;
         }
         this._scrollContainer.scrollLeft = this._handPan.scrollL - dx;
         this._scrollContainer.scrollTop = this._handPan.scrollT - dy;
@@ -4795,8 +4959,13 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerup', (e) => {
-      if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
-        this._lastPrimaryPenAt = performance.now();
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
+        if (store.toolSettings.palmRejectionEnabled) {
+          palmRejection.registerPointer(e);
+        }
+        if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
+          this._lastPrimaryPenAt = performance.now();
+        }
       }
       if (e.pointerType === 'touch' && gestureEngine.isGestureActive) {
         e.preventDefault();
@@ -4850,6 +5019,9 @@ class VeditorApp {
       // A notebook grows once the stroke is committed, so there is always
       // blank paper below what you just wrote.
       void notebookController.autoExtend(pageIndex);
+      if (this._cursorNeedsReapply) {
+        this.forceReapplyCanvasCursors(true);
+      }
       if (e.pointerType !== 'touch') {
         this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
       } else {
@@ -4858,8 +5030,13 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointercancel', (e) => {
-      if (e.pointerType === 'pen') {
-        this._lastPrimaryPenAt = performance.now();
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
+        if (store.toolSettings.palmRejectionEnabled) {
+          palmRejection.registerPointer(e);
+        }
+        if (e.pointerType === 'pen') {
+          this._lastPrimaryPenAt = performance.now();
+        }
       }
       if (isElectron()) {
         this.cancelPendingElectronHover();
@@ -5013,9 +5190,55 @@ class VeditorApp {
     });
   }
 
+  private maybeFlipSinglePageOnHandPan(dx: number, dy: number, pointerId: number): boolean {
+    const pan = this._handPan;
+    const doc = store.activeDocument;
+    if (
+      !pan ||
+      store.viewMode !== 'single' ||
+      !doc ||
+      store.isDocSwitching ||
+      this._isZoomGestureActive
+    ) {
+      return false;
+    }
+
+    const decision = this._singlePageEdgeScroller.evaluatePan({
+      now: performance.now(),
+      deltaX: dx,
+      deltaY: dy,
+      startScrollTop: pan.scrollT,
+      desiredScrollTop: pan.scrollT - dy,
+      scrollHeight: this._scrollContainer.scrollHeight,
+      clientHeight: this._scrollContainer.clientHeight,
+      activePageIndex: store.activePageIndex,
+      pageCount: doc.pageCount
+    });
+    if (decision.action !== 'flip' || typeof decision.targetPage !== 'number') {
+      return false;
+    }
+
+    try {
+      pan.canvas.releasePointerCapture(pointerId);
+    } catch (_) {}
+    this.endHandPan();
+    window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
+    viewportManager.scrollToPage(decision.targetPage, {
+      behavior: 'auto',
+      scrollToBottom: decision.direction === -1
+    });
+    return true;
+  }
+
   private endHandPan(): void {
-    if (!this._handPan) return;
+    const pan = this._handPan;
+    if (!pan) return;
     this._handPan = null;
+    try {
+      if (pan.canvas.hasPointerCapture?.(pan.pointerId)) {
+        pan.canvas.releasePointerCapture(pan.pointerId);
+      }
+    } catch (_) {}
     this.updateCanvasCursors();
   }
 
@@ -5109,13 +5332,7 @@ class VeditorApp {
         btn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const a = document.createElement('a');
-          a.href = link.url!;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
+          void openExternalUrl(link.url!);
         });
       }
       layer.appendChild(btn);
@@ -5180,32 +5397,47 @@ class VeditorApp {
   }
 
   private resetCanvasCursorStyles(): void {
-    if (pointerHandler.isPointerDown) return;
+    if (this._cursorReapplyRafId !== null) {
+      window.cancelAnimationFrame(this._cursorReapplyRafId);
+      this._cursorReapplyRafId = null;
+    }
+    pointerHandler.setCursorUpdatesPaused(false);
+    if (pointerHandler.isPointerDown || this._handPan) return;
     for (const [, p] of this._renderedPages) {
       if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
       p.scratchCanvas.style.cursor = '';
     }
   }
 
-  private forceReapplyCanvasCursors(): void {
-    this._cursorNeedsReapply = false;
-    let hadNonEmpty = false;
+  private forceReapplyCanvasCursors(clearNeedsReapply: boolean = true): void {
+    if (clearNeedsReapply) {
+      this._cursorNeedsReapply = false;
+    }
+    if (this._handPan) return;
+
+    if (this._cursorReapplyRafId !== null) {
+      window.cancelAnimationFrame(this._cursorReapplyRafId);
+      this._cursorReapplyRafId = null;
+    }
+
+    // Clear inline cursor for 1 painted animation frame and pause synchronous hover overwrites
+    // so WebView2 / Chromium commits a genuine cursor state transition back to the active tool cursor.
+    pointerHandler.setCursorUpdatesPaused(true);
     for (const [, p] of this._renderedPages) {
       if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
-      if (p.scratchCanvas.style.cursor !== '') {
-        hadNonEmpty = true;
-        p.scratchCanvas.style.cursor = 'auto';
+      p.scratchCanvas.style.cursor = '';
+    }
+
+    this._cursorReapplyRafId = window.requestAnimationFrame(() => {
+      this._cursorReapplyRafId = null;
+      pointerHandler.setCursorUpdatesPaused(false);
+      if (clearNeedsReapply) {
+        this._cursorNeedsReapply = false;
       }
-    }
-    if (hadNonEmpty) {
-      window.requestAnimationFrame(() => {
-        if (!pointerHandler.isPointerDown) {
-          this.updateCanvasCursors(true);
-        }
-      });
-    } else {
-      this.updateCanvasCursors(true);
-    }
+      if (!this._handPan) {
+        this.updateCanvasCursors(true);
+      }
+    });
   }
 
   public updateCanvasCursors(force: boolean = false): void {
@@ -6193,6 +6425,27 @@ class VeditorApp {
             return;
           }
         }
+      } else if (
+        !e.altKey &&
+        store.viewMode === 'single' &&
+        store.activeDocument &&
+        (e.key === 'PageDown' || e.key === 'PageUp' || e.code === 'PageDown' || e.code === 'PageUp')
+      ) {
+        const isNext = e.key === 'PageDown' || e.code === 'PageDown';
+        const doc = store.activeDocument;
+        const maxScrollTop = Math.max(0, this._scrollContainer.scrollHeight - this._scrollContainer.clientHeight);
+        if (isNext && this._scrollContainer.scrollTop >= maxScrollTop - 2.5 && store.activePageIndex < doc.pageCount - 1) {
+          e.preventDefault();
+          this._singlePageEdgeScroller.markFlip(performance.now());
+          viewportManager.scrollToPage(store.activePageIndex + 1, { behavior: 'auto' });
+          return;
+        }
+        if (!isNext && this._scrollContainer.scrollTop <= 2.5 && store.activePageIndex > 0) {
+          e.preventDefault();
+          this._singlePageEdgeScroller.markFlip(performance.now());
+          viewportManager.scrollToPage(store.activePageIndex - 1, { behavior: 'auto', scrollToBottom: true });
+          return;
+        }
       }
 
       const shortcutAction = shortcutManager.actionForEvent(e);
@@ -6386,6 +6639,19 @@ class VeditorApp {
           }
           this.repaintAllRenderedAnnotations();
         } else {
+          if (store.viewMode === 'single' && doc && dy !== 0 && dx === 0) {
+            const maxScrollTop = Math.max(0, this._scrollContainer.scrollHeight - this._scrollContainer.clientHeight);
+            if (dy > 0 && this._scrollContainer.scrollTop >= maxScrollTop - 2.5 && store.activePageIndex < doc.pageCount - 1) {
+              this._singlePageEdgeScroller.markFlip(performance.now());
+              viewportManager.scrollToPage(store.activePageIndex + 1, { behavior: 'auto' });
+              return;
+            }
+            if (dy < 0 && this._scrollContainer.scrollTop <= 2.5 && store.activePageIndex > 0) {
+              this._singlePageEdgeScroller.markFlip(performance.now());
+              viewportManager.scrollToPage(store.activePageIndex - 1, { behavior: 'auto', scrollToBottom: true });
+              return;
+            }
+          }
           this._scrollContainer.scrollBy({ left: dx * 32, top: dy * 32, behavior: 'auto' });
         }
         return;

@@ -22,9 +22,14 @@ import {
   type ShortcutAction,
 } from '../../input/shortcuts';
 import { getAppVersion } from '../../core/app-version';
-import { checkLatestGitHubRelease } from '../../core/update-checker';
-import { autoUpdaterController } from '../../core/auto-updater';
-import { isDesktop } from '../../core/platform';
+import {
+  checkLatestGitHubRelease,
+  GITHUB_RELEASES_PAGE_URL,
+  type ReleaseCheckResult,
+} from '../../core/update-checker';
+import { autoUpdaterController, type UpdateProgressInfo } from '../../core/auto-updater';
+import { isAllowedExternalUrl, isDesktop, isTauri, openExternalUrl } from '../../core/platform';
+import { escapeHtml } from '../../utils/html';
 import { showToast } from './toast';
 import { nativeConfirm, nativeSetDefaultPdfOpener } from '../../io/native-fs';
 import {
@@ -75,6 +80,7 @@ export class SettingsModalComponent {
     renamingSlotId: null,
   };
   private _dragCleanup: (() => void) | null = null;
+  private _updaterUnsubscribe: (() => void) | null = null;
   private _searchQuery: string = '';
   private _searchResults: SettingsSearchResult[] = [];
   private _searchFocusedIndex: number = 0;
@@ -356,6 +362,8 @@ export class SettingsModalComponent {
     this._activeRebindCleanup = null;
     this._dragCleanup?.();
     this._dragCleanup = null;
+    this._updaterUnsubscribe?.();
+    this._updaterUnsubscribe = null;
     try {
       (document.activeElement as HTMLElement | null)?.blur?.();
     } catch (_) {}
@@ -398,6 +406,8 @@ export class SettingsModalComponent {
       this._activeRebindCleanup = null;
       this._dragCleanup?.();
       this._dragCleanup = null;
+      this._updaterUnsubscribe?.();
+      this._updaterUnsubscribe = null;
       if (this._highlightTimer !== null) {
         window.clearTimeout(this._highlightTimer);
         this._highlightTimer = null;
@@ -610,6 +620,24 @@ export class SettingsModalComponent {
 
   /** Controls inside the content pane — rebound after every content swap. */
   private bindContentEvents(): void {
+    this._updaterUnsubscribe?.();
+    this._updaterUnsubscribe = null;
+
+    if (isTauri()) {
+      this._container
+        .querySelectorAll<HTMLAnchorElement>('.settings-content a[href]')
+        .forEach((anchor) => {
+          anchor.addEventListener('click', (e) => {
+            const href = anchor.getAttribute('href') || '';
+            if (isAllowedExternalUrl(href)) {
+              e.preventDefault();
+              e.stopPropagation();
+              void openExternalUrl(href);
+            }
+          });
+        });
+    }
+
     // Theme cards
     this._container.querySelectorAll<HTMLElement>('[data-set-theme]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1196,35 +1224,99 @@ export class SettingsModalComponent {
     // About manual update checker
     const checkUpdatesBtn = this._container.querySelector<HTMLButtonElement>('#check-updates-btn');
     const updateStatusBox = this._container.querySelector<HTMLElement>('#update-status-box');
+    const renderAvailableState = (result: ReleaseCheckResult) => {
+      if (!updateStatusBox || !updateStatusBox.isConnected) return;
+      updateStatusBox.className = 'about-update-status is-visible is-update-available';
+      updateStatusBox.innerHTML = `
+        <span>${tr(`New version available: v${escapeHtml(result.latestVersion)}`, `نسخه جدید منتشر شده است: v${escapeHtml(result.latestVersion)}`)}</span>
+        <button type="button" class="about-update-download-link" id="settings-update-now-btn" style="background:var(--accent-color,#4f46e5);color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-weight:500;">
+          <span>${tr('Update Now', 'بروزرسانی')}</span>
+        </button>
+      `;
+      updateStatusBox.querySelector('#settings-update-now-btn')?.addEventListener('click', () => {
+        startDownloadFlow(result);
+      });
+    };
+
+    const renderUpdaterProgress = (result: ReleaseCheckResult, info: UpdateProgressInfo) => {
+      if (!updateStatusBox || !updateStatusBox.isConnected) return;
+      if (info.state === 'idle') {
+        renderAvailableState(result);
+        return;
+      }
+      if (info.state === 'restarting') {
+        updateStatusBox.className = 'about-update-status is-visible is-up-to-date';
+        updateStatusBox.textContent = `${info.statusText || tr('Installer launched.', 'نصب‌کننده اجرا شد.')} (100%)`;
+        return;
+      }
+      if (
+        info.state === 'downloading' ||
+        info.state === 'verifying' ||
+        info.state === 'applying'
+      ) {
+        updateStatusBox.className = 'about-update-status is-visible';
+        const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
+        updateStatusBox.innerHTML = `
+          <span>${escapeHtml(info.statusText || tr('Downloading update…', 'در حال دانلود بروزرسانی…'))} (${pct}%)</span>
+          <button type="button" class="about-update-download-link" id="settings-update-cancel-btn" style="border:none;background:transparent;cursor:pointer;text-decoration:underline;">
+            ${tr('Cancel', 'لغو')}
+          </button>
+        `;
+        updateStatusBox.querySelector('#settings-update-cancel-btn')?.addEventListener('click', () => {
+          this._updaterUnsubscribe?.();
+          this._updaterUnsubscribe = null;
+          autoUpdaterController.reset();
+          renderAvailableState(result);
+        });
+        return;
+      }
+      if (info.state === 'error') {
+        updateStatusBox.className = 'about-update-status is-visible is-error';
+        const safeErr = escapeHtml(
+          info.errorMsg || tr('Could not connect to GitHub servers.', 'امکان اتصال به سرورهای گیت‌هاب وجود نداشت.')
+        );
+        updateStatusBox.innerHTML = `
+          <span>${safeErr}</span>
+          <button type="button" class="about-update-download-link" id="settings-update-retry-btn" style="background:var(--accent-color,#4f46e5);color:#fff;border:none;border-radius:4px;padding:3px 9px;cursor:pointer;font-weight:500;">
+            ${tr('Retry', 'تلاش مجدد')}
+          </button>
+          <button type="button" class="about-update-download-link" id="settings-update-manual-btn" style="background:transparent;border:none;cursor:pointer;">
+            <span>${tr('Open Releases Page', 'مشاهده صفحه نسخه‌ها')}</span>
+            ${getIconSvg('externalLink', 12)}
+          </button>
+        `;
+        updateStatusBox.querySelector('#settings-update-retry-btn')?.addEventListener('click', () => {
+          void autoUpdaterController.startUpdate(result);
+        });
+        updateStatusBox.querySelector('#settings-update-manual-btn')?.addEventListener('click', () => {
+          void openExternalUrl(result.releaseUrl || GITHUB_RELEASES_PAGE_URL);
+        });
+      }
+    };
+
+    const startDownloadFlow = (result: ReleaseCheckResult) => {
+      this._updaterUnsubscribe?.();
+      this._updaterUnsubscribe = autoUpdaterController.subscribe((info) => {
+        renderUpdaterProgress(result, info);
+      });
+      void autoUpdaterController.startUpdate(result);
+    };
+
     checkUpdatesBtn?.addEventListener('click', async () => {
       if (!updateStatusBox || checkUpdatesBtn.disabled) return;
+      this._updaterUnsubscribe?.();
+      this._updaterUnsubscribe = null;
       checkUpdatesBtn.disabled = true;
       checkUpdatesBtn.classList.add('is-checking');
       updateStatusBox.className = 'about-update-status is-visible';
       updateStatusBox.textContent = tr('Checking GitHub releases…', 'در حال بررسی آخرین نسخه در گیت‌هاب…');
 
       try {
-        const result = await checkLatestGitHubRelease({ timeoutMs: 6500 });
+        const result = await checkLatestGitHubRelease({ timeoutMs: 5000 });
+        if (!updateStatusBox.isConnected) return;
 
         if (result.isUpdateAvailable) {
-          updateStatusBox.className = 'about-update-status is-visible is-update-available';
-          updateStatusBox.innerHTML = `
-            <span>${tr(`New version available: v${result.latestVersion}`, `نسخه جدید منتشر شده است: v${result.latestVersion}`)}</span>
-            <button type="button" class="about-update-download-link" id="settings-update-now-btn" style="background:var(--accent-color,#4f46e5);color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-weight:500;">
-              <span>${tr('Update Now', 'بروزرسانی')}</span>
-            </button>
-          `;
-          updateStatusBox.querySelector('#settings-update-now-btn')?.addEventListener('click', () => {
-            updateStatusBox.textContent = tr('Starting update download…', 'در حال شروع دانلود بروزرسانی…');
-            autoUpdaterController.subscribe((info) => {
-              if (info.state === 'downloading' || info.state === 'verifying' || info.state === 'applying' || info.state === 'restarting') {
-                updateStatusBox.textContent = `${info.statusText} (${Math.round(info.percent)}%)`;
-              } else if (info.state === 'error') {
-                updateStatusBox.textContent = info.errorMsg || tr('Update failed.', 'بروزرسانی ناموفق بود.');
-              }
-            });
-            void autoUpdaterController.startUpdate(result);
-          });
+          renderAvailableState(result);
         } else {
           updateStatusBox.className = 'about-update-status is-visible is-up-to-date';
           updateStatusBox.textContent = tr(
@@ -1232,15 +1324,23 @@ export class SettingsModalComponent {
             `شما از آخرین نسخه برنامه (v${result.currentVersion}) استفاده می‌کنید.`
           );
         }
-      } catch (_) {
+      } catch (err) {
+        if (!updateStatusBox.isConnected) return;
         updateStatusBox.className = 'about-update-status is-visible is-error';
+        const reason =
+          err instanceof Error && /timed?\s*out/i.test(err.message)
+            ? tr('Could not connect to GitHub servers (timed out).', 'اتصال به سرورهای گیت‌هاب برقرار نشد (زمان اتصال به پایان رسید).')
+            : tr('Could not reach GitHub Releases.', 'امکان ارتباط با گیت‌هاب وجود نداشت.');
         updateStatusBox.innerHTML = `
-          <span>${tr('Could not reach GitHub Releases.', 'امکان ارتباط با گیت‌هاب وجود نداشت.')}</span>
-          <a href="https://github.com/v3ndettaaa/veditor/releases" target="_blank" rel="noopener noreferrer" class="about-update-download-link">
+          <span>${escapeHtml(reason)}</span>
+          <button type="button" class="about-update-download-link" id="settings-open-releases-btn" style="background:transparent;border:none;cursor:pointer;">
             <span>${tr('Open Releases Page', 'مشاهده صفحه نسخه‌ها')}</span>
             ${getIconSvg('externalLink', 12)}
-          </a>
+          </button>
         `;
+        updateStatusBox.querySelector('#settings-open-releases-btn')?.addEventListener('click', () => {
+          void openExternalUrl('https://github.com/v3ndettaaa/veditor/releases');
+        });
       } finally {
         checkUpdatesBtn.disabled = false;
         checkUpdatesBtn.classList.remove('is-checking');

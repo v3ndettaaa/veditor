@@ -7,10 +7,18 @@
  */
 
 import { getAppVersion } from './app-version';
+import { getElectronBridge, isTauri } from './platform';
 
 export const GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/v3ndettaaa/veditor/releases/latest';
 export const GITHUB_RELEASES_PAGE_URL = 'https://github.com/v3ndettaaa/veditor/releases/latest';
 export const DISMISSED_UPDATE_VERSION_KEY = 'veditor_dismissed_update_version';
+
+export interface ReleaseAssetInfo {
+  name: string;
+  browserDownloadUrl: string;
+  size: number;
+  contentType?: string;
+}
 
 export interface ReleaseCheckResult {
   currentVersion: string;
@@ -19,6 +27,7 @@ export interface ReleaseCheckResult {
   releaseName: string;
   publishedAt?: string;
   isUpdateAvailable: boolean;
+  assets?: ReleaseAssetInfo[];
 }
 
 export function normalizeVersion(raw: string): string {
@@ -85,24 +94,102 @@ export function clearDismissedUpdateVersion(): void {
   } catch (_) {}
 }
 
-export async function checkLatestGitHubRelease(opts?: {
-  timeoutMs?: number;
-  fetchImpl?: typeof fetch;
-  currentVersionOverride?: string;
-}): Promise<ReleaseCheckResult> {
-  const timeoutMs = opts?.timeoutMs ?? 6500;
-  const fetchFn = opts?.fetchImpl ?? fetch;
-  const currentVersion = normalizeVersion(
-    opts?.currentVersionOverride ?? (await getAppVersion())
-  );
+function parseReleaseAssets(rawAssets: unknown): ReleaseAssetInfo[] {
+  if (!Array.isArray(rawAssets)) return [];
+  const out: ReleaseAssetInfo[] = [];
+  for (const item of rawAssets) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name : '';
+    const browserDownloadUrl =
+      typeof rec.browserDownloadUrl === 'string'
+        ? rec.browserDownloadUrl
+        : typeof rec.browser_download_url === 'string'
+        ? rec.browser_download_url
+        : '';
+    if (!name || !browserDownloadUrl) continue;
+    out.push({
+      name,
+      browserDownloadUrl,
+      size: Number(rec.size) || 0,
+      contentType:
+        typeof rec.contentType === 'string'
+          ? rec.contentType
+          : typeof rec.content_type === 'string'
+          ? rec.content_type
+          : undefined,
+    });
+  }
+  return out;
+}
 
+function buildReleaseResult(
+  raw: Record<string, unknown>,
+  currentVersion: string
+): ReleaseCheckResult {
+  const rawTag =
+    typeof raw.tag_name === 'string'
+      ? raw.tag_name
+      : typeof raw.tagName === 'string'
+      ? raw.tagName
+      : '';
+  const latestVersion = normalizeVersion(rawTag);
+  if (!latestVersion) {
+    throw new Error('No release tag');
+  }
+  const releaseUrl = String(raw.html_url || raw.htmlUrl || GITHUB_RELEASES_PAGE_URL);
+  const releaseName = String(raw.name || `v${latestVersion}`).trim();
+  const publishedAt =
+    typeof raw.published_at === 'string'
+      ? raw.published_at
+      : typeof raw.publishedAt === 'string'
+      ? raw.publishedAt
+      : undefined;
+  const assets = parseReleaseAssets(raw.assets);
+  return {
+    currentVersion,
+    latestVersion,
+    releaseUrl,
+    releaseName,
+    publishedAt,
+    isUpdateAvailable: compareSemver(latestVersion, currentVersion) > 0,
+    ...(assets.length > 0 ? { assets } : {}),
+  };
+}
+
+function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      try {
+        onTimeout?.();
+      } catch (_) {}
+      reject(new Error('Could not connect to GitHub servers (timed out).'));
+    }, timeoutMs);
+
+    promise.then(
+      (val) => {
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function fetchReleaseViaBrowser(
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  currentVersion: string
+): Promise<ReleaseCheckResult> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer =
-    controller && typeof window !== 'undefined'
-      ? window.setTimeout(() => controller.abort(), timeoutMs)
-      : null;
-
-  try {
+  const work = (async () => {
     const res = await fetchFn(GITHUB_RELEASES_API_URL, {
       headers: { Accept: 'application/vnd.github+json' },
       ...(controller ? { signal: controller.signal } : {}),
@@ -110,25 +197,56 @@ export async function checkLatestGitHubRelease(opts?: {
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    const data = await res.json();
-    const latestVersion = normalizeVersion(data?.tag_name || '');
-    if (!latestVersion) {
-      throw new Error('No release tag');
-    }
-    const releaseUrl = String(data?.html_url || GITHUB_RELEASES_PAGE_URL);
-    const releaseName = String(data?.name || `v${latestVersion}`).trim();
-    const publishedAt = typeof data?.published_at === 'string' ? data.published_at : undefined;
-    return {
-      currentVersion,
-      latestVersion,
-      releaseUrl,
-      releaseName,
-      publishedAt,
-      isUpdateAvailable: compareSemver(latestVersion, currentVersion) > 0,
-    };
-  } finally {
-    if (timer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(timer);
+    const data = (await res.json()) as Record<string, unknown>;
+    return buildReleaseResult(data || {}, currentVersion);
+  })();
+
+  return raceWithTimeout(work, timeoutMs, () => controller?.abort());
+}
+
+export async function checkLatestGitHubRelease(opts?: {
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  currentVersionOverride?: string;
+}): Promise<ReleaseCheckResult> {
+  const timeoutMs = Math.max(1000, opts?.timeoutMs ?? 5000);
+  const currentVersion = normalizeVersion(
+    opts?.currentVersionOverride ?? (await getAppVersion())
+  );
+
+  // Explicit custom fetchImpl (e.g. unit tests) bypasses native desktop bridges
+  if (opts?.fetchImpl) {
+    return fetchReleaseViaBrowser(opts.fetchImpl, timeoutMs, currentVersion);
+  }
+
+  // Electron desktop: use main-process net.fetch (system proxy, User-Agent, redirect fallback)
+  const electron = getElectronBridge();
+  if (electron?.updaterCheckLatest) {
+    const data = await raceWithTimeout(
+      electron.updaterCheckLatest(timeoutMs),
+      timeoutMs + 750
+    );
+    return buildReleaseResult((data || {}) as unknown as Record<string, unknown>, currentVersion);
+  }
+
+  // Tauri desktop: use native Rust HTTP check (bypasses WebView2 CORS/TLS/rate-limit hangs),
+  // falling back to WebView fetch only if the native curl binary cannot be started.
+  if (isTauri()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const rawJson = await raceWithTimeout(
+        invoke<string>('native_check_github_release', { timeoutMs }),
+        timeoutMs + 750
+      );
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      return buildReleaseResult(parsed || {}, currentVersion);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('Failed to start network process')) {
+        throw err instanceof Error ? err : new Error(msg);
+      }
     }
   }
+
+  return fetchReleaseViaBrowser(fetch, timeoutMs, currentVersion);
 }

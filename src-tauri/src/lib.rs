@@ -1,8 +1,16 @@
 use serde::Serialize;
 use std::cmp::Ordering;
+use std::io::Read;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// First `.pdf` (or any existing file) path passed on the command line that
 /// launched this process, e.g. via a double-clicked file association.
@@ -217,6 +225,438 @@ fn force_close_window(app: tauri::AppHandle, state: tauri::State<AllowClose>) {
     } else {
         app.exit(0);
     }
+}
+
+fn validate_external_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("Invalid external URL".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:") {
+        Ok(trimmed)
+    } else {
+        Err("Unsupported URL scheme".to_string())
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let valid = validate_external_url(&url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("rundll32.exe");
+        cmd.args(["url.dll,FileProtocolHandler", valid]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if cmd.spawn().is_err() {
+            Command::new("explorer.exe")
+                .arg(valid)
+                .spawn()
+                .map_err(|e| format!("Failed to open external URL: {e}"))?;
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(valid)
+            .spawn()
+            .map_err(|e| format!("Failed to open external URL: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(valid)
+            .spawn()
+            .map_err(|e| format!("Failed to open external URL: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = valid;
+        Err("External URL opening is not supported on this platform".to_string())
+    }
+}
+
+fn is_trusted_github_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f || b == b' ') {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    const ALLOWED: &[&str] = &[
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    ];
+    ALLOWED
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+fn run_cmd_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to start network process: {e}"))?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err("Connection to GitHub servers timed out.".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Network command failed: {e}"));
+            }
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok((status.success(), stdout, stderr))
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TauriUpdateProgress {
+    state: &'static str,
+    bytes_received: u64,
+    status_text: String,
+}
+
+#[tauri::command]
+async fn native_check_github_release(timeout_ms: Option<u64>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clamped_ms = timeout_ms.unwrap_or(5000).clamp(1500, 15000);
+        let secs = ((clamped_ms + 999) / 1000).max(2).to_string();
+        let connect_secs = secs.clone();
+        let timeout_dur = Duration::from_millis(clamped_ms);
+        let curl_bin = if cfg!(target_os = "windows") {
+            "curl.exe"
+        } else {
+            "curl"
+        };
+
+        // Primary: GitHub Releases JSON API (gives tag + downloadable installer assets).
+        let mut api_cmd = Command::new(curl_bin);
+        api_cmd.args([
+            "-fsSL",
+            "--connect-timeout",
+            &connect_secs,
+            "--max-time",
+            &secs,
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: veditor",
+            "https://api.github.com/repos/v3ndettaaa/veditor/releases/latest",
+        ]);
+        if let Ok((true, stdout, _)) = run_cmd_with_timeout(api_cmd, timeout_dur) {
+            let body = String::from_utf8_lossy(&stdout).into_owned();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+                if val.get("tag_name").and_then(|v| v.as_str()).is_some() {
+                    return Ok(body);
+                }
+            }
+        }
+
+        // Fallback: GitHub web `/releases/latest` redirect avoids the 60/hr unauthenticated API limit.
+        let mut head_cmd = Command::new(curl_bin);
+        head_cmd.args([
+            "-sI",
+            "--connect-timeout",
+            &connect_secs,
+            "--max-time",
+            &secs,
+            "-H",
+            "User-Agent: veditor",
+            "https://github.com/v3ndettaaa/veditor/releases/latest",
+        ]);
+        let (ok, stdout, stderr) = run_cmd_with_timeout(head_cmd, timeout_dur)?;
+        if ok {
+            let headers = String::from_utf8_lossy(&stdout);
+            for line in headers.lines() {
+                let lower = line.to_ascii_lowercase();
+                if let Some(rest) = lower.strip_prefix("location:") {
+                    let _ = rest;
+                    if let Some((_, val)) = line.split_once(':') {
+                        let loc = val.trim();
+                        if let Some(idx) = loc.find("/releases/tag/") {
+                            let raw_tag = &loc[idx + "/releases/tag/".len()..];
+                            let tag = raw_tag
+                                .split(|c| c == '?' || c == '#' || c == '/')
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            if !tag.is_empty() {
+                                let synth = serde_json::json!({
+                                    "tag_name": tag,
+                                    "name": format!("veditor {tag}"),
+                                    "html_url": format!("https://github.com/v3ndettaaa/veditor/releases/tag/{tag}"),
+                                    "assets": []
+                                });
+                                return Ok(synth.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let err_detail = String::from_utf8_lossy(&stderr).trim().to_string();
+        if err_detail.is_empty() {
+            Err("Could not reach GitHub servers.".to_string())
+        } else {
+            Err(format!("Could not reach GitHub servers: {err_detail}"))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn sanitize_update_filename(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("veditor-update.bin");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    if trimmed.is_empty() {
+        "veditor-update.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+async fn native_download_and_install_update(
+    app: tauri::AppHandle,
+    url: String,
+    file_name: String,
+    timeout_ms: Option<u64>,
+) -> Result<String, String> {
+    if !is_trusted_github_url(&url) {
+        return Err("Untrusted update download URL".to_string());
+    }
+    let safe_name = sanitize_update_filename(&file_name);
+    let connect_ms = timeout_ms.unwrap_or(7000).clamp(2500, 20000);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let updates_dir = std::env::temp_dir().join("veditor-updates");
+        std::fs::create_dir_all(&updates_dir).map_err(|e| e.to_string())?;
+        let dest = updates_dir.join(&safe_name);
+        let _ = std::fs::remove_file(&dest);
+        let dest_str = dest.to_string_lossy().into_owned();
+
+        let connect_secs = ((connect_ms + 999) / 1000).max(3).to_string();
+        let curl_bin = if cfg!(target_os = "windows") {
+            "curl.exe"
+        } else {
+            "curl"
+        };
+
+        let mut cmd = Command::new(curl_bin);
+        cmd.args([
+            "-fsSL",
+            "--connect-timeout",
+            &connect_secs,
+            "--speed-time",
+            "10",
+            "--speed-limit",
+            "1024",
+            "-H",
+            "User-Agent: veditor",
+            "-o",
+            &dest_str,
+            &url,
+        ]);
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start update downloader: {e}"))?;
+        let mut stderr_pipe = child.stderr.take();
+        let err_handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let connect_deadline = Instant::now() + Duration::from_millis(connect_ms);
+        let max_deadline = Instant::now() + Duration::from_secs(300);
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) => {
+                    let bytes_now = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                    if bytes_now == 0 && Instant::now() >= connect_deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = err_handle.join();
+                        let _ = std::fs::remove_file(&dest);
+                        return Err("Could not connect to GitHub servers (timed out).".to_string());
+                    }
+                    if Instant::now() >= max_deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = err_handle.join();
+                        let _ = std::fs::remove_file(&dest);
+                        return Err("Update download timed out.".to_string());
+                    }
+                    if bytes_now > 0 && last_emit.elapsed() >= Duration::from_millis(180) {
+                        last_emit = Instant::now();
+                        let _ = app.emit(
+                            "veditor://update-progress",
+                            TauriUpdateProgress {
+                                state: "downloading",
+                                bytes_received: bytes_now,
+                                status_text: "Downloading update package…".to_string(),
+                            },
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&dest);
+                    return Err(format!("Update download error: {e}"));
+                }
+            }
+        };
+
+        let stderr_bytes = err_handle.join().unwrap_or_default();
+        if !status.success() {
+            let _ = std::fs::remove_file(&dest);
+            let detail = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+            if detail.is_empty() {
+                return Err("Could not download update from GitHub.".to_string());
+            }
+            return Err(format!("Could not connect to GitHub: {detail}"));
+        }
+
+        let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+        if size < 1024 {
+            let _ = std::fs::remove_file(&dest);
+            return Err("Downloaded update package was empty or invalid.".to_string());
+        }
+
+        let _ = app.emit(
+            "veditor://update-progress",
+            TauriUpdateProgress {
+                state: "applying",
+                bytes_received: size,
+                status_text: "Launching installer…".to_string(),
+            },
+        );
+
+        #[cfg(target_os = "windows")]
+        {
+            let lower = safe_name.to_ascii_lowercase();
+            if lower.ends_with(".msi") {
+                Command::new("msiexec")
+                    .args(["/i", &dest_str])
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch MSI installer: {e}"))?;
+            } else if lower.ends_with(".exe") {
+                Command::new(&dest)
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch update installer: {e}"))?;
+            } else {
+                Command::new("explorer.exe")
+                    .arg(&dest)
+                    .spawn()
+                    .map_err(|e| format!("Failed to open update package: {e}"))?;
+            }
+            return Ok("installer_launched".to_string());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg(&dest)
+                .spawn()
+                .map_err(|e| format!("Failed to open update package: {e}"))?;
+            return Ok("installer_launched".to_string());
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let lower = safe_name.to_ascii_lowercase();
+            if lower.ends_with(".appimage") {
+                let _ = Command::new("chmod").args(["+x", &dest_str]).status();
+            }
+            Command::new("xdg-open")
+                .arg(&dest)
+                .spawn()
+                .map_err(|e| format!("Failed to open update package: {e}"))?;
+            return Ok("installer_launched".to_string());
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
+            Ok("downloaded".to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Returns true on Linux when running under Hyprland or another tiling WM where
@@ -446,6 +886,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             take_startup_file,
             force_close_window,
+            open_external_url,
+            native_check_github_release,
+            native_download_and_install_update,
             is_tiling_wm,
             native_read_pdf_fast,
             native_write_pdf_fast,

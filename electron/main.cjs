@@ -1,9 +1,12 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const {
   extractPdfArg,
   parsePdfArg,
@@ -524,6 +527,254 @@ function registerIpcHandlers() {
     if (win) {
       forceClosing = true;
       win.close();
+    }
+  });
+
+  const TRUSTED_GITHUB_HOSTS = [
+    'github.com',
+    'api.github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com'
+  ];
+
+  const isTrustedGitHubUrl = (rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || ''));
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return TRUSTED_GITHUB_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+    } catch {
+      return false;
+    }
+  };
+
+  const emitUpdaterProgress = (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('updater:progress', payload);
+    }
+  };
+
+  ipcMain.handle('updater:check-latest', async (_event, rawTimeoutMs) => {
+    const timeoutMs = Math.max(1500, Math.min(15000, Number(rawTimeoutMs) || 5000));
+    const userAgent = `veditor/${app.getVersion()}`;
+
+    // Primary: GitHub Releases JSON API
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await net.fetch('https://api.github.com/repos/v3ndettaaa/veditor/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': userAgent },
+          signal: controller.signal
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && typeof data.tag_name === 'string' && data.tag_name) {
+            return {
+              tagName: data.tag_name,
+              name: typeof data.name === 'string' ? data.name : data.tag_name,
+              htmlUrl: typeof data.html_url === 'string' ? data.html_url : undefined,
+              publishedAt: typeof data.published_at === 'string' ? data.published_at : undefined,
+              assets: Array.isArray(data.assets)
+                ? data.assets
+                    .filter((a) => a && typeof a.name === 'string' && typeof a.browser_download_url === 'string')
+                    .map((a) => ({
+                      name: a.name,
+                      browserDownloadUrl: a.browser_download_url,
+                      size: Number(a.size) || 0,
+                      contentType: typeof a.content_type === 'string' ? a.content_type : undefined
+                    }))
+                : []
+            };
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Fall through to redirect check
+    }
+
+    // Fallback: github.com/releases/latest redirect (bypasses API rate limits)
+    const fallbackController = new AbortController();
+    const fallbackTimer = setTimeout(() => fallbackController.abort(), timeoutMs);
+    try {
+      const res = await net.fetch('https://github.com/v3ndettaaa/veditor/releases/latest', {
+        method: 'HEAD',
+        redirect: 'manual',
+        headers: { 'User-Agent': userAgent },
+        signal: fallbackController.signal
+      });
+      const loc = res.headers.get('location') || '';
+      const match = loc.match(/\/releases\/tag\/([^/?#]+)/);
+      if (match && match[1]) {
+        const tag = decodeURIComponent(match[1]);
+        return {
+          tagName: tag,
+          name: `veditor ${tag}`,
+          htmlUrl: `https://github.com/v3ndettaaa/veditor/releases/tag/${tag}`,
+          assets: []
+        };
+      }
+      throw new Error(`Could not resolve latest GitHub release (HTTP ${res.status})`);
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : 'Could not connect to GitHub servers');
+    } finally {
+      clearTimeout(fallbackTimer);
+    }
+  });
+
+  ipcMain.handle('updater:download-and-apply', async (_event, rawPayload) => {
+    const payload = typeof rawPayload === 'string' ? { releaseUrl: rawPayload } : (rawPayload || {});
+    const assetUrl = String(payload.assetUrl || '');
+    const assetName = path.basename(String(payload.assetName || 'veditor-update.bin')).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const connectTimeoutMs = Math.max(2500, Math.min(20000, Number(payload.timeoutMs) || 7000));
+    const expectedSha256 = typeof payload.sha256 === 'string' ? payload.sha256.trim().toLowerCase() : null;
+
+    if (!assetUrl || !isTrustedGitHubUrl(assetUrl)) {
+      return { ok: false, error: 'No downloadable release package URL was available.' };
+    }
+
+    const tempDir = path.join(os.tmpdir(), 'veditor-updates');
+    await fsp.mkdir(tempDir, { recursive: true });
+    const destPath = path.join(tempDir, assetName || 'veditor-update.bin');
+    try {
+      await fsp.unlink(destPath);
+    } catch {
+      // Ignore if absent
+    }
+
+    const controller = new AbortController();
+    let connectTimer = setTimeout(() => controller.abort(new Error('Could not connect to GitHub servers (timed out).')), connectTimeoutMs);
+
+    try {
+      emitUpdaterProgress({
+        state: 'downloading',
+        percent: 5,
+        bytesReceived: 0,
+        totalBytes: 0,
+        statusText: 'Connecting to GitHub servers…'
+      });
+
+      const res = await net.fetch(assetUrl, {
+        headers: { 'User-Agent': `veditor/${app.getVersion()}` },
+        signal: controller.signal
+      });
+      clearTimeout(connectTimer);
+      connectTimer = null;
+
+      if (!res.ok || !res.body) {
+        throw new Error(`GitHub returned HTTP ${res.status}`);
+      }
+      if (res.url && !isTrustedGitHubUrl(res.url)) {
+        throw new Error('Redirected to untrusted download host');
+      }
+
+      const totalBytes = Number(res.headers.get('content-length')) || 0;
+      const hash = crypto.createHash('sha256');
+      const fileStream = fs.createWriteStream(destPath);
+      const reader = res.body.getReader();
+      let bytesReceived = 0;
+      let lastEmitAt = 0;
+
+      const resetStallTimer = () => {
+        if (connectTimer) clearTimeout(connectTimer);
+        connectTimer = setTimeout(() => controller.abort(new Error('Download from GitHub stalled.')), 12000);
+      };
+      resetStallTimer();
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetStallTimer();
+          if (value && value.byteLength > 0) {
+            bytesReceived += value.byteLength;
+            hash.update(value);
+            await new Promise((resolve, reject) => {
+              fileStream.write(value, (err) => (err ? reject(err) : resolve()));
+            });
+            const now = Date.now();
+            if (now - lastEmitAt >= 150) {
+              lastEmitAt = now;
+              const pct = totalBytes > 0 ? Math.min(95, Math.max(8, Math.round((bytesReceived / totalBytes) * 90) + 5)) : 50;
+              emitUpdaterProgress({
+                state: 'downloading',
+                percent: pct,
+                bytesReceived,
+                totalBytes,
+                statusText: 'Downloading update package…'
+              });
+            }
+          }
+        }
+      } finally {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        await new Promise((resolve) => fileStream.end(resolve));
+      }
+
+      if (bytesReceived < 1024) {
+        throw new Error('Downloaded update package was empty or invalid.');
+      }
+
+      if (expectedSha256 && /^[0-9a-f]{64}$/.test(expectedSha256)) {
+        emitUpdaterProgress({
+          state: 'verifying',
+          percent: 96,
+          bytesReceived,
+          totalBytes: bytesReceived,
+          statusText: 'Verifying update integrity…'
+        });
+        const actual = hash.digest('hex').toLowerCase();
+        if (actual !== expectedSha256) {
+          throw new Error('Update package SHA-256 checksum mismatch.');
+        }
+      }
+
+      emitUpdaterProgress({
+        state: 'applying',
+        percent: 98,
+        bytesReceived,
+        totalBytes: bytesReceived,
+        statusText: 'Launching update…'
+      });
+
+      const appImagePath = process.env.APPIMAGE;
+      if (process.platform === 'linux' && appImagePath && assetName.toLowerCase().endsWith('.appimage')) {
+        await fsp.chmod(destPath, 0o755);
+        await fsp.copyFile(destPath, appImagePath);
+        app.relaunch();
+        setTimeout(() => app.exit(0), 250);
+        return { ok: true, action: 'relaunched' };
+      }
+
+      if (process.platform === 'linux' && assetName.toLowerCase().endsWith('.appimage')) {
+        await fsp.chmod(destPath, 0o755);
+      }
+
+      if (process.platform === 'win32' && assetName.toLowerCase().endsWith('.exe')) {
+        const child = spawn(destPath, [], { detached: true, stdio: 'ignore' });
+        child.unref();
+      } else {
+        const openErr = await shell.openPath(destPath);
+        if (openErr) {
+          throw new Error(openErr);
+        }
+      }
+
+      return { ok: true, action: 'installer_launched' };
+    } catch (err) {
+      if (connectTimer) clearTimeout(connectTimer);
+      try {
+        await fsp.unlink(destPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: msg || 'Could not connect to GitHub servers.' };
     }
   });
 }

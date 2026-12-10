@@ -120,7 +120,7 @@ function isPdfDarkModeActive(): boolean {
 }
 
 function highlighterCursorFillAlpha(alpha: number): number {
-  return Math.min(0.20, Math.max(0.08, alpha * 0.34));
+  return Math.min(0.14, Math.max(0.05, alpha * 0.20));
 }
 
 function resolveHighlighterCursorPaint(

@@ -58,6 +58,28 @@ export interface ElectronBridge {
   onMaximizedChanged?(callback: (isMaximized: boolean) => void): () => void;
   onOpenFilePath(callback: (filePath: string) => void): () => void;
   onCloseRequested(callback: () => Promise<boolean>): () => void;
+  updaterCheckLatest?(timeoutMs?: number): Promise<{
+    tagName: string;
+    name?: string;
+    htmlUrl?: string;
+    publishedAt?: string;
+    assets?: Array<{ name: string; browserDownloadUrl: string; size: number; contentType?: string }>;
+  }>;
+  updaterDownloadAndApply?(payload: {
+    releaseUrl: string;
+    assetUrl?: string;
+    assetName?: string;
+    sha256?: string | null;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; error?: string; action?: string }>;
+  onUpdaterProgress?(callback: (info: {
+    state: 'downloading' | 'verifying' | 'applying' | 'restarting' | 'error';
+    percent: number;
+    bytesReceived: number;
+    totalBytes: number;
+    statusText: string;
+    errorMsg?: string;
+  }) => void): () => void;
 }
 
 declare global {
@@ -248,4 +270,39 @@ export function onDesktopWindowMaximizedChanged(callback: (maximized: boolean) =
   }
   return () => {};
 }
+
+export function isAllowedExternalUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
+export async function openExternalUrl(rawUrl: string): Promise<boolean> {
+  const trimmed = String(rawUrl || '').trim();
+  if (!isAllowedExternalUrl(trimmed)) return false;
+
+  if (isTauri()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('open_external_url', { url: trimmed });
+      return true;
+    } catch (err) {
+      console.warn('Tauri open_external_url failed:', err);
+      return false;
+    }
+  }
+
+  try {
+    window.open(trimmed, '_blank', 'noopener,noreferrer');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 

@@ -2703,8 +2703,10 @@ export class ToolbarComponent {
 
     // Tool buttons: single-click switches tools cleanly without interrupting immersion;
     // double-click (mouse, touch, or stylus) opens the tool's configuration popover.
+    // On Surface/touchscreens inside scrollable toolbars, WebView2 can cancel a tap
+    // into scroll if the finger pad shifts a few pixels; guard against false cancels.
     this._container.querySelectorAll<HTMLElement>('.tool-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
+      const activateToolBtn = () => {
         const rawTool = btn.getAttribute('data-tool') as ToolType;
         if (!rawTool) return;
 
@@ -2782,6 +2784,74 @@ export class ToolbarComponent {
           }
           this.updateIndicators();
         }
+      };
+
+      let touchTap: { token: number; pointerId: number; x: number; y: number; sl: number; st: number } | null = null;
+      let tapSeq = 0;
+      let lastTouchToken = 0;
+      let handledTouchToken = 0;
+      let fallbackActivatedToken = 0;
+
+      btn.addEventListener('pointerdown', (e: PointerEvent) => {
+        if (e.pointerType !== 'touch' || e.button !== 0) {
+          touchTap = null;
+          return;
+        }
+        const token = ++tapSeq;
+        lastTouchToken = token;
+        touchTap = {
+          token,
+          pointerId: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          sl: scrollArea?.scrollLeft ?? 0,
+          st: scrollArea?.scrollTop ?? 0
+        };
+      });
+
+      btn.addEventListener('pointercancel', (e: PointerEvent) => {
+        if (e.pointerType !== 'touch' || !touchTap || touchTap.pointerId !== e.pointerId) return;
+        const tap = touchTap;
+        touchTap = null;
+        const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+        const scrolled =
+          Math.abs((scrollArea?.scrollLeft ?? tap.sl) - tap.sl) +
+          Math.abs((scrollArea?.scrollTop ?? tap.st) - tap.st);
+        if (moved < 10 && scrolled < 4 && btn.isConnected && handledTouchToken !== tap.token) {
+          handledTouchToken = tap.token;
+          fallbackActivatedToken = tap.token;
+          activateToolBtn();
+        }
+      });
+
+      btn.addEventListener('pointerup', (e: PointerEvent) => {
+        if (e.pointerType !== 'touch' || !touchTap || touchTap.pointerId !== e.pointerId) return;
+        const tap = touchTap;
+        touchTap = null;
+        const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+        const scrolled =
+          Math.abs((scrollArea?.scrollLeft ?? tap.sl) - tap.sl) +
+          Math.abs((scrollArea?.scrollTop ?? tap.st) - tap.st);
+        if (moved < 12 && scrolled < 4) {
+          // If WebView2 drops the synthetic click after pointerup, complete the tap.
+          window.setTimeout(() => {
+            if (!btn.isConnected || handledTouchToken === tap.token) return;
+            handledTouchToken = tap.token;
+            fallbackActivatedToken = tap.token;
+            activateToolBtn();
+          }, 48);
+        }
+      });
+
+      btn.addEventListener('click', () => {
+        touchTap = null;
+        if (fallbackActivatedToken !== 0 && fallbackActivatedToken === lastTouchToken) {
+          fallbackActivatedToken = 0;
+          return;
+        }
+        handledTouchToken = lastTouchToken;
+        fallbackActivatedToken = 0;
+        activateToolBtn();
       });
     });
 

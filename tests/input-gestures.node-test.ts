@@ -164,19 +164,40 @@ test('GestureEngine performs continuous smooth pinch-to-zoom without 4px per-fra
   assert.equal(engine.isGestureActive, false);
 });
 
-test('PalmRejectionEngine treats both pen and inverted eraser pointerTypes as active stylus input', () => {
+test('PalmRejectionEngine allows Surface fingertips, rejects palm geometry, and tracks stylus press/hover', () => {
   const palm = new PalmRejectionEngine();
 
-  // Touch with normal finger contact allowed when no stylus activity
+  // Normal human fingertip contacts (including 32px–44px Surface HID sizes) allowed when no stylus activity
   assert.equal(palm.registerPointer(makeTouchPointer(1, 50, 50, { width: 10, height: 10 })), false);
+  assert.equal(palm.registerPointer(makeTouchPointer(2, 50, 50, { width: 32, height: 32 })), false);
+  assert.equal(palm.registerPointer(makeTouchPointer(3, 50, 50, { width: 44, height: 42 })), false);
 
-  // Large palm geometry rejected
-  assert.equal(palm.registerPointer(makeTouchPointer(2, 50, 50, { width: 32, height: 32 })), true);
+  // Oversized palm / wrist contact geometry rejected (> 56px)
+  assert.equal(palm.registerPointer(makeTouchPointer(4, 50, 50, { width: 64, height: 64 })), true);
 
-  // Inverted eraser tail updates stylus timestamp and rejects immediate palm touch
-  assert.equal(palm.registerPointer({ pointerType: 'eraser', pointerId: 10 } as PointerEvent), false);
-  assert.equal(palm.registerPointer(makeTouchPointer(3, 60, 60, { width: 10, height: 10 })), true);
+  // Stylus hover (buttons === 0) rejects resting palm touch
+  assert.equal(
+    palm.registerPointer({ pointerType: 'pen', type: 'pointermove', buttons: 0, pointerId: 10 } as PointerEvent),
+    false
+  );
+  assert.equal(palm.registerPointer(makeTouchPointer(5, 60, 60, { width: 28, height: 28 })), true);
 
   palm.reset();
-  assert.equal(palm.registerPointer(makeTouchPointer(4, 60, 60, { width: 10, height: 10 })), false);
+  assert.equal(palm.registerPointer(makeTouchPointer(6, 60, 60, { width: 28, height: 28 })), false);
+
+  // Active stylus press blocks touch until pointerup + cooldown
+  assert.equal(
+    palm.registerPointer({ pointerType: 'eraser', type: 'pointerdown', buttons: 1, pointerId: 11 } as PointerEvent),
+    false
+  );
+  assert.equal(palm.registerPointer(makeTouchPointer(7, 60, 60, { width: 10, height: 10 })), true);
+  assert.equal(
+    palm.registerPointer({ pointerType: 'eraser', type: 'pointerup', buttons: 0, pointerId: 11 } as PointerEvent),
+    false
+  );
+  assert.equal(palm.registerPointer(makeTouchPointer(8, 60, 60, { width: 10, height: 10 })), true);
+
+  palm.reset();
+  assert.equal(palm.registerPointer(makeTouchPointer(9, 60, 60, { width: 10, height: 10 })), false);
 });
+

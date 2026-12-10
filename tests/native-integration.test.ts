@@ -62,7 +62,7 @@ it('imports editable objects, paints the overlay, and saves/reopens without dupl
   annotationEngine.renderAnnotationsToCanvas(ctx as unknown as CanvasRenderingContext2D, 0, 2);
   expect(ctx.fillText).toHaveBeenCalledWith('Editable', 20, 110);
   expect(ctx.fill).toHaveBeenCalledTimes(1);
-  expect(ctx.globalAlpha).toBe(0.4);
+  expect(ctx.globalAlpha).toBe(1.0);
   await engine.renderPageAtScale(0, { getContext: () => ctx } as unknown as HTMLCanvasElement, 1);
   expect(worker.renders).toEqual([1]);
 

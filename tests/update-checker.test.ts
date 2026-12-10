@@ -81,7 +81,7 @@ describe('Update Checker & Offline Gate', () => {
     ).toBe(true);
   });
 
-  it('parses GitHub release API responses with a mocked fetch', async () => {
+  it('parses GitHub release API responses including downloadable assets', async () => {
     const mockFetch = (async () =>
       ({
         ok: true,
@@ -90,7 +90,16 @@ describe('Update Checker & Offline Gate', () => {
           tag_name: 'v6.2.0',
           name: 'veditor 6.2.0',
           html_url: 'https://github.com/v3ndettaaa/veditor/releases/tag/v6.2.0',
-          published_at: '2026-12-01T00:00:00Z'
+          published_at: '2026-12-01T00:00:00Z',
+          assets: [
+            {
+              name: 'veditor_6.2.0_x64-setup.exe',
+              browser_download_url:
+                'https://github.com/v3ndettaaa/veditor/releases/download/v6.2.0/veditor_6.2.0_x64-setup.exe',
+              size: 12345678,
+              content_type: 'application/x-msdos-program'
+            }
+          ]
         })
       }) as Response) as unknown as typeof fetch;
 
@@ -104,6 +113,9 @@ describe('Update Checker & Offline Gate', () => {
     expect(result.releaseName).toBe('veditor 6.2.0');
     expect(result.releaseUrl).toBe('https://github.com/v3ndettaaa/veditor/releases/tag/v6.2.0');
     expect(result.isUpdateAvailable).toBe(true);
+    expect(result.assets).toHaveLength(1);
+    expect(result.assets?.[0]?.name).toBe('veditor_6.2.0_x64-setup.exe');
+    expect(result.assets?.[0]?.size).toBe(12345678);
   });
 
   it('throws on non-OK HTTP status from GitHub Releases API', async () => {
@@ -120,5 +132,22 @@ describe('Update Checker & Offline Gate', () => {
         currentVersionOverride: '6.1.0'
       })
     ).rejects.toThrow('HTTP 403');
+  });
+
+  it('rejects cleanly when GitHub connection hangs past timeoutMs', async () => {
+    const hangingFetch = ((_url: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new Error('Aborted'));
+        });
+      })) as unknown as typeof fetch;
+
+    await expect(
+      checkLatestGitHubRelease({
+        fetchImpl: hangingFetch,
+        timeoutMs: 1000,
+        currentVersionOverride: '6.1.0'
+      })
+    ).rejects.toThrow(/timed out|Aborted/i);
   });
 });

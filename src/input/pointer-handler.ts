@@ -279,6 +279,8 @@ export class PointerHandler {
   private _holdDragEngaged: boolean = false;
   private _hoverCursorSig: string = '';
   private _hoverCursorValue: string = '';
+  /** Paused for 1 animation frame during window re-entry cursor reset so synchronous hover moves don't collapse the reset. */
+  private _cursorUpdatesPaused: boolean = false;
   /** Tracks a scratch canvas whose cursor was temporarily switched to the eraser circle for stylus barrel/inverted erasing. */
   private _stylusEraserCursorCanvas: HTMLCanvasElement | null = null;
   /** In-flight raw-ink -> fitted-shape crossfade on the scratch canvas. */
@@ -1235,6 +1237,11 @@ export class PointerHandler {
     onNeedRepaint: (dirtyPageBox?: BoundingBox | null) => void
   ): void {
     const tSettings = store.toolSettings;
+
+    // Never allow hand touch to draw/erase/place tools in PDF view when touch pan is active
+    if (e.pointerType === 'touch' && tSettings.touchPanEnabled !== false) {
+      return;
+    }
 
     // Check palm rejection
     if (tSettings.palmRejectionEnabled && palmRejection.registerPointer(e)) {
@@ -4858,7 +4865,12 @@ export class PointerHandler {
     this.setCanvasCursor(prev, this.getCachedDrawingCursor());
   }
 
+  public setCursorUpdatesPaused(paused: boolean): void {
+    this._cursorUpdatesPaused = paused;
+  }
+
   private setCanvasCursor(canvas: HTMLCanvasElement, cursor: string): void {
+    if (this._cursorUpdatesPaused) return;
     if (canvas.style.cursor !== cursor) {
       canvas.style.cursor = cursor;
     }

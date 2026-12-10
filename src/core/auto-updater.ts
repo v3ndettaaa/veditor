@@ -1,13 +1,25 @@
 /**
-  * In-App Auto-Updater Controller & Release Asset Selector
-  *
-  * Handles safe release asset matching across runtime platforms (Linux AppImage/deb,
-  * Windows NSIS, macOS DMG/App), trusted GitHub URL allowlisting, SHA-256 integrity
-  * verification, and reactive UI state management.
-  */
+ * In-App Auto-Updater Controller & Release Asset Selector
+ *
+ * Handles safe release asset matching across runtime platforms (Linux AppImage/deb,
+ * Windows NSIS/MSI, macOS DMG/App), trusted GitHub URL allowlisting, SHA-256 integrity
+ * verification, strict connection timeouts, and reactive UI state management.
+ */
 
-import { type ReleaseCheckResult } from './update-checker';
-import { isElectron, isTauri } from './platform';
+import {
+  checkLatestGitHubRelease,
+  type ReleaseAssetInfo,
+  type ReleaseCheckResult,
+} from './update-checker';
+import {
+  detectUserOs,
+  getElectronBridge,
+  isDesktop,
+  isTauri,
+  openExternalUrl,
+} from './platform';
+
+export type { ReleaseAssetInfo };
 
 export type UpdateState =
   | 'idle'
@@ -29,19 +41,14 @@ export interface UpdateProgressInfo {
   release?: ReleaseCheckResult | null;
 }
 
-export interface ReleaseAssetInfo {
-  name: string;
-  browserDownloadUrl: string;
-  size: number;
-  contentType?: string;
-}
-
 const TRUSTED_GITHUB_DOMAINS = [
   'github.com',
   'api.github.com',
   'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com'
+  'release-assets.githubusercontent.com',
 ];
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 6500;
 
 export function isTrustedUpdateUrl(rawUrl: string): boolean {
   try {
@@ -88,9 +95,21 @@ export function parseSha256SumsText(text: string, targetAssetName: string): stri
   return null;
 }
 
+function detectArchHint(): 'arm64' | 'x64' {
+  if (typeof navigator !== 'undefined') {
+    const nav = navigator as Navigator & { userAgentData?: { architecture?: string } };
+    const arch = `${nav.userAgentData?.architecture || ''} ${navigator.userAgent || ''} ${navigator.platform || ''}`.toLowerCase();
+    if (arch.includes('arm64') || arch.includes('aarch64') || arch.includes('arm')) {
+      return 'arm64';
+    }
+  }
+  return 'x64';
+}
+
 export function selectReleaseAsset(
   assets: ReleaseAssetInfo[],
-  platform: 'linux' | 'windows' | 'macos' = 'linux'
+  platform: 'linux' | 'windows' | 'macos' = 'linux',
+  archHint: 'arm64' | 'x64' = detectArchHint()
 ): ReleaseAssetInfo | null {
   if (!Array.isArray(assets) || assets.length === 0) return null;
 
@@ -102,8 +121,22 @@ export function selectReleaseAsset(
       : ['.dmg', '.tar.gz', '.app.zip'];
 
   for (const ext of targetExts) {
-    const found = assets.find((a) => a.name.toLowerCase().endsWith(ext));
-    if (found) return found;
+    const matches = assets.filter((a) => a.name.toLowerCase().endsWith(ext));
+    if (matches.length === 0) continue;
+    if (matches.length === 1) return matches[0];
+
+    if (platform === 'windows' && ext === '.exe') {
+      const setupMatch = matches.find((a) => a.name.toLowerCase().includes('setup'));
+      if (setupMatch) return setupMatch;
+    }
+
+    const archTokens = archHint === 'arm64' ? ['aarch64', 'arm64'] : ['x64', 'x86_64', 'amd64'];
+    const archMatch = matches.find((a) =>
+      archTokens.some((tok) => a.name.toLowerCase().includes(tok))
+    );
+    if (archMatch) return archMatch;
+
+    return matches[0];
   }
   return assets[0] || null;
 }
@@ -116,9 +149,11 @@ class AutoUpdaterController {
     bytesReceived: 0,
     totalBytes: 0,
     statusText: '',
-    release: null
+    release: null,
   };
   private _listeners = new Set<(info: UpdateProgressInfo) => void>();
+  private _activeRunId = 0;
+  private _activeCleanup: (() => void) | null = null;
 
   public get state(): UpdateState {
     return this._state;
@@ -139,7 +174,7 @@ class AutoUpdaterController {
     this._progress = {
       ...this._progress,
       state,
-      ...patch
+      ...patch,
     };
     for (const l of this._listeners) {
       try {
@@ -149,6 +184,9 @@ class AutoUpdaterController {
   }
 
   public reset(): void {
+    this._activeRunId += 1;
+    this._activeCleanup?.();
+    this._activeCleanup = null;
     this._state = 'idle';
     this._progress = {
       state: 'idle',
@@ -156,7 +194,8 @@ class AutoUpdaterController {
       bytesReceived: 0,
       totalBytes: 0,
       statusText: '',
-      release: null
+      errorMsg: undefined,
+      release: null,
     };
     for (const l of this._listeners) {
       try {
@@ -165,54 +204,249 @@ class AutoUpdaterController {
     }
   }
 
-  public async startUpdate(release: ReleaseCheckResult): Promise<void> {
-    if (this._state === 'downloading' || this._state === 'verifying' || this._state === 'applying') {
+  public async startUpdate(
+    release: ReleaseCheckResult,
+    opts?: { connectTimeoutMs?: number }
+  ): Promise<void> {
+    if (
+      this._state === 'downloading' ||
+      this._state === 'verifying' ||
+      this._state === 'applying'
+    ) {
       return;
     }
+
+    const connectTimeoutMs = Math.max(1000, opts?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+    const runId = ++this._activeRunId;
+    this._activeCleanup?.();
+    this._activeCleanup = null;
+
+    const isRunActive = () => this._activeRunId === runId;
 
     this.setState('downloading', {
       percent: 2,
       bytesReceived: 0,
       totalBytes: 0,
-      statusText: 'Connecting to release server…',
-      release
+      statusText: 'Connecting to GitHub servers…',
+      errorMsg: undefined,
+      release,
     });
 
-    if (isElectron() && typeof window !== 'undefined' && window.__VEDITOR_ELECTRON__) {
-      // Electron native background download and apply
-      const bridge = window.__VEDITOR_ELECTRON__ as unknown as {
-        updaterDownloadAndApply?(releaseUrl: string): Promise<{ ok: boolean; error?: string }>;
-      };
-      if (typeof bridge.updaterDownloadAndApply === 'function') {
-        try {
-          this.setState('downloading', { percent: 15, statusText: 'Downloading update package…' });
-          const res = await bridge.updaterDownloadAndApply(release.releaseUrl);
-          if (res && res.ok) {
-            this.setState('restarting', { percent: 100, statusText: 'Applying update and restarting…' });
-            return;
-          } else {
-            throw new Error(res?.error || 'Update installation failed');
-          }
-        } catch (err) {
-          this.setState('error', {
-            errorMsg: err instanceof Error ? err.message : String(err),
-            statusText: 'Update failed'
-          });
-          return;
-        }
+    // Browser / Extension builds cannot self-install binaries; open official release page safely.
+    if (!isDesktop()) {
+      const opened = await openExternalUrl(release.releaseUrl);
+      if (!isRunActive()) return;
+      if (!opened) {
+        this.setState('error', {
+          errorMsg: 'Could not open the GitHub Releases page.',
+          statusText: 'Failed to open release page',
+        });
+        return;
       }
-    }
-
-    if (isTauri()) {
-      // Tauri native update flow or open release URL
-      window.open(release.releaseUrl, '_blank', 'noopener,noreferrer');
-      this.setState('idle', { statusText: '' });
+      this.reset();
       return;
     }
 
-    // Browser / Extension fallback: open official GitHub Release page in new tab
-    window.open(release.releaseUrl, '_blank', 'noopener,noreferrer');
-    this.setState('idle', { statusText: '' });
+    let connectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+    let nativeUnlisten: (() => void) | null = null;
+    let hasReceivedDownloadData = false;
+    let rejectConnectTimeout: ((err: Error) => void) | null = null;
+
+    const clearConnectTimer = () => {
+      if (connectTimer !== null) {
+        globalThis.clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+    };
+
+    const markConnected = () => {
+      hasReceivedDownloadData = true;
+      clearConnectTimer();
+    };
+
+    const cleanupRun = () => {
+      clearConnectTimer();
+      try {
+        nativeUnlisten?.();
+      } catch (_) {}
+      nativeUnlisten = null;
+    };
+    this._activeCleanup = cleanupRun;
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      rejectConnectTimeout = reject;
+    });
+
+    connectTimer = globalThis.setTimeout(() => {
+      connectTimer = null;
+      if (!isRunActive() || hasReceivedDownloadData) return;
+      rejectConnectTimeout?.(new Error('Could not connect to GitHub servers (timed out).'));
+    }, connectTimeoutMs + 1000);
+
+    try {
+      // Ensure downloadable assets list is present (redirect fallback omits assets)
+      let effectiveRelease = release;
+      if (!effectiveRelease.assets || effectiveRelease.assets.length === 0) {
+        const refreshed = await Promise.race([
+          checkLatestGitHubRelease({
+            timeoutMs: Math.min(connectTimeoutMs, 5000),
+            currentVersionOverride: release.currentVersion,
+          }),
+          timeoutPromise,
+        ]);
+        if (!isRunActive()) return;
+        effectiveRelease = refreshed;
+      }
+
+      const assets = effectiveRelease.assets ?? [];
+      if (assets.length === 0) {
+        throw new Error(
+          'Could not fetch installer package list from GitHub. Use Manual Download below.'
+        );
+      }
+
+      const detectedOs = detectUserOs();
+      const targetOs: 'linux' | 'windows' | 'macos' =
+        detectedOs === 'windows' || detectedOs === 'macos' || detectedOs === 'linux'
+          ? detectedOs
+          : 'linux';
+      const asset = selectReleaseAsset(assets, targetOs);
+      if (!asset || !isTrustedUpdateUrl(asset.browserDownloadUrl)) {
+        throw new Error('No trusted installer package found for this platform.');
+      }
+
+      const electron = getElectronBridge();
+      if (electron && typeof electron.updaterDownloadAndApply === 'function') {
+        if (typeof electron.onUpdaterProgress === 'function') {
+          nativeUnlisten = electron.onUpdaterProgress((info) => {
+            if (!isRunActive()) return;
+            if (
+              info.bytesReceived > 0 ||
+              info.state === 'verifying' ||
+              info.state === 'applying'
+            ) {
+              markConnected();
+            }
+            if (info.state === 'error') {
+              this.setState('error', {
+                errorMsg: info.errorMsg || 'Update failed.',
+                statusText: 'Update failed',
+                release: effectiveRelease,
+              });
+              return;
+            }
+            this.setState(info.state, {
+              percent: Math.max(2, Math.min(100, Math.round(info.percent))),
+              bytesReceived: info.bytesReceived || 0,
+              totalBytes: info.totalBytes || asset.size || 0,
+              statusText: info.statusText || 'Downloading update package…',
+              release: effectiveRelease,
+            });
+          });
+        }
+
+        const res = await Promise.race([
+          electron.updaterDownloadAndApply({
+            releaseUrl: effectiveRelease.releaseUrl,
+            assetUrl: asset.browserDownloadUrl,
+            assetName: asset.name,
+            timeoutMs: connectTimeoutMs,
+          }),
+          timeoutPromise,
+        ]);
+        if (!isRunActive()) return;
+        markConnected();
+        if (res && res.ok) {
+          this.setState('restarting', {
+            percent: 100,
+            statusText:
+              res.action === 'relaunched'
+                ? 'Applying update and restarting…'
+                : 'Installer launched — follow setup to complete the update.',
+            release: effectiveRelease,
+          });
+          return;
+        }
+        throw new Error(res?.error || 'Could not download update from GitHub.');
+      }
+
+      if (isTauri()) {
+        const [{ invoke }, { listen }] = await Promise.all([
+          import('@tauri-apps/api/core'),
+          import('@tauri-apps/api/event'),
+        ]);
+        if (!isRunActive()) return;
+
+        nativeUnlisten = await listen<{
+          state: 'downloading' | 'applying';
+          bytesReceived: number;
+          statusText: string;
+        }>('veditor://update-progress', (event) => {
+          if (!isRunActive()) return;
+          const payload = event.payload;
+          if (!payload) return;
+          if (payload.bytesReceived > 0 || payload.state === 'applying') {
+            markConnected();
+          }
+          const totalBytes = asset.size || 0;
+          const pct =
+            payload.state === 'applying'
+              ? 96
+              : totalBytes > 0
+              ? Math.min(
+                  94,
+                  Math.max(8, Math.round((payload.bytesReceived / totalBytes) * 88) + 5)
+                )
+              : 45;
+          this.setState(payload.state === 'applying' ? 'applying' : 'downloading', {
+            percent: pct,
+            bytesReceived: payload.bytesReceived || 0,
+            totalBytes,
+            statusText: payload.statusText || 'Downloading update package…',
+            release: effectiveRelease,
+          });
+        });
+
+        await Promise.race([
+          invoke<string>('native_download_and_install_update', {
+            url: asset.browserDownloadUrl,
+            fileName: asset.name,
+            timeoutMs: connectTimeoutMs,
+          }),
+          timeoutPromise,
+        ]);
+        if (!isRunActive()) return;
+        markConnected();
+        this.setState('restarting', {
+          percent: 100,
+          bytesReceived: asset.size || this._progress.bytesReceived,
+          totalBytes: asset.size || this._progress.totalBytes,
+          statusText: 'Installer launched — follow setup to complete the update.',
+          release: effectiveRelease,
+        });
+        return;
+      }
+
+      const opened = await openExternalUrl(effectiveRelease.releaseUrl);
+      if (!isRunActive()) return;
+      if (!opened) {
+        throw new Error('Could not open the GitHub Releases page.');
+      }
+      this.reset();
+    } catch (err) {
+      if (!isRunActive()) return;
+      const msg =
+        err instanceof Error ? err.message : String(err || 'Could not connect to GitHub servers.');
+      this.setState('error', {
+        errorMsg: msg || 'Could not connect to GitHub servers.',
+        statusText: 'Update failed',
+      });
+    } finally {
+      cleanupRun();
+      if (this._activeCleanup === cleanupRun) {
+        this._activeCleanup = null;
+      }
+    }
   }
 }
 
