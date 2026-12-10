@@ -6224,6 +6224,8 @@ body.theme-light .about-emblem {
   outline: none;
   user-select: none;
   transition: opacity 0.14s ease, transform 0.14s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }
 
 .thumbnail-card:focus-visible .thumbnail-frame {

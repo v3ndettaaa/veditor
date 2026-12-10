@@ -20,10 +20,11 @@ import {
   restoreRecentDocument,
   emptyTrashDocuments,
   createDocumentId,
-  saveDocumentSession
+  saveDocumentSession,
+  clearAllStorage
 } from '../../io/storage';
 import { rememberFileHandle } from '../../io/save';
-import { getNativePathForDroppedFile, nativePickDirectory } from '../../io/native-fs';
+import { getNativePathForDroppedFile, nativePickDirectory, nativeConfirm } from '../../io/native-fs';
 import { getStoredLibraryFolderPath, setStoredLibraryFolderPath, syncLibraryFolder, initLibraryWatcherAutoSync } from '../../io/library-sync';
 import { generateSamplePDF } from '../../io/sample-pdf';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
@@ -501,6 +502,9 @@ export class LandingPageComponent {
             ${getIconSvg('refresh', 14, 2)}
           </button>
         </div>
+        <button type="button" id="sidebar-clear-library-btn" class="shelf-btn-danger" style="width: 100%; margin-top: 8px; padding: 6px 10px; font-size: 11.5px; border-radius: 6px; background: rgba(239, 68, 68, 0.08); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.2); cursor: pointer;">
+          ${tr('Clear Library Data', 'پاک کردن کتابخانه')}
+        </button>
       </div>
     `;
 
@@ -533,6 +537,19 @@ export class LandingPageComponent {
       });
       await this.render();
       showToast(tr('Library sync complete', 'همگام‌سازی کتابخانه کامل شد'), 'success');
+    });
+
+    dynamicEl.querySelector<HTMLButtonElement>('#sidebar-clear-library-btn')?.addEventListener('click', async () => {
+      const ok = await nativeConfirm(
+        tr('Are you sure you want to delete all books, categories, and library data? This cannot be undone.', 'آیا مطمئن هستید که می‌خواهید تمامی کتاب‌ها، دسته‌بندی‌ها و اطلاعات کتابخانه را پاک کنید؟ این عملیات قابل بازگشت نیست.'),
+        tr('Clear Library', 'پاک کردن کتابخانه'),
+        { danger: true, confirmLabel: tr('Delete All', 'حذف همه') }
+      );
+      if (!ok) return;
+      await clearAllStorage();
+      await setStoredLibraryFolderPath(null);
+      showToast(tr('Library cleared successfully', 'کتابخانه با موفقیت پاک شد'), 'success');
+      await this.render();
     });
 
     dynamicEl.querySelectorAll<HTMLButtonElement>('[data-shelf-view]').forEach(btn => {
