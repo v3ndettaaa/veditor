@@ -45,7 +45,7 @@ test('computeShelfCounts isolates trashed docs from Home, Starred, Unfiled, and 
 
 test('filterAndSortShelfDocs filters accurately across Home, Starred, Unfiled, Trash, and Category views', () => {
   const home = filterAndSortShelfDocs(DOCS, FOLDERS, 'home', '', 'recent');
-  assert.deepEqual(home.map(d => d.id), ['d2', 'd3', 'd1', 'd5']);
+  assert.deepEqual(home.map(d => d.id), ['d3', 'd5']);
 
   const starred = filterAndSortShelfDocs(DOCS, FOLDERS, 'starred', '', 'recent');
   assert.deepEqual(starred.map(d => d.id), ['d3', 'd1']);
@@ -65,10 +65,10 @@ test('filterAndSortShelfDocs matches document and folder names and respects Name
   assert.deepEqual(byFolderQuery.map(d => d.id), ['d1']);
 
   const byName = filterAndSortShelfDocs(DOCS, FOLDERS, 'home', '', 'name');
-  assert.deepEqual(byName.map(d => d.id), ['d1', 'd2', 'd5', 'd3']);
+  assert.deepEqual(byName.map(d => d.id), ['d5', 'd3']);
 
   const byPages = filterAndSortShelfDocs(DOCS, FOLDERS, 'home', '', 'pages');
-  assert.deepEqual(byPages.map(d => d.id), ['d1', 'd5', 'd2', 'd3']);
+  assert.deepEqual(byPages.map(d => d.id), ['d5', 'd3']);
 });
 
 test('filterVisibleFolders shows root folders on Home and direct subfolders inside active categories', () => {

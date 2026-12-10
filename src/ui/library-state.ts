@@ -58,13 +58,14 @@ export function filterAndSortShelfDocs(
 ): RecentDocItem[] {
   const validFolderIds = new Set(folders.map(f => f.id));
   let list: RecentDocItem[];
+  const q = searchQuery.trim().toLowerCase();
 
   if (activeView === 'trash') {
     list = docs.filter(isTrashedDoc);
   } else {
     const active = docs.filter(d => !isTrashedDoc(d));
     if (activeView === 'home') {
-      list = active;
+      list = q ? active : active.filter(d => !d.folderId || !validFolderIds.has(d.folderId));
     } else if (activeView === 'starred') {
       list = active.filter(d => Boolean(d.starred));
     } else if (activeView === 'unfiled') {
@@ -74,7 +75,6 @@ export function filterAndSortShelfDocs(
     }
   }
 
-  const q = searchQuery.trim().toLowerCase();
   if (q) {
     const folderNames = new Map(folders.map(f => [f.id, f.name.toLowerCase()]));
     list = list.filter(doc => {

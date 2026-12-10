@@ -1,6 +1,6 @@
 import { PDFFolder, RecentDocItem } from '../core/types';
 import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, nativeReadFile, FileNode } from './native-fs';
-import { getFolders, saveFolders, getRecentDocuments, saveRecentDocument, getStorageSafe } from './storage';
+import { getFolders, saveFolders, getRecentDocuments, saveRecentDocument, updateRecentThumbnail, getStorageSafe } from './storage';
 import { renderPdfTemplateThumbnail } from './pdf-templates';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
@@ -34,16 +34,77 @@ export async function setStoredLibraryFolderPath(path: string | null): Promise<b
   return true;
 }
 
-interface SyncOptions {
+export interface SyncOptions {
   onStatus?: (statusText: string, syncing: boolean) => void;
+  onThumbnailReady?: (docId: string, thumbnailDataUrl: string) => void;
+}
+
+let isSyncRunning = false;
+let stopThumbnailQueue = false;
+let isThumbnailQueueRunning = false;
+
+export function stopBackgroundThumbnailQueue(): void {
+  stopThumbnailQueue = true;
 }
 
 /**
- * Recursively syncs a file tree node (folders with distinct colors and PDF books with rendered cover thumbnails) into storage.
+ * Lazy background thumbnail processor: processes one PDF at a time with yielding
+ * to ensure zero UI lag, low CPU, and minimal memory usage.
+ */
+async function processBackgroundThumbnails(
+  pendingDocs: Array<{ id: string; filePath: string }>,
+  onThumbnailReady?: (docId: string, thumb: string) => void
+): Promise<void> {
+  if (isThumbnailQueueRunning) {
+    stopThumbnailQueue = true;
+    while (isThumbnailQueueRunning) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+  }
+
+  stopThumbnailQueue = false;
+  isThumbnailQueueRunning = true;
+
+  try {
+    for (const item of pendingDocs) {
+      if (stopThumbnailQueue) break;
+
+      // Yield event loop between files so the UI remains 100% fluid at 60/120fps
+      await new Promise(r => setTimeout(r, 70));
+      if (stopThumbnailQueue) break;
+
+      try {
+        const bytes = await nativeReadFile(item.filePath);
+        if (stopThumbnailQueue) break;
+
+        // Skip massive files (> 35MB) in background queue to prevent memory spikes
+        if (bytes && bytes.byteLength > 0 && bytes.byteLength <= 35 * 1024 * 1024) {
+          const thumb = await renderPdfTemplateThumbnail(bytes, 240);
+          if (thumb && !stopThumbnailQueue) {
+            await updateRecentThumbnail(item.id, thumb);
+            onThumbnailReady?.(item.id, thumb);
+          }
+        }
+      } catch (err) {
+        console.warn('Could not generate background thumbnail for:', item.filePath, err);
+      }
+    }
+  } finally {
+    isThumbnailQueueRunning = false;
+  }
+}
+
+/**
+ * Lightweight, instant library synchronization:
+ * Rapidly indexes directory hierarchy and book records without blocking the UI,
+ * then lazily generates book cover thumbnails in the background.
  */
 export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
   const rootPath = getStoredLibraryFolderPath();
   if (!rootPath) return;
+
+  if (isSyncRunning) return;
+  isSyncRunning = true;
 
   options?.onStatus?.('Scanning library folder...', true);
 
@@ -69,8 +130,9 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
 
     const updatedFolders: PDFFolder[] = [...existingFolders];
     const updatedDocs: RecentDocItem[] = [...existingDocs];
+    const docsNeedingThumbnail: Array<{ id: string; filePath: string }> = [];
 
-    // Helper to process nodes recursively
+    // Pure metadata tree crawl (sub-millisecond speed)
     async function processNode(node: FileNode, parentFolderId: string | null) {
       if (node.isDirectory) {
         let folder = folderMapByPath.get(node.path);
@@ -106,18 +168,6 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
         let doc = docMapByPath.get(node.path);
         const now = Date.now();
 
-        let thumbnailDataUrl = doc?.thumbnailDataUrl || '';
-        if (!thumbnailDataUrl) {
-          try {
-            const bytes = await nativeReadFile(node.path);
-            if (bytes) {
-              thumbnailDataUrl = await renderPdfTemplateThumbnail(bytes, 400);
-            }
-          } catch (e) {
-            console.warn('Could not generate PDF cover preview for:', node.path, e);
-          }
-        }
-
         if (!doc) {
           doc = {
             id: 'doc_' + Math.random().toString(36).substring(2, 11),
@@ -126,11 +176,12 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
             folderId: parentFolderId,
             lastOpenedAt: now,
             pageCount: 1,
-            thumbnailDataUrl,
+            thumbnailDataUrl: '',
             starred: false
           };
           updatedDocs.push(doc);
           docMapByPath.set(node.path, doc);
+          docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
         } else {
           if (doc.folderId !== parentFolderId) {
             doc.folderId = parentFolderId;
@@ -139,8 +190,8 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
           if (!doc.name || doc.name === node.name) {
             doc.name = baseName;
           }
-          if (!doc.thumbnailDataUrl && thumbnailDataUrl) {
-            doc.thumbnailDataUrl = thumbnailDataUrl;
+          if (!doc.thumbnailDataUrl) {
+            docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
           }
         }
       }
@@ -158,9 +209,16 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
     }
 
     options?.onStatus?.('Library synced successfully', false);
+
+    // Launch lazy background thumbnail generation without blocking import
+    if (docsNeedingThumbnail.length > 0) {
+      void processBackgroundThumbnails(docsNeedingThumbnail, options?.onThumbnailReady);
+    }
   } catch (err) {
     console.error('Library synchronization error:', err);
     options?.onStatus?.('Sync failed: ' + (err instanceof Error ? err.message : String(err)), false);
+  } finally {
+    isSyncRunning = false;
   }
 }
 
@@ -176,7 +234,7 @@ export function initLibraryWatcherAutoSync(onTriggerSync: () => void): () => voi
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       onTriggerSync();
-    }, 1200);
+    }, 1500);
   });
 
   return () => {

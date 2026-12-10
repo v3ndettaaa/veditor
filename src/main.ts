@@ -38,7 +38,7 @@ import { AnnotationContextMenu } from './ui/components/context-menu';
 import { installCustomColorPickerInterceptor } from './ui/components/color-picker';
 import { showToast } from './ui/components/toast';
 import { updateNotificationController } from './ui/components/update-banner';
-import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter } from './io/storage';
+import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, getRecentDocuments } from './io/storage';
 import {
   saveActiveDocument,
   saveActiveDocumentAs,
@@ -97,7 +97,7 @@ import { stickyNoteTool, findExpandedStickyNoteTarget, getStickyNoteContentRect,
 import { normalizeLinkUrl } from './annotations/tools/link';
 import { openLinkDialog } from './ui/components/link-dialog';
 import { duplicateSelectedAnnotations } from './annotations/duplicate';
-import { Annotation, DocumentSession, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM } from './core/types';
+import { Annotation, DocumentSession, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem } from './core/types';
 import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
@@ -750,41 +750,75 @@ class VeditorApp {
           }
         },
         onOpenRecent: async (docId: string) => {
-          if (store.openDocuments.has(docId)) {
-            await this.handleAlreadyOpenDocument(docId);
-            return;
-          }
-          const session = await getDocumentSession(docId);
-          if (!session || !session.fileData || session.fileData.byteLength < 8) {
-            await deleteRecentDocument(docId).catch(() => {});
-            showToast(store.appSettings.language === 'fa' ? 'فایل PDF نامعتبر یا غیرقابل دسترس از کتابخانه حذف شد' : 'Removed invalid or unavailable PDF from Library', 'error');
-            void this._landingPage?.render();
-            return;
-          }
-          const loadedId = await this.loadPDF(
-            session.name,
-            session.fileData,
-            docId,
-            session.notebook,
-            {
-              activePageIndex: session.activePageIndex || 0,
-              savedScrollTop: session.savedScrollTop,
-              savedScrollLeft: session.savedScrollLeft,
-              annotations: session.annotations,
-              userBookmarks: session.userBookmarks,
-              formValues: session.formValues,
-              fromLibrary: true
-            },
-            session.nativeFilePath
-          );
-          if (!loadedId) {
-            await deleteRecentDocument(docId).catch(() => {});
-            void this._landingPage?.render();
-          }
+          await this.openRecentById(docId);
         }
       });
     }
     void this._landingPage.render();
+  }
+
+  private async openRecentById(docId: string): Promise<void> {
+    if (store.openDocuments.has(docId)) {
+      await this.handleAlreadyOpenDocument(docId);
+      return;
+    }
+
+    const session = await getDocumentSession(docId);
+    let fileBytes: Uint8Array | null = session?.fileData && session.fileData.byteLength >= 8 ? session.fileData : null;
+    let diskPath = session?.nativeFilePath;
+    let recentDoc: RecentDocItem | undefined;
+
+    if (!fileBytes) {
+      const recentList = await getRecentDocuments();
+      recentDoc = recentList.find(d => d.id === docId);
+      diskPath = diskPath || recentDoc?.filePath;
+      if (diskPath) {
+        try {
+          fileBytes = await nativeReadFile(diskPath);
+        } catch (e) {
+          console.warn('Failed to read native file for docId:', docId, diskPath, e);
+        }
+      }
+    }
+
+    if (!fileBytes || fileBytes.byteLength < 8) {
+      const isFa = store.appSettings.language === 'fa';
+      showToast(isFa ? 'فایل PDF در دسترس نیست یا جابجا شده است' : 'PDF file is unavailable or has been moved', 'error');
+      void this._landingPage?.render();
+      return;
+    }
+
+    if (!recentDoc) {
+      const recentList = await getRecentDocuments();
+      recentDoc = recentList.find(d => d.id === docId);
+    }
+
+    const rawName = session?.name || recentDoc?.name || (diskPath ? diskPath.split(/[\\/]/).pop() : undefined) || 'Document.pdf';
+    const docName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+    const notebook = session?.notebook || recentDoc?.notebook;
+    const targetFolderId = recentDoc?.folderId || null;
+
+    const loadedId = await this.loadPDF(
+      docName,
+      fileBytes,
+      docId,
+      notebook,
+      {
+        activePageIndex: session?.activePageIndex || 0,
+        savedScrollTop: session?.savedScrollTop,
+        savedScrollLeft: session?.savedScrollLeft,
+        annotations: session?.annotations,
+        userBookmarks: session?.userBookmarks,
+        formValues: session?.formValues,
+        fromLibrary: true
+      },
+      diskPath,
+      targetFolderId
+    );
+
+    if (!loadedId) {
+      void this._landingPage?.render();
+    }
   }
 
   /**
@@ -982,37 +1016,7 @@ class VeditorApp {
       },
       onOpenRecent: async (docId: string) => {
         close();
-        if (store.openDocuments.has(docId)) {
-          await this.handleAlreadyOpenDocument(docId);
-          return;
-        }
-        const session = await getDocumentSession(docId);
-        if (!session || !session.fileData || session.fileData.byteLength < 8) {
-          await deleteRecentDocument(docId).catch(() => {});
-          showToast(store.appSettings.language === 'fa' ? 'فایل PDF نامعتبر یا غیرقابل دسترس از کتابخانه حذف شد' : 'Removed invalid or unavailable PDF from Library', 'error');
-          void this._landingPage?.render();
-          return;
-        }
-        const loadedId = await this.loadPDF(
-          session.name,
-          session.fileData,
-          docId,
-          session.notebook,
-          {
-            activePageIndex: session.activePageIndex || 0,
-            savedScrollTop: session.savedScrollTop,
-            savedScrollLeft: session.savedScrollLeft,
-            annotations: session.annotations,
-            userBookmarks: session.userBookmarks,
-            formValues: session.formValues,
-            fromLibrary: true
-          },
-          session.nativeFilePath
-        );
-        if (!loadedId) {
-          await deleteRecentDocument(docId).catch(() => {});
-          void this._landingPage?.render();
-        }
+        await this.openRecentById(docId);
       }
     });
     void landing.render();

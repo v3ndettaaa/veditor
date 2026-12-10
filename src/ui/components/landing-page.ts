@@ -25,7 +25,7 @@ import {
 } from '../../io/storage';
 import { rememberFileHandle } from '../../io/save';
 import { getNativePathForDroppedFile, nativePickDirectory, nativeConfirm } from '../../io/native-fs';
-import { getStoredLibraryFolderPath, setStoredLibraryFolderPath, syncLibraryFolder, initLibraryWatcherAutoSync } from '../../io/library-sync';
+import { getStoredLibraryFolderPath, setStoredLibraryFolderPath, syncLibraryFolder, initLibraryWatcherAutoSync, stopBackgroundThumbnailQueue } from '../../io/library-sync';
 import { generateSamplePDF } from '../../io/sample-pdf';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
 import {
@@ -150,6 +150,9 @@ export class LandingPageComponent {
         onStatus: (msg) => {
           showToast(msg, 'info');
           void this.render();
+        },
+        onThumbnailReady: (docId, thumb) => {
+          this.applyThumbnailUpdate(docId, thumb);
         }
       });
     });
@@ -267,6 +270,29 @@ export class LandingPageComponent {
     this.renderStageBody();
     this.renderPopoverDOM();
     this.updateFolderModalDOM();
+  }
+
+  private applyThumbnailUpdate(docId: string, thumb: string): void {
+    const doc = this._recentDocs.find(d => d.id === docId);
+    if (doc) {
+      doc.thumbnailDataUrl = thumb;
+    }
+    const cardEl = this._container.querySelector(`[data-recent-id="${docId}"]`);
+    if (cardEl && doc) {
+      const coverFrame = cardEl.querySelector('.shelf-cover-frame');
+      if (coverFrame) {
+        const docFolder = this._folders.find(f => f.id === doc.folderId);
+        const oldArt = coverFrame.querySelector('.shelf-cover-art');
+        if (oldArt) {
+          const tempDiv = document.createElement('div');
+          tempDiv.innerHTML = this.renderDocumentCover(doc, docFolder);
+          const newArt = tempDiv.firstElementChild;
+          if (newArt) {
+            oldArt.replaceWith(newArt);
+          }
+        }
+      }
+    }
   }
 
   private isCompactHost(): boolean {
@@ -516,6 +542,9 @@ export class LandingPageComponent {
         await syncLibraryFolder({
           onStatus: (msg) => {
             showToast(msg, 'info');
+          },
+          onThumbnailReady: (docId, thumb) => {
+            this.applyThumbnailUpdate(docId, thumb);
           }
         });
         await this.render();
@@ -533,6 +562,9 @@ export class LandingPageComponent {
       await syncLibraryFolder({
         onStatus: (msg) => {
           showToast(msg, 'info');
+        },
+        onThumbnailReady: (docId, thumb) => {
+          this.applyThumbnailUpdate(docId, thumb);
         }
       });
       await this.render();
@@ -546,6 +578,7 @@ export class LandingPageComponent {
         { danger: true, confirmLabel: tr('Delete All', 'حذف همه') }
       );
       if (!ok) return;
+      stopBackgroundThumbnailQueue();
       await clearAllStorage();
       await setStoredLibraryFolderPath(null);
       showToast(tr('Library cleared successfully', 'کتابخانه با موفقیت پاک شد'), 'success');
