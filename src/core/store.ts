@@ -220,6 +220,7 @@ class StateStore {
     toolbarEdgeBar: false,
     toolbarPopoverTrigger: 'double-click',
     windowControlsMode: 'auto',
+    tabDisplayMode: 'standard',
     customPalette: [],
     removedDefaultColors: [],
     checkUpdatesOnStartup: true
@@ -329,6 +330,13 @@ class StateStore {
             delete parsed.connectLines;
           }
           this._appSettings = { ...this._appSettings, ...parsed } as AppSettings;
+          if (
+            this._appSettings.tabDisplayMode !== 'standard' &&
+            this._appSettings.tabDisplayMode !== 'compact' &&
+            this._appSettings.tabDisplayMode !== 'minimal'
+          ) {
+            this._appSettings.tabDisplayMode = 'standard';
+          }
         }
       }
     } catch (e) {
@@ -580,6 +588,7 @@ class StateStore {
   public setActiveDocument(doc: DocumentSession | null) {
     if (this._activeDocument && this._activeDocument.id) {
       this._activeDocument.activePageIndex = this._activePageIndex;
+      this._activeDocument.savedZoom = this._zoom;
       this._openDocuments.set(this._activeDocument.id, this._activeDocument);
     }
 
@@ -591,6 +600,11 @@ class StateStore {
         this._documentTabs.push({ id: doc.id, name: doc.name });
       }
       this._activePageIndex = doc.activePageIndex || 0;
+      // Per-tab zoom restore: returning to a document brings back its own
+      // zoom level instead of whatever the previously active tab used.
+      if (typeof doc.savedZoom === 'number' && Number.isFinite(doc.savedZoom)) {
+        this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, doc.savedZoom));
+      }
       if (doc.readOnly) {
         if (this._activeToolbarSlotId !== null) {
           const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
@@ -692,6 +706,7 @@ class StateStore {
 
     if (this._activeDocument) {
       this._activeDocument.activePageIndex = this._activePageIndex;
+      this._activeDocument.savedZoom = this._zoom;
       this._openDocuments.set(this._activeDocument.id, this._activeDocument);
     }
 
@@ -699,6 +714,9 @@ class StateStore {
     if (targetDoc) {
       this._activeDocument = targetDoc;
       this._activePageIndex = targetDoc.activePageIndex || 0;
+      if (typeof targetDoc.savedZoom === 'number' && Number.isFinite(targetDoc.savedZoom)) {
+        this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetDoc.savedZoom));
+      }
       if (targetDoc.readOnly) {
         if (this._activeToolbarSlotId !== null) {
           const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
@@ -741,6 +759,9 @@ class StateStore {
         const nextDoc = this._openDocuments.get(nextTab.id) || null;
         this._activeDocument = nextDoc;
         this._activePageIndex = nextDoc?.activePageIndex || 0;
+        if (nextDoc && typeof nextDoc.savedZoom === 'number' && Number.isFinite(nextDoc.savedZoom)) {
+          this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextDoc.savedZoom));
+        }
         if (nextDoc?.readOnly) {
           if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
             this._activeTool = 'select';
@@ -794,6 +815,7 @@ class StateStore {
     const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
     if (this._zoom !== clamped) {
       this._zoom = clamped;
+      if (this._activeDocument) this._activeDocument.savedZoom = clamped;
       this.notify();
     }
   }
@@ -1177,6 +1199,7 @@ class StateStore {
       toolbarFloatPos: undefined,
       toolbarPopoverTrigger: 'double-click',
       windowControlsMode: 'auto',
+      tabDisplayMode: 'standard',
       customPalette: [],
       removedDefaultColors: [],
       checkUpdatesOnStartup: true

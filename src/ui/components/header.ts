@@ -142,7 +142,7 @@ export class HeaderComponent {
       const isInteractiveHeaderTarget = (target: HTMLElement | null): boolean =>
         Boolean(
           target?.closest(
-            'button, a, input, [role="button"], [role="option"], .header-logo, .header-docs-dropdown-wrap, .header-win-controls'
+            'button, a, input, [role="button"], [role="option"], .header-logo, .header-docs-dropdown-wrap, .header-win-controls, .doc-tab, .header-docs-item, .document-tabs-bar'
           )
         );
 
@@ -304,14 +304,36 @@ export class HeaderComponent {
 
     const activeReadOnly = Boolean(activeDoc?.readOnly);
 
+    const tabDisplayMode: 'standard' | 'compact' | 'minimal' = (() => {
+      const m = store.appSettings.tabDisplayMode;
+      return m === 'compact' || m === 'minimal' ? m : 'standard';
+    })();
+    const maxVisibleTabs = tabDisplayMode === 'minimal' ? 8 : tabDisplayMode === 'compact' ? 5 : 3;
+    const visibleTabs = (() => {
+      const first = tabs.slice(0, maxVisibleTabs);
+      const activeIdx = tabs.findIndex(t => t.id === activeDoc?.id);
+      if (activeDoc && activeIdx >= maxVisibleTabs) {
+        // Keep the active tab directly visible instead of burying it in the
+        // overflow menu (swap it into the last visible slot, order preserved).
+        const keep = new Set(first.slice(0, maxVisibleTabs - 1).map(t => t.id));
+        keep.add(activeDoc.id);
+        return tabs.filter(t => keep.has(t.id));
+      }
+      return first;
+    })();
+    const overflowTabs = tabs.filter(t => !visibleTabs.some(v => v.id === t.id));
+
+    // NOTE: no annotation-count scan here — the header never renders counts,
+    // and summing every annotation of every tab on every store notify was a
+    // measurable chunk of tab-switch / stroke-commit latency.
     const renderKey = [
       activeDoc?.id ?? '',
       activeReadOnly ? 1 : 0,
       tabs.map(t => {
         const d = store.openDocuments.get(t.id);
-        const annotCount = d ? Object.values(d.annotations).reduce((sum, arr) => sum + arr.length, 0) : 0;
-        return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${annotCount}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
+        return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
+      tabDisplayMode,
       lang, theme, effectiveTheme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0, showWindowControls ? 1 : 0
     ].join('|');
     if (renderKey === this._lastRenderKey && this._container.innerHTML !== '') return;
@@ -339,11 +361,9 @@ export class HeaderComponent {
           <span class="header-logo-wordmark">${t('appName')}</span>
         </div>
 
-        <div class="document-tabs-bar" ${tabs.length === 0 ? 'style="display:none;"' : ''} style="display: flex; align-items: center; gap: 6px;">
-          <div class="header-visible-tabs" style="display: flex; align-items: center; gap: 5px;">
+        <div class="document-tabs-bar${tabs.length === 0 ? ' is-empty' : ''}" data-tab-display="${tabDisplayMode}">
+          <div class="header-visible-tabs">
             ${(() => {
-              const MAX_VISIBLE_TABS = 3;
-              const visibleTabs = tabs.slice(0, MAX_VISIBLE_TABS);
               return visibleTabs.map(tab => {
                 const isActive = activeDoc?.id === tab.id;
                 const dirty = isDocumentDirty(tab.id);
@@ -361,14 +381,13 @@ export class HeaderComponent {
                        data-tab-name="${escapeHtml(tab.name)}"
                        role="tab"
                        aria-selected="${isActive ? 'true' : 'false'}"
-                       title="${escapeHtml(tab.name)}"
-                       style="display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border-medium); background: var(--bg-surface); font-size: 12px; font-weight: 550; cursor: pointer;">
-                    <span class="header-docs-thumb ${tabIsNotebook ? 'is-notebook' : 'is-pdf'}"${thumbStyle} aria-hidden="true" style="width: 16px; height: 20px; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center;">
+                       title="${escapeHtml(tab.name)}">
+                    <span class="header-docs-thumb ${tabIsNotebook ? 'is-notebook' : 'is-pdf'}"${thumbStyle} aria-hidden="true">
                       ${getIconSvg(tabIsNotebook ? 'book' : 'fileText', 10, 1.85)}
                     </span>
-                    <span class="doc-tab-title" dir="auto" style="max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(tab.name)}</span>
-                    ${dirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}" style="width: 5px; height: 5px; border-radius: 99px; background: #b45309;"></span>` : ''}
-                    <button type="button" class="doc-tab-close" data-close-tab="${escapeHtml(tab.id)}" title="${t('header.closeTab')}" aria-label="${t('header.closeTab')} ${escapeHtml(tab.name)}" style="background: none; border: none; cursor: pointer; opacity: 0.5; padding: 2px; display: flex; align-items: center;">
+                    <span class="doc-tab-title" dir="auto">${escapeHtml(tab.name)}</span>
+                    ${dirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}"></span>` : ''}
+                    <button type="button" class="doc-tab-close" data-close-tab="${escapeHtml(tab.id)}" title="${t('header.closeTab')}" aria-label="${t('header.closeTab')} ${escapeHtml(tab.name)}">
                       ${getIconSvg('close', 11, 2)}
                     </button>
                   </div>
@@ -378,8 +397,6 @@ export class HeaderComponent {
           </div>
 
           ${(() => {
-            const MAX_VISIBLE_TABS = 3;
-            const overflowTabs = tabs.slice(MAX_VISIBLE_TABS);
             if (overflowTabs.length === 0) return '';
             return `
               <div class="header-docs-dropdown-wrap ${this._dropdownOpen ? 'is-open' : ''}" style="position: relative;">
@@ -389,7 +406,6 @@ export class HeaderComponent {
                         aria-haspopup="listbox"
                         aria-expanded="${this._dropdownOpen ? 'true' : 'false'}"
                         title="${fa ? `سایر اسناد (${overflowTabs.length})` : `More documents (${overflowTabs.length})`}"
-                        style="display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-medium); background: var(--bg-surface); font-size: 12px; font-weight: 550; color: var(--text-secondary); cursor: pointer;">
                   <span>${fa ? `+${overflowTabs.length} بیشتر` : `+${overflowTabs.length} more`}</span>
                   <span class="header-docs-chevron">${getIconSvg('chevronDown', 12, 2)}</span>
                 </button>
@@ -424,7 +440,7 @@ export class HeaderComponent {
             `;
           })()}
 
-          <button type="button" id="header-add-tab-btn" class="doc-tab-add" title="${t('header.openInNewTab')}" aria-label="${t('header.openInNewTab')}" style="display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; border: 1px dashed var(--border-medium); background: transparent; color: var(--text-secondary); cursor: pointer;">
+          <button type="button" id="header-add-tab-btn" class="doc-tab-add" title="${t('header.openInNewTab')}" aria-label="${t('header.openInNewTab')}">
             ${getIconSvg('plus', 14, 2)}
           </button>
         </div>

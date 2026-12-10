@@ -63,6 +63,7 @@ import {
   resolveTargetFolderId,
   isTrashedDoc,
   buildSidebarFolderTree,
+  buildFolderBreadcrumb,
   canNestFolder,
   getFolderAncestors,
   reorderOrNestFolder,
@@ -119,8 +120,10 @@ export class LandingPageComponent {
   private _sortBy: LibrarySortBy = 'recent';
   private _sidebarCollapsed: boolean = false;
   private _mobileDrawerOpen: boolean = false;
-  private _categoriesExpanded: boolean = true;
+  private _categoriesExpanded: boolean = false;
   private _collapsedFolderIds: Set<string> = new Set();
+  /** Seed-once flag: category trees start collapsed on a fresh launch. */
+  private _collapsedSeeded: boolean = false;
   private _editingDocId: string | null = null;
   private _showCreateFolderModal: boolean = false;
   private _createFolderParentId: string | null = null;
@@ -260,6 +263,20 @@ export class LandingPageComponent {
       !this._folders.some(f => f.id === this._activeView)
     ) {
       this._activeView = 'home';
+    }
+
+    // Fresh launch: category trees start collapsed (clean initial library).
+    // Expansion state is session-local (never persisted), so seeding once
+    // per component lifetime yields collapsed-by-default on every launch
+    // while manual expand/collapse during the session is preserved.
+    if (!this._collapsedSeeded && this._folders.length > 0) {
+      this._collapsedSeeded = true;
+      const validIds = new Set(this._folders.map(f => f.id));
+      for (const f of this._folders) {
+        if (f.parentId && f.parentId !== f.id && validIds.has(f.parentId)) {
+          this._collapsedFolderIds.add(f.parentId);
+        }
+      }
     }
 
     this._lastLang = store.appSettings.language;
@@ -888,8 +905,21 @@ export class LandingPageComponent {
     const selectionStart = existingSearch?.selectionStart ?? null;
     const selectionEnd = existingSearch?.selectionEnd ?? null;
 
-    const ancestors = activeFolder ? getFolderAncestors(this._folders, activeFolder.id) : [];
-    const parentAncestors = ancestors.slice(0, -1);
+    const breadcrumb = activeFolder
+      ? buildFolderBreadcrumb(this._folders, activeFolder.id)
+      : { chain: [] as PDFFolder[], backTargetId: null as string | null };
+    const parentAncestors = breadcrumb.chain;
+    const backTargetId = breadcrumb.backTargetId;
+    const backParentFolder = backTargetId
+      ? this._folders.find(f => f.id === backTargetId)
+      : undefined;
+    const backLabel = backParentFolder ? backParentFolder.name : tr('Home', 'خانه');
+    // In nested folder views the breadcrumb IS the title (back button +
+    // full path ending in the current folder). The absolutely-positioned
+    // center title is hidden then: with deep nesting the long breadcrumb
+    // overlapped the centered title, garbling both into a mixed-up mess.
+    // Root-level folders keep the center title (their breadcrumb is short).
+    headerEl.classList.toggle('has-category-nav', isCategoryView && parentAncestors.length > 0);
 
     headerEl.innerHTML = `
       <div class="shelf-header-left">
@@ -898,25 +928,42 @@ export class LandingPageComponent {
             <button
               type="button"
               class="shelf-back-btn"
-              id="shelf-back-home-btn"
-              data-crumb-view="home"
-              aria-label="${tr('Back to Home', 'بازگشت به خانه')}"
+              id="shelf-back-btn"
+              data-crumb-view="${escapeHtml(backTargetId ?? 'home')}"
+              aria-label="${escapeHtml(tr(`Back to ${backLabel}`, `بازگشت به ${backLabel}`))}"
+              title="${escapeHtml(tr(`Back to ${backLabel}`, `بازگشت به ${backLabel}`))}"
             >
               ${getIconSvg('arrowLeft', 14, 2)}
-              <span>${tr('Home', 'خانه')}</span>
+              <span class="shelf-back-label" dir="auto">${escapeHtml(backLabel)}</span>
             </button>
-            ${parentAncestors.map(anc => `
+            ${parentAncestors.length > 0 ? `
               <span class="shelf-crumb-sep" aria-hidden="true">/</span>
               <button
                 type="button"
                 class="shelf-crumb-btn"
-                data-crumb-view="${escapeHtml(anc.id)}"
-                title="${escapeHtml(anc.name)}"
+                data-crumb-view="home"
+                title="${escapeHtml(tr('Home', 'خانه'))}"
               >
-                <span class="shelf-crumb-dot" style="background:${escapeHtml(anc.color)};" aria-hidden="true"></span>
-                <span class="shelf-crumb-label">${escapeHtml(anc.name)}</span>
+                <span class="shelf-crumb-label" dir="auto">${escapeHtml(tr('Home', 'خانه'))}</span>
               </button>
-            `).join('')}
+              ${parentAncestors.map(anc => `
+                <span class="shelf-crumb-sep" aria-hidden="true">/</span>
+                <button
+                  type="button"
+                  class="shelf-crumb-btn"
+                  data-crumb-view="${escapeHtml(anc.id)}"
+                  title="${escapeHtml(anc.name)}"
+                >
+                  <span class="shelf-crumb-dot" style="background:${escapeHtml(anc.color)};" aria-hidden="true"></span>
+                  <span class="shelf-crumb-label" dir="auto">${escapeHtml(anc.name)}</span>
+                </button>
+              `).join('')}
+              <span class="shelf-crumb-sep" aria-hidden="true">/</span>
+              <span class="shelf-crumb-current" aria-current="page" title="${escapeHtml(activeFolder?.name ?? '')}">
+                <span class="shelf-crumb-dot" style="background:${escapeHtml(activeFolder?.color ?? '')};" aria-hidden="true"></span>
+                <span class="shelf-crumb-label" dir="auto">${escapeHtml(activeFolder?.name ?? '')}</span>
+              </span>
+            ` : ''}
           </nav>
         ` : ''}
       </div>
@@ -925,7 +972,7 @@ export class LandingPageComponent {
         ${activeFolder ? `
           <span class="shelf-header-folder-dot" style="background:${escapeHtml(activeFolder.color)};" aria-hidden="true"></span>
         ` : ''}
-        <h1 class="shelf-header-title">${escapeHtml(viewTitle)}</h1>
+        <h1 class="shelf-header-title" dir="auto">${escapeHtml(viewTitle)}</h1>
       </div>
 
       <div class="shelf-header-right">
@@ -2037,6 +2084,13 @@ export class LandingPageComponent {
   private setActiveView(view: ShelfView): void {
     if (this._activeView === view && !this._mobileDrawerOpen) return;
     this._activeView = view;
+    // Reveal the active folder in the sidebar tree: expand its ancestors so
+    // the highlighted category row is actually visible at any depth.
+    if (view !== 'home' && view !== 'starred' && view !== 'unfiled' && view !== 'trash') {
+      for (const anc of getFolderAncestors(this._folders, view)) {
+        this._collapsedFolderIds.delete(anc.id);
+      }
+    }
     this._popover = null;
     this._mobileDrawerOpen = false;
     this._hasAnimatedShelf = false;

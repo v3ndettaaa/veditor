@@ -163,7 +163,7 @@ export async function openDocumentSession(name: string, fileData: Uint8Array, fo
  */
 const DOC_POS_PREFIX = 'veditor:doc-pos:';
 
-function readStoredPosition(docId: string): { activePageIndex?: number; savedScrollTop?: number; savedScrollLeft?: number } | null {
+function readStoredPosition(docId: string): { activePageIndex?: number; savedScrollTop?: number; savedScrollLeft?: number; savedZoom?: number } | null {
   try {
     const storage = getStorageSafe();
     if (!storage) return null;
@@ -182,7 +182,8 @@ function writeStoredPosition(doc: DocumentSession): void {
     storage.setItem(DOC_POS_PREFIX + doc.id, JSON.stringify({
       activePageIndex: doc.activePageIndex || 0,
       savedScrollTop: doc.savedScrollTop ?? 0,
-      savedScrollLeft: doc.savedScrollLeft ?? 0
+      savedScrollLeft: doc.savedScrollLeft ?? 0,
+      savedZoom: doc.savedZoom
     }));
   } catch (_) {}
 }
@@ -194,6 +195,7 @@ function applyStoredPosition(session: DocumentSession | undefined): DocumentSess
     if (typeof pos.activePageIndex === 'number') session.activePageIndex = pos.activePageIndex;
     if (typeof pos.savedScrollTop === 'number') session.savedScrollTop = pos.savedScrollTop;
     if (typeof pos.savedScrollLeft === 'number') session.savedScrollLeft = pos.savedScrollLeft;
+    if (typeof pos.savedZoom === 'number') session.savedZoom = pos.savedZoom;
   }
   return session;
 }

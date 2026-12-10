@@ -179,15 +179,52 @@ function normalizedParentId(folder: PDFFolder, validIds: ReadonlySet<string>): s
 /** Returns ancestor chain from root down to `folderId` (inclusive), cycle-guarded. */
 export function getFolderAncestors(folders: readonly PDFFolder[], folderId: string): PDFFolder[] {
   const byId = new Map(folders.map(f => [f.id, f]));
+  const validIds = new Set(byId.keys());
   const chain: PDFFolder[] = [];
   const seen = new Set<string>();
   let curr = byId.get(folderId);
   while (curr && !seen.has(curr.id)) {
     seen.add(curr.id);
     chain.unshift(curr);
-    curr = curr.parentId ? byId.get(curr.parentId) : undefined;
+    const parentId = normalizedParentId(curr, validIds);
+    curr = parentId ? byId.get(parentId) : undefined;
   }
   return chain;
+}
+
+/** Direct parent folder ID, or null when the folder is root-level (or unknown). */
+export function getParentFolderId(folders: readonly PDFFolder[], folderId: string): string | null {
+  const validIds = new Set(folders.map(f => f.id));
+  const folder = folders.find(f => f.id === folderId);
+  if (!folder) return null;
+  return normalizedParentId(folder, validIds);
+}
+
+export interface FolderBreadcrumb {
+  /** Ancestor folders from root down to the direct parent (excludes the current folder). */
+  chain: PDFFolder[];
+  /** One-level-up navigation target for the Back button; null = Home/root. */
+  backTargetId: string | null;
+}
+
+/**
+ * Single source of truth for the library header path: the full ancestor
+ * chain above the current folder plus the Back button's one-level target.
+ * Deriving both from the same normalized parent walk keeps the displayed
+ * hierarchy and the Back destination consistent at any nesting depth —
+ * Back goes to the direct parent, never straight Home (except at root).
+ */
+export function buildFolderBreadcrumb(
+  folders: readonly PDFFolder[],
+  folderId: string
+): FolderBreadcrumb {
+  const ancestors = getFolderAncestors(folders, folderId);
+  const exists = ancestors.length > 0 && ancestors[ancestors.length - 1].id === folderId;
+  const chain = exists ? ancestors.slice(0, -1) : [];
+  return {
+    chain,
+    backTargetId: chain.length > 0 ? chain[chain.length - 1].id : null
+  };
 }
 
 /** Returns all descendant folder IDs under `folderId` (excluding `folderId` itself), cycle-guarded. */

@@ -680,6 +680,16 @@ export class SettingsModalComponent {
       });
     });
 
+    // Header tab display mode (Standard / Compact / Icons)
+    this._container.querySelectorAll<HTMLElement>('[data-set-tab-display]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-set-tab-display') as AppSettings['tabDisplayMode'] | null;
+        if (mode === 'standard' || mode === 'compact' || mode === 'minimal') {
+          store.updateAppSettings({ tabDisplayMode: mode });
+        }
+      });
+    });
+
     // Desktop window controls visibility mode (Auto / Show / Hide)
     this._container.querySelectorAll<HTMLElement>('[data-set-window-controls]').forEach((btn) => {
       btn.addEventListener('click', () => {

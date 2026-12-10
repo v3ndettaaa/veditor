@@ -869,6 +869,177 @@ body.theme-dark .doc-tab.active {
   border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
+/* Header tab pills (visible tabs in the top bar). Previously these were
+   styled entirely with inline styles, which silently overrode the
+   .doc-tab.active treatment above — active tabs looked identical to
+   inactive ones and sat flush against the bar edges. */
+.document-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin-inline-start: 4px;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+
+.document-tabs-bar.is-empty {
+  display: none;
+}
+
+.header-visible-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.doc-tab.header-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 0;
+  height: 34px;
+  padding-inline-start: 10px;
+  padding-inline-end: 7px;
+  border-radius: 9px;
+  border: 1px solid var(--border-medium);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 68%, transparent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.doc-tab.header-tab-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.doc-tab.header-tab-pill.active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--text-primary);
+  font-weight: 620;
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+body.theme-dark .doc-tab.header-tab-pill.active {
+  background: color-mix(in srgb, var(--accent) 17%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.header-tab-pill .header-docs-thumb {
+  width: 18px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.header-tab-pill .doc-tab-title {
+  max-width: 118px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.header-tab-pill .doc-tab-close {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  padding: 0;
+}
+
+/* Overflow trigger + add-tab button share the pill box metrics. */
+.document-tabs-bar .header-docs-trigger {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-medium);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg-surface-elevated) 68%, transparent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.document-tabs-bar .header-docs-trigger:hover {
+  border-color: var(--border-strong);
+}
+
+.document-tabs-bar .doc-tab-add {
+  width: 34px;
+  height: 34px;
+  border: 1px dashed var(--border-medium);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+/* Compact display mode: shorter pills, narrower titles, more visible tabs. */
+.document-tabs-bar[data-tab-display='compact'] .doc-tab.header-tab-pill {
+  height: 30px;
+  gap: 6px;
+  padding-inline-start: 8px;
+  padding-inline-end: 5px;
+  border-radius: 8px;
+}
+
+.document-tabs-bar[data-tab-display='compact'] .header-tab-pill .doc-tab-title {
+  max-width: 72px;
+}
+
+.document-tabs-bar[data-tab-display='compact'] .header-tab-pill .header-docs-thumb {
+  width: 15px;
+  height: 19px;
+}
+
+.document-tabs-bar[data-tab-display='compact'] .header-docs-trigger {
+  height: 30px;
+}
+
+.document-tabs-bar[data-tab-display='compact'] .doc-tab-add {
+  width: 30px;
+  height: 30px;
+}
+
+/* Minimal (icon) display mode: icon-only pills; close only on the active
+   tab; titles remain available via the tab tooltip. */
+.document-tabs-bar[data-tab-display='minimal'] .doc-tab.header-tab-pill {
+  height: 32px;
+  gap: 0;
+  padding-inline-start: 8px;
+  padding-inline-end: 8px;
+  border-radius: 9px;
+}
+
+.document-tabs-bar[data-tab-display='minimal'] .header-tab-pill .doc-tab-title {
+  display: none;
+}
+
+.document-tabs-bar[data-tab-display='minimal'] .doc-tab:not(.active) .doc-tab-close {
+  display: none;
+}
+
+.document-tabs-bar[data-tab-display='minimal'] .header-tab-pill .header-docs-thumb {
+  width: 20px;
+  height: 24px;
+}
+
+body.density-compact .doc-tab.header-tab-pill {
+  height: 30px;
+}
+
+body.density-compact .document-tabs-bar .header-docs-trigger {
+  height: 30px;
+}
+
+body.density-compact .document-tabs-bar .doc-tab-add {
+  width: 30px;
+  height: 30px;
+}
+
 /* Sculpted miniature document sheet / notebook preview glyph */
 .header-docs-thumb {
   position: relative;
@@ -2885,14 +3056,17 @@ body.theme-light .tool-color-dot {
   overflow: visible;
 }
 
-body:not(.theme-light) .tool-ink-icon.is-dark-ink .ink-icon-body {
-  stroke: #9aa3b2;
-  fill: rgba(5, 6, 9, 0.92);
+/* Pen/highlighter icons are FILLED in the true selected color (the fill
+   attribute on .ink-icon-body); the outline LINES use a contrasting accent
+   tint of that color, carried per-icon as CSS custom properties (computed
+   in renderInkToolIconSvg) and swapped per theme so the silhouette stays
+   defined even when the fill matches the toolbar surface. */
+body:not(.theme-light) .tool-ink-icon .ink-icon-body {
+  stroke: var(--ink-line-on-dark, currentColor);
 }
 
-body:not(.theme-light) .tool-btn:hover .tool-ink-icon.is-dark-ink .ink-icon-body,
-body:not(.theme-light) .tool-btn.active .tool-ink-icon.is-dark-ink .ink-icon-body {
-  stroke: #b4bcc9;
+body.theme-light .tool-ink-icon .ink-icon-body {
+  stroke: var(--ink-line-on-light, currentColor);
 }
 
 body:not(.theme-light) .tool-shape-icon.is-dark-shape .shape-icon-stroke {

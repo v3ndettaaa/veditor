@@ -125,6 +125,11 @@ export class GestureEngine {
     return this._activeTouches.has(pointerId);
   }
 
+  /** Snapshot of currently tracked touch pointerIds (e.g. for palm rejection takeover). */
+  public getTouchIds(): number[] {
+    return Array.from(this._activeTouches.keys());
+  }
+
   get isGestureActive(): boolean {
     return this._isGestureActive;
   }

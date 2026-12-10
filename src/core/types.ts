@@ -580,6 +580,8 @@ export interface DocumentSession {
   /** Exact pixel scroll offsets for per-tab restore (layout space, CSS px). */
   savedScrollTop?: number;
   savedScrollLeft?: number;
+  /** Per-tab zoom level restored when switching back to this document. */
+  savedZoom?: number;
   createdAt: number;
   lastModifiedAt: number;
   /** Last time Save wrote bytes to IDB/disk. Absent = never saved (dirty). */
@@ -620,6 +622,9 @@ export type DrawingCursorType = 'pen' | 'dot' | 'circle' | 'crosshair';
 export type EraserCursorType = 'circle' | 'dot' | 'crosshair' | 'eraser';
 
 export type ToolbarDock = 'top' | 'bottom' | 'left' | 'right' | 'float';
+
+/** Header document-tab presentation: full titles, compact titles, or icon-only. */
+export type TabDisplayMode = 'standard' | 'compact' | 'minimal';
 
 export interface ToolbarFloatPos {
   x: number;
@@ -769,6 +774,8 @@ export interface AppSettings {
   toolbarPopoverTrigger?: 'double-click' | 'single-click';
   /** Desktop window control buttons (Min/Max/Close) visibility: 'auto' hides on Hyprland & tiling WMs. */
   windowControlsMode?: 'auto' | 'show' | 'hide';
+  /** How open-document tabs are rendered in the header (persisted). */
+  tabDisplayMode?: TabDisplayMode;
   /**
    * User-added colors, offered as extra swatches after the built-in set on
    * every pen/highlighter/shape/text color picker so a personal palette

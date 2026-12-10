@@ -90,6 +90,14 @@ import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './
 
 export class PointerHandler {
   private _isPointerDown: boolean = false;
+  /**
+   * Pointer that owns the in-progress stroke/drag. Simultaneous contacts
+   * from other pointers (notably a resting palm touch while the stylus is
+   * drawing) must never inject points into, or terminate, this stroke.
+   * `-1` = untracked (synthetic events without a pointerId).
+   */
+  private _activePointerId: number = -1;
+  private _activePointerType: string = '';
   private _activePageIndex: number = -1;
   private _lastHoverTarget: { pageIndex: number; canvas: HTMLCanvasElement; pt: Point } | null = null;
   private _pageScratchCanvas: HTMLCanvasElement | null = null;
@@ -1248,8 +1256,30 @@ export class PointerHandler {
       return;
     }
 
+    // Pointer ownership / pen priority: a second simultaneous contact must
+    // never hijack the in-progress stroke. A pressed stylus DOES take over
+    // from an in-progress touch stroke (palm landed first, then the pen):
+    // cancel the touch stroke cleanly and let the pen start fresh. Any other
+    // second contact (palm touch during a pen stroke, second finger, etc.)
+    // is latched as a palm and ignored.
+    if (this._isPointerDown) {
+      const incomingId = typeof e.pointerId === 'number' ? e.pointerId : -1;
+      const isSamePointer = incomingId < 0 || this._activePointerId < 0 || incomingId === this._activePointerId;
+      const incomingIsStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
+      if (!isSamePointer && incomingIsStylus && this._activePointerType === 'touch') {
+        this.cancelActiveStroke();
+      } else if (!isSamePointer) {
+        if (e.pointerType === 'touch' && incomingId >= 0) {
+          palmRejection.rejectTouchIds([incomingId]);
+        }
+        return;
+      }
+    }
+
     this.cancelScratchRaf();
     this._isPointerDown = true;
+    this._activePointerId = typeof e.pointerId === 'number' ? e.pointerId : -1;
+    this._activePointerType = e.pointerType || 'mouse';
     this._activePageIndex = pageIndex;
     const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
     this._pageScratchCanvas = renderCanvas;
@@ -2310,6 +2340,15 @@ export class PointerHandler {
     scratchCanvas: HTMLCanvasElement,
     onNeedRepaint: (dirtyPageBox?: BoundingBox | null) => void
   ): void {
+    // Latched palm contacts never move rubber bands, previews, or strokes.
+    if (
+      e.pointerType === 'touch' &&
+      store.toolSettings.palmRejectionEnabled &&
+      typeof e.pointerId === 'number' &&
+      palmRejection.isTouchRejected(e.pointerId)
+    ) {
+      return;
+    }
     // Polygon hover: between clicks there is no button down, but the elastic
     // segment has to follow the cursor exactly like the line tool's does. This
     // runs before the pressed-only guard below and repaints nothing but the
@@ -2468,6 +2507,16 @@ export class PointerHandler {
     }
 
     if (!this._isPointerDown || this._activePageIndex !== pageIndex) return;
+
+    // Only the owning pointer may extend the stroke. A palm/other-finger
+    // move arriving mid-stroke is rejected (and latched) instead of
+    // injecting its points into the stylus stroke.
+    if (!this.isStrokeOwnerEvent(e)) {
+      if (e.pointerType === 'touch' && store.toolSettings.palmRejectionEnabled) {
+        palmRejection.registerPointer(e);
+      }
+      return;
+    }
 
     const tool = this._strokeTool ?? store.activeTool;
     const ctx = this._pageScratchCtx;
@@ -3438,8 +3487,13 @@ export class PointerHandler {
   ): void {
     if (!this._isPointerDown || this._activePageIndex !== pageIndex) return;
 
+    // A non-owning pointer lifting (e.g. the palm) must not end the stroke.
+    if (!this.isStrokeOwnerEvent(_e)) return;
+
     this.cancelScratchRaf();
     this._isPointerDown = false;
+    this._activePointerId = -1;
+    this._activePointerType = '';
     this._activeCanvasRect = null;
     const tool = this._strokeTool ?? store.activeTool;
     const defaultLayerId = 'layer-default';
@@ -4805,6 +4859,28 @@ export class PointerHandler {
     return this._activePageIndex;
   }
 
+  /** Pointer type that owns the in-progress stroke ('' when idle/untracked). */
+  get activePointerType(): string {
+    return this._isPointerDown ? this._activePointerType : '';
+  }
+
+  /** Pointer id that owns the in-progress stroke (-1 when idle/untracked). */
+  get activePointerId(): number {
+    return this._isPointerDown ? this._activePointerId : -1;
+  }
+
+  /**
+   * Ownership gate for move/up events: true when this event may drive the
+   * active stroke. Events without a numeric pointerId (synthetic/test
+   * events) are always allowed for backwards compatibility.
+   */
+  private isStrokeOwnerEvent(e: PointerEvent): boolean {
+    if (!this._isPointerDown) return true;
+    const id = typeof e.pointerId === 'number' ? e.pointerId : -1;
+    if (id < 0 || this._activePointerId < 0) return true;
+    return id === this._activePointerId;
+  }
+
   public isPolygonActiveOnPage(pageIndex: number): boolean {
     return (
       (shapesTool.isPolygonActive() && shapesTool.activePageIndex === pageIndex) ||
@@ -5094,6 +5170,8 @@ export class PointerHandler {
       penTool.hideTipOverlay();
     }
     this._isPointerDown = false;
+    this._activePointerId = -1;
+    this._activePointerType = '';
     this._strokeTool = null;
     this._activePageIndex = -1;
     this._pageScratchCanvas = null;

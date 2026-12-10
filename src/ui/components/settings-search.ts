@@ -107,6 +107,19 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     ],
   },
   {
+    id: 'tab-display-mode',
+    tab: 'appearance',
+    icon: 'fileText',
+    titleEn: 'Tab Display',
+    titleFa: 'نمایش زبانه‌ها',
+    descEn: 'Standard titles, compact titles, or icon-only document tabs in the top bar',
+    descFa: 'عنوان استاندارد، فشرده یا فقط آیکون برای زبانه‌های اسناد در نوار بالا',
+    keywords: [
+      'tab', 'tabs', 'documents', 'display', 'compact', 'minimal', 'icons', 'titles', 'header',
+      'زبانه', 'زبانه‌ها', 'اسناد', 'نمایش', 'فشرده', 'آیکون', 'عنوان',
+    ],
+  },
+  {
     id: 'fullscreen-autohide',
     tab: 'appearance',
     icon: 'eye',

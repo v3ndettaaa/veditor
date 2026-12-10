@@ -776,6 +776,42 @@ body.theme-light .shelf-app {
   white-space: nowrap;
 }
 
+/* Current folder segment of the breadcrumb chain (non-interactive). In
+   nested views this segment is the page title, so it carries title weight. */
+.shelf-crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 200px;
+  padding: 0 9px;
+  border-radius: 8px;
+  color: var(--shelf-ink);
+  font-family: var(--font-editorial);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  min-width: 0;
+  cursor: default;
+}
+
+/* Nested folder views: breadcrumb replaces the centered title entirely so
+   the two can never overlap/garble each other at deep nesting levels. */
+.shelf-header.has-category-nav .shelf-header-center {
+  display: none;
+}
+
+.shelf-header.has-category-nav .shelf-breadcrumbs {
+  max-width: min(640px, 56vw);
+}
+
+.shelf-back-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+
 .shelf-back-btn {
   display: inline-flex;
   align-items: center;

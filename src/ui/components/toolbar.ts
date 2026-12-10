@@ -344,6 +344,14 @@ export class ToolbarComponent {
       btn.classList.toggle('active', isMatch);
     });
 
+    // Tool switched without a click (shortcut/canvas): drop any focus ring
+    // stranded on a now-inactive button — the highlight must follow the
+    // active tool, not whichever button was last clicked.
+    const focusedBtn = this._container.querySelector<HTMLElement>('.tool-btn:focus');
+    if (focusedBtn && !focusedBtn.classList.contains('active')) {
+      focusedBtn.blur();
+    }
+
     if (this._justClickedKey) {
       const clickedKey = this._justClickedKey;
       this._justClickedKey = null;
@@ -2706,9 +2714,16 @@ export class ToolbarComponent {
     // On Surface/touchscreens inside scrollable toolbars, WebView2 can cancel a tap
     // into scroll if the finger pad shifts a few pixels; guard against false cancels.
     this._container.querySelectorAll<HTMLElement>('.tool-btn').forEach(btn => {
-      const activateToolBtn = () => {
+      const activateToolBtn = (fromPointer: boolean = false) => {
         const rawTool = btn.getAttribute('data-tool') as ToolType;
         if (!rawTool) return;
+
+        // Pointer activation must not leave keyboard focus (and its
+        // :focus-visible ring) stranded on this button — after a later
+        // shortcut switch (e.g. Spacebar Toggle Pan) the ring would keep
+        // highlighting the previously clicked tool. Keyboard activation
+        // (Enter/Space, click detail 0) keeps focus for Tab navigation.
+        if (fromPointer && document.activeElement === btn) btn.blur();
 
         const slotId = btn.getAttribute('data-slot-id');
         if (store.isActiveDocumentReadOnly && (slotId || (rawTool !== 'select' && rawTool !== 'hand'))) {
@@ -2820,7 +2835,7 @@ export class ToolbarComponent {
         if (moved < 10 && scrolled < 4 && btn.isConnected && handledTouchToken !== tap.token) {
           handledTouchToken = tap.token;
           fallbackActivatedToken = tap.token;
-          activateToolBtn();
+          activateToolBtn(true);
         }
       });
 
@@ -2838,12 +2853,12 @@ export class ToolbarComponent {
             if (!btn.isConnected || handledTouchToken === tap.token) return;
             handledTouchToken = tap.token;
             fallbackActivatedToken = tap.token;
-            activateToolBtn();
+            activateToolBtn(true);
           }, 48);
         }
       });
 
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
         touchTap = null;
         if (fallbackActivatedToken !== 0 && fallbackActivatedToken === lastTouchToken) {
           fallbackActivatedToken = 0;
@@ -2851,7 +2866,9 @@ export class ToolbarComponent {
         }
         handledTouchToken = lastTouchToken;
         fallbackActivatedToken = 0;
-        activateToolBtn();
+        // detail > 0 = real pointer click (blur focus ring); detail 0 =
+        // keyboard-generated click (keep focus for Tab navigation).
+        activateToolBtn(e.detail > 0);
       });
     });
 

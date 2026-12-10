@@ -565,7 +565,7 @@ export class ViewportManager {
   /**
    * Recalculates page dimensions and positions based on zoom, viewMode, and container size.
    */
-  public updateLayout(force = true) {
+  public updateLayout(force = true, opts?: { deferMount?: boolean }) {
     if (this._activePageTimer !== null) {
       clearTimeout(this._activePageTimer);
       this._activePageTimer = null;
@@ -696,7 +696,12 @@ export class ViewportManager {
       this._pagesWrapper.style.minWidth = '100%';
     }
 
-    this.handleScroll(force);
+    // Tab switches restore the saved scroll offset between layout and the
+    // mount pass; deferring here avoids mounting pages at scrollTop=0 and
+    // then immediately remounting at the restored offset (double mount).
+    if (!opts?.deferMount) {
+      this.handleScroll(force);
+    }
   }
 
   /**

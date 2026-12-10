@@ -161,6 +161,17 @@ class VeditorApp {
   }> = new Map();
   /** Lightweight zero-VRAM placeholder page shells kept mounted ahead of fast scrolls. */
   private _pageShells: Map<number, HTMLElement> = new Map();
+  /**
+   * Detached rendered-page DOM per inactive tab (LRU, max 4 docs). Switching
+   * away detaches the outgoing document's containers/canvases WITHOUT
+   * zeroing their backing stores; switching back reattaches them verbatim
+   * when the geometry signature still matches — no teardown, remount, PDF
+   * re-blit, or annotation repaint on the switch path.
+   */
+  private _pageDomStash: Map<
+    string,
+    { sig: string; rendered: Map<number, any>; shells: Map<number, HTMLElement> }
+  > = new Map();
 
   private _lastZoom: number = 1.0;
   private _lastDocId: string | null = null;
@@ -594,6 +605,7 @@ class VeditorApp {
 
     // 8. Clean up cached PDF documents and history when a tab is closed
     store.onTabClosed((tabId, closedDoc) => {
+      this.destroyPageDomStash(tabId);
       pdfEngine.unloadDoc(tabId);
       clearFormFieldsCache(tabId);
       history.removeDocument(tabId);
@@ -1621,6 +1633,124 @@ class VeditorApp {
   }
 
   /**
+   * Geometry signature under which stashed page DOM remains valid: zoom,
+   * view mode, render DPI, dark-mode invert, page count, and per-page
+   * rotations. Any change means backing stores were sized for other
+   * geometry, so the stash must be destroyed and pages remounted fresh.
+   */
+  private pageStashSignature(docId: string): string {
+    const doc =
+      store.openDocuments.get(docId) ??
+      (store.activeDocument?.id === docId ? store.activeDocument : null);
+    const rots = store.getPageRotationsForDoc(docId);
+    const rotSig = Object.keys(rots)
+      .sort()
+      .map(k => `${k}:${rots[Number(k)]}`)
+      .join(',');
+    return [
+      store.zoom.toFixed(4),
+      store.viewMode,
+      store.appSettings.targetDPI ?? 0,
+      store.appSettings.invertDocumentOled ? 1 : 0,
+      doc?.pageCount ?? 0,
+      rotSig
+    ].join('|');
+  }
+
+  private destroyPageDomStashEntry(entry: {
+    rendered: Map<number, any>;
+  }): void {
+    for (const p of entry.rendered.values()) {
+      for (const c of [
+        p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas,
+        p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas
+      ]) {
+        if (c) {
+          c.width = 0;
+          c.height = 0;
+        }
+      }
+    }
+  }
+
+  private destroyPageDomStash(docId: string): void {
+    const entry = this._pageDomStash.get(docId);
+    if (!entry) return;
+    this._pageDomStash.delete(docId);
+    this.destroyPageDomStashEntry(entry);
+  }
+
+  /**
+   * Detaches the live rendered-page DOM into the per-tab stash WITHOUT
+   * zeroing canvas backing stores, so a later switch back restores the
+   * already-painted pages (PDF raster + annotation layers + links) as-is.
+   * Annotations cannot change while a document is inactive, so the painted
+   * layers stay correct. Stash is LRU-capped to the 4 most recent tabs.
+   */
+  private stashLivePageDom(docId: string | null): void {
+    if (!docId) return;
+    if (this._renderedPages.size === 0 && this._pageShells.size === 0) return;
+    const rendered = new Map<number, any>();
+    const shells = new Map<number, HTMLElement>();
+    for (const [pageIndex, p] of this._renderedPages) {
+      rendered.set(pageIndex, p);
+      if (p.container.parentNode === this._pagesWrapper) {
+        this._pagesWrapper.removeChild(p.container);
+      }
+    }
+    for (const [pageIndex, shell] of this._pageShells) {
+      shells.set(pageIndex, shell);
+      if (shell.parentNode === this._pagesWrapper) {
+        this._pagesWrapper.removeChild(shell);
+      }
+    }
+    this._renderedPages.clear();
+    this._pageShells.clear();
+    this._warmScratchPageIndex = -1;
+    const prev = this._pageDomStash.get(docId);
+    if (prev) this.destroyPageDomStashEntry(prev);
+    this._pageDomStash.delete(docId);
+    this._pageDomStash.set(docId, {
+      sig: this.pageStashSignature(docId),
+      rendered,
+      shells
+    });
+    while (this._pageDomStash.size > 4) {
+      const oldest = this._pageDomStash.keys().next().value;
+      if (oldest === undefined) break;
+      this.destroyPageDomStash(oldest);
+    }
+  }
+
+  /**
+   * Reattaches a stashed document's page DOM when its geometry signature
+   * still matches the current one. Returns false (destroying the stash)
+   * on mismatch so the caller falls back to a fresh mount.
+   */
+  private restorePageDomStash(docId: string): boolean {
+    const entry = this._pageDomStash.get(docId);
+    if (!entry) return false;
+    this._pageDomStash.delete(docId);
+    if (entry.sig !== this.pageStashSignature(docId)) {
+      this.destroyPageDomStashEntry(entry);
+      return false;
+    }
+    for (const [pageIndex, p] of entry.rendered) {
+      this._renderedPages.set(pageIndex, p);
+      this._pagesWrapper.appendChild(p.container);
+    }
+    for (const [pageIndex, shell] of entry.shells) {
+      if (!this._renderedPages.has(pageIndex)) {
+        this._pageShells.set(pageIndex, shell);
+        if (shell.parentNode !== this._pagesWrapper) {
+          this._pagesWrapper.appendChild(shell);
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
    * Marks mounted pages as needing fresh geometry, raster, and link hotspots
    * WITHOUT removing their DOM containers or clearing their painted canvas
    * bitmaps, eliminating the blank-screen flash during sidebar page operations.
@@ -1745,7 +1875,14 @@ class VeditorApp {
         this._lastDocId = null;
         this.resetZoomPreviewState();
         history.switchDocument(null);
-        this.clearRenderedPages();
+        // Keep the outgoing document's painted pages stashed so reopening
+        // it from the landing page restores instantly (tab stays open). If
+        // the document was actually closed, destroy the live pages instead.
+        if (previousDoc) {
+          this.stashLivePageDom(previousDoc.id);
+        } else {
+          this.clearRenderedPages();
+        }
         viewportManager.updateLayout(true);
         this._scrollContainer.scrollTop = 0;
         this.renderEmptyState();
@@ -1772,6 +1909,7 @@ class VeditorApp {
       const mySeq = ++this._docSwitchSeq;
       // scrollContainer still holds the OUTGOING doc position: snapshot it
       // into the outgoing session before we lose it.
+      const outgoingDocId = this._lastDocId;
       const prevDoc = this._lastDocId ? store.openDocuments.get(this._lastDocId) : undefined;
       if (prevDoc) {
         prevDoc.savedScrollTop = this._scrollContainer.scrollTop;
@@ -1792,6 +1930,19 @@ class VeditorApp {
       } catch (_) { this._lastRotationSig = ''; }
       history.switchDocument(targetDoc.id);
 
+      // Detach (do not destroy) the outgoing document's rendered page DOM so
+      // switching back restores painted canvases/annotation layers verbatim
+      // instead of paying teardown + remount + PDF blit + full repaint. When
+      // the outgoing tab was just closed (no longer in openDocuments), its
+      // pages must be destroyed instead so no stale containers leak into
+      // the incoming document's live page maps.
+      this._visibleRenderGen++;
+      if (prevDoc && prevDoc.id !== targetDoc.id) {
+        this.stashLivePageDom(prevDoc.id);
+      } else if (outgoingDocId && outgoingDocId !== targetDoc.id) {
+        this.clearRenderedPages();
+      }
+
       store.beginDocSwitch();
       try {
         this.resetZoomPreviewState();
@@ -1802,15 +1953,23 @@ class VeditorApp {
         this._scrollContainer.scrollLeft = 0;
         viewportManager.clearVisible();
 
-        // Instant switch: activate cached document proxy in pdfEngine
-        if (targetDoc.fileData) {
+        // Instant switch: synchronously activate the cached pdfEngine
+        // session when possible; only uncached documents pay the async load.
+        const engineCached = targetDoc.fileData
+          ? pdfEngine.activateCachedDocument(targetDoc.id)
+          : false;
+        if (!engineCached && targetDoc.fileData) {
           await pdfEngine.loadFromBytes(targetDoc.fileData, targetDoc.id);
         }
         if (mySeq !== this._docSwitchSeq) return; // superseded by newer switch
         if (store.activeDocument?.id !== targetDoc.id) return;
 
-        this.clearRenderedPages();
-        viewportManager.updateLayout(true);
+        if (!this.restorePageDomStash(targetDoc.id)) {
+          this.clearRenderedPages();
+        }
+        // Deferred mount: lay out + restore scroll first, then the finally
+        // handleScroll runs the single mount pass at the restored offset.
+        viewportManager.updateLayout(true, { deferMount: true });
         // Instant restore (never smooth): smooth would animate through
         // intermediates and walk activePageIndex 0->1->2 via handleScroll.
         if (typeof targetScrollTop === 'number' && targetScrollTop > 0) {
@@ -1821,10 +1980,14 @@ class VeditorApp {
           this._scrollContainer.scrollTop = 0;
         }
       } finally {
-        store.endDocSwitch();
-        this.updateCanvasCursors();
-        // One sync pass so center-page tracking matches the restored offset.
-        viewportManager.handleScroll(true);
+        // Only the latest switch ends the guard + mounts; a superseded
+        // invocation must not clear the newer switch's in-flight state.
+        if (mySeq === this._docSwitchSeq) {
+          store.endDocSwitch();
+          this.updateCanvasCursors();
+          // One sync pass so center-page tracking matches the restored offset.
+          viewportManager.handleScroll(true);
+        }
       }
       return;
     }
@@ -2187,6 +2350,11 @@ class VeditorApp {
   }
 
   private scheduleZoomCommit(): void {
+    // During a two-finger touch pinch the commit must wait for finger lift
+    // (handled in the global touch-end path). Arming the 65ms settle timer
+    // mid-pinch forced a full layout + re-raster whenever the user paused
+    // fingers briefly — perceived as severe pinch stutter/lag.
+    if (gestureEngine.isGestureActive) return;
     if (this._zoomCommitTimer !== null) window.clearTimeout(this._zoomCommitTimer);
     // Commit right after the last tick/finger move so zoom snaps immediately
     // back to full native resolution with zero lingering blur.
@@ -3407,6 +3575,25 @@ class VeditorApp {
         if (store.toolSettings.palmRejectionEnabled) {
           palmRejection.registerPointer(e);
         }
+        // Pen priority: a pressed stylus wins over any touch contact that
+        // landed first (resting palm/fingers may already be panning or even
+        // drawing). Latch those touch ids as palms for their whole lifetime,
+        // cancel a touch-driven stroke, and drop any touch pan/gesture so
+        // the palm can never jerk the page or inject points mid-stroke.
+        const penPressed =
+          e.button === 0 || e.button === 5 || (e.buttons & 1) !== 0 || (e.buttons & 32) !== 0;
+        if (penPressed) {
+          if (store.toolSettings.palmRejectionEnabled) {
+            palmRejection.rejectTouchIds(gestureEngine.getTouchIds());
+            if (this._handPan?.isTouchPan) {
+              palmRejection.rejectTouchIds([this._handPan.pointerId]);
+            }
+          }
+          if (pointerHandler.activePointerType === 'touch') {
+            pointerHandler.cancelActiveStroke();
+            this.repaintAllRenderedAnnotations();
+          }
+        }
         if (this._handPan?.isTouchPan) {
           this.endHandPan();
         }
@@ -3465,8 +3652,29 @@ class VeditorApp {
       }
     }, { capture: true });
 
+    // Feed every stylus move (hover + pressed) into palm rejection so the
+    // hover/activity windows stay live. Previously only down/up events were
+    // registered, so hover-based palm rejection went stale 320ms after the
+    // last click and a resting palm could slip through while the pen hovered.
+    this._scrollContainer.addEventListener('pointermove', (e) => {
+      if (
+        (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
+        store.toolSettings.palmRejectionEnabled &&
+        store.activeDocument
+      ) {
+        palmRejection.registerPointer(e);
+      }
+    }, { capture: true });
+
     this._scrollContainer.addEventListener('pointermove', (e) => {
       if (!store.activeDocument || e.pointerType !== 'touch') return;
+      // Latched palm contacts are dead until they lift: swallow their moves
+      // before they can pan, zoom, or reach the canvas stroke handler.
+      if (store.toolSettings.palmRejectionEnabled && palmRejection.isTouchRejected(e.pointerId)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (gestureEngine.hasTouch(e.pointerId) && (gestureEngine.isGestureActive || gestureEngine.activeTouchCount >= 2)) {
         this.hideFloatingToolCursor();
         const consumed = gestureEngine.handlePointerMove(e, this.gestureCallbacks());
@@ -4644,12 +4852,19 @@ class VeditorApp {
         this.previewZoomBy(scaleDelta, center),
       onPan: (dx: number, dy: number) => {
         if (this._isZoomGestureActive && this._zoomGestureState) {
-          this._zoomGestureState = {
-            ...this._zoomGestureState,
-            panX: this._zoomGestureState.panX + dx,
-            panY: this._zoomGestureState.panY + dy
-          };
-          this.applyZoomGestureTransforms();
+          // Accumulate into the live state object and apply transforms once
+          // per animation frame instead of restyling every page container on
+          // every raw pointermove (up to 240Hz during a pinch).
+          this._zoomGestureState.panX += dx;
+          this._zoomGestureState.panY += dy;
+          if (this._previewRafId === null) {
+            const lf = this._zoomGestureLastFocal;
+            const gr = this._zoomGestureRect;
+            this._previewPendingFactor = 1;
+            this._previewPendingCenter =
+              lf && gr ? { x: gr.left + lf.x, y: gr.top + lf.y } : null;
+            this._previewRafId = window.requestAnimationFrame(() => this.flushPreviewZoom());
+          }
           this.scheduleZoomCommit();
           return;
         }
@@ -4854,6 +5069,11 @@ class VeditorApp {
       // While a two-finger gesture is active, moves only zoom/pan — never draw.
       if (e.pointerType === 'touch') {
         this.hideFloatingToolCursor();
+        // Latched palm: never pan or draw with this contact again.
+        if (store.toolSettings.palmRejectionEnabled && palmRejection.isTouchRejected(e.pointerId)) {
+          e.preventDefault();
+          return;
+        }
         if (gestureEngine.isGestureActive) {
           e.preventDefault();
           return;

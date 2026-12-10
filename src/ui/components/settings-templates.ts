@@ -537,6 +537,33 @@ function renderAppearanceTab(app: AppSettings): string {
             </div>
           </div>
 
+          <div class="sg-row" data-setting-key="tab-display-mode">
+            <div class="sg-row-body">
+              <div class="sg-row-title">${tr('Tab Display', 'نمایش زبانه‌ها')}</div>
+              <div class="sg-row-desc">${tr('How open documents appear in the top tab bar: full titles, compact titles, or icon-only tabs when many documents are open.', 'نحوه نمایش اسناد باز در نوار زبانه بالا: عنوان کامل، عنوان فشرده، یا فقط آیکون وقتی اسناد زیادی باز است.')}</div>
+            </div>
+            <div class="sg-segmented" role="group" aria-label="${tr('Tab Display', 'نمایش زبانه‌ها')}">
+              <button
+                type="button"
+                class="sg-seg-btn ${(app.tabDisplayMode || 'standard') === 'standard' ? 'is-active' : ''}"
+                data-set-tab-display="standard"
+                aria-pressed="${(app.tabDisplayMode || 'standard') === 'standard'}"
+              >${tr('Standard', 'استاندارد')}</button>
+              <button
+                type="button"
+                class="sg-seg-btn ${app.tabDisplayMode === 'compact' ? 'is-active' : ''}"
+                data-set-tab-display="compact"
+                aria-pressed="${app.tabDisplayMode === 'compact'}"
+              >${tr('Compact', 'فشرده')}</button>
+              <button
+                type="button"
+                class="sg-seg-btn ${app.tabDisplayMode === 'minimal' ? 'is-active' : ''}"
+                data-set-tab-display="minimal"
+                aria-pressed="${app.tabDisplayMode === 'minimal'}"
+              >${tr('Icons', 'آیکون')}</button>
+            </div>
+          </div>
+
           ${renderSwitchRow({
             dataAttr: 'data-fullscreen-autohide-toggle',
             settingKey: 'fullscreen-autohide',

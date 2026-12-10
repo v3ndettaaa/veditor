@@ -279,6 +279,13 @@ export class PDFEngine {
   private _textLayoutInFlight = new Map<string, Promise<PageTextLayout | null>>();
   private _docSessions: Map<string, CachedDocSession> = new Map();
   private _currentDocId: string | null = null;
+  /**
+   * Monotonic activation counter. Every cached activation and every real
+   * load increments it; a load that finishes after a newer activation is
+   * superseded and must only cache its session — never steal the live
+   * document references from the doc the user is now looking at.
+   */
+  private _activationSeq: number = 0;
   private _dimListeners: Set<(docId: string) => void> = new Set();
 
   /** Main subscribes so background dimension fills can re-lay-out without polling. */
@@ -298,6 +305,48 @@ export class PDFEngine {
   }
 
   /**
+   * Synchronously activates an already-cached document session (tab switch
+   * fast path): swaps the live PDF proxy/page-cache/bitmap references and
+   * cancels every in-flight render + chunk task from the outgoing document
+   * so stale work can never blit into the newly active document. Returns
+   * false when the document is not cached and must go through loadFromBytes.
+   */
+  public activateCachedDocument(docId: string): boolean {
+    if (!docId || !this._docSessions.has(docId)) return false;
+    if (this._currentDocId === docId) return true;
+
+    // Save previous active session state
+    if (this._currentDocId && this._docSessions.has(this._currentDocId)) {
+      const prev = this._docSessions.get(this._currentDocId)!;
+      prev.pageCache = this._pageCache;
+      prev.renderedBitmaps = this._renderedBitmaps;
+      prev.previewBitmaps = this._previewBitmaps;
+    }
+
+    // Cancel any ongoing rendering/chunk tasks from the previous document
+    for (const [, task] of this._activeRenderTasks) {
+      try { task.cancel(); } catch (e) {}
+    }
+    this._activeRenderTasks.clear();
+    this._activeRenderKeys.clear();
+    for (const [, task] of this._activeChunkTasks) {
+      try { task.cancel(); } catch (e) {}
+    }
+    this._activeChunkTasks.clear();
+    this._activeChunkKeys.clear();
+
+    // Switch active references
+    const cached = this._docSessions.get(docId)!;
+    this._pdfDoc = cached.doc;
+    this._pageCache = cached.pageCache;
+    this._renderedBitmaps = cached.renderedBitmaps;
+    this._previewBitmaps = cached.previewBitmaps;
+    this._currentDocId = docId;
+    this._activationSeq++;
+    return true;
+  }
+
+  /**
    * Loads a PDF document from raw binary bytes, with multi-document tab caching.
    */
   public async loadFromBytes(
@@ -311,36 +360,14 @@ export class PDFEngine {
     bookmarks: PDFBookmarkItem[];
   }> {
     // If this document is already cached in memory and not force-reloading, switch to it instantly (<1ms)
-    if (!forceReload && docId && this._docSessions.has(docId)) {
-      if (this._currentDocId === docId) {
-        return this._docSessions.get(docId)!.meta;
-      }
-
-      // Save previous active session state
-      if (this._currentDocId && this._docSessions.has(this._currentDocId)) {
-        const prev = this._docSessions.get(this._currentDocId)!;
-        prev.pageCache = this._pageCache;
-        prev.renderedBitmaps = this._renderedBitmaps;
-        prev.previewBitmaps = this._previewBitmaps;
-      }
-
-      // Cancel any ongoing rendering tasks from previous document
-      for (const [, task] of this._activeRenderTasks) {
-        try { task.cancel(); } catch (e) {}
-      }
-      this._activeRenderTasks.clear();
-      this._activeRenderKeys.clear();
-
-      // Switch active references
-      const cached = this._docSessions.get(docId)!;
-      this._pdfDoc = cached.doc;
-      this._pageCache = cached.pageCache;
-      this._renderedBitmaps = cached.renderedBitmaps;
-      this._previewBitmaps = cached.previewBitmaps;
-      this._currentDocId = docId;
-
-      return cached.meta;
+    if (!forceReload && docId && this.activateCachedDocument(docId)) {
+      return this._docSessions.get(docId)!.meta;
     }
+
+    // Claim an activation slot: if a newer tab switch activates another
+    // document while this load is in flight, this load becomes superseded
+    // and will cache-only instead of swapping live references (see below).
+    const myActivation = ++this._activationSeq;
 
     // Save previous active session before replacing (only if switching to a different doc)
     if (this._currentDocId && this._currentDocId !== docId && this._docSessions.has(this._currentDocId)) {
@@ -416,17 +443,25 @@ export class PDFEngine {
       });
     }
 
+    // Superseded only when the user has meanwhile moved to a DIFFERENT
+    // document; if they came back to this one, the fresh session still wins.
+    const superseded =
+      myActivation !== this._activationSeq &&
+      !(docId && this._currentDocId === docId);
+
     // Cancel any ongoing rendering tasks and atomically swap out the old session
-    for (const [, task] of this._activeRenderTasks) {
-      try { task.cancel(); } catch (e) {}
+    if (!superseded) {
+      for (const [, task] of this._activeRenderTasks) {
+        try { task.cancel(); } catch (e) {}
+      }
+      this._activeRenderTasks.clear();
+      this._activeRenderKeys.clear();
+      for (const [, task] of this._activeChunkTasks) {
+        try { task.cancel(); } catch (e) {}
+      }
+      this._activeChunkTasks.clear();
+      this._activeChunkKeys.clear();
     }
-    this._activeRenderTasks.clear();
-    this._activeRenderKeys.clear();
-    for (const [, task] of this._activeChunkTasks) {
-      try { task.cancel(); } catch (e) {}
-    }
-    this._activeChunkTasks.clear();
-    this._activeChunkKeys.clear();
 
     if (docId) {
       this.clearLinkCache(docId);
@@ -459,24 +494,30 @@ export class PDFEngine {
     }
 
     const newPreviewBitmaps = new Map<number, CachedBitmap>();
-    this._pdfDoc = newPdfDoc;
-    this._pageCache = newPageCache;
-    this._renderedBitmaps = newRenderedBitmaps;
-    this._previewBitmaps = newPreviewBitmaps;
+    if (!superseded) {
+      this._pdfDoc = newPdfDoc;
+      this._pageCache = newPageCache;
+      this._renderedBitmaps = newRenderedBitmaps;
+      this._previewBitmaps = newPreviewBitmaps;
+    }
 
     const meta = { pageCount, pages, bookmarks: [] as PDFBookmarkItem[] };
     if (docId) {
+      // Superseded loads cache their session with the LOCAL maps so the
+      // now-active document's live references are never disturbed.
       this._docSessions.set(docId, {
-        doc: this._pdfDoc,
-        pageCache: this._pageCache,
-        renderedBitmaps: this._renderedBitmaps,
-        previewBitmaps: this._previewBitmaps,
+        doc: superseded ? newPdfDoc : this._pdfDoc!,
+        pageCache: superseded ? newPageCache : this._pageCache,
+        renderedBitmaps: superseded ? newRenderedBitmaps : this._renderedBitmaps,
+        previewBitmaps: superseded ? newPreviewBitmaps : this._previewBitmaps,
         meta
       });
-      this._currentDocId = docId;
+      if (!superseded) {
+        this._currentDocId = docId;
+      }
       void this.fillMetadataBackground(docId);
     } else {
-      void this.fillMetadataBackground(null, { doc: this._pdfDoc, meta } as any);
+      void this.fillMetadataBackground(null, { doc: newPdfDoc, meta } as any);
     }
 
     return meta;
@@ -2049,6 +2090,9 @@ export class PDFEngine {
    * Releases and cleans up a specific cached document session (when a tab is closed).
    */
   public unloadDoc(docId: string): void {
+    // Supersede any in-flight load for this document so it cannot
+    // resurrect live references after the tab was closed.
+    this._activationSeq++;
     this.clearLinkCache(docId);
     if (this._docSessions.has(docId)) {
       const session = this._docSessions.get(docId)!;
