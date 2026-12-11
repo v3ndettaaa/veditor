@@ -58,6 +58,8 @@ describe('Auto-Updater Security & Asset Matching', () => {
       { name: 'veditor_7.1.0_aarch64.dmg', browserDownloadUrl: 'https://github.com/.../arm.dmg', size: 91000 }
     ];
     expect(selectReleaseAsset(assets, 'linux')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
+    expect(selectReleaseAsset(assets, 'linux', 'x64', 'appimage')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
+    expect(selectReleaseAsset(assets, 'linux', 'x64', 'deb')?.name).toBe('veditor_7.0.0_amd64.deb');
     expect(selectReleaseAsset(assets, 'windows')?.name).toBe('veditor_7.1.0_x64-setup.exe');
     expect(selectReleaseAsset(assets, 'macos', 'arm64')?.name).toBe('veditor_7.1.0_aarch64.dmg');
     expect(selectReleaseAsset(assets, 'macos', 'x64')?.name).toBe('veditor_7.1.0_x64.dmg');

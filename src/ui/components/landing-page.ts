@@ -25,7 +25,16 @@ import {
 } from '../../io/storage';
 import { rememberFileHandle } from '../../io/save';
 import { getNativePathForDroppedFile, nativePickDirectory, nativeConfirm } from '../../io/native-fs';
-import { getStoredLibraryFolderPath, setStoredLibraryFolderPath, syncLibraryFolder, initLibraryWatcherAutoSync, stopBackgroundThumbnailQueue } from '../../io/library-sync';
+import {
+  getStoredLibraryFolderPath,
+  setStoredLibraryFolderPath,
+  syncLibraryFolder,
+  initLibraryWatcherAutoSync,
+  stopBackgroundThumbnailQueue,
+  enqueueVisibleThumbnail,
+  dequeueHiddenThumbnail,
+  setThumbnailScrollPaused
+} from '../../io/library-sync';
 import { generateSamplePDF } from '../../io/sample-pdf';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
 import {
@@ -147,6 +156,8 @@ export class LandingPageComponent {
   private _onFullscreenSyncBound: () => void;
   private _unsubWatcher: (() => void) | null = null;
   private _isLibrarySyncing: boolean = false;
+  private _thumbObserver: IntersectionObserver | null = null;
+  private _thumbScrollTimer: number | null = null;
 
   constructor(container: HTMLElement, callbacks: LandingPageCallbacks) {
     this._container = container;
@@ -158,11 +169,7 @@ export class LandingPageComponent {
         if (store.activeDocument !== null) return;
         this._isLibrarySyncing = true;
         this.renderLibraryFooter();
-        void syncLibraryFolder({
-          onThumbnailReady: (docId, thumb) => {
-            this.applyThumbnailUpdate(docId, thumb);
-          }
-        }).then((res) => {
+        void syncLibraryFolder().then((res) => {
           this._isLibrarySyncing = false;
           this.renderLibraryFooter();
           if (res.changed && !store.activeDocument && this._container.isConnected) {
@@ -238,6 +245,13 @@ export class LandingPageComponent {
   public destroy(): void {
     this._unsubWatcher?.();
     this._unsubWatcher = null;
+    this._thumbObserver?.disconnect();
+    this._thumbObserver = null;
+    if (this._thumbScrollTimer !== null) {
+      window.clearTimeout(this._thumbScrollTimer);
+      this._thumbScrollTimer = null;
+    }
+    setThumbnailScrollPaused(false);
     stopBackgroundThumbnailQueue();
     document.removeEventListener('keydown', this._onDocKeyDownBound);
     document.removeEventListener('pointerdown', this._onDocPointerDownBound);
@@ -317,6 +331,9 @@ export class LandingPageComponent {
       doc.thumbnailDataUrl = thumb;
     }
     const cardEl = this._container.querySelector(`[data-recent-id="${docId}"]`);
+    if (cardEl) {
+      this._thumbObserver?.unobserve(cardEl);
+    }
     if (cardEl && doc) {
       const coverFrame = cardEl.querySelector('.shelf-cover-frame');
       if (coverFrame) {
@@ -952,11 +969,7 @@ export class LandingPageComponent {
     this.renderLibraryFooter();
     showToast(tr('Library folder set. Syncing…', 'پوشه کتابخانه تنظیم شد. در حال همگام‌سازی…'), 'info');
     try {
-      await syncLibraryFolder({
-        onThumbnailReady: (docId, thumb) => {
-          this.applyThumbnailUpdate(docId, thumb);
-        }
-      });
+      await syncLibraryFolder();
     } finally {
       this._isLibrarySyncing = false;
       await this.render();
@@ -974,11 +987,7 @@ export class LandingPageComponent {
     this._isLibrarySyncing = true;
     this.renderLibraryFooter();
     try {
-      const res = await syncLibraryFolder({
-        onThumbnailReady: (docId, thumb) => {
-          this.applyThumbnailUpdate(docId, thumb);
-        }
-      });
+      const res = await syncLibraryFolder();
       if (res.changed) {
         await this.render();
       }
@@ -1893,6 +1902,55 @@ export class LandingPageComponent {
 
     this._hasAnimatedShelf = true;
     this.bindStageBodyEvents(bodyEl);
+    this.observeVisibleThumbnails(bodyEl);
+  }
+
+  private observeVisibleThumbnails(bodyEl: HTMLElement): void {
+    this._thumbObserver?.disconnect();
+    this._thumbObserver = null;
+    if (typeof IntersectionObserver === 'undefined' || !isDesktop()) return;
+
+    const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
+    const docById = new Map<string, RecentDocItem>();
+    for (const d of this._recentDocs) {
+      if (d.filePath && !d.thumbnailDataUrl) {
+        docById.set(d.id, d);
+      }
+    }
+    if (docById.size === 0) return;
+
+    this._thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const docId = (entry.target as HTMLElement).getAttribute('data-recent-id');
+          if (!docId) continue;
+          const doc = docById.get(docId);
+          if (!doc?.filePath || doc.thumbnailDataUrl) {
+            this._thumbObserver?.unobserve(entry.target);
+            continue;
+          }
+          if (entry.isIntersecting) {
+            enqueueVisibleThumbnail(docId, doc.filePath, (id, thumb) => {
+              this.applyThumbnailUpdate(id, thumb);
+            });
+          } else {
+            dequeueHiddenThumbnail(docId);
+          }
+        }
+      },
+      {
+        root: scrollEl ?? null,
+        rootMargin: '220px 0px',
+        threshold: 0.01
+      }
+    );
+
+    bodyEl.querySelectorAll<HTMLElement>('[data-recent-id]').forEach((el) => {
+      const id = el.getAttribute('data-recent-id');
+      if (id && docById.has(id)) {
+        this._thumbObserver!.observe(el);
+      }
+    });
   }
 
   private renderPopoverDOM(): void {
@@ -3006,6 +3064,18 @@ export class LandingPageComponent {
         this.hideExternalDropOverlay();
       }
     });
+
+    const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
+    scrollEl?.addEventListener('scroll', () => {
+      setThumbnailScrollPaused(true);
+      if (this._thumbScrollTimer !== null) {
+        window.clearTimeout(this._thumbScrollTimer);
+      }
+      this._thumbScrollTimer = window.setTimeout(() => {
+        this._thumbScrollTimer = null;
+        setThumbnailScrollPaused(false);
+      }, 180);
+    }, { passive: true });
 
     appEl?.addEventListener('drop', (e: Event) => {
       const de = e as DragEvent;

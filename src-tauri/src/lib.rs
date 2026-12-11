@@ -480,6 +480,11 @@ fn sanitize_update_filename(raw: &str) -> String {
 }
 
 #[tauri::command]
+fn native_get_arch() -> &'static str {
+    std::env::consts::ARCH
+}
+
+#[tauri::command]
 async fn native_download_and_install_update(
     app: tauri::AppHandle,
     url: String,
@@ -889,6 +894,7 @@ pub fn run() {
             open_external_url,
             native_check_github_release,
             native_download_and_install_update,
+            native_get_arch,
             is_tiling_wm,
             native_read_pdf_fast,
             native_write_pdf_fast,

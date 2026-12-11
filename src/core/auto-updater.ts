@@ -48,7 +48,7 @@ const TRUSTED_GITHUB_DOMAINS = [
   'release-assets.githubusercontent.com',
 ];
 
-const DEFAULT_CONNECT_TIMEOUT_MS = 6500;
+const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
 
 export function isTrustedUpdateUrl(rawUrl: string): boolean {
   try {
@@ -109,13 +109,14 @@ function detectArchHint(): 'arm64' | 'x64' {
 export function selectReleaseAsset(
   assets: ReleaseAssetInfo[],
   platform: 'linux' | 'windows' | 'macos' = 'linux',
-  archHint: 'arm64' | 'x64' = detectArchHint()
+  archHint: 'arm64' | 'x64' = detectArchHint(),
+  linuxPkgHint?: 'appimage' | 'deb'
 ): ReleaseAssetInfo | null {
   if (!Array.isArray(assets) || assets.length === 0) return null;
 
   const targetExts =
     platform === 'linux'
-      ? ['.appimage', '.deb']
+      ? (linuxPkgHint === 'deb' ? ['.deb', '.appimage'] : ['.appimage', '.deb'])
       : platform === 'windows'
       ? ['.exe', '.msi', '.zip']
       : ['.dmg', '.tar.gz', '.app.zip'];
@@ -310,12 +311,36 @@ class AutoUpdaterController {
         detectedOs === 'windows' || detectedOs === 'macos' || detectedOs === 'linux'
           ? detectedOs
           : 'linux';
-      const asset = selectReleaseAsset(assets, targetOs);
+      const electron = getElectronBridge();
+      let archHint: 'arm64' | 'x64' = detectArchHint();
+      let linuxPkgHint: 'appimage' | 'deb' | undefined;
+      if (electron) {
+        if (electron.arch === 'arm64' || electron.arch === 'aarch64') {
+          archHint = 'arm64';
+        } else if (electron.arch) {
+          archHint = 'x64';
+        }
+        if (targetOs === 'linux') {
+          linuxPkgHint = electron.isAppImage ? 'appimage' : 'deb';
+        }
+      } else if (isTauri()) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const nativeArch = await invoke<string>('native_get_arch');
+          if (nativeArch === 'aarch64' || nativeArch === 'arm64') {
+            archHint = 'arm64';
+          } else if (nativeArch) {
+            archHint = 'x64';
+          }
+        } catch {
+          // Fall back to navigator hint
+        }
+      }
+      const asset = selectReleaseAsset(assets, targetOs, archHint, linuxPkgHint);
       if (!asset || !isTrustedUpdateUrl(asset.browserDownloadUrl)) {
         throw new Error('No trusted installer package found for this platform.');
       }
 
-      const electron = getElectronBridge();
       if (electron && typeof electron.updaterDownloadAndApply === 'function') {
         if (typeof electron.onUpdaterProgress === 'function') {
           nativeUnlisten = electron.onUpdaterProgress((info) => {

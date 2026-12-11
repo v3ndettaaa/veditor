@@ -13,6 +13,8 @@ try {
 contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   isElectron: true,
   platform: process.platform,
+  arch: process.arch,
+  isAppImage: Boolean(process.env?.APPIMAGE),
 
   getVersion: () => ipcRenderer.invoke('app:get-version'),
   takeStartupFile: () => ipcRenderer.invoke('app:take-startup-file'),

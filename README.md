@@ -10,7 +10,7 @@
 [![Latest Release](https://img.shields.io/badge/release-v7.4.0-6366f1?style=flat-square&logo=github)](https://github.com/v3ndettaaa/veditor/releases/latest)
 [![AppImage Catalog](https://img.shields.io/badge/AppImage-Catalog-2b6cb0?style=flat-square&logo=linux)](https://appimage.github.io/veditor/)
 [![Build & Release](https://img.shields.io/github/actions/workflow/status/v3ndettaaa/veditor/release.yml?branch=main&style=flat-square&logo=githubactions&label=build)](https://github.com/v3ndettaaa/veditor/actions/workflows/release.yml)
-[![Tests](https://img.shields.io/badge/tests-280%20passed-10b981?style=flat-square)](#-development--testing)
+[![Tests](https://img.shields.io/badge/tests-396%20passed-10b981?style=flat-square)](#-development--testing)
 [![Privacy](https://img.shields.io/badge/privacy-100%25%20Offline%20%C2%B7%20Zero%20Telemetry-059669?style=flat-square)](#-privacy--security)
 [![Languages](https://img.shields.io/badge/i18n-English%20%7C%20%D9%81%D8%A7%D8%B1%D8%B3%DB%8C%20(RTL)-f59e0b?style=flat-square)](#-customization--localization)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square)](LICENSE)
@@ -141,28 +141,32 @@ All official desktop installers and browser extension packages are built automat
 
 ## ✨ Features
 
-### 🖊️ Precision Digital Ink & Stylus Engine
+### 🖊️ Precision Digital Ink, Stylus & Touch / Smartboard Engine
 - **120Hz+ Coalesced Spline Ink**: Centripetal Catmull-Rom spline interpolation produces smooth, organic curves with sub-millisecond visual feedback.
-- **Hardware Stylus Pressure & Tilt**: Native pressure sensitivity for graphics tablets and active pens with configurable response curves (*Linear*, *Soft*, *Firm*, *Exponential*), plus optional palm rejection and hardware tail-eraser switching.
+- **Hardware Stylus Pressure & Tilt**: Native pressure sensitivity for graphics tablets, Surface devices, and active pens with configurable response curves (*Linear*, *Soft*, *Firm*, *Exponential*), hardware tail-eraser switching, and latched + stationary-hover palm rejection.
+- **Surface, Touch Laptop & Smartboard Ready**: Smooth rAF-coalesced 1-finger kinetic pan, seamless 2-finger pinch-zoom & pan, and a *Touch Pan* toggle for passive touchboards.
 - **Draw-and-Hold Shape Recognition**: Sketch a rough line, arrow, rectangle, triangle, or ellipse and pause briefly at the end of the stroke to snap it into a clean geometric vector.
-- **Advanced Highlighter**: Choose between **Round Tip** and **Chisel Tip** markers, customize opacity and tint swatches, or hold `Shift` (or enable *Draw Straight Line*) for horizontal/vertical text-aligned highlights.
+- **OKLCH Luminance-Aware Highlighter**: Choose between **Round Tip** and **Chisel Tip** markers with perceptual OKLCH contrast blending, custom tint swatches, and straight-line snap (`Shift`).
 
 ### 📐 Complete Vector Annotation Suite
-- **Flexible Geometric Shapes**: Rectangles (`R`), Ellipses (`O`), Lines (`L`), Arrows (`A`), and Multi-Point Polygons (`G`). Dragging a rectangle's corner moves that vertex independently; holding `Shift` scales the rectangle proportionally.
+- **Flexible Geometric Shapes**: Rectangles (`R`) with optional Square mode, Ellipses (`O`) with optional Circle mode, Highlight-mode shapes, Lines (`L`), Arrows (`A`), and Multi-Point Polygons (`G`) with smart orthogonal/equal-length guides.
 - **Rich Text & Sticky Notes**: Multi-line text boxes (`T`) and collapsible sticky notes (`S`) with full Unicode and bidirectional Persian (`فارسی`) vector glyph embedding.
 - **3-Mode Eraser (`E`)**: Switch between **Stroke Eraser** (whole-stroke removal), **Pixel/Segment Slicer** (splits ink paths cleanly at intersections), and **Object Eraser**.
 - **Signatures, Stamps & Clipboard Paste**: Draw and save vector signatures (`K`), place vector status stamps (`M`), or press `Ctrl+V` to paste any image directly from your system clipboard onto the page.
 
-### 📄 Native PDF Compatibility, Page Operations & Interactive Links
+### 📄 Native PDF Compatibility, Large Scans & Page Operations
 - **Standard PDF Annotation Embedding**: Saved PDFs embed standard `/Ink`, `/Square`, `/Circle`, `/Polygon`, `/Line`, `/FreeText`, and `/Text` annotations so your work is visible in external PDF viewers.
 - **Lossless Round-Trip Editing**: Re-opening a saved PDF in **veditor** automatically restores all vector strokes, shapes, text boxes, and sticky notes as fully editable objects without duplicate ghost layers.
+- **4000×6000 High-Res Scan Support**: Fast header pre-scan skips unnecessary parsing on clean scan PDFs, with pixel-budgeted caching, low zoom floor (`5%`), and safe fallback rendering.
 - **Interactive PDF Links & Jump-Back History (`Alt + ←`)**: Click internal Table-of-Contents entries, footnotes, cross-references, and external URLs directly on the page when using the `Select` or `Hand` tool, then jump right back to your exact previous scroll position with the floating **`↩ Back to Page X`** pill or `Alt + Left Arrow`.
 - **Merge, Extract & Non-Destructive Crop**: Drag and drop external `.pdf` files directly into the thumbnail sidebar at 60fps to merge pages at any position with full Undo/Redo support, extract selected pages into a standalone PDF, or interactively crop page margins (**Current Page**, **All Pages**, or **Custom Page Range**) while keeping annotations aligned and allowing one-click reset to original page bounds.
 
-### ⚡ High-Performance Virtualized Viewport
+### ⚡ High-Performance Virtualized Viewport, Library Sync & Updater
 - **500+ Page Virtualization**: Only on-screen and nearby preload pages occupy GPU memory; off-screen canvases are automatically recycled.
 - **Two-Phase Live Zoom**: Trackpad pinch and `Ctrl + Scroll` scale smoothly at 60/120fps on the compositor and commit crisp high-DPI rasters once settled.
-- **Multi-Tab Workspace**: Open multiple documents side by side with isolated per-tab Undo/Redo history stacks and instant `<1ms` tab switching.
+- **Multi-Tab Workspace & Pull-Down Menu**: Open multiple documents with isolated per-tab Undo/Redo history, instant DOM-stashed tab switching, and configurable tab display (*Side-by-Side with Auto Menu* or *Pull-Down Menu*).
+- **Desktop Library Folder Sync**: Link a local folder in the desktop app to index nested PDFs automatically with a live filesystem watcher and viewport-first lazy cover thumbnails.
+- **In-App Auto-Updater**: Check, download, and launch GitHub Release updates inside the Electron (AppImage / `.deb`) and Tauri (Windows / macOS ARM64 & Intel) desktop apps.
 
 ### 🌐 Customization & Localization
 - **Adaptive UI**: Dark and Light modes, 8 brand accent presets + custom color picker, Comfortable/Compact density, rebindable toolbar order, and optional **Auto-Hide Tab Bar in Fullscreen**.
@@ -206,7 +210,7 @@ npm install
 # Start local development server (http://localhost:3000)
 npm run dev
 
-# Run the automated Vitest suite (21 test suites, 187 tests)
+# Run the automated Vitest suite (46 test suites, 396 tests)
 npm test
 
 # Type-check with TypeScript
@@ -217,9 +221,10 @@ npm run build:chrome     # Outputs Chrome MV3 unpacked extension to dist/chrome
 npm run build:firefox    # Outputs Firefox extension to dist/firefox
 npm run package          # Packages dist/veditor-chrome.zip & dist/veditor-firefox.zip
 
-# Build native desktop app (Tauri v2)
-npm run build:desktop    # Builds frontend bundle to dist/desktop
-npx tauri build          # Compiles native OS installers in src-tauri/target/release/bundle/
+# Build native desktop apps (Tauri v2 & Electron Linux)
+npm run build:desktop       # Builds frontend bundle to dist/desktop
+npx tauri build             # Compiles native OS installers in src-tauri/target/release/bundle/
+npm run build:electron:linux # Builds Electron Linux AppImage & .deb in dist/electron/
 ```
 
 ---
@@ -229,18 +234,19 @@ npx tauri build          # Compiles native OS installers in src-tauri/target/rel
 ```text
 veditor/
 ├── docs/screenshots/          # Lossless showcase screenshots for documentation
+├── electron/                  # Electron Linux desktop wrapper, preload & packager
 ├── packaging/                 # Arch AUR (PKGBUILD), WinGet, Scoop & Homebrew Cask manifests
 ├── public/                    # Extension icons & bundled offline PDF.js worker
 ├── src/
 │   ├── annotations/           # Vector rendering engine, spline math, selection & tools
 │   ├── background/            # Browser extension service worker
-│   ├── core/                  # State store, PDF engine, native PDF ink/annot parser, history
-│   ├── input/                 # 120Hz+ pointer pipeline, pressure curves, gestures & shortcuts
-│   ├── io/                    # Native filesystem I/O, IndexedDB vault & vector PDF export
+│   ├── core/                  # State store, PDF engine, native PDF ink/annot parser, history, updater
+│   ├── input/                 # 120Hz+ pointer pipeline, pressure curves, gestures, palm rejection & shortcuts
+│   ├── io/                    # Native filesystem I/O, library sync, IndexedDB vault & vector PDF export
 │   ├── ui/                    # Components, themes, custom cursors & EN/FA (RTL) i18n
 │   └── main.ts                # Application bootstrap & virtualized viewport lifecycle
 ├── src-tauri/                 # Tauri v2 Rust desktop backend & Linux WebKitGTK tuning
-├── tests/                     # 21 Vitest unit & integration test suites (187 tests)
+├── tests/                     # 46 Vitest unit & integration test suites (396 tests)
 ├── manifest.chrome.json       # Chrome / Edge / Brave Manifest V3 config
 └── manifest.firefox.json      # Firefox WebExtensions manifest config
 ```

@@ -31,6 +31,8 @@ export interface DefaultPdfOpenerResult {
 export interface ElectronBridge {
   readonly isElectron: true;
   readonly platform: string;
+  readonly arch?: string;
+  readonly isAppImage?: boolean;
   getVersion(): Promise<string>;
   takeStartupFile(): Promise<string | null>;
   setDefaultPdfOpener?(): Promise<DefaultPdfOpenerResult>;

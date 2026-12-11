@@ -98,7 +98,8 @@ export async function validatePdfTemplateBytes(
  */
 export async function renderPdfTemplateThumbnail(
   bytes: Uint8Array,
-  maxDimension = 520
+  maxDimension = 520,
+  opts?: { quality?: number; skipClone?: boolean }
 ): Promise<string> {
   if (typeof document === 'undefined' || typeof HTMLCanvasElement === 'undefined') {
     return '';
@@ -106,6 +107,8 @@ export async function renderPdfTemplateThumbnail(
 
   let loadingTask: any = null;
   let pdfDoc: any = null;
+  let page: any = null;
+  let canvas: HTMLCanvasElement | null = null;
   try {
     const pdfjsLib = await import('pdfjs-dist');
     if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -116,33 +119,41 @@ export async function renderPdfTemplateThumbnail(
     }
 
     loadingTask = pdfjsLib.getDocument({
-      data: bytes.slice(0),
-      useSystemFonts: true
+      data: opts?.skipClone ? bytes : bytes.slice(0),
+      useSystemFonts: true,
+      verbosity: 0
     });
     pdfDoc = await loadingTask.promise;
-    const page = await pdfDoc.getPage(1);
+    page = await pdfDoc.getPage(1);
     const baseVp = page.getViewport({ scale: 1 });
     const longest = Math.max(baseVp.width || 1, baseVp.height || 1);
     const scale = Math.min(2.5, Math.max(0.1, maxDimension / longest));
     const vp = page.getViewport({ scale });
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(vp.width));
     canvas.height = Math.max(1, Math.round(vp.height));
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
 
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = maxDimension <= 240 ? 'low' : 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
-    return canvas.toDataURL('image/jpeg', 0.92);
+    return canvas.toDataURL('image/jpeg', opts?.quality ?? 0.92);
   } catch (err) {
     console.warn('Could not render PDF template thumbnail:', err);
     return '';
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    try {
+      page?.cleanup?.();
+    } catch (_) {}
     try {
       await pdfDoc?.destroy?.();
     } catch (_) {}

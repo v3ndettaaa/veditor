@@ -6,7 +6,6 @@ import { renderPdfTemplateThumbnail } from './pdf-templates';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
 const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
-const MAX_THUMBNAILS_PER_BATCH = 16;
 
 const FOLDER_PALETTE = [
   '#3b82f6', // blue
@@ -39,28 +38,64 @@ export async function setStoredLibraryFolderPath(path: string | null): Promise<b
 
 export interface SyncOptions {
   onStatus?: (statusText: string, syncing: boolean) => void;
-  onThumbnailReady?: (docId: string, thumbnailDataUrl: string) => void;
+}
+
+interface VisibleThumbJob {
+  docId: string;
+  filePath: string;
+  onReady: (docId: string, thumb: string) => void;
 }
 
 let isSyncRunning = false;
 let stopThumbnailQueue = false;
 let isThumbnailQueueRunning = false;
+let isScrollPaused = false;
 const failedThumbnailPaths = new Set<string>();
+const visibleThumbQueue = new Map<string, VisibleThumbJob>();
 
 export function stopBackgroundThumbnailQueue(): void {
   stopThumbnailQueue = true;
+  visibleThumbQueue.clear();
 }
 
 export function isLibrarySyncRunning(): boolean {
   return isSyncRunning;
 }
 
-function yieldForIdle(delayMs: number): Promise<void> {
+export function setThumbnailScrollPaused(paused: boolean): void {
+  isScrollPaused = paused;
+  if (!paused && visibleThumbQueue.size > 0 && !isThumbnailQueueRunning) {
+    void drainVisibleThumbnailQueue();
+  }
+}
+
+export function enqueueVisibleThumbnail(
+  docId: string,
+  filePath: string,
+  onReady: (docId: string, thumb: string) => void
+): void {
+  if (!docId || !filePath || failedThumbnailPaths.has(filePath)) return;
+  if (store.activeDocument !== null) return;
+  // Re-insert so most recently visible items sit at the tail (LIFO priority).
+  visibleThumbQueue.delete(docId);
+  visibleThumbQueue.set(docId, { docId, filePath, onReady });
+  if (!isThumbnailQueueRunning && !isScrollPaused) {
+    void drainVisibleThumbnailQueue();
+  }
+}
+
+export function dequeueHiddenThumbnail(docId: string): void {
+  visibleThumbQueue.delete(docId);
+}
+
+function yieldFrameAndIdle(delayMs: number): Promise<void> {
   return new Promise(resolve => {
     window.setTimeout(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
       if (typeof ric === 'function') {
-        ric(() => resolve(), { timeout: 600 });
+        ric(() => resolve(), { timeout: 300 });
+      } else if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
       } else {
         resolve();
       }
@@ -69,53 +104,66 @@ function yieldForIdle(delayMs: number): Promise<void> {
 }
 
 /**
- * Lazy background thumbnail processor: processes one PDF at a time during idle
- * frames, stops immediately when a document is opened, and caps per-run work.
+ * Viewport-first serial thumbnail worker:
+ * Decodes strictly 1 visible book cover at a time (most recently visible first),
+ * pauses while the user is actively scrolling, stops when a PDF opens, and
+ * skips oversized/broken files so large libraries stay 100% responsive.
  */
-async function processBackgroundThumbnails(
-  pendingDocs: Array<{ id: string; filePath: string }>,
-  onThumbnailReady?: (docId: string, thumb: string) => void
-): Promise<void> {
-  if (isThumbnailQueueRunning) {
-    stopThumbnailQueue = true;
-    while (isThumbnailQueueRunning) {
-      await new Promise(r => setTimeout(r, 40));
-    }
-  }
-
+async function drainVisibleThumbnailQueue(): Promise<void> {
+  if (isThumbnailQueueRunning) return;
   if (store.activeDocument !== null) return;
 
   stopThumbnailQueue = false;
   isThumbnailQueueRunning = true;
 
   try {
-    let processed = 0;
-    for (const item of pendingDocs) {
+    while (visibleThumbQueue.size > 0) {
       if (stopThumbnailQueue || store.activeDocument !== null) break;
-      if (failedThumbnailPaths.has(item.filePath)) continue;
-      if (processed >= MAX_THUMBNAILS_PER_BATCH) break;
 
-      await yieldForIdle(250);
+      while (isScrollPaused && !stopThumbnailQueue && store.activeDocument === null) {
+        await new Promise(r => setTimeout(r, 90));
+      }
       if (stopThumbnailQueue || store.activeDocument !== null) break;
+
+      // Pop the most recently intersected card (tail of insertion-ordered Map).
+      let nextJob: VisibleThumbJob | undefined;
+      for (const job of visibleThumbQueue.values()) {
+        nextJob = job;
+      }
+      if (!nextJob) break;
+      visibleThumbQueue.delete(nextJob.docId);
+
+      if (failedThumbnailPaths.has(nextJob.filePath)) continue;
+
+      await yieldFrameAndIdle(40);
+      if (stopThumbnailQueue || store.activeDocument !== null || isScrollPaused) {
+        if (isScrollPaused && !stopThumbnailQueue && store.activeDocument === null) {
+          visibleThumbQueue.set(nextJob.docId, nextJob);
+          continue;
+        }
+        break;
+      }
 
       try {
-        const bytes = await nativeReadFile(item.filePath);
+        const bytes = await nativeReadFile(nextJob.filePath);
         if (stopThumbnailQueue || store.activeDocument !== null) break;
 
         if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_THUMBNAIL_BYTES) {
-          failedThumbnailPaths.add(item.filePath);
+          failedThumbnailPaths.add(nextJob.filePath);
           continue;
         }
 
-        const thumb = await renderPdfTemplateThumbnail(bytes, 240);
+        const thumb = await renderPdfTemplateThumbnail(bytes, 200, {
+          quality: 0.78,
+          skipClone: true
+        });
         if (thumb && !stopThumbnailQueue) {
-          await updateRecentThumbnail(item.id, thumb);
-          onThumbnailReady?.(item.id, thumb);
+          await updateRecentThumbnail(nextJob.docId, thumb);
+          nextJob.onReady(nextJob.docId, thumb);
         }
-        processed++;
       } catch (err) {
-        failedThumbnailPaths.add(item.filePath);
-        console.warn('Could not generate background thumbnail for:', item.filePath, err);
+        failedThumbnailPaths.add(nextJob.filePath);
+        console.warn('Could not generate cover thumbnail for:', nextJob.filePath, err);
       }
     }
   } finally {
@@ -124,9 +172,10 @@ async function processBackgroundThumbnails(
 }
 
 /**
- * Lightweight, incremental library synchronization:
- * Only persists folders and documents that actually changed, and lazily generates
- * cover thumbnails while idle on the landing page.
+ * Lightweight, instant library synchronization:
+ * Rapidly indexes directory hierarchy and book records into IndexedDB
+ * without decoding PDFs upfront. Visible covers are decoded lazily on demand
+ * by the IntersectionObserver viewport queue.
  */
 export async function syncLibraryFolder(options?: SyncOptions): Promise<{ changed: boolean }> {
   const rootPath = getStoredLibraryFolderPath();
@@ -159,7 +208,6 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 
     const updatedFolders: PDFFolder[] = [...existingFolders];
     const dirtyDocs: RecentDocItem[] = [];
-    const docsNeedingThumbnail: Array<{ id: string; filePath: string }> = [];
     let foldersChanged = false;
 
     const processNode = (node: FileNode, parentFolderId: string | null) => {
@@ -213,9 +261,6 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
           };
           docMapByPath.set(node.path, doc);
           dirtyDocs.push(doc);
-          if (!failedThumbnailPaths.has(node.path)) {
-            docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
-          }
         } else {
           let docDirty = false;
           if (doc.folderId !== parentFolderId) {
@@ -229,9 +274,6 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
           }
           if (docDirty) {
             dirtyDocs.push(doc);
-          }
-          if (!doc.thumbnailDataUrl && !failedThumbnailPaths.has(node.path)) {
-            docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
           }
         }
       }
@@ -252,11 +294,6 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 
     const changed = foldersChanged || dirtyDocs.length > 0;
     options?.onStatus?.('Library synced successfully', false);
-
-    if (docsNeedingThumbnail.length > 0 && store.activeDocument === null) {
-      void processBackgroundThumbnails(docsNeedingThumbnail, options?.onThumbnailReady);
-    }
-
     return { changed };
   } catch (err) {
     console.error('Library synchronization error:', err);
