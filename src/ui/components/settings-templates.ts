@@ -537,7 +537,7 @@ function renderAppearanceTab(app: AppSettings): string {
             </div>
           </div>
 
-          <div class="sg-stack" data-setting-key="tab-display-mode">
+          <div class="sg-row sg-row-stacked" data-setting-key="tab-display-mode">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Open Documents Tabs', 'نحوه نمایش تب‌های باز')}</div>
               <div class="sg-row-desc">${tr('Choose side-by-side document tabs that collapse into a pull-down menu when many are open, or always use the pull-down menu.', 'حالت کنار هم (با تبدیل خودکار به منوی کشویی در تعداد زیاد) یا همیشه به صورت منوی کشویی از بالا به پایین را انتخاب کنید.')}</div>
@@ -650,7 +650,7 @@ function renderAppearanceTab(app: AppSettings): string {
               >${tr('Hide', 'مخفی')}</button>
             </div>
           </div>
-          <div class="sg-stack" data-setting-key="tool-icon-style">
+          <div class="sg-row sg-row-stacked" data-setting-key="tool-icon-style">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Tool Icon Style', 'سبک آیکون ابزارها')}</div>
               <div class="sg-row-desc">${tr('Choose between outline-only pen and highlighter icons or the previous filled icons with hue-matched accent outlines.', 'انتخاب بین آیکون‌های خطوط ظریف فعلی برای قلم و هایلایتر یا آیکون‌های توپر نسخه قبلی با خطوط حاشیه هم‌طیف رنگ.')}</div>
