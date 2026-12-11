@@ -436,6 +436,19 @@ export async function saveRecentDocument(doc: RecentDocItem): Promise<void> {
   }
 }
 
+/** Persists multiple recent documents in a single IndexedDB write transaction. */
+export async function saveRecentDocumentsBatch(docs: RecentDocItem[]): Promise<void> {
+  if (docs.length === 0) return;
+  try {
+    const db = await getDB();
+    const tx = db.transaction('recent', 'readwrite');
+    await Promise.all(docs.map((doc) => tx.store.put(doc)));
+    await tx.done;
+  } catch (err) {
+    console.warn('Could not save recent documents batch:', err);
+  }
+}
+
 export async function deleteRecentDocument(docId: string): Promise<void> {
   try {
     const storage = getStorageSafe();

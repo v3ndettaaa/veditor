@@ -1,7 +1,7 @@
 import { PDFFolder, RecentDocItem } from '../core/types';
 import { store } from '../core/store';
 import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, nativeReadFile, FileNode } from './native-fs';
-import { getFolders, saveFolders, getRecentDocuments, saveRecentDocument, updateRecentThumbnail, getStorageSafe } from './storage';
+import { getFolders, saveFolders, getRecentDocuments, saveRecentDocumentsBatch, updateRecentThumbnail, getStorageSafe } from './storage';
 import { renderPdfTemplateThumbnail } from './pdf-templates';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
@@ -118,12 +118,18 @@ async function drainVisibleThumbnailQueue(): Promise<void> {
 
   try {
     while (visibleThumbQueue.size > 0) {
-      if (stopThumbnailQueue || store.activeDocument !== null) break;
+      if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) {
+        if (!getStoredLibraryFolderPath()) stopBackgroundThumbnailQueue();
+        break;
+      }
 
-      while (isScrollPaused && !stopThumbnailQueue && store.activeDocument === null) {
+      while (isScrollPaused && !stopThumbnailQueue && store.activeDocument === null && getStoredLibraryFolderPath()) {
         await new Promise(r => setTimeout(r, 90));
       }
-      if (stopThumbnailQueue || store.activeDocument !== null) break;
+      if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) {
+        if (!getStoredLibraryFolderPath()) stopBackgroundThumbnailQueue();
+        break;
+      }
 
       // Pop the most recently intersected card (tail of insertion-ordered Map).
       let nextJob: VisibleThumbJob | undefined;
@@ -146,7 +152,7 @@ async function drainVisibleThumbnailQueue(): Promise<void> {
 
       try {
         const bytes = await nativeReadFile(nextJob.filePath);
-        if (stopThumbnailQueue || store.activeDocument !== null) break;
+        if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) break;
 
         if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_THUMBNAIL_BYTES) {
           failedThumbnailPaths.add(nextJob.filePath);
@@ -279,17 +285,15 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
       }
     };
 
-    if (tree.children) {
-      for (const child of tree.children) {
-        processNode(child, null);
-      }
-    }
+    // Add the selected library root folder itself as a Category folder,
+    // with all its subfolders and PDFs nested inside it.
+    processNode(tree, null);
 
     if (foldersChanged) {
       await saveFolders(updatedFolders);
     }
-    for (const d of dirtyDocs) {
-      await saveRecentDocument(d);
+    if (dirtyDocs.length > 0) {
+      await saveRecentDocumentsBatch(dirtyDocs);
     }
 
     const changed = foldersChanged || dirtyDocs.length > 0;

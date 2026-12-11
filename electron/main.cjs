@@ -13,6 +13,15 @@ const {
   registerDefaultPdfOpener
 } = require('./desktop-integration.cjs');
 
+// Ignore EPIPE when stdout/stderr is closed on detached GUI / AppImage launches.
+for (const stream of [process.stdout, process.stderr]) {
+  if (stream && typeof stream.on === 'function') {
+    stream.on('error', (err) => {
+      if (err && err.code === 'EPIPE') return;
+    });
+  }
+}
+
 app.setName('veditor');
 
 // Raise GPU Canvas2D MSAA above Chromium's coarse 4x default so live scratchpad
@@ -263,56 +272,68 @@ async function buildFileTree(rootPath) {
 }
 
 let libraryWatcher = null;
+let libraryWatcherTimer = null;
 let currentLibraryPath = null;
+
+function stopLibraryWatcher() {
+  if (libraryWatcherTimer) {
+    clearTimeout(libraryWatcherTimer);
+    libraryWatcherTimer = null;
+  }
+  if (libraryWatcher) {
+    const prevWatcher = libraryWatcher;
+    libraryWatcher = null;
+    try {
+      prevWatcher.close();
+    } catch (_) {}
+  }
+}
 
 function registerIpcHandlers() {
   ipcMain.handle('library:set-path', async (_event, folderPath) => {
-    if (libraryWatcher) {
-      try {
-        await libraryWatcher.close();
-      } catch (_) {}
-      libraryWatcher = null;
+    stopLibraryWatcher();
+    currentLibraryPath = folderPath || null;
+    if (!folderPath) {
+      return { ok: true };
     }
-    currentLibraryPath = folderPath;
-    if (!folderPath || typeof folderPath !== 'string' || !fs.existsSync(folderPath)) {
+    if (typeof folderPath !== 'string' || !fs.existsSync(folderPath)) {
       return { ok: false, error: 'Directory does not exist' };
     }
 
     try {
-      const chokidar = require('chokidar');
-      libraryWatcher = chokidar.watch(folderPath, {
-        ignored: /(^|[\\/])(\.|node_modules|\.git)([\\/]|$)/,
-        persistent: true,
-        ignoreInitial: true,
-        usePolling: false,
-        depth: 8,
-        awaitWriteFinish: {
-          stabilityThreshold: 400,
-          pollInterval: 150
-        }
-      });
-
-      const notifyEvent = (eventType, filePath) => {
-        if (eventType !== 'addDir' && eventType !== 'unlinkDir') {
-          if (typeof filePath !== 'string' || !filePath.toLowerCase().endsWith('.pdf')) {
-            return;
+      const IGNORED_PATH_RE = /(^|[\\/])(\.|node_modules|\.git)([\\/]|$)/;
+      const emitDebouncedEvent = (eventType, filePath) => {
+        if (libraryWatcherTimer) clearTimeout(libraryWatcherTimer);
+        libraryWatcherTimer = setTimeout(() => {
+          libraryWatcherTimer = null;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('library:fs-event', { eventType, filePath });
           }
-        }
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('library:fs-event', { eventType, filePath });
-        }
+        }, 250);
       };
 
-      libraryWatcher.on('add', (p) => notifyEvent('add', p));
-      libraryWatcher.on('change', (p) => notifyEvent('change', p));
-      libraryWatcher.on('unlink', (p) => notifyEvent('unlink', p));
-      libraryWatcher.on('addDir', (p) => notifyEvent('addDir', p));
-      libraryWatcher.on('unlinkDir', (p) => notifyEvent('unlinkDir', p));
+      const onFsWatchEvent = (eventType, filename) => {
+        const rel = typeof filename === 'string' ? filename : '';
+        if (rel && IGNORED_PATH_RE.test(rel)) return;
+        const ext = rel ? path.extname(rel).toLowerCase() : '';
+        // Ignore non-PDF files; keep extensionless names (directories) and null filenames.
+        if (ext && ext !== '.pdf') return;
+        const fullPath = rel ? path.join(folderPath, rel) : folderPath;
+        emitDebouncedEvent(eventType, fullPath);
+      };
+
+      try {
+        libraryWatcher = fs.watch(folderPath, { recursive: true }, onFsWatchEvent);
+      } catch (_recursiveErr) {
+        libraryWatcher = fs.watch(folderPath, onFsWatchEvent);
+      }
+      libraryWatcher.on('error', () => {
+        // Ignore transient watch errors if the folder is unmounted/removed.
+      });
 
       return { ok: true };
     } catch (err) {
-      console.error('Failed to start library watcher:', err);
-      return { ok: false, error: err.message };
+      return { ok: false, error: err && err.message ? err.message : String(err) };
     }
   });
 
@@ -952,7 +973,12 @@ app.whenReady().then(() => {
   });
 });
 
+app.on('before-quit', () => {
+  stopLibraryWatcher();
+});
+
 app.on('window-all-closed', () => {
+  stopLibraryWatcher();
   if (process.platform !== 'darwin') {
     app.quit();
   }

@@ -1344,6 +1344,14 @@ body.theme-dark .shelf-action-badge.is-subfolder {
   cursor: pointer;
   user-select: none;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: 165px 255px;
+}
+
+.shelf-load-sentinel {
+  width: 100%;
+  height: 1px;
+  pointer-events: none;
 }
 
 .shelf-item-card.is-entering {
@@ -1806,6 +1814,8 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   border-radius: 10px;
   cursor: pointer;
   transition: background-color 150ms var(--ease-spring), opacity 140ms ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 70px;
 }
 
 .shelf-list-row:hover {

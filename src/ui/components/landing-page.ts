@@ -157,6 +157,8 @@ export class LandingPageComponent {
   private _unsubWatcher: (() => void) | null = null;
   private _isLibrarySyncing: boolean = false;
   private _thumbObserver: IntersectionObserver | null = null;
+  private _renderChunkObserver: IntersectionObserver | null = null;
+  private _thumbDocById: Map<string, RecentDocItem> = new Map();
   private _thumbScrollTimer: number | null = null;
 
   constructor(container: HTMLElement, callbacks: LandingPageCallbacks) {
@@ -247,6 +249,9 @@ export class LandingPageComponent {
     this._unsubWatcher = null;
     this._thumbObserver?.disconnect();
     this._thumbObserver = null;
+    this._renderChunkObserver?.disconnect();
+    this._renderChunkObserver = null;
+    this._thumbDocById.clear();
     if (this._thumbScrollTimer !== null) {
       window.clearTimeout(this._thumbScrollTimer);
       this._thumbScrollTimer = null;
@@ -335,7 +340,7 @@ export class LandingPageComponent {
       this._thumbObserver?.unobserve(cardEl);
     }
     if (cardEl && doc) {
-      const coverFrame = cardEl.querySelector('.shelf-cover-frame');
+      const coverFrame = cardEl.querySelector('.shelf-cover-frame, .shelf-list-thumb');
       if (coverFrame) {
         const docFolder = this._folders.find(f => f.id === doc.folderId);
         const oldArt = coverFrame.querySelector('.shelf-cover-art');
@@ -941,6 +946,9 @@ export class LandingPageComponent {
             icon: 'close',
             run: async () => {
               stopBackgroundThumbnailQueue();
+              this._thumbObserver?.disconnect();
+              this._thumbObserver = null;
+              this._thumbDocById.clear();
               await setStoredLibraryFolderPath(null);
               this.renderLibraryFooter();
               showToast(tr('Library folder disconnected', 'اتصال پوشه کتابخانه قطع شد'), 'info');
@@ -1797,6 +1805,9 @@ export class LandingPageComponent {
     const bodyEl = this._container.querySelector<HTMLElement>('#shelf-stage-body');
     if (!bodyEl) return;
 
+    this._renderChunkObserver?.disconnect();
+    this._renderChunkObserver = null;
+
     const counts = computeShelfCounts(this._recentDocs, this._folders);
     const docs = filterAndSortShelfDocs(
       this._recentDocs,
@@ -1822,6 +1833,10 @@ export class LandingPageComponent {
         </div>
       `
       : this.renderQuickActionsStrip();
+
+    const DOC_RENDER_BATCH_SIZE = 48;
+    const initialDocs = docs.length > DOC_RENDER_BATCH_SIZE ? docs.slice(0, DOC_RENDER_BATCH_SIZE) : docs;
+    let renderedDocCount = initialDocs.length;
 
     let contentHtml = '';
     const hasFolders = visibleFolders.length > 0;
@@ -1866,8 +1881,9 @@ export class LandingPageComponent {
       contentHtml = `
         <div class="shelf-list" role="list">
           ${folderRows}
-          ${docs.map(doc => this.renderDocumentListRow(doc)).join('')}
+          ${initialDocs.map(doc => this.renderDocumentListRow(doc)).join('')}
         </div>
+        ${docs.length > renderedDocCount ? '<div class="shelf-load-sentinel" aria-hidden="true"></div>' : ''}
       `;
     } else {
       const folderCards = visibleFolders.map((folder, idx) => {
@@ -1875,7 +1891,7 @@ export class LandingPageComponent {
         const childFolderCount = this._folders.filter(f => f.parentId === folder.id).length;
         return this.renderFolderCard(folder, totalCount, childFolderCount, idx);
       }).join('');
-      const docCards = docs.map((doc, idx) =>
+      const docCards = initialDocs.map((doc, idx) =>
         this.renderDocumentCard(doc, visibleFolders.length + idx)
       ).join('');
 
@@ -1884,6 +1900,7 @@ export class LandingPageComponent {
           ${folderCards}
           ${docCards}
         </div>
+        ${docs.length > renderedDocCount ? '<div class="shelf-load-sentinel" aria-hidden="true"></div>' : ''}
         ${!hasDocs && hasFolders && !this._searchQuery.trim() ? `
           <div class="shelf-subtle-footer-hint">
             <span>${tr('Drop a PDF anywhere on the shelf, or', 'فایل PDF را اینجا رها کنید، یا')}</span>
@@ -1903,28 +1920,89 @@ export class LandingPageComponent {
     this._hasAnimatedShelf = true;
     this.bindStageBodyEvents(bodyEl);
     this.observeVisibleThumbnails(bodyEl);
+
+    if (docs.length > renderedDocCount) {
+      const listOrGridEl = bodyEl.querySelector<HTMLElement>('.shelf-grid, .shelf-list');
+      const sentinelEl = bodyEl.querySelector<HTMLElement>('.shelf-load-sentinel');
+      const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
+      if (listOrGridEl && sentinelEl && typeof IntersectionObserver !== 'undefined') {
+        const appendNextBatch = () => {
+          if (!bodyEl.isConnected || !listOrGridEl.isConnected) {
+            this._renderChunkObserver?.disconnect();
+            this._renderChunkObserver = null;
+            return;
+          }
+          const nextBatch = docs.slice(renderedDocCount, renderedDocCount + DOC_RENDER_BATCH_SIZE);
+          if (nextBatch.length === 0) {
+            sentinelEl.remove();
+            this._renderChunkObserver?.disconnect();
+            this._renderChunkObserver = null;
+            return;
+          }
+          const startIdx = visibleFolders.length + renderedDocCount;
+          renderedDocCount += nextBatch.length;
+
+          const tempContainer = document.createElement('div');
+          tempContainer.innerHTML = this._viewMode === 'list'
+            ? nextBatch.map(doc => this.renderDocumentListRow(doc)).join('')
+            : nextBatch.map((doc, i) => this.renderDocumentCard(doc, startIdx + i)).join('');
+
+          this.bindDocItemsEvents(tempContainer);
+          this.observeThumbnailElements(tempContainer);
+
+          const frag = document.createDocumentFragment();
+          while (tempContainer.firstElementChild) {
+            frag.appendChild(tempContainer.firstElementChild);
+          }
+          listOrGridEl.appendChild(frag);
+
+          if (renderedDocCount >= docs.length) {
+            sentinelEl.remove();
+            this._renderChunkObserver?.disconnect();
+            this._renderChunkObserver = null;
+          }
+        };
+
+        this._renderChunkObserver = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                appendNextBatch();
+                break;
+              }
+            }
+          },
+          {
+            root: scrollEl ?? null,
+            rootMargin: '600px 0px',
+            threshold: 0.01
+          }
+        );
+        this._renderChunkObserver.observe(sentinelEl);
+      }
+    }
   }
 
   private observeVisibleThumbnails(bodyEl: HTMLElement): void {
     this._thumbObserver?.disconnect();
     this._thumbObserver = null;
+    this._thumbDocById.clear();
     if (typeof IntersectionObserver === 'undefined' || !isDesktop()) return;
 
     const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
-    const docById = new Map<string, RecentDocItem>();
     for (const d of this._recentDocs) {
       if (d.filePath && !d.thumbnailDataUrl) {
-        docById.set(d.id, d);
+        this._thumbDocById.set(d.id, d);
       }
     }
-    if (docById.size === 0) return;
+    if (this._thumbDocById.size === 0) return;
 
     this._thumbObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const docId = (entry.target as HTMLElement).getAttribute('data-recent-id');
           if (!docId) continue;
-          const doc = docById.get(docId);
+          const doc = this._thumbDocById.get(docId);
           if (!doc?.filePath || doc.thumbnailDataUrl) {
             this._thumbObserver?.unobserve(entry.target);
             continue;
@@ -1945,9 +2023,14 @@ export class LandingPageComponent {
       }
     );
 
-    bodyEl.querySelectorAll<HTMLElement>('[data-recent-id]').forEach((el) => {
+    this.observeThumbnailElements(bodyEl);
+  }
+
+  private observeThumbnailElements(root: ParentNode): void {
+    if (!this._thumbObserver || this._thumbDocById.size === 0) return;
+    root.querySelectorAll<HTMLElement>('[data-recent-id]').forEach((el) => {
       const id = el.getAttribute('data-recent-id');
-      if (id && docById.has(id)) {
+      if (id && this._thumbDocById.has(id)) {
         this._thumbObserver!.observe(el);
       }
     });
@@ -3282,8 +3365,12 @@ export class LandingPageComponent {
       });
     });
 
+    this.bindDocItemsEvents(bodyEl);
+  }
+
+  private bindDocItemsEvents(root: ParentNode): void {
     // Inline cover star toggle
-    bodyEl.querySelectorAll<HTMLButtonElement>('[data-toggle-star]').forEach(btn => {
+    root.querySelectorAll<HTMLButtonElement>('[data-toggle-star]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const docId = btn.getAttribute('data-toggle-star');
@@ -3295,7 +3382,7 @@ export class LandingPageComponent {
     });
 
     // Quick restore button in Trash list mode
-    bodyEl.querySelectorAll<HTMLButtonElement>('[data-restore-doc]').forEach(btn => {
+    root.querySelectorAll<HTMLButtonElement>('[data-restore-doc]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const docId = btn.getAttribute('data-restore-doc');
@@ -3304,7 +3391,7 @@ export class LandingPageComponent {
     });
 
     // Document chevron popover
-    bodyEl.querySelectorAll<HTMLButtonElement>('[data-doc-menu]').forEach(btn => {
+    root.querySelectorAll<HTMLButtonElement>('[data-doc-menu]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const docId = btn.getAttribute('data-doc-menu');
@@ -3319,7 +3406,7 @@ export class LandingPageComponent {
     });
 
     // Double-click title to rename
-    bodyEl.querySelectorAll<HTMLElement>('[data-title-dbl]').forEach(el => {
+    root.querySelectorAll<HTMLElement>('[data-title-dbl]').forEach(el => {
       el.addEventListener('dblclick', (e) => {
         e.stopPropagation();
         const docId = el.getAttribute('data-title-dbl');
@@ -3331,7 +3418,7 @@ export class LandingPageComponent {
     });
 
     // Commit or cancel inline rename
-    bodyEl.querySelectorAll<HTMLInputElement>('[data-rename-input]').forEach(input => {
+    root.querySelectorAll<HTMLInputElement>('[data-rename-input]').forEach(input => {
       let committed = false;
       const docId = input.getAttribute('data-rename-input');
       if (!docId) return;
@@ -3369,7 +3456,7 @@ export class LandingPageComponent {
 
     // Document card / row: open, right-click context menu, drag-to-folder, and drag-to-reorder
     const docDropAxis = this._viewMode === 'list' ? 'vertical' : 'horizontal';
-    bodyEl.querySelectorAll<HTMLElement>('[data-recent-id]').forEach(el => {
+    root.querySelectorAll<HTMLElement>('[data-recent-id]').forEach(el => {
       const id = el.getAttribute('data-recent-id');
       if (!id) return;
 

@@ -707,6 +707,15 @@ test('Desktop builds remove native window controls bar and expose custom minimiz
   assert.ok(tauriCaps.permissions.includes('core:window:allow-start-dragging'));
 });
 
+test('Electron main process avoids unpackaged chokidar, guards stdio EPIPE, and closes watcher synchronously on disconnect', () => {
+  const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
+  assert.doesNotMatch(electronMain, /require\(['"]chokidar['"]\)/);
+  assert.match(electronMain, /err\.code === 'EPIPE'/);
+  assert.match(electronMain, /fs\.watch\(folderPath/);
+  assert.match(electronMain, /function stopLibraryWatcher\(/);
+  assert.match(electronMain, /if\s*\(!folderPath\)\s*\{\s*return\s*\{\s*ok:\s*true\s*\};\s*\}/);
+});
+
 
 
 
