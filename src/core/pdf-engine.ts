@@ -8,6 +8,7 @@ import { PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { importNativeAnnotations, stripImportedNativeAnnotations } from './native-annotations';
 import { Annotation, PageInfo, PDFBookmarkItem, PDFLinkItem, PenAnnotation, HighlighterAnnotation, StrokePoint, UserBookmarkItem } from './types';
 import { extensionApi } from '../utils/browser-compat';
+import { isElectron } from './platform';
 import { store } from './store';
 import {
   ADAPTIVE_CANVAS_MAX_DIMENSION,
@@ -255,6 +256,8 @@ interface CachedDocSession {
   renderedBitmaps: Map<string, CachedBitmap>;
   /** Lightweight ~240px previews kept across long scrolls for <1ms recall. */
   previewBitmaps: Map<number, CachedBitmap>;
+  /** True when file size > 25MB or page dimensions > 2000pt (e.g. 4000x6000 scans). */
+  isHeavyDocument?: boolean;
   meta: {
     pageCount: number;
     pages: PageInfo[];
@@ -279,6 +282,7 @@ export class PDFEngine {
   private _textLayoutInFlight = new Map<string, Promise<PageTextLayout | null>>();
   private _docSessions: Map<string, CachedDocSession> = new Map();
   private _currentDocId: string | null = null;
+  private _currentDocIsHeavy: boolean = false;
   /**
    * Monotonic activation counter. Every cached activation and every real
    * load increments it; a load that finishes after a newer activation is
@@ -342,6 +346,7 @@ export class PDFEngine {
     this._renderedBitmaps = cached.renderedBitmaps;
     this._previewBitmaps = cached.previewBitmaps;
     this._currentDocId = docId;
+    this._currentDocIsHeavy = Boolean(cached.isHeavyDocument);
     this._activationSeq++;
     return true;
   }
@@ -380,18 +385,22 @@ export class PDFEngine {
     // Clone bytes and strip native /Ink + VEditor annotations from the render copy
     // in a single pass so PDF.js does not bake them into the base raster underneath
     // our editable vector strokes (caller's original Uint8Array stays untouched).
+    // Skip pdf-lib completely on clean PDFs (such as multi-hundred-MB scanned
+    // image PDFs) so we never parse the whole file on the main thread.
     let dataCopy: Uint8Array = data.slice(0);
-    try {
-      const renderDocument = await PDFDocument.load(dataCopy, { ignoreEncryption: true, updateMetadata: false });
-      if (!renderDocument.isEncrypted) {
-        const inkStripped = stripNativeInkAnnotations(renderDocument);
-        const nativeStripped = stripImportedNativeAnnotations(renderDocument);
-        if (inkStripped || nativeStripped) {
-          dataCopy = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
+    if (bytesMayContainAnnotationsOrVEditorState(dataCopy)) {
+      try {
+        const renderDocument = await PDFDocument.load(dataCopy, { ignoreEncryption: true, updateMetadata: false });
+        if (!renderDocument.isEncrypted) {
+          const inkStripped = stripNativeInkAnnotations(renderDocument);
+          const nativeStripped = stripImportedNativeAnnotations(renderDocument);
+          if (inkStripped || nativeStripped) {
+            dataCopy = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
+          }
         }
+      } catch (e) {
+        console.warn('Could not strip native annotations for rendering:', e);
       }
-    } catch (e) {
-      console.warn('Could not strip native annotations for rendering:', e);
     }
 
     await ensurePdfWorkerReady();
@@ -404,6 +413,8 @@ export class PDFEngine {
       cMapUrl: `${localBase}cmaps/`,
       cMapPacked: true,
       standardFontDataUrl: `${localBase}standard_fonts/`,
+      useSystemFonts: true,
+      maxImageSize: -1,
       verbosity: 0
     });
 
@@ -493,12 +504,17 @@ export class PDFEngine {
       }
     }
 
+    const isHeavyDocument =
+      data.byteLength > 25 * 1024 * 1024 ||
+      Math.max(defaultWidth, defaultHeight) > 2000;
+
     const newPreviewBitmaps = new Map<number, CachedBitmap>();
     if (!superseded) {
       this._pdfDoc = newPdfDoc;
       this._pageCache = newPageCache;
       this._renderedBitmaps = newRenderedBitmaps;
       this._previewBitmaps = newPreviewBitmaps;
+      this._currentDocIsHeavy = isHeavyDocument;
     }
 
     const meta = { pageCount, pages, bookmarks: [] as PDFBookmarkItem[] };
@@ -510,6 +526,7 @@ export class PDFEngine {
         pageCache: superseded ? newPageCache : this._pageCache,
         renderedBitmaps: superseded ? newRenderedBitmaps : this._renderedBitmaps,
         previewBitmaps: superseded ? newPreviewBitmaps : this._previewBitmaps,
+        isHeavyDocument,
         meta
       });
       if (!superseded) {
@@ -547,20 +564,26 @@ export class PDFEngine {
         try {
           const cached = session?.pageCache.get(pageNum - 1);
           const p = cached ?? await doc.getPage(pageNum);
+          const vp = p.getViewport({ scale: 1.0 });
           if (session && !session.pageCache.has(pageNum - 1)) {
-            if (session.pageCache.size >= 24) {
-              const oldest = session.pageCache.keys().next().value;
-              if (oldest !== undefined && oldest !== pageNum - 1) {
-                const oldPage = session.pageCache.get(oldest);
-                session.pageCache.delete(oldest);
-                if (!this._activeRenderTasks.has(oldest) && !this._activeChunkTasks.has(oldest)) {
-                  try { oldPage?.cleanup(); } catch (_) {}
+            if (session.isHeavyDocument) {
+              // On heavy/4000x6000 image PDFs, avoid evicting active viewport pages
+              // just to measure background sizes — inspect viewport and release immediately.
+              try { p.cleanup(); } catch (_) {}
+            } else {
+              if (session.pageCache.size >= 24) {
+                const oldest = session.pageCache.keys().next().value;
+                if (oldest !== undefined && oldest !== pageNum - 1) {
+                  const oldPage = session.pageCache.get(oldest);
+                  session.pageCache.delete(oldest);
+                  if (!this._activeRenderTasks.has(oldest) && !this._activeChunkTasks.has(oldest)) {
+                    try { oldPage?.cleanup(); } catch (_) {}
+                  }
                 }
               }
+              session.pageCache.set(pageNum - 1, p);
             }
-            session.pageCache.set(pageNum - 1, p);
           }
-          const vp = p.getViewport({ scale: 1.0 });
           const info = meta.pages[pageNum - 1];
           if (info && (Math.abs(info.originalWidth - vp.width) > 0.5 || Math.abs(info.originalHeight - vp.height) > 0.5 || info.rotation !== vp.rotation)) {
             info.width = vp.width;
@@ -1051,8 +1074,11 @@ export class PDFEngine {
       // Stale fetch after a tab switch must not pollute the new doc's cache.
       if (renderDocId !== this._currentDocId) return;
       if (!canvas.isConnected) return;
-      // Evict oldest page when cache gets large and release its PDF.js internal resources
-      if (this._pageCache.size >= 24) {
+      // Evict oldest page when cache gets large and release its PDF.js internal resources.
+      // Heavy documents (huge scanned pages / >25MB) keep a tighter pool so decoded
+      // multi-thousand-pixel RGBA image buffers are released promptly.
+      const maxPageCache = this._currentDocIsHeavy ? 6 : 24;
+      if (this._pageCache.size >= maxPageCache) {
         for (const k of this._pageCache.keys()) {
           if (k !== pageIndex && !this._activeRenderTasks.has(k) && !this._activeChunkTasks.has(k)) {
             const evicted = this._pageCache.get(k);
@@ -1190,14 +1216,29 @@ export class PDFEngine {
       }
 
       // Scale bitmap cache pool with the user's configured Off-screen Page Preload Buffer
-      // so pre-rendered pages stay hot in memory and blit in <1ms when scrolling.
+      // AND a total cached-pixel budget so 4000x6000 scanned PDFs stay inside VRAM limits.
       const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
       const maxCachedBitmaps = store.zoom > 2.4 ? Math.max(6, bufferPages + 3) : Math.max(12, bufferPages * 3 + 6);
-      while (this._renderedBitmaps.size >= maxCachedBitmaps && !this._renderedBitmaps.has(exactKey)) {
+      const maxTotalPixels = isElectron() ? 32 * 1024 * 1024 : 64 * 1024 * 1024;
+      const incomingPixels = targetWidth * targetHeight;
+      const computeTotalCachedPixels = () => {
+        let sum = 0;
+        for (const [k, entry] of this._renderedBitmaps) {
+          if (k !== exactKey) sum += entry.width * entry.height;
+        }
+        return sum;
+      };
+      let totalCachedPixels = computeTotalCachedPixels();
+      while (
+        this._renderedBitmaps.size > 0 &&
+        !this._renderedBitmaps.has(exactKey) &&
+        (this._renderedBitmaps.size >= maxCachedBitmaps || totalCachedPixels + incomingPixels > maxTotalPixels)
+      ) {
         const oldestKey = this._renderedBitmaps.keys().next().value;
         if (oldestKey === undefined) break;
         const entry = this._renderedBitmaps.get(oldestKey);
         if (entry) {
+          totalCachedPixels = Math.max(0, totalCachedPixels - entry.width * entry.height);
           this.saveLightweightPreview(entry);
           if (entry.canvas) {
             entry.canvas.width = 0;
@@ -1228,7 +1269,61 @@ export class PDFEngine {
       blitPdfBitmap(offscreen, canvas, targetWidth, targetHeight, isPdfDarkModeActive(), false);
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
-        console.error(`Error rendering page ${pageIndex}:`, err);
+        console.error(`Error rendering page ${pageIndex}, retrying at safe fallback resolution:`, err);
+        let fallbackSucceeded = false;
+        if (canvas.isConnected && renderDocId === this._currentDocId) {
+          const fbCapDim = 1600;
+          const fbCapPixels = 1600 * 1600;
+          let fbScale = renderScale;
+          const fbLargest = Math.max(targetWidth, targetHeight);
+          if (fbLargest > fbCapDim && fbLargest > 0) {
+            fbScale *= fbCapDim / fbLargest;
+          }
+          const fbArea = (targetWidth * (fbScale / renderScale)) * (targetHeight * (fbScale / renderScale));
+          if (fbArea > fbCapPixels && fbArea > 0) {
+            fbScale *= Math.sqrt(fbCapPixels / fbArea);
+          }
+          if (fbScale > 0 && fbScale < renderScale * 0.98) {
+            const fbVp = page.getViewport({ scale: fbScale, rotation: totalRotation });
+            const fbW = Math.max(1, Math.floor(fbVp.width));
+            const fbH = Math.max(1, Math.floor(fbVp.height));
+            const fbCanvas = document.createElement('canvas');
+            fbCanvas.width = fbW;
+            fbCanvas.height = fbH;
+            const fbCtx = fbCanvas.getContext('2d', { alpha: false });
+            if (fbCtx) {
+              fbCtx.fillStyle = '#ffffff';
+              fbCtx.fillRect(0, 0, fbW, fbH);
+              const fbTask = page.render({
+                canvas: fbCanvas,
+                canvasContext: fbCtx,
+                viewport: fbVp,
+                intent: 'display',
+                annotationMode: pdfjsLib.AnnotationMode.ENABLE
+              });
+              this._activeRenderTasks.set(pageIndex, fbTask);
+              try {
+                await fbTask.promise;
+                if (canvas.isConnected && renderDocId === this._currentDocId) {
+                  blitPdfBitmap(fbCanvas, canvas, fbW, fbH, isPdfDarkModeActive(), false);
+                  fallbackSucceeded = true;
+                }
+              } catch (_) {
+                // ignore fallback failure
+              } finally {
+                fbCanvas.width = 0;
+                fbCanvas.height = 0;
+                if (this._activeRenderTasks.get(pageIndex) === fbTask) {
+                  this._activeRenderTasks.delete(pageIndex);
+                  this._activeRenderKeys.delete(pageIndex);
+                }
+              }
+            }
+          }
+        }
+        if (!fallbackSucceeded && canvas.isConnected && renderDocId === this._currentDocId) {
+          canvas.parentElement?.classList.add('is-page-rendered');
+        }
       }
     } finally {
       if (!storedInCache) {

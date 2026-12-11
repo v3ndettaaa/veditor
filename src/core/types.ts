@@ -429,8 +429,8 @@ export interface PaperStyle {
   margin: boolean;
 }
 
-/** Global zoom bounds (raised so marquee-lens zooms can stack repeatedly). */
-export const MIN_ZOOM = 0.2;
+/** Global zoom bounds (low floor fits oversized 4000x6000pt scan pages; high cap supports marquee zoom). */
+export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 8;
 
 /** Default toolbar button order (undo/redo stay pinned separately). */
@@ -623,8 +623,8 @@ export type EraserCursorType = 'circle' | 'dot' | 'crosshair' | 'eraser';
 
 export type ToolbarDock = 'top' | 'bottom' | 'left' | 'right' | 'float';
 
-/** Header document-tab presentation: full titles, compact titles, or icon-only. */
-export type TabDisplayMode = 'standard' | 'compact' | 'minimal';
+/** Header document-tab presentation: side-by-side pills collapsing into a pull-down menu when crowded, or always pull-down menu. */
+export type TabDisplayMode = 'auto' | 'dropdown';
 
 export interface ToolbarFloatPos {
   x: number;

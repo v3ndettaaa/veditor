@@ -69,6 +69,7 @@ export class SidePanelsComponent {
   private _searchDebounceTimer: number | null = null;
   private _annotationFilter: AnnotationFilterCategory = 'all';
   private _selectionMode = false;
+  private _docSwitchRenderRafId: number | null = null;
 
   constructor(container: HTMLElement) {
     sidePanelsInstance = this;
@@ -186,6 +187,21 @@ export class SidePanelsComponent {
         if (contentArea) {
           this.fillThumbnails(contentArea, doc.id, doc.pages.length, this._structureRevision);
         }
+      }
+      return;
+    }
+
+    // Defer sidebar DOM rebuild across a document switch to the next animation
+    // frame so switching PDF tabs never pays thumbnail creation synchronously.
+    if (this._anchorDocId !== null && this._anchorDocId !== doc.id && this._container.innerHTML !== '') {
+      this._anchorDocId = doc.id;
+      this._pageAnchor = null;
+      this._selectionMode = false;
+      if (this._docSwitchRenderRafId === null) {
+        this._docSwitchRenderRafId = window.requestAnimationFrame(() => {
+          this._docSwitchRenderRafId = null;
+          this.render();
+        });
       }
       return;
     }

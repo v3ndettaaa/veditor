@@ -39,6 +39,7 @@ import { installCustomColorPickerInterceptor } from './ui/components/color-picke
 import { showToast } from './ui/components/toast';
 import { updateNotificationController } from './ui/components/update-banner';
 import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, getRecentDocuments } from './io/storage';
+import { stopBackgroundThumbnailQueue } from './io/library-sync';
 import {
   saveActiveDocument,
   saveActiveDocumentAs,
@@ -256,7 +257,19 @@ class VeditorApp {
     isTouchPan?: boolean;
     pageIndex?: number;
     moved?: boolean;
+    startedAt?: number;
+    lastX?: number;
+    lastY?: number;
+    lastMoveAt?: number;
+    vx?: number;
+    vy?: number;
   } | null = null;
+  private _touchPanRafId: number | null = null;
+  private _touchPanPendingScroll: { left: number; top: number } | null = null;
+  private _touchKineticRafId: number | null = null;
+  private _postPinchIgnoredTouchIds: Set<number> = new Set();
+  private _twoFingerPanPendingDelta: { dx: number; dy: number } | null = null;
+  private _twoFingerPanRafId: number | null = null;
   /** Remembered non-hand tool + custom slot for Spacebar Toggle Pan (or held Space temporary hand). */
   private _spacePrevTool: ToolType | null = null;
   private _spacePrevSlotId: string | null = null;
@@ -384,6 +397,9 @@ class VeditorApp {
     document.documentElement.addEventListener('pointerleave', (e) => {
       if (e.pointerType !== 'touch') {
         markWindowCursorDirty(true);
+      }
+      if ((e.pointerType === 'pen' || e.pointerType === 'eraser') && store.toolSettings.palmRejectionEnabled) {
+        palmRejection.registerPointer(e);
       }
     });
     document.documentElement.addEventListener('mouseenter', () => {
@@ -984,11 +1000,14 @@ class VeditorApp {
     `;
     document.body.appendChild(overlay);
 
+    let landing: LandingPageComponent | null = null;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
     const close = () => {
       window.removeEventListener('keydown', onEsc);
+      landing?.destroy();
+      landing = null;
       overlay.classList.add('is-closing');
       window.setTimeout(() => overlay.remove(), 150);
     };
@@ -999,7 +1018,7 @@ class VeditorApp {
     window.addEventListener('keydown', onEsc);
 
     const host = overlay.querySelector('#add-tab-landing') as HTMLElement;
-    const landing = new LandingPageComponent(host, {
+    landing = new LandingPageComponent(host, {
       onOpenFile: (targetFolderId?: string | null) => {
         void this.requestOpenFile(targetFolderId);
       },
@@ -1265,6 +1284,7 @@ class VeditorApp {
     nativeFilePath?: string,
     targetFolderId?: string | null
   ): Promise<string | null> {
+    stopBackgroundThumbnailQueue();
     const isFa = store.appSettings.language === 'fa';
     let loadingOverlayActive = false;
     try {
@@ -1914,7 +1934,8 @@ class VeditorApp {
       if (prevDoc) {
         prevDoc.savedScrollTop = this._scrollContainer.scrollTop;
         prevDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
-        void flushAutoSave(prevDoc.id);
+        const outgoingId = prevDoc.id;
+        window.setTimeout(() => void flushAutoSave(outgoingId), 0);
       }
       const targetDoc = store.activeDocument;
       const targetPage = store.activePageIndex;
@@ -1943,8 +1964,10 @@ class VeditorApp {
         this.clearRenderedPages();
       }
 
+      let restoredStash = false;
       store.beginDocSwitch();
       try {
+        this.cancelTouchKineticScroll();
         this.resetZoomPreviewState();
         this._singlePageEdgeScroller.reset();
         // Reset scroll synchronously BEFORE layout so handleScroll can't map
@@ -1964,7 +1987,8 @@ class VeditorApp {
         if (mySeq !== this._docSwitchSeq) return; // superseded by newer switch
         if (store.activeDocument?.id !== targetDoc.id) return;
 
-        if (!this.restorePageDomStash(targetDoc.id)) {
+        restoredStash = this.restorePageDomStash(targetDoc.id);
+        if (!restoredStash) {
           this.clearRenderedPages();
         }
         // Deferred mount: lay out + restore scroll first, then the finally
@@ -1984,7 +2008,15 @@ class VeditorApp {
         // invocation must not clear the newer switch's in-flight state.
         if (mySeq === this._docSwitchSeq) {
           store.endDocSwitch();
-          this.updateCanvasCursors();
+          if (restoredStash) {
+            window.requestAnimationFrame(() => {
+              if (store.activeDocument?.id === targetDoc.id) {
+                this.updateCanvasCursors();
+              }
+            });
+          } else {
+            this.updateCanvasCursors();
+          }
           // One sync pass so center-page tracking matches the restored offset.
           viewportManager.handleScroll(true);
         }
@@ -3485,6 +3517,7 @@ class VeditorApp {
     // Wheel zoom: Ctrl + Wheel (or trackpad pinch to zoom). Feeds the lag-free
     // preview; the real zoom commits once the gesture pauses.
     this._scrollContainer.addEventListener('wheel', (e) => {
+      this.cancelTouchKineticScroll();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         this._singlePageEdgeScroller.reset();
@@ -3577,25 +3610,26 @@ class VeditorApp {
         }
         // Pen priority: a pressed stylus wins over any touch contact that
         // landed first (resting palm/fingers may already be panning or even
-        // drawing). Latch those touch ids as palms for their whole lifetime,
-        // cancel a touch-driven stroke, and drop any touch pan/gesture so
-        // the palm can never jerk the page or inject points mid-stroke.
+        // drawing). Revert any brief pre-pen wrist-settle pan jitter, latch
+        // those touch ids as palms for their whole lifetime, cancel any
+        // touch-driven stroke, and drop touch pan/gesture cleanly.
         const penPressed =
           e.button === 0 || e.button === 5 || (e.buttons & 1) !== 0 || (e.buttons & 32) !== 0;
+        if (this._handPan?.isTouchPan) {
+          this.revertPrePenTouchPanIfJitter(performance.now());
+          if (store.toolSettings.palmRejectionEnabled) {
+            palmRejection.rejectTouchIds([this._handPan.pointerId]);
+          }
+          this.endHandPan(false);
+        }
         if (penPressed) {
           if (store.toolSettings.palmRejectionEnabled) {
             palmRejection.rejectTouchIds(gestureEngine.getTouchIds());
-            if (this._handPan?.isTouchPan) {
-              palmRejection.rejectTouchIds([this._handPan.pointerId]);
-            }
           }
           if (pointerHandler.activePointerType === 'touch') {
             pointerHandler.cancelActiveStroke();
             this.repaintAllRenderedAnnotations();
           }
-        }
-        if (this._handPan?.isTouchPan) {
-          this.endHandPan();
         }
         if (gestureEngine.activeTouchCount > 0) {
           gestureEngine.reset();
@@ -3603,7 +3637,14 @@ class VeditorApp {
         return;
       }
       if (e.pointerType !== 'touch') return;
+      this.cancelTouchKineticScroll();
       if (isInteractiveTouchTarget(e.target) || isOnScrollContainerScrollbar(e)) return;
+
+      if (this._postPinchIgnoredTouchIds.has(e.pointerId)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
 
       const palmRejected =
         store.toolSettings.palmRejectionEnabled &&
@@ -3622,7 +3663,7 @@ class VeditorApp {
         const hadLiftedDrag = activePage >= 0 && Boolean(pointerHandler.getSelectDragExcludedIds(activePage));
         pointerHandler.cancelActiveStroke();
         if (hadLiftedDrag) this.repaintAllRenderedAnnotations();
-        this.endHandPan();
+        this.endHandPan(false);
         this.hideFloatingToolCursor();
         e.preventDefault();
         e.stopPropagation();
@@ -3639,6 +3680,7 @@ class VeditorApp {
         try {
           this._scrollContainer.setPointerCapture(e.pointerId);
         } catch (_) {}
+        const now = performance.now();
         this._handPan = {
           pointerId: e.pointerId,
           startX: e.clientX,
@@ -3647,15 +3689,19 @@ class VeditorApp {
           scrollT: this._scrollContainer.scrollTop,
           canvas: this._scrollContainer,
           isTouchPan: true,
-          moved: false
+          moved: false,
+          startedAt: now,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          lastMoveAt: now,
+          vx: 0,
+          vy: 0
         };
       }
     }, { capture: true });
 
     // Feed every stylus move (hover + pressed) into palm rejection so the
-    // hover/activity windows stay live. Previously only down/up events were
-    // registered, so hover-based palm rejection went stale 320ms after the
-    // last click and a resting palm could slip through while the pen hovered.
+    // hover/activity windows stay live, and clear any brief pre-pen palm pan.
     this._scrollContainer.addEventListener('pointermove', (e) => {
       if (
         (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
@@ -3663,14 +3709,24 @@ class VeditorApp {
         store.activeDocument
       ) {
         palmRejection.registerPointer(e);
+        if (this._handPan?.isTouchPan) {
+          this.revertPrePenTouchPanIfJitter(performance.now());
+          palmRejection.rejectTouchIds([this._handPan.pointerId]);
+          this.endHandPan(false);
+        }
       }
     }, { capture: true });
 
-    this._scrollContainer.addEventListener('pointermove', (e) => {
+    // Window-level capture for 2-finger pinch/pan moves so fingers drifting over
+    // toolbars or viewport edges never drop a mid-gesture move.
+    window.addEventListener('pointermove', (e) => {
       if (!store.activeDocument || e.pointerType !== 'touch') return;
-      // Latched palm contacts are dead until they lift: swallow their moves
-      // before they can pan, zoom, or reach the canvas stroke handler.
       if (store.toolSettings.palmRejectionEnabled && palmRejection.isTouchRejected(e.pointerId)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (this._postPinchIgnoredTouchIds.has(e.pointerId)) {
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -3682,33 +3738,45 @@ class VeditorApp {
           e.preventDefault();
           e.stopPropagation();
         }
-        return;
       }
+    }, { capture: true });
+
+    this._scrollContainer.addEventListener('pointermove', (e) => {
+      if (!store.activeDocument || e.pointerType !== 'touch') return;
       if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId && this._handPan.canvas === this._scrollContainer) {
         e.preventDefault();
-        const dx = e.clientX - this._handPan.startX;
-        const dy = e.clientY - this._handPan.startY;
-        if (Math.hypot(dx, dy) > 4) this._handPan.moved = true;
-        if (this.maybeFlipSinglePageOnHandPan(dx, dy, e.pointerId)) {
-          return;
-        }
-        this._scrollContainer.scrollLeft = this._handPan.scrollL - dx;
-        this._scrollContainer.scrollTop = this._handPan.scrollT - dy;
+        this.applyHandPanMove(e.clientX, e.clientY, e.pointerId);
       }
     }, { capture: true });
 
     const handleGlobalTouchEnd = (e: PointerEvent) => {
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
+        if (store.toolSettings.palmRejectionEnabled) {
+          palmRejection.registerPointer(e);
+        }
+        return;
+      }
       if (e.pointerType !== 'touch') return;
+      if (store.toolSettings.palmRejectionEnabled) {
+        palmRejection.registerPointer(e);
+      }
+      if (this._postPinchIgnoredTouchIds.delete(e.pointerId)) {
+        gestureEngine.handlePointerUp(e);
+        return;
+      }
       const wasTracked = gestureEngine.hasTouch(e.pointerId);
       const wasGesture = gestureEngine.isGestureActive;
       if (wasTracked) {
         gestureEngine.handlePointerUp(e);
         if (wasGesture) {
           if (!gestureEngine.isGestureActive) {
+            for (const remainingId of gestureEngine.getTouchIds()) {
+              this._postPinchIgnoredTouchIds.add(remainingId);
+            }
             this.commitZoomPreview();
           }
           if (this._handPan && this._handPan.isTouchPan && e.pointerId === this._handPan.pointerId) {
-            this.endHandPan();
+            this.endHandPan(false);
           }
           e.preventDefault();
           e.stopPropagation();
@@ -3722,12 +3790,15 @@ class VeditorApp {
           !this._handPan.canvas.isConnected ||
           e.target !== this._handPan.canvas
         ) {
-          this.endHandPan();
+          this.endHandPan(e.type === 'pointerup');
         }
       }
     };
     window.addEventListener('pointerup', handleGlobalTouchEnd, { capture: true });
     window.addEventListener('pointercancel', handleGlobalTouchEnd, { capture: true });
+    window.addEventListener('veditor:cancel-kinetic-scroll', () => {
+      this.cancelTouchKineticScroll();
+    });
 
     // Refresh High-DPI Viewport Chunk when panning/scrolling at high zoom:
     // deadzone hysteresis avoids reallocating or repainting chunks while the
@@ -4868,34 +4939,48 @@ class VeditorApp {
           this.scheduleZoomCommit();
           return;
         }
-        this._scrollContainer.scrollLeft -= dx;
-        this._scrollContainer.scrollTop -= dy;
-        const doc = store.activeDocument;
-        if (
-          store.viewMode === 'single' &&
-          doc &&
-          !store.isDocSwitching &&
-          !this._isZoomGestureActive
-        ) {
-          const decision = this._singlePageEdgeScroller.evaluateWheel({
-            now: performance.now(),
-            deltaX: -dx,
-            deltaY: -dy,
-            deltaMode: 0,
-            source: 'pan',
-            scrollTop: this._scrollContainer.scrollTop,
-            scrollHeight: this._scrollContainer.scrollHeight,
-            clientHeight: this._scrollContainer.clientHeight,
-            activePageIndex: store.activePageIndex,
-            pageCount: doc.pageCount
+        if (!this._twoFingerPanPendingDelta) {
+          this._twoFingerPanPendingDelta = { dx, dy };
+        } else {
+          this._twoFingerPanPendingDelta.dx += dx;
+          this._twoFingerPanPendingDelta.dy += dy;
+        }
+        if (this._twoFingerPanRafId === null) {
+          this._twoFingerPanRafId = window.requestAnimationFrame(() => {
+            this._twoFingerPanRafId = null;
+            const d = this._twoFingerPanPendingDelta;
+            this._twoFingerPanPendingDelta = null;
+            if (!d) return;
+            this._scrollContainer.scrollLeft -= d.dx;
+            this._scrollContainer.scrollTop -= d.dy;
+            const doc = store.activeDocument;
+            if (
+              store.viewMode === 'single' &&
+              doc &&
+              !store.isDocSwitching &&
+              !this._isZoomGestureActive
+            ) {
+              const decision = this._singlePageEdgeScroller.evaluateWheel({
+                now: performance.now(),
+                deltaX: -d.dx,
+                deltaY: -d.dy,
+                deltaMode: 0,
+                source: 'pan',
+                scrollTop: this._scrollContainer.scrollTop,
+                scrollHeight: this._scrollContainer.scrollHeight,
+                clientHeight: this._scrollContainer.clientHeight,
+                activePageIndex: store.activePageIndex,
+                pageCount: doc.pageCount
+              });
+              if (decision.action === 'flip' && typeof decision.targetPage === 'number') {
+                window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
+                viewportManager.scrollToPage(decision.targetPage, {
+                  behavior: 'auto',
+                  scrollToBottom: decision.direction === -1
+                });
+              }
+            }
           });
-          if (decision.action === 'flip' && typeof decision.targetPage === 'number') {
-            window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
-            viewportManager.scrollToPage(decision.targetPage, {
-              behavior: 'auto',
-              scrollToBottom: decision.direction === -1
-            });
-          }
         }
       }
     };
@@ -4955,6 +5040,7 @@ class VeditorApp {
           try {
             canvas.setPointerCapture(e.pointerId);
           } catch (_) {}
+          const now = performance.now();
           this._handPan = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -4964,7 +5050,13 @@ class VeditorApp {
             canvas,
             isTouchPan: true,
             pageIndex,
-            moved: false
+            moved: false,
+            startedAt: now,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            lastMoveAt: now,
+            vx: 0,
+            vy: 0
           };
           this.hideFloatingToolCursor();
           return;
@@ -5083,16 +5175,7 @@ class VeditorApp {
       }
       if (this._handPan && e.pointerId === this._handPan.pointerId) {
         e.preventDefault();
-        const dx = e.clientX - this._handPan.startX;
-        const dy = e.clientY - this._handPan.startY;
-        if (Math.hypot(dx, dy) > 4) {
-          this._handPan.moved = true;
-        }
-        if (this.maybeFlipSinglePageOnHandPan(dx, dy, e.pointerId)) {
-          return;
-        }
-        this._scrollContainer.scrollLeft = this._handPan.scrollL - dx;
-        this._scrollContainer.scrollTop = this._handPan.scrollT - dy;
+        this.applyHandPanMove(e.clientX, e.clientY, e.pointerId);
         return;
       }
       if (!pointerHandler.isPointerDown) {
@@ -5201,7 +5284,7 @@ class VeditorApp {
         try {
           canvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
-        this.endHandPan();
+        this.endHandPan(true);
         // Click (without dragging) on Hand tool follows a custom LinkAnnotation.
         if (!finishedPan.isTouchPan && !finishedPan.moved && store.activeTool === 'hand') {
           const point = pointerHandler.pagePointForEvent(e, canvas);
@@ -5275,7 +5358,7 @@ class VeditorApp {
         try {
           canvas.releasePointerCapture(e.pointerId);
         } catch (_) {}
-        this.endHandPan();
+        this.endHandPan(false);
         return;
       }
       e.preventDefault();
@@ -5445,7 +5528,7 @@ class VeditorApp {
     try {
       pan.canvas.releasePointerCapture(pointerId);
     } catch (_) {}
-    this.endHandPan();
+    this.endHandPan(false);
     window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
     viewportManager.scrollToPage(decision.targetPage, {
       behavior: 'auto',
@@ -5454,15 +5537,161 @@ class VeditorApp {
     return true;
   }
 
-  private endHandPan(): void {
+  private cancelTouchPanRaf(): void {
+    if (this._touchPanRafId !== null) {
+      window.cancelAnimationFrame(this._touchPanRafId);
+      this._touchPanRafId = null;
+    }
+    this._touchPanPendingScroll = null;
+    if (this._twoFingerPanRafId !== null) {
+      window.cancelAnimationFrame(this._twoFingerPanRafId);
+      this._twoFingerPanRafId = null;
+    }
+    this._twoFingerPanPendingDelta = null;
+  }
+
+  private cancelTouchKineticScroll(): void {
+    if (this._touchKineticRafId !== null) {
+      window.cancelAnimationFrame(this._touchKineticRafId);
+      this._touchKineticRafId = null;
+    }
+    if (this._scrollContainer.dataset.kineticScrolling === '1') {
+      delete this._scrollContainer.dataset.kineticScrolling;
+    }
+  }
+
+  private revertPrePenTouchPanIfJitter(now: number): void {
+    const pan = this._handPan;
+    if (!pan || !pan.isTouchPan) return;
+    const elapsed = now - (pan.startedAt ?? now);
+    const shifted = Math.hypot(
+      this._scrollContainer.scrollLeft - pan.scrollL,
+      this._scrollContainer.scrollTop - pan.scrollT
+    );
+    if (elapsed < 220 && shifted < 28) {
+      this.cancelTouchPanRaf();
+      this._scrollContainer.scrollLeft = pan.scrollL;
+      this._scrollContainer.scrollTop = pan.scrollT;
+    }
+  }
+
+  private applyHandPanMove(clientX: number, clientY: number, pointerId: number): void {
+    const pan = this._handPan;
+    if (!pan) return;
+    const dx = clientX - pan.startX;
+    const dy = clientY - pan.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (pan.isTouchPan) {
+      if (!pan.moved && dist < 6) {
+        return;
+      }
+      pan.moved = true;
+      const now = performance.now();
+      const dt = Math.max(1, now - (pan.lastMoveAt ?? now));
+      if (pan.lastX !== undefined && pan.lastY !== undefined && dt <= 90) {
+        const instVx = Math.max(-3.2, Math.min(3.2, (clientX - pan.lastX) / dt));
+        const instVy = Math.max(-3.2, Math.min(3.2, (clientY - pan.lastY) / dt));
+        pan.vx = (pan.vx ?? 0) * 0.45 + instVx * 0.55;
+        pan.vy = (pan.vy ?? 0) * 0.45 + instVy * 0.55;
+      }
+      pan.lastX = clientX;
+      pan.lastY = clientY;
+      pan.lastMoveAt = now;
+
+      if (this.maybeFlipSinglePageOnHandPan(dx, dy, pointerId)) {
+        return;
+      }
+
+      this._touchPanPendingScroll = { left: pan.scrollL - dx, top: pan.scrollT - dy };
+      if (this._touchPanRafId === null) {
+        this._touchPanRafId = window.requestAnimationFrame(() => {
+          this._touchPanRafId = null;
+          const next = this._touchPanPendingScroll;
+          this._touchPanPendingScroll = null;
+          if (!next) return;
+          this._scrollContainer.scrollLeft = next.left;
+          this._scrollContainer.scrollTop = next.top;
+        });
+      }
+      return;
+    }
+
+    if (dist > 4) pan.moved = true;
+    if (this.maybeFlipSinglePageOnHandPan(dx, dy, pointerId)) {
+      return;
+    }
+    this._scrollContainer.scrollLeft = pan.scrollL - dx;
+    this._scrollContainer.scrollTop = pan.scrollT - dy;
+  }
+
+  private startTouchKineticScroll(vxPxPerMs: number, vyPxPerMs: number): void {
+    this.cancelTouchKineticScroll();
+    if (store.appSettings.smoothScroll === false) return;
+    if (Math.hypot(vxPxPerMs, vyPxPerMs) < 0.14) return;
+    let vx = vxPxPerMs;
+    let vy = vyPxPerMs;
+    let lastTs = performance.now();
+    this._scrollContainer.dataset.kineticScrolling = '1';
+
+    const step = (ts: number) => {
+      const dt = Math.min(34, Math.max(1, ts - lastTs));
+      lastTs = ts;
+      if (!store.activeDocument || store.isDocSwitching || this._isZoomGestureActive) {
+        this.cancelTouchKineticScroll();
+        return;
+      }
+      const prevLeft = this._scrollContainer.scrollLeft;
+      const prevTop = this._scrollContainer.scrollTop;
+      this._scrollContainer.scrollLeft = prevLeft - vx * dt;
+      this._scrollContainer.scrollTop = prevTop - vy * dt;
+
+      const decay = Math.pow(0.92, dt / 16.67);
+      vx *= decay;
+      vy *= decay;
+
+      const moved =
+        Math.abs(this._scrollContainer.scrollLeft - prevLeft) > 0.25 ||
+        Math.abs(this._scrollContainer.scrollTop - prevTop) > 0.25;
+      if (!moved || Math.hypot(vx, vy) < 0.03) {
+        this.cancelTouchKineticScroll();
+        if (store.activeDocument && !store.isDocSwitching && !this._isZoomGestureActive) {
+          viewportManager.handleScroll(true);
+          this.updateVisiblePageChunks(true, false);
+        }
+        return;
+      }
+      this._touchKineticRafId = window.requestAnimationFrame(step);
+    };
+    this._touchKineticRafId = window.requestAnimationFrame(step);
+  }
+
+  private endHandPan(allowKinetic: boolean = false): void {
     const pan = this._handPan;
     if (!pan) return;
     this._handPan = null;
+    if (this._touchPanPendingScroll) {
+      this._scrollContainer.scrollLeft = this._touchPanPendingScroll.left;
+      this._scrollContainer.scrollTop = this._touchPanPendingScroll.top;
+    }
+    this.cancelTouchPanRaf();
     try {
       if (pan.canvas.hasPointerCapture?.(pan.pointerId)) {
         pan.canvas.releasePointerCapture(pan.pointerId);
       }
     } catch (_) {}
+    if (pan.isTouchPan) {
+      if (
+        allowKinetic &&
+        pan.moved &&
+        store.viewMode !== 'single' &&
+        pan.lastMoveAt !== undefined &&
+        performance.now() - pan.lastMoveAt < 85
+      ) {
+        this.startTouchKineticScroll(pan.vx ?? 0, pan.vy ?? 0);
+      }
+      return;
+    }
     this.updateCanvasCursors();
   }
 

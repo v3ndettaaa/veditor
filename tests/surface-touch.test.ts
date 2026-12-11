@@ -29,22 +29,22 @@ describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
     vi.useRealTimers();
   });
 
-  it('PalmRejectionEngine accepts Surface HID fingertip sizes (up to 56px) and rejects palms (> 56px)', () => {
+  it('PalmRejectionEngine accepts normal fingertip sizes and rejects oversized palm/wrist contacts', () => {
     const palm = new PalmRejectionEngine();
 
     expect(palm.registerPointer(makePointer({ pointerId: 1, pointerType: 'touch', width: 24, height: 24 }))).toBe(false);
-    expect(palm.registerPointer(makePointer({ pointerId: 2, pointerType: 'touch', width: 44, height: 48 }))).toBe(false);
-    expect(palm.registerPointer(makePointer({ pointerId: 3, pointerType: 'touch', width: 56, height: 56 }))).toBe(false);
+    expect(palm.registerPointer(makePointer({ pointerId: 2, pointerType: 'touch', width: 38, height: 42 }))).toBe(false);
 
-    // Resting palm / wrist contact > 56px is rejected
-    expect(palm.registerPointer(makePointer({ pointerId: 4, pointerType: 'touch', width: 60, height: 40 }))).toBe(true);
-    expect(palm.registerPointer(makePointer({ pointerId: 5, pointerType: 'touch', width: 32, height: 64 }))).toBe(true);
+    // Resting palm / wrist contact (> 48px or area > 1800 px^2) is rejected
+    expect(palm.registerPointer(makePointer({ pointerId: 3, pointerType: 'touch', width: 45, height: 45 }))).toBe(true);
+    expect(palm.registerPointer(makePointer({ pointerId: 4, pointerType: 'touch', width: 52, height: 32 }))).toBe(true);
+    expect(palm.registerPointer(makePointer({ pointerId: 5, pointerType: 'touch', width: 32, height: 56 }))).toBe(true);
   });
 
-  it('PalmRejectionEngine tracks active stylus press/hover and releases after cooldown', () => {
+  it('PalmRejectionEngine rejects touch while stylus hovers stationary and releases after pointerleave + cooldown', () => {
     const palm = new PalmRejectionEngine();
 
-    // Hovering stylus blocks resting palm touch
+    // Hovering stylus blocks resting palm touch even if stationary
     expect(palm.registerPointer(makePointer({
       pointerId: 10,
       pointerType: 'pen',
@@ -53,9 +53,19 @@ describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
     }))).toBe(false);
     expect(palm.registerPointer(makePointer({ pointerId: 11, pointerType: 'touch', width: 28, height: 28 }))).toBe(true);
 
-    // Hover expires after 350ms
+    // Stationary hovering stylus still rejects after 350ms while pen remains present
     vi.advanceTimersByTime(350);
-    expect(palm.registerPointer(makePointer({ pointerId: 12, pointerType: 'touch', width: 28, height: 28 }))).toBe(false);
+    expect(palm.registerPointer(makePointer({ pointerId: 12, pointerType: 'touch', width: 28, height: 28 }))).toBe(true);
+
+    // Stylus leaves digitizer hover range; after hover cooldown elapses, touch works again
+    expect(palm.registerPointer(makePointer({
+      pointerId: 10,
+      pointerType: 'pen',
+      type: 'pointerleave',
+      buttons: 0
+    }))).toBe(false);
+    vi.advanceTimersByTime(350);
+    expect(palm.registerPointer(makePointer({ pointerId: 121, pointerType: 'touch', width: 28, height: 28 }))).toBe(false);
 
     // Active stylus press blocks touch even beyond 1s while nib is down
     expect(palm.registerPointer(makePointer({

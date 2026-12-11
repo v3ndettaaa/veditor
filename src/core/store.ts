@@ -220,7 +220,7 @@ class StateStore {
     toolbarEdgeBar: false,
     toolbarPopoverTrigger: 'double-click',
     windowControlsMode: 'auto',
-    tabDisplayMode: 'standard',
+    tabDisplayMode: 'auto',
     customPalette: [],
     removedDefaultColors: [],
     checkUpdatesOnStartup: true
@@ -331,11 +331,10 @@ class StateStore {
           }
           this._appSettings = { ...this._appSettings, ...parsed } as AppSettings;
           if (
-            this._appSettings.tabDisplayMode !== 'standard' &&
-            this._appSettings.tabDisplayMode !== 'compact' &&
-            this._appSettings.tabDisplayMode !== 'minimal'
+            this._appSettings.tabDisplayMode !== 'auto' &&
+            this._appSettings.tabDisplayMode !== 'dropdown'
           ) {
-            this._appSettings.tabDisplayMode = 'standard';
+            this._appSettings.tabDisplayMode = 'auto';
           }
         }
       }
@@ -1199,7 +1198,7 @@ class StateStore {
       toolbarFloatPos: undefined,
       toolbarPopoverTrigger: 'double-click',
       windowControlsMode: 'auto',
-      tabDisplayMode: 'standard',
+      tabDisplayMode: 'auto',
       customPalette: [],
       removedDefaultColors: [],
       checkUpdatesOnStartup: true

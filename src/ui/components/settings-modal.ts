@@ -680,11 +680,11 @@ export class SettingsModalComponent {
       });
     });
 
-    // Header tab display mode (Standard / Compact / Icons)
+    // Header tab display mode (Auto side-by-side / Always pull-down menu)
     this._container.querySelectorAll<HTMLElement>('[data-set-tab-display]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.getAttribute('data-set-tab-display') as AppSettings['tabDisplayMode'] | null;
-        if (mode === 'standard' || mode === 'compact' || mode === 'minimal') {
+        if (mode === 'auto' || mode === 'dropdown') {
           store.updateAppSettings({ tabDisplayMode: mode });
         }
       });

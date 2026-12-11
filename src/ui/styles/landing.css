@@ -681,6 +681,163 @@ body.theme-light .shelf-app {
 }
 
 /* ==========================================================================
+   Sticky Sidebar Library Folder Card (Desktop)
+   ========================================================================== */
+
+.shelf-library-footer {
+  flex-shrink: 0;
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px solid var(--shelf-border);
+}
+
+.shelf-library-footer[hidden] {
+  display: none;
+}
+
+.shelf-library-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--shelf-hover-wash);
+  border: 1px solid var(--shelf-border);
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.shelf-library-card:hover {
+  border-color: var(--shelf-border-strong);
+}
+
+.shelf-library-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.shelf-library-card-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-library-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shelf-ink-faint);
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.shelf-library-card.is-linked .shelf-library-dot {
+  background: #10b981;
+  opacity: 1;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.shelf-library-card.is-syncing .shelf-library-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.shelf-library-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.shelf-library-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--shelf-ink-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.shelf-library-icon-btn:hover:not(:disabled) {
+  background: var(--shelf-active-wash);
+  color: var(--shelf-ink);
+}
+
+.shelf-library-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.shelf-library-icon-btn.is-spinning svg {
+  animation: shelfLibrarySpin 0.9s linear infinite;
+}
+
+@keyframes shelfLibrarySpin {
+  to { transform: rotate(360deg); }
+}
+
+.shelf-library-path-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--shelf-border);
+  background: var(--shelf-sidebar-bg);
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.shelf-library-path-btn:hover {
+  border-color: var(--shelf-border-strong);
+  background: var(--shelf-active-wash);
+}
+
+.shelf-library-card.is-unlinked .shelf-library-path-btn {
+  border-style: dashed;
+  color: var(--shelf-ink-muted);
+}
+
+.shelf-library-folder-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.shelf-library-card.is-unlinked .shelf-library-folder-icon {
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-library-path-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
    Right Main Document Shelf Stage
    ========================================================================== */
 

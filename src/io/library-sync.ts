@@ -1,9 +1,12 @@
 import { PDFFolder, RecentDocItem } from '../core/types';
+import { store } from '../core/store';
 import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, nativeReadFile, FileNode } from './native-fs';
 import { getFolders, saveFolders, getRecentDocuments, saveRecentDocument, updateRecentThumbnail, getStorageSafe } from './storage';
 import { renderPdfTemplateThumbnail } from './pdf-templates';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
+const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
+const MAX_THUMBNAILS_PER_BATCH = 16;
 
 const FOLDER_PALETTE = [
   '#3b82f6', // blue
@@ -42,14 +45,32 @@ export interface SyncOptions {
 let isSyncRunning = false;
 let stopThumbnailQueue = false;
 let isThumbnailQueueRunning = false;
+const failedThumbnailPaths = new Set<string>();
 
 export function stopBackgroundThumbnailQueue(): void {
   stopThumbnailQueue = true;
 }
 
+export function isLibrarySyncRunning(): boolean {
+  return isSyncRunning;
+}
+
+function yieldForIdle(delayMs: number): Promise<void> {
+  return new Promise(resolve => {
+    window.setTimeout(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+      if (typeof ric === 'function') {
+        ric(() => resolve(), { timeout: 600 });
+      } else {
+        resolve();
+      }
+    }, delayMs);
+  });
+}
+
 /**
- * Lazy background thumbnail processor: processes one PDF at a time with yielding
- * to ensure zero UI lag, low CPU, and minimal memory usage.
+ * Lazy background thumbnail processor: processes one PDF at a time during idle
+ * frames, stops immediately when a document is opened, and caps per-run work.
  */
 async function processBackgroundThumbnails(
   pendingDocs: Array<{ id: string; filePath: string }>,
@@ -62,30 +83,38 @@ async function processBackgroundThumbnails(
     }
   }
 
+  if (store.activeDocument !== null) return;
+
   stopThumbnailQueue = false;
   isThumbnailQueueRunning = true;
 
   try {
+    let processed = 0;
     for (const item of pendingDocs) {
-      if (stopThumbnailQueue) break;
+      if (stopThumbnailQueue || store.activeDocument !== null) break;
+      if (failedThumbnailPaths.has(item.filePath)) continue;
+      if (processed >= MAX_THUMBNAILS_PER_BATCH) break;
 
-      // Yield event loop between files so the UI remains 100% fluid at 60/120fps
-      await new Promise(r => setTimeout(r, 70));
-      if (stopThumbnailQueue) break;
+      await yieldForIdle(250);
+      if (stopThumbnailQueue || store.activeDocument !== null) break;
 
       try {
         const bytes = await nativeReadFile(item.filePath);
-        if (stopThumbnailQueue) break;
+        if (stopThumbnailQueue || store.activeDocument !== null) break;
 
-        // Skip massive files (> 35MB) in background queue to prevent memory spikes
-        if (bytes && bytes.byteLength > 0 && bytes.byteLength <= 35 * 1024 * 1024) {
-          const thumb = await renderPdfTemplateThumbnail(bytes, 240);
-          if (thumb && !stopThumbnailQueue) {
-            await updateRecentThumbnail(item.id, thumb);
-            onThumbnailReady?.(item.id, thumb);
-          }
+        if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_THUMBNAIL_BYTES) {
+          failedThumbnailPaths.add(item.filePath);
+          continue;
         }
+
+        const thumb = await renderPdfTemplateThumbnail(bytes, 240);
+        if (thumb && !stopThumbnailQueue) {
+          await updateRecentThumbnail(item.id, thumb);
+          onThumbnailReady?.(item.id, thumb);
+        }
+        processed++;
       } catch (err) {
+        failedThumbnailPaths.add(item.filePath);
         console.warn('Could not generate background thumbnail for:', item.filePath, err);
       }
     }
@@ -95,15 +124,15 @@ async function processBackgroundThumbnails(
 }
 
 /**
- * Lightweight, instant library synchronization:
- * Rapidly indexes directory hierarchy and book records without blocking the UI,
- * then lazily generates book cover thumbnails in the background.
+ * Lightweight, incremental library synchronization:
+ * Only persists folders and documents that actually changed, and lazily generates
+ * cover thumbnails while idle on the landing page.
  */
-export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
+export async function syncLibraryFolder(options?: SyncOptions): Promise<{ changed: boolean }> {
   const rootPath = getStoredLibraryFolderPath();
-  if (!rootPath) return;
+  if (!rootPath) return { changed: false };
 
-  if (isSyncRunning) return;
+  if (isSyncRunning) return { changed: false };
   isSyncRunning = true;
 
   options?.onStatus?.('Scanning library folder...', true);
@@ -112,7 +141,7 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
     const tree = await nativeBuildFileTree(rootPath);
     if (!tree) {
       options?.onStatus?.('Library scan failed', false);
-      return;
+      return { changed: false };
     }
 
     const existingFolders = await getFolders();
@@ -129,11 +158,11 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
     }
 
     const updatedFolders: PDFFolder[] = [...existingFolders];
-    const updatedDocs: RecentDocItem[] = [...existingDocs];
+    const dirtyDocs: RecentDocItem[] = [];
     const docsNeedingThumbnail: Array<{ id: string; filePath: string }> = [];
+    let foldersChanged = false;
 
-    // Pure metadata tree crawl (sub-millisecond speed)
-    async function processNode(node: FileNode, parentFolderId: string | null) {
+    const processNode = (node: FileNode, parentFolderId: string | null) => {
       if (node.isDirectory) {
         let folder = folderMapByPath.get(node.path);
         if (!folder) {
@@ -150,18 +179,21 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
           };
           updatedFolders.push(folder);
           folderMapByPath.set(node.path, folder);
+          foldersChanged = true;
         } else {
           if (folder.name !== node.name) {
             folder.name = node.name;
+            foldersChanged = true;
           }
           if (folder.parentId !== parentFolderId) {
             folder.parentId = parentFolderId;
+            foldersChanged = true;
           }
         }
 
         if (node.children && folder) {
           for (const child of node.children) {
-            await processNode(child, folder.id);
+            processNode(child, folder.id);
           }
         }
       } else if (node.name.toLowerCase().endsWith('.pdf')) {
@@ -179,50 +211,63 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<void> {
             thumbnailDataUrl: '',
             starred: false
           };
-          updatedDocs.push(doc);
           docMapByPath.set(node.path, doc);
-          docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
+          dirtyDocs.push(doc);
+          if (!failedThumbnailPaths.has(node.path)) {
+            docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
+          }
         } else {
+          let docDirty = false;
           if (doc.folderId !== parentFolderId) {
             doc.folderId = parentFolderId;
+            docDirty = true;
           }
           const baseName = node.name.replace(/\.[^/.]+$/, '');
           if (!doc.name || doc.name === node.name) {
             doc.name = baseName;
+            docDirty = true;
           }
-          if (!doc.thumbnailDataUrl) {
+          if (docDirty) {
+            dirtyDocs.push(doc);
+          }
+          if (!doc.thumbnailDataUrl && !failedThumbnailPaths.has(node.path)) {
             docsNeedingThumbnail.push({ id: doc.id, filePath: node.path });
           }
         }
       }
-    }
+    };
 
     if (tree.children) {
       for (const child of tree.children) {
-        await processNode(child, null);
+        processNode(child, null);
       }
     }
 
-    await saveFolders(updatedFolders);
-    for (const d of updatedDocs) {
+    if (foldersChanged) {
+      await saveFolders(updatedFolders);
+    }
+    for (const d of dirtyDocs) {
       await saveRecentDocument(d);
     }
 
+    const changed = foldersChanged || dirtyDocs.length > 0;
     options?.onStatus?.('Library synced successfully', false);
 
-    // Launch lazy background thumbnail generation without blocking import
-    if (docsNeedingThumbnail.length > 0) {
+    if (docsNeedingThumbnail.length > 0 && store.activeDocument === null) {
       void processBackgroundThumbnails(docsNeedingThumbnail, options?.onThumbnailReady);
     }
+
+    return { changed };
   } catch (err) {
     console.error('Library synchronization error:', err);
     options?.onStatus?.('Sync failed: ' + (err instanceof Error ? err.message : String(err)), false);
+    return { changed: false };
   } finally {
     isSyncRunning = false;
   }
 }
 
-let debounceTimer: any = null;
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function initLibraryWatcherAutoSync(onTriggerSync: () => void): () => void {
   const rootPath = getStoredLibraryFolderPath();
@@ -233,12 +278,16 @@ export function initLibraryWatcherAutoSync(onTriggerSync: () => void): () => voi
   const unlisten = onNativeLibraryFsEvent(() => {
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
+      debounceTimer = null;
       onTriggerSync();
     }, 1500);
   });
 
   return () => {
-    if (debounceTimer) clearTimeout(debounceTimer);
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
     unlisten();
   };
 }

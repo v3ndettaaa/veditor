@@ -45,6 +45,8 @@ import { t, tr } from '../i18n';
 import { resolveEffectiveTheme } from '../theme';
 import { isFullscreen, toggleFullscreen } from '../fullscreen';
 import { showToast } from './toast';
+import { isDesktop } from '../../core/platform';
+import { openContextMenu, type MenuEntry } from './context-menu';
 import {
   ShelfView,
   LibraryViewMode,
@@ -142,23 +144,33 @@ export class LandingPageComponent {
   private _hasAnimatedShelf: boolean = false;
   private _onDocKeyDownBound: (e: KeyboardEvent) => void;
   private _onDocPointerDownBound: (e: PointerEvent) => void;
+  private _onFullscreenSyncBound: () => void;
+  private _unsubWatcher: (() => void) | null = null;
+  private _isLibrarySyncing: boolean = false;
 
   constructor(container: HTMLElement, callbacks: LandingPageCallbacks) {
     this._container = container;
     this._callbacks = callbacks;
     this.loadPreferences();
 
-    initLibraryWatcherAutoSync(() => {
-      void syncLibraryFolder({
-        onStatus: (msg) => {
-          showToast(msg, 'info');
-          void this.render();
-        },
-        onThumbnailReady: (docId, thumb) => {
-          this.applyThumbnailUpdate(docId, thumb);
-        }
+    if (!this.isCompactHost()) {
+      this._unsubWatcher = initLibraryWatcherAutoSync(() => {
+        if (store.activeDocument !== null) return;
+        this._isLibrarySyncing = true;
+        this.renderLibraryFooter();
+        void syncLibraryFolder({
+          onThumbnailReady: (docId, thumb) => {
+            this.applyThumbnailUpdate(docId, thumb);
+          }
+        }).then((res) => {
+          this._isLibrarySyncing = false;
+          this.renderLibraryFooter();
+          if (res.changed && !store.activeDocument && this._container.isConnected) {
+            void this.render();
+          }
+        });
       });
-    });
+    }
 
     this._onDocKeyDownBound = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -214,13 +226,23 @@ export class LandingPageComponent {
       }
     });
 
-    const onFullscreenSync = () => {
+    this._onFullscreenSyncBound = () => {
       if (this._container.isConnected && this._container.querySelector('#shelf-header')) {
         this.renderStageHeader();
       }
     };
-    document.addEventListener('fullscreenchange', onFullscreenSync);
-    window.addEventListener('veditor:fullscreenchange', onFullscreenSync);
+    document.addEventListener('fullscreenchange', this._onFullscreenSyncBound);
+    window.addEventListener('veditor:fullscreenchange', this._onFullscreenSyncBound);
+  }
+
+  public destroy(): void {
+    this._unsubWatcher?.();
+    this._unsubWatcher = null;
+    stopBackgroundThumbnailQueue();
+    document.removeEventListener('keydown', this._onDocKeyDownBound);
+    document.removeEventListener('pointerdown', this._onDocPointerDownBound);
+    document.removeEventListener('fullscreenchange', this._onFullscreenSyncBound);
+    window.removeEventListener('veditor:fullscreenchange', this._onFullscreenSyncBound);
   }
 
   private loadPreferences(): void {
@@ -365,6 +387,7 @@ export class LandingPageComponent {
           </div>
 
           <div class="shelf-sidebar-scroll" id="shelf-sidebar-dynamic"></div>
+          <div class="shelf-library-footer" id="shelf-library-footer"></div>
         </aside>
 
         <!-- Right Main Document Shelf Stage -->
@@ -531,76 +554,9 @@ export class LandingPageComponent {
           </button>
         </div>
       </div>
-
-      <div class="shelf-sidebar-library-sync" style="padding: 12px 16px; border-top: 1px solid var(--border-color, rgba(0,0,0,0.06)); margin-top: auto;">
-        <div style="font-size: 11px; font-weight: 600; color: var(--text-muted, #888); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em;">${tr('Library Folder', 'پوشه کتابخانه')}</div>
-        <div style="font-size: 12px; color: var(--text-color, #333); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px;" title="${escapeHtml(getStoredLibraryFolderPath() || '')}">
-          ${escapeHtml(getStoredLibraryFolderPath() ? getStoredLibraryFolderPath()!.split(/[\\/]/).pop() || getStoredLibraryFolderPath()! : tr('None selected', 'انتخاب نشده'))}
-        </div>
-        <div style="display: flex; gap: 6px;">
-          <button type="button" id="sidebar-choose-library-btn" class="shelf-btn-secondary" style="flex: 1; padding: 6px 10px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border-color, #ccc); background: var(--bg-surface, #fff); cursor: pointer;">
-            ${tr('Select Folder', 'انتخاب پوشه')}
-          </button>
-          <button type="button" id="sidebar-sync-library-btn" class="shelf-btn-primary" style="padding: 6px 10px; font-size: 12px; border-radius: 6px; background: var(--primary-color, #3b82f6); color: #fff; border: none; cursor: pointer;" title="${tr('Sync Library', 'همگام‌سازی')}">
-            ${getIconSvg('refresh', 14, 2)}
-          </button>
-        </div>
-        <button type="button" id="sidebar-clear-library-btn" class="shelf-btn-danger" style="width: 100%; margin-top: 8px; padding: 6px 10px; font-size: 11.5px; border-radius: 6px; background: rgba(239, 68, 68, 0.08); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.2); cursor: pointer;">
-          ${tr('Clear Library Data', 'پاک کردن کتابخانه')}
-        </button>
-      </div>
     `;
 
-    dynamicEl.querySelector<HTMLButtonElement>('#sidebar-choose-library-btn')?.addEventListener('click', async () => {
-      const picked = await nativePickDirectory();
-      if (picked) {
-        await setStoredLibraryFolderPath(picked);
-        showToast(tr('Library folder set. Syncing...', 'پوشه کتابخانه تنظیم شد. در حال همگام‌سازی...'), 'success');
-        await syncLibraryFolder({
-          onStatus: (msg) => {
-            showToast(msg, 'info');
-          },
-          onThumbnailReady: (docId, thumb) => {
-            this.applyThumbnailUpdate(docId, thumb);
-          }
-        });
-        await this.render();
-      }
-    });
-
-    dynamicEl.querySelector<HTMLButtonElement>('#sidebar-sync-library-btn')?.addEventListener('click', async () => {
-      const current = getStoredLibraryFolderPath();
-      if (!current) {
-        const picked = await nativePickDirectory();
-        if (!picked) return;
-        await setStoredLibraryFolderPath(picked);
-      }
-      showToast(tr('Syncing library folder...', 'در حال همگام‌سازی پوشه کتابخانه...'), 'info');
-      await syncLibraryFolder({
-        onStatus: (msg) => {
-          showToast(msg, 'info');
-        },
-        onThumbnailReady: (docId, thumb) => {
-          this.applyThumbnailUpdate(docId, thumb);
-        }
-      });
-      await this.render();
-      showToast(tr('Library sync complete', 'همگام‌سازی کتابخانه کامل شد'), 'success');
-    });
-
-    dynamicEl.querySelector<HTMLButtonElement>('#sidebar-clear-library-btn')?.addEventListener('click', async () => {
-      const ok = await nativeConfirm(
-        tr('Are you sure you want to delete all books, categories, and library data? This cannot be undone.', 'آیا مطمئن هستید که می‌خواهید تمامی کتاب‌ها، دسته‌بندی‌ها و اطلاعات کتابخانه را پاک کنید؟ این عملیات قابل بازگشت نیست.'),
-        tr('Clear Library', 'پاک کردن کتابخانه'),
-        { danger: true, confirmLabel: tr('Delete All', 'حذف همه') }
-      );
-      if (!ok) return;
-      stopBackgroundThumbnailQueue();
-      await clearAllStorage();
-      await setStoredLibraryFolderPath(null);
-      showToast(tr('Library cleared successfully', 'کتابخانه با موفقیت پاک شد'), 'success');
-      await this.render();
-    });
+    this.renderLibraryFooter();
 
     dynamicEl.querySelectorAll<HTMLButtonElement>('[data-shelf-view]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -875,6 +831,176 @@ export class LandingPageComponent {
       this.syncSidebarClasses();
       this.openCreateFolderModal(null);
     });
+  }
+
+  private renderLibraryFooter(): void {
+    const footerEl = this._container.querySelector<HTMLElement>('#shelf-library-footer');
+    if (!footerEl) return;
+    if (!isDesktop()) {
+      footerEl.hidden = true;
+      footerEl.innerHTML = '';
+      return;
+    }
+    footerEl.hidden = false;
+
+    const currentPath = getStoredLibraryFolderPath();
+    const folderName = currentPath
+      ? currentPath.split(/[\\/]/).filter(Boolean).pop() || currentPath
+      : tr('Link a folder…', 'اتصال پوشه…');
+
+    footerEl.innerHTML = `
+      <div class="shelf-library-card ${currentPath ? 'is-linked' : 'is-unlinked'} ${this._isLibrarySyncing ? 'is-syncing' : ''}">
+        <div class="shelf-library-card-head">
+          <span class="shelf-library-card-label">
+            <span class="shelf-library-dot" aria-hidden="true"></span>
+            <span>${tr('Library Folder', 'پوشه کتابخانه')}</span>
+          </span>
+          <div class="shelf-library-actions">
+            <button
+              type="button"
+              id="sidebar-sync-library-btn"
+              class="shelf-library-icon-btn ${this._isLibrarySyncing ? 'is-spinning' : ''}"
+              title="${tr('Sync Library', 'همگام‌سازی پوشه')}"
+              aria-label="${tr('Sync Library', 'همگام‌سازی پوشه')}"
+              ${!currentPath || this._isLibrarySyncing ? 'disabled' : ''}
+            >
+              ${getIconSvg('refresh', 13, 1.9)}
+            </button>
+            <button
+              type="button"
+              id="sidebar-library-more-btn"
+              class="shelf-library-icon-btn"
+              title="${tr('Library folder options', 'گزینه‌های پوشه کتابخانه')}"
+              aria-label="${tr('Library folder options', 'گزینه‌های پوشه کتابخانه')}"
+            >
+              ${getIconSvg('moreHorizontal', 14, 1.9)}
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          id="sidebar-choose-library-btn"
+          class="shelf-library-path-btn"
+          title="${escapeHtml(currentPath || tr('Choose a folder on disk to sync PDFs', 'یک پوشه روی سیستم برای همگام‌سازی PDFها انتخاب کنید'))}"
+        >
+          <span class="shelf-library-folder-icon" aria-hidden="true">${getIconSvg('folder', 14, 1.8)}</span>
+          <span class="shelf-library-path-text" dir="auto">${escapeHtml(folderName)}</span>
+        </button>
+      </div>
+    `;
+
+    footerEl.querySelector<HTMLButtonElement>('#sidebar-choose-library-btn')?.addEventListener('click', () => {
+      void this.pickAndSyncLibraryFolder();
+    });
+
+    footerEl.querySelector<HTMLButtonElement>('#sidebar-sync-library-btn')?.addEventListener('click', () => {
+      void this.syncLinkedLibraryFolder();
+    });
+
+    footerEl.querySelector<HTMLButtonElement>('#sidebar-library-more-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const btn = e.currentTarget as HTMLElement;
+      const rect = btn.getBoundingClientRect();
+      const entries: MenuEntry[] = [
+        {
+          kind: 'action',
+          id: 'choose-folder',
+          label: currentPath ? tr('Change Folder…', 'تغییر پوشه…') : tr('Select Folder…', 'انتخاب پوشه…'),
+          icon: 'folder',
+          run: () => { void this.pickAndSyncLibraryFolder(); }
+        },
+        ...(currentPath ? [
+          {
+            kind: 'action' as const,
+            id: 'sync-now',
+            label: tr('Sync Now', 'همگام‌سازی'),
+            icon: 'refresh',
+            run: () => { void this.syncLinkedLibraryFolder(); }
+          },
+          {
+            kind: 'action' as const,
+            id: 'disconnect-folder',
+            label: tr('Disconnect Folder', 'قطع اتصال پوشه'),
+            icon: 'close',
+            run: async () => {
+              stopBackgroundThumbnailQueue();
+              await setStoredLibraryFolderPath(null);
+              this.renderLibraryFooter();
+              showToast(tr('Library folder disconnected', 'اتصال پوشه کتابخانه قطع شد'), 'info');
+            }
+          }
+        ] : []),
+        { kind: 'separator' },
+        {
+          kind: 'action',
+          id: 'clear-library',
+          label: tr('Clear Library Data', 'پاک کردن داده‌های کتابخانه'),
+          icon: 'trash',
+          danger: true,
+          run: () => { void this.clearAllLibraryData(); }
+        }
+      ];
+      openContextMenu(rect.left, rect.top - 8, entries);
+    });
+  }
+
+  private async pickAndSyncLibraryFolder(): Promise<void> {
+    const picked = await nativePickDirectory();
+    if (!picked) return;
+    await setStoredLibraryFolderPath(picked);
+    this._isLibrarySyncing = true;
+    this.renderLibraryFooter();
+    showToast(tr('Library folder set. Syncing…', 'پوشه کتابخانه تنظیم شد. در حال همگام‌سازی…'), 'info');
+    try {
+      await syncLibraryFolder({
+        onThumbnailReady: (docId, thumb) => {
+          this.applyThumbnailUpdate(docId, thumb);
+        }
+      });
+    } finally {
+      this._isLibrarySyncing = false;
+      await this.render();
+    }
+    showToast(tr('Library synced', 'همگام‌سازی کتابخانه انجام شد'), 'success');
+  }
+
+  private async syncLinkedLibraryFolder(): Promise<void> {
+    const current = getStoredLibraryFolderPath();
+    if (!current) {
+      await this.pickAndSyncLibraryFolder();
+      return;
+    }
+    if (this._isLibrarySyncing) return;
+    this._isLibrarySyncing = true;
+    this.renderLibraryFooter();
+    try {
+      const res = await syncLibraryFolder({
+        onThumbnailReady: (docId, thumb) => {
+          this.applyThumbnailUpdate(docId, thumb);
+        }
+      });
+      if (res.changed) {
+        await this.render();
+      }
+      showToast(tr('Library sync complete', 'همگام‌سازی کتابخانه کامل شد'), 'success');
+    } finally {
+      this._isLibrarySyncing = false;
+      this.renderLibraryFooter();
+    }
+  }
+
+  private async clearAllLibraryData(): Promise<void> {
+    const ok = await nativeConfirm(
+      tr('Are you sure you want to delete all books, categories, and library data? This cannot be undone.', 'آیا مطمئن هستید که می‌خواهید تمامی کتاب‌ها، دسته‌بندی‌ها و اطلاعات کتابخانه را پاک کنید؟ این عملیات قابل بازگشت نیست.'),
+      tr('Clear Library', 'پاک کردن کتابخانه'),
+      { danger: true, confirmLabel: tr('Delete All', 'حذف همه') }
+    );
+    if (!ok) return;
+    stopBackgroundThumbnailQueue();
+    await clearAllStorage();
+    await setStoredLibraryFolderPath(null);
+    showToast(tr('Library cleared successfully', 'کتابخانه با موفقیت پاک شد'), 'success');
+    await this.render();
   }
 
   private getActiveViewTitle(): string {
@@ -2022,7 +2148,10 @@ export class LandingPageComponent {
     pop.querySelector<HTMLButtonElement>('[data-pop-open-doc]')?.addEventListener('click', async (e) => {
       const docId = (e.currentTarget as HTMLElement).getAttribute('data-pop-open-doc');
       close();
-      if (docId) await this._callbacks.onOpenRecent(docId);
+      if (docId) {
+        stopBackgroundThumbnailQueue();
+        await this._callbacks.onOpenRecent(docId);
+      }
     });
 
     pop.querySelector<HTMLButtonElement>('[data-pop-star-doc]')?.addEventListener('click', (e) => {
@@ -3190,6 +3319,7 @@ export class LandingPageComponent {
           showToast(tr('Restore this document from Trash to open it', 'برای باز کردن، ابتدا سند را از سطل زباله بازیابی کنید'), 'info');
           return;
         }
+        stopBackgroundThumbnailQueue();
         await this._callbacks.onOpenRecent(id);
       });
 

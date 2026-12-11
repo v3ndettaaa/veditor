@@ -712,11 +712,15 @@ body.density-compact .doc-tab-add {
   width: 27px;
 }
 
-/* Floating PDF Switcher Popover */
+/* Floating PDF Switcher Popover (top-to-bottom garage-door roll-down) */
+.header-docs-dropdown-wrap {
+  position: relative;
+}
+
 .header-docs-menu {
   position: absolute;
-  top: calc(100% + 9px);
-  inset-inline-start: 2px;
+  top: calc(100% + 7px);
+  inset-inline-start: 0;
   width: 364px;
   max-width: calc(100vw - 24px);
   background: var(--bg-surface);
@@ -726,11 +730,20 @@ body.density-compact .doc-tab-add {
     0 22px 46px -10px rgba(15, 23, 42, 0.18),
     0 6px 16px -4px rgba(15, 23, 42, 0.08);
   z-index: 250;
-  display: none;
+  display: flex;
   flex-direction: column;
   overflow: hidden;
-  transform-origin: top left;
-  animation: menuPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: top center;
+  transform: translateY(-10px) scaleY(0.88);
+  clip-path: inset(0 0 100% 0 round 14px);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    clip-path 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    visibility 0ms linear 220ms;
 }
 
 body.theme-dark .header-docs-menu {
@@ -743,15 +756,56 @@ body.theme-dark .header-docs-menu {
 }
 
 .header-docs-menu.is-open {
-  display: flex;
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scaleY(1);
+  clip-path: inset(0 0 0 0 round 14px);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    clip-path 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    visibility 0ms linear 0ms;
 }
 
 .header-docs-menu-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 11px 14px 9px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.header-docs-menu-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header-docs-menu-action-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.header-docs-menu-action-btn:hover {
+  background: color-mix(in srgb, var(--bg-surface-hover) 72%, transparent);
+  color: var(--text-primary);
+}
+
+.header-docs-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .header-docs-menu-title {
@@ -951,21 +1005,35 @@ body.theme-dark .doc-tab.header-tab-pill.active {
   padding: 0;
 }
 
-/* Overflow trigger + add-tab button share the pill box metrics. */
+/* Garage-door trigger + add-tab button share the pill box metrics. */
 .document-tabs-bar .header-docs-trigger {
   height: 34px;
-  padding: 0 10px;
+  max-width: 260px;
+  padding: 0 10px 0 8px;
   border: 1px solid var(--border-medium);
   border-radius: 9px;
   background: color-mix(in srgb, var(--bg-surface-elevated) 68%, transparent);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
   font-size: 12px;
-  font-weight: 550;
-  color: var(--text-secondary);
+  font-weight: 580;
+  color: var(--text-primary);
 }
 
-.document-tabs-bar .header-docs-trigger:hover {
-  border-color: var(--border-strong);
+.document-tabs-bar .header-docs-trigger .header-docs-thumb {
+  width: 18px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.document-tabs-bar .header-docs-trigger .doc-tab-title {
+  max-width: 158px;
+  font-size: 12px;
+}
+
+.document-tabs-bar .header-docs-trigger:hover,
+.document-tabs-bar .header-docs-trigger.is-open {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
 }
 
 .document-tabs-bar .doc-tab-add {
@@ -975,56 +1043,6 @@ body.theme-dark .doc-tab.header-tab-pill.active {
   border-radius: 9px;
   background: transparent;
   color: var(--text-secondary);
-}
-
-/* Compact display mode: shorter pills, narrower titles, more visible tabs. */
-.document-tabs-bar[data-tab-display='compact'] .doc-tab.header-tab-pill {
-  height: 30px;
-  gap: 6px;
-  padding-inline-start: 8px;
-  padding-inline-end: 5px;
-  border-radius: 8px;
-}
-
-.document-tabs-bar[data-tab-display='compact'] .header-tab-pill .doc-tab-title {
-  max-width: 72px;
-}
-
-.document-tabs-bar[data-tab-display='compact'] .header-tab-pill .header-docs-thumb {
-  width: 15px;
-  height: 19px;
-}
-
-.document-tabs-bar[data-tab-display='compact'] .header-docs-trigger {
-  height: 30px;
-}
-
-.document-tabs-bar[data-tab-display='compact'] .doc-tab-add {
-  width: 30px;
-  height: 30px;
-}
-
-/* Minimal (icon) display mode: icon-only pills; close only on the active
-   tab; titles remain available via the tab tooltip. */
-.document-tabs-bar[data-tab-display='minimal'] .doc-tab.header-tab-pill {
-  height: 32px;
-  gap: 0;
-  padding-inline-start: 8px;
-  padding-inline-end: 8px;
-  border-radius: 9px;
-}
-
-.document-tabs-bar[data-tab-display='minimal'] .header-tab-pill .doc-tab-title {
-  display: none;
-}
-
-.document-tabs-bar[data-tab-display='minimal'] .doc-tab:not(.active) .doc-tab-close {
-  display: none;
-}
-
-.document-tabs-bar[data-tab-display='minimal'] .header-tab-pill .header-docs-thumb {
-  width: 20px;
-  height: 24px;
 }
 
 body.density-compact .doc-tab.header-tab-pill {
@@ -3056,17 +3074,14 @@ body.theme-light .tool-color-dot {
   overflow: visible;
 }
 
-/* Pen/highlighter icons are FILLED in the true selected color (the fill
-   attribute on .ink-icon-body); the outline LINES use a contrasting accent
-   tint of that color, carried per-icon as CSS custom properties (computed
-   in renderInkToolIconSvg) and swapped per theme so the silhouette stays
-   defined even when the fill matches the toolbar surface. */
-body:not(.theme-light) .tool-ink-icon .ink-icon-body {
-  stroke: var(--ink-line-on-dark, currentColor);
+body:not(.theme-light) .tool-ink-icon.is-dark-ink .ink-icon-body {
+  stroke: #9aa3b2;
+  fill: rgba(5, 6, 9, 0.92);
 }
 
-body.theme-light .tool-ink-icon .ink-icon-body {
-  stroke: var(--ink-line-on-light, currentColor);
+body:not(.theme-light) .tool-btn:hover .tool-ink-icon.is-dark-ink .ink-icon-body,
+body:not(.theme-light) .tool-btn.active .tool-ink-icon.is-dark-ink .ink-icon-body {
+  stroke: #b4bcc9;
 }
 
 body:not(.theme-light) .tool-shape-icon.is-dark-shape .shape-icon-stroke {

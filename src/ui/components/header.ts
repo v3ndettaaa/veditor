@@ -47,6 +47,8 @@ export class HeaderComponent {
   private _isTilingWM = false;
   private _isMaximized = false;
   private _unsubMaximized: (() => void) | null = null;
+  private _resizeTimer: number | null = null;
+  private _onWindowResizeBound: (() => void) | null = null;
 
   constructor(
     container: HTMLElement,
@@ -129,7 +131,16 @@ export class HeaderComponent {
       void detectTilingWM().then((tiling) => {
         if (this._isTilingWM !== tiling) {
           this._isTilingWM = tiling;
-          this.render();
+          this._onWindowResizeBound = () => {
+      if (this._resizeTimer !== null) window.clearTimeout(this._resizeTimer);
+      this._resizeTimer = window.setTimeout(() => {
+        this._resizeTimer = null;
+        this.render();
+      }, 90);
+    };
+    window.addEventListener('resize', this._onWindowResizeBound);
+
+    this.render();
         }
       });
       void isDesktopWindowMaximized().then((max) => {
@@ -160,12 +171,29 @@ export class HeaderComponent {
       });
     }
 
+    this._onWindowResizeBound = () => {
+      if (this._resizeTimer !== null) window.clearTimeout(this._resizeTimer);
+      this._resizeTimer = window.setTimeout(() => {
+        this._resizeTimer = null;
+        this.render();
+      }, 90);
+    };
+    window.addEventListener('resize', this._onWindowResizeBound);
+
     this.render();
   }
 
   public destroy(): void {
     this._unsubMaximized?.();
     this._unsubMaximized = null;
+    if (this._onWindowResizeBound) {
+      window.removeEventListener('resize', this._onWindowResizeBound);
+      this._onWindowResizeBound = null;
+    }
+    if (this._resizeTimer !== null) {
+      window.clearTimeout(this._resizeTimer);
+      this._resizeTimer = null;
+    }
   }
 
   private setMaximizedState(maximized: boolean): void {
@@ -199,6 +227,7 @@ export class HeaderComponent {
     const shell = this._container.querySelector<HTMLElement>('.header-docs-shell');
     if (menu) {
       menu.classList.toggle('is-open', open);
+      menu.setAttribute('aria-hidden', open ? 'false' : 'true');
     }
     if (shell) {
       shell.classList.toggle('is-open', open);
@@ -304,24 +333,13 @@ export class HeaderComponent {
 
     const activeReadOnly = Boolean(activeDoc?.readOnly);
 
-    const tabDisplayMode: 'standard' | 'compact' | 'minimal' = (() => {
-      const m = store.appSettings.tabDisplayMode;
-      return m === 'compact' || m === 'minimal' ? m : 'standard';
-    })();
-    const maxVisibleTabs = tabDisplayMode === 'minimal' ? 8 : tabDisplayMode === 'compact' ? 5 : 3;
-    const visibleTabs = (() => {
-      const first = tabs.slice(0, maxVisibleTabs);
-      const activeIdx = tabs.findIndex(t => t.id === activeDoc?.id);
-      if (activeDoc && activeIdx >= maxVisibleTabs) {
-        // Keep the active tab directly visible instead of burying it in the
-        // overflow menu (swap it into the last visible slot, order preserved).
-        const keep = new Set(first.slice(0, maxVisibleTabs - 1).map(t => t.id));
-        keep.add(activeDoc.id);
-        return tabs.filter(t => keep.has(t.id));
-      }
-      return first;
-    })();
-    const overflowTabs = tabs.filter(t => !visibleTabs.some(v => v.id === t.id));
+    const tabDisplayMode: 'auto' | 'dropdown' =
+      store.appSettings.tabDisplayMode === 'dropdown' ? 'dropdown' : 'auto';
+    const maxInlineTabs =
+      typeof window !== 'undefined' && window.innerWidth >= 1360 ? 4 : 3;
+    const useGarageMenu =
+      tabs.length > 0 &&
+      (tabDisplayMode === 'dropdown' || tabs.length > maxInlineTabs);
 
     // NOTE: no annotation-count scan here — the header never renders counts,
     // and summing every annotation of every tab on every store notify was a
@@ -334,6 +352,7 @@ export class HeaderComponent {
         return `${t.id}:${t.name}:${d?.pageCount ?? 0}:${d?.activePageIndex ?? 0}:${d?.notebook?.cover?.id ?? ''}:${d?.readOnly ? 1 : 0}:${isDocumentDirty(t.id) ? 1 : 0}`;
       }).join(','),
       tabDisplayMode,
+      useGarageMenu ? 1 : 0,
       lang, theme, effectiveTheme, isNotebook ? 1 : 0, fullscreen ? 1 : 0, this._isMaximized ? 1 : 0, showWindowControls ? 1 : 0
     ].join('|');
     if (renderKey === this._lastRenderKey && this._container.innerHTML !== '') return;
@@ -361,10 +380,10 @@ export class HeaderComponent {
           <span class="header-logo-wordmark">${t('appName')}</span>
         </div>
 
-        <div class="document-tabs-bar${tabs.length === 0 ? ' is-empty' : ''}" data-tab-display="${tabDisplayMode}">
-          <div class="header-visible-tabs">
-            ${(() => {
-              return visibleTabs.map(tab => {
+        <div class="document-tabs-bar${tabs.length === 0 ? ' is-empty' : ''}${useGarageMenu ? ' is-garage-mode' : ''}" data-tab-display="${tabDisplayMode}">
+          ${!useGarageMenu ? `
+            <div class="header-visible-tabs">
+              ${tabs.map(tab => {
                 const isActive = activeDoc?.id === tab.id;
                 const dirty = isDocumentDirty(tab.id);
                 const docSession = store.openDocuments.get(tab.id);
@@ -392,53 +411,101 @@ export class HeaderComponent {
                     </button>
                   </div>
                 `;
-              }).join('');
-            })()}
-          </div>
+              }).join('')}
+            </div>
+          ` : `
+            <div class="header-docs-dropdown-wrap ${this._dropdownOpen ? 'is-open' : ''}">
+              <button type="button"
+                      id="header-docs-dropdown-btn"
+                      class="header-docs-trigger ${this._dropdownOpen ? 'is-open' : ''}"
+                      aria-haspopup="listbox"
+                      aria-expanded="${this._dropdownOpen ? 'true' : 'false'}"
+                      title="${escapeHtml(activeTabName)}">
+                <span class="header-docs-thumb ${isNotebook ? 'is-notebook' : 'is-pdf'}"${isNotebook && activeCoverBg ? ` style="--nb-bg:${activeCoverBg};--nb-ink:${activeCoverInk};"` : ''} aria-hidden="true">
+                  ${getIconSvg(isNotebook ? 'book' : 'fileText', 10, 1.85)}
+                </span>
+                <span class="doc-tab-title" dir="auto">${escapeHtml(activeTabName)}</span>
+                ${activeDirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}"></span>` : ''}
+                <span class="header-docs-count tabular-nums">${tabs.length}</span>
+                <span class="header-docs-chevron">${getIconSvg('chevronDown', 12, 2)}</span>
+              </button>
 
-          ${(() => {
-            if (overflowTabs.length === 0) return '';
-            return `
-              <div class="header-docs-dropdown-wrap ${this._dropdownOpen ? 'is-open' : ''}" style="position: relative;">
-                <button type="button"
-                        id="header-docs-dropdown-btn"
-                        class="header-docs-trigger ${this._dropdownOpen ? 'is-open' : ''}"
-                        aria-haspopup="listbox"
-                        aria-expanded="${this._dropdownOpen ? 'true' : 'false'}"
-                        title="${fa ? `سایر اسناد (${overflowTabs.length})` : `More documents (${overflowTabs.length})`}"
-                  <span>${fa ? `+${overflowTabs.length} بیشتر` : `+${overflowTabs.length} more`}</span>
-                  <span class="header-docs-chevron">${getIconSvg('chevronDown', 12, 2)}</span>
-                </button>
-
-                <div id="header-docs-menu" class="header-docs-menu ${this._dropdownOpen ? 'is-open' : ''}" role="listbox" aria-label="${t('header.openDocuments')}" style="position: absolute; top: calc(100% + 6px); inset-inline-start: 0; z-index: 100;">
-                  <div class="header-docs-menu-header">
-                    <span class="header-docs-menu-title">${fa ? 'سایر اسناد باز' : 'More open documents'}</span>
-                    <span class="header-docs-menu-count">${overflowTabs.length}</span>
+              <div id="header-docs-menu"
+                   class="header-docs-menu ${this._dropdownOpen ? 'is-open' : ''}"
+                   role="listbox"
+                   aria-label="${t('header.openDocuments')}"
+                   aria-hidden="${this._dropdownOpen ? 'false' : 'true'}">
+                <div class="header-docs-menu-header">
+                  <span class="header-docs-menu-title">${t('header.openDocuments')}</span>
+                  <div class="header-docs-menu-head-actions">
+                    ${tabs.length > 1 ? `
+                      <button type="button" id="header-docs-close-others" class="header-docs-menu-action-btn" title="${t('header.closeOthers')}">
+                        ${t('header.closeOthers')}
+                      </button>
+                    ` : ''}
+                    <span class="header-docs-menu-count tabular-nums">${tabs.length}</span>
                   </div>
-                  <div class="header-docs-menu-list">
-                    ${overflowTabs.map(tab => {
-                      const isActive = activeDoc?.id === tab.id;
-                      const dirty = isDocumentDirty(tab.id);
-                      return `
-                        <div class="doc-tab header-docs-item ${isActive ? 'active' : ''}"
-                             data-tab-id="${escapeHtml(tab.id)}"
-                             data-tab-name="${escapeHtml(tab.name)}"
-                             role="option"
-                             aria-selected="${isActive ? 'true' : 'false'}"
-                             title="${escapeHtml(tab.name)}">
-                          <span class="doc-tab-title" dir="auto">${escapeHtml(tab.name)}</span>
-                          ${dirty ? `<span class="header-docs-unsaved"></span>` : ''}
-                          <button type="button" class="doc-tab-close" data-close-tab="${escapeHtml(tab.id)}" title="${t('header.closeTab')}">
+                </div>
+                ${tabs.length > 4 ? `
+                  <div class="header-docs-search-wrap">
+                    <span class="header-docs-search-icon" aria-hidden="true">${getIconSvg('search', 13, 1.9)}</span>
+                    <input
+                      type="text"
+                      id="header-docs-filter"
+                      class="header-docs-search-input"
+                      placeholder="${fa ? 'جستجو در اسناد باز…' : 'Filter open documents…'}"
+                      autocomplete="off"
+                    />
+                  </div>
+                ` : ''}
+                <div class="header-docs-menu-list">
+                  ${tabs.map(tab => {
+                    const isActive = activeDoc?.id === tab.id;
+                    const dirty = isDocumentDirty(tab.id);
+                    const docSession = store.openDocuments.get(tab.id);
+                    const tabIsNotebook = notebookController.isNotebook(docSession ?? null);
+                    const cover = docSession?.notebook?.cover;
+                    const coverBg = this.safeHexColor(cover?.bgColor);
+                    const coverInk = this.safeHexColor(cover?.inkColor) || '#ffffff';
+                    const thumbStyle = tabIsNotebook && coverBg
+                      ? ` style="--nb-bg:${coverBg};--nb-ink:${coverInk};"`
+                      : '';
+                    const pageInfo = docSession
+                      ? (fa ? `${docSession.pageCount} صفحه` : `${docSession.pageCount}p`)
+                      : '';
+                    return `
+                      <div class="doc-tab header-docs-item ${isActive ? 'active' : ''}"
+                           data-tab-id="${escapeHtml(tab.id)}"
+                           data-tab-name="${escapeHtml(tab.name)}"
+                           role="option"
+                           aria-selected="${isActive ? 'true' : 'false'}"
+                           title="${escapeHtml(tab.name)}">
+                        <span class="header-docs-thumb ${tabIsNotebook ? 'is-notebook' : 'is-pdf'}"${thumbStyle} aria-hidden="true">
+                          ${getIconSvg(tabIsNotebook ? 'book' : 'fileText', 12, 1.8)}
+                        </span>
+                        <div class="header-docs-item-info">
+                          <div class="header-docs-item-title-row">
+                            <span class="doc-tab-title" dir="auto">${escapeHtml(tab.name)}</span>
+                            ${dirty ? `<span class="header-docs-unsaved" title="${t('header.unsavedChanges')}"></span>` : ''}
+                          </div>
+                          ${pageInfo ? `<div class="header-docs-item-meta"><span>${pageInfo}</span></div>` : ''}
+                        </div>
+                        <div class="header-docs-item-actions">
+                          ${isActive ? `<span class="header-docs-active-check" aria-hidden="true">${getIconSvg('check', 13, 2.2)}</span>` : ''}
+                          <button type="button" class="doc-tab-close" data-close-tab="${escapeHtml(tab.id)}" title="${t('header.closeTab')}" aria-label="${t('header.closeTab')} ${escapeHtml(tab.name)}">
                             ${getIconSvg('close', 11, 2)}
                           </button>
                         </div>
-                      `;
-                    }).join('')}
+                      </div>
+                    `;
+                  }).join('')}
+                  <div id="header-docs-empty" class="header-docs-empty" hidden>
+                    ${fa ? 'سندی با این نام پیدا نشد' : 'No matching open documents'}
                   </div>
                 </div>
               </div>
-            `;
-          })()}
+            </div>
+          `}
 
           <button type="button" id="header-add-tab-btn" class="doc-tab-add" title="${t('header.openInNewTab')}" aria-label="${t('header.openInNewTab')}">
             ${getIconSvg('plus', 14, 2)}

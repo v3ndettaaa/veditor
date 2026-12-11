@@ -537,30 +537,78 @@ function renderAppearanceTab(app: AppSettings): string {
             </div>
           </div>
 
-          <div class="sg-row" data-setting-key="tab-display-mode">
+          <div class="sg-stack" data-setting-key="tab-display-mode">
             <div class="sg-row-body">
-              <div class="sg-row-title">${tr('Tab Display', 'نمایش زبانه‌ها')}</div>
-              <div class="sg-row-desc">${tr('How open documents appear in the top tab bar: full titles, compact titles, or icon-only tabs when many documents are open.', 'نحوه نمایش اسناد باز در نوار زبانه بالا: عنوان کامل، عنوان فشرده، یا فقط آیکون وقتی اسناد زیادی باز است.')}</div>
+              <div class="sg-row-title">${tr('Open Documents Tabs', 'نحوه نمایش تب‌های باز')}</div>
+              <div class="sg-row-desc">${tr('Choose side-by-side document tabs that collapse into a pull-down menu when many are open, or always use the pull-down menu.', 'حالت کنار هم (با تبدیل خودکار به منوی کشویی در تعداد زیاد) یا همیشه به صورت منوی کشویی از بالا به پایین را انتخاب کنید.')}</div>
             </div>
-            <div class="sg-segmented" role="group" aria-label="${tr('Tab Display', 'نمایش زبانه‌ها')}">
+            <div class="sg-tab-mode-grid" role="group" aria-label="${tr('Open Documents Tabs', 'نحوه نمایش تب‌های باز')}">
               <button
                 type="button"
-                class="sg-seg-btn ${(app.tabDisplayMode || 'standard') === 'standard' ? 'is-active' : ''}"
-                data-set-tab-display="standard"
-                aria-pressed="${(app.tabDisplayMode || 'standard') === 'standard'}"
-              >${tr('Standard', 'استاندارد')}</button>
+                class="sg-theme-card sg-tab-mode-card ${app.tabDisplayMode !== 'dropdown' ? 'is-selected' : ''}"
+                data-set-tab-display="auto"
+                aria-pressed="${app.tabDisplayMode !== 'dropdown'}"
+              >
+                <div class="sg-tab-preview is-auto" aria-hidden="true">
+                  <div class="sg-tab-prev-bar">
+                    <span class="sg-tab-prev-pill is-active"><span class="sg-tab-prev-dot"></span><span class="sg-tab-prev-line"></span></span>
+                    <span class="sg-tab-prev-pill"><span class="sg-tab-prev-dot"></span><span class="sg-tab-prev-line is-short"></span></span>
+                    <span class="sg-tab-prev-pill"><span class="sg-tab-prev-dot"></span><span class="sg-tab-prev-line"></span></span>
+                    <span class="sg-tab-prev-plus">+</span>
+                  </div>
+                  <div class="sg-tab-prev-stage">
+                    <div class="sg-tab-prev-page">
+                      <span class="sg-tp-ink is-accent"></span>
+                      <span class="sg-tp-ink"></span>
+                      <span class="sg-tp-ink is-short"></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="sg-theme-foot">
+                  <div class="sg-theme-meta">
+                    <span class="sg-theme-name">${tr('Side-by-Side (Auto Menu)', 'کنار هم (منوی خودکار)')}</span>
+                    <span class="sg-theme-caption">${tr('Tabs sit side-by-side and collapse into a pull-down menu when many are open', 'کنار هم قرار می‌گیرند و با زیاد شدن به منوی کشویی تبدیل می‌شوند')}</span>
+                  </div>
+                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                </div>
+              </button>
+
               <button
                 type="button"
-                class="sg-seg-btn ${app.tabDisplayMode === 'compact' ? 'is-active' : ''}"
-                data-set-tab-display="compact"
-                aria-pressed="${app.tabDisplayMode === 'compact'}"
-              >${tr('Compact', 'فشرده')}</button>
-              <button
-                type="button"
-                class="sg-seg-btn ${app.tabDisplayMode === 'minimal' ? 'is-active' : ''}"
-                data-set-tab-display="minimal"
-                aria-pressed="${app.tabDisplayMode === 'minimal'}"
-              >${tr('Icons', 'آیکون')}</button>
+                class="sg-theme-card sg-tab-mode-card ${app.tabDisplayMode === 'dropdown' ? 'is-selected' : ''}"
+                data-set-tab-display="dropdown"
+                aria-pressed="${app.tabDisplayMode === 'dropdown'}"
+              >
+                <div class="sg-tab-preview is-dropdown" aria-hidden="true">
+                  <div class="sg-tab-prev-bar">
+                    <span class="sg-tab-prev-pill is-trigger">
+                      <span class="sg-tab-prev-dot"></span>
+                      <span class="sg-tab-prev-line"></span>
+                      <span class="sg-tab-prev-badge">4</span>
+                      <span class="sg-tab-prev-chev">▾</span>
+                    </span>
+                    <span class="sg-tab-prev-plus">+</span>
+                  </div>
+                  <div class="sg-tab-prev-stage">
+                    <div class="sg-tab-prev-drawer">
+                      <div class="sg-tab-prev-drawer-row is-active"><span class="sg-tab-prev-dot"></span><span class="sg-tab-prev-line"></span></div>
+                      <div class="sg-tab-prev-drawer-row"><span class="sg-tab-prev-dot"></span><span class="sg-tab-prev-line is-short"></span></div>
+                      <div class="sg-tab-prev-drawer-row"><span class="sg-tab-prev-dot"></span><span class="sg-tab-prev-line"></span></div>
+                    </div>
+                    <div class="sg-tab-prev-page">
+                      <span class="sg-tp-ink is-accent"></span>
+                      <span class="sg-tp-ink"></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="sg-theme-foot">
+                  <div class="sg-theme-meta">
+                    <span class="sg-theme-name">${tr('Pull-Down Menu', 'منوی کشویی (در گاراژی)')}</span>
+                    <span class="sg-theme-caption">${tr('Always opens top-to-bottom as a clean pull-down list', 'همیشه به صورت منوی بازشونده از بالا به پایین نمایش داده می‌شود')}</span>
+                  </div>
+                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                </div>
+              </button>
             </div>
           </div>
 

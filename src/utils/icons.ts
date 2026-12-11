@@ -26,75 +26,10 @@ function getHexRelativeLuminance(color: string): number | null {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-function parseHexToRgb(color: string): { r: number; g: number; b: number } | null {
-  let h = color.trim();
-  if (!h.startsWith('#')) return null;
-  if (/^#[0-9a-fA-F]{3}$/.test(h)) h = '#' + h.slice(1).split('').map(c => c + c).join('');
-  if (!/^#[0-9a-fA-F]{6}$/.test(h)) return null;
-  return {
-    r: parseInt(h.slice(1, 3), 16) / 255,
-    g: parseInt(h.slice(3, 5), 16) / 255,
-    b: parseInt(h.slice(5, 7), 16) / 255
-  };
-}
-
-function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  if (max === min) return { h: 0, s: 0, l };
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h: number;
-  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-  else if (max === g) h = (b - r) / d + 2;
-  else h = (r - g) / d + 4;
-  return { h: h * 60, s, l };
-}
-
-function hslToHex(h: number, s: number, l: number): string {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-  const m = l - c / 2;
-  let r = 0, g = 0, b = 0;
-  if (h < 60) { r = c; g = x; }
-  else if (h < 120) { r = x; g = c; }
-  else if (h < 180) { g = c; b = x; }
-  else if (h < 240) { g = x; b = c; }
-  else if (h < 300) { r = x; b = c; }
-  else { r = c; b = x; }
-  const to2 = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, '0');
-  return `#${to2(r)}${to2(g)}${to2(b)}`;
-}
-
 /**
- * Accent line tint of a pen color: same hue, lightness shifted well away
- * from the body color so the icon's outline lines read against BOTH the
- * filled body and the toolbar surface (`on-dark` lightens the lines for
- * dark toolbars; `on-light` darkens them for light toolbars). Achromatic
- * colors get a neutral slate line. Computed per icon and carried as CSS
- * custom properties (`--ink-line-on-dark` / `--ink-line-on-light`).
- */
-function deriveInkLineTint(color: string, mode: 'on-dark' | 'on-light'): string | null {
-  const rgb = parseHexToRgb(color);
-  if (!rgb) return null;
-  const { h, s, l } = rgbToHsl(rgb.r, rgb.g, rgb.b);
-  const achromatic = s < 0.08;
-  const hue = achromatic ? 220 : h;
-  const sat = achromatic ? (mode === 'on-dark' ? 0.14 : 0.18) : s;
-  const light =
-    mode === 'on-dark'
-      ? Math.min(0.84, Math.max(l + 0.32, 0.66))
-      : Math.max(0.12, Math.min(l - 0.28, 0.42));
-  return hslToHex(hue, sat, light);
-}
-
-/**
- * Renders the pen or highlighter SVG icon FILLED in its actual selected
- * color, with the icon's outline lines drawn in a contrasting accent tint
- * of that color (CSS swaps between the on-dark / on-light tints per theme).
- * The fill always shows the true pen color; the accent lines keep the
- * silhouette defined even when the fill itself matches the toolbar.
+ * Renders the pen or highlighter SVG icon directly colored with its selected stroke color.
+ * Adds a subtle contrast outline behind light colors (e.g. yellow highlighter, white pen)
+ * and marks very dark colors so dark-theme glass surfaces keep crisp edge definition.
  */
 export function renderInkToolIconSvg(
   tool: 'pen' | 'highlighter',
@@ -105,26 +40,19 @@ export function renderInkToolIconSvg(
   const fallback = tool === 'highlighter' ? '#fef08a' : '#4f46e5';
   const safeColor = sanitizeSvgColorAttr(color, fallback);
   const lum = getHexRelativeLuminance(safeColor);
-  const isLight = lum !== null && lum >= 0.55;
-  const isDark = lum !== null && lum <= 0.1;
+  const isLight = lum !== null && lum >= 0.62;
+  const isDark = lum !== null && lum <= 0.04;
   const contrastClass = isLight ? ' is-light-ink' : isDark ? ' is-dark-ink' : '';
-  const bodyWidth = Math.max(strokeWidth, 2.2);
-
-  const styleVars: string[] = [];
-  const lineOnDark = deriveInkLineTint(safeColor, 'on-dark');
-  if (lineOnDark) styleVars.push(`--ink-line-on-dark:${lineOnDark}`);
-  const lineOnLight = deriveInkLineTint(safeColor, 'on-light');
-  if (lineOnLight) styleVars.push(`--ink-line-on-light:${lineOnLight}`);
-  const styleAttr = styleVars.length > 0 ? ` style="${styleVars.join(';')}"` : '';
-
-  // Highlighters stay translucent like their strokes; pens fill solid.
-  const fillOpacity = tool === 'highlighter' ? '0.65' : '1';
 
   const body = tool === 'pen'
     ? '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/>'
     : '<path d="m9 11-6 6v3h3l6-6"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>';
 
-  return `<svg class="tool-ink-icon tool-ink-icon-${tool}${contrastClass}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"${styleAttr}><g class="ink-icon-body" stroke="${safeColor}" stroke-width="${bodyWidth.toFixed(2)}" fill="${safeColor}" fill-opacity="${fillOpacity}">${body}</g></svg>`;
+  const outlineLayer = isLight
+    ? `<g class="ink-icon-contrast-outline" stroke="rgba(15,23,42,0.52)" stroke-width="${(strokeWidth + 1.35).toFixed(2)}" fill="none">${body}</g>`
+    : '';
+
+  return `<svg class="tool-ink-icon tool-ink-icon-${tool}${contrastClass}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${outlineLayer}<g class="ink-icon-body" stroke="${safeColor}" stroke-width="${strokeWidth}">${body}</g></svg>`;
 }
 
 /**

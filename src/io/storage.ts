@@ -241,9 +241,15 @@ export async function saveDocumentSession(
         fileData = existing.fileData;
       }
       const resolvedNativeFilePath = session.nativeFilePath ?? existing?.nativeFilePath;
+      // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB;
+      // openRecentById reloads bytes directly from `nativeFilePath`.
+      const persistFileData =
+        resolvedNativeFilePath && fileData && fileData.byteLength > 40 * 1024 * 1024
+          ? new Uint8Array(0)
+          : fileData;
       const cleanSession: DocumentSession = {
         ...session,
-        fileData,
+        fileData: persistFileData,
         nativeFilePath: resolvedNativeFilePath
       };
       await db.put('documents', cleanSession);

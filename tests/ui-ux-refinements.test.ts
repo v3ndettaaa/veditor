@@ -5,7 +5,9 @@ import { PalmRejectionEngine } from '../src/input/palm-rejection';
 import { GestureEngine } from '../src/input/gestures';
 import { buildFolderBreadcrumb, getParentFolderId } from '../src/ui/library-state';
 import { renderInkToolIconSvg } from '../src/utils/icons';
+import { bytesMayContainAnnotationsOrVEditorState } from '../src/core/pdf-engine';
 import { store } from '../src/core/store';
+import { MIN_ZOOM } from '../src/core/types';
 import type { PDFFolder, DocumentSession } from '../src/core/types';
 
 function makePointer(
@@ -125,52 +127,54 @@ describe('Folder breadcrumb & one-level back navigation', () => {
   });
 });
 
-describe('Pen icon filled-actual-color rendering', () => {
-  it('icon is FILLED in the true color, lines carry accent tints for both themes', () => {
+describe('Pen & highlighter outline-only exact-color icon rendering', () => {
+  it('renders outline-only strokes in the exact selected color without filling the interior', () => {
     for (const color of ['#000000', '#ffffff', '#fef08a', '#808080', '#4f46e5', '#ef4444']) {
       const svg = renderInkToolIconSvg('pen', color, 18);
-      // Solid fill in the exact selected color.
-      expect(svg).toContain(`fill="${color}"`);
-      expect(svg).toContain('fill-opacity="1"');
-      expect(svg).toContain('stroke-width="2.20"');
-      // Accent line tints present for both themes, never equal to the fill.
-      expect(svg).toContain('--ink-line-on-dark:#');
-      expect(svg).toContain('--ink-line-on-light:#');
-      expect(svg).not.toContain(`--ink-line-on-dark:${color}`);
-      expect(svg).not.toContain(`--ink-line-on-light:${color}`);
-      // No decorative halo/rim layer behind the body.
-      expect(svg).not.toContain('ink-icon-accent-outline');
+      expect(svg).toContain('fill="none"');
+      expect(svg).toContain(`stroke="${color}"`);
+      expect(svg).not.toContain(`fill="${color}"`);
+      expect(svg).not.toContain('--ink-line-on-dark');
+      expect(svg).not.toContain('--ink-line-on-light');
     }
   });
 
-  it('highlighter fills translucently in its true color with accent lines', () => {
+  it('highlighter stays outline-only in its exact color and adds contrast outline when light', () => {
     const svg = renderInkToolIconSvg('highlighter', '#fef08a', 18);
-    expect(svg).toContain('fill="#fef08a"');
-    expect(svg).toContain('fill-opacity="0.65"');
-    expect(svg).toContain('--ink-line-on-light:#');
+    expect(svg).toContain('stroke="#fef08a"');
+    expect(svg).not.toContain('fill="#fef08a"');
+    expect(svg).toContain('is-light-ink');
+    expect(svg).toContain('ink-icon-contrast-outline');
   });
 
-  it('accent lines preserve hue: navy lines stay blue, black lines go slate', () => {
-    const navy = renderInkToolIconSvg('pen', '#1e3a8a', 18);
-    const m = navy.match(/--ink-line-on-dark:#([0-9a-f]{6})/i);
-    expect(m).toBeTruthy();
-    const [, hex] = m!;
-    expect(parseInt(hex.slice(4, 6), 16)).toBeGreaterThan(parseInt(hex.slice(0, 2), 16));
-
+  it('preserves is-dark-ink class for very dark colors while keeping exact stroke color in SVG', () => {
     const black = renderInkToolIconSvg('pen', '#000000', 18);
     expect(black).toContain('is-dark-ink');
-    expect(black).toContain('fill="#000000"');
-    expect(black).not.toContain('--ink-line-on-dark:#000000');
-    expect(black).not.toContain('#9aa3b2');
+    expect(black).toContain('stroke="#000000"');
+    expect(black).not.toContain('fill="#000000"');
   });
 
-  it('mid-tones keep accent lines but no luminance-extreme classes', () => {
+  it('mid-tones have neither extreme contrast class and stay outline-only', () => {
     for (const color of ['#808080', '#4f46e5', '#ef4444', '#2563eb']) {
       const svg = renderInkToolIconSvg('pen', color, 18);
-      expect(svg).toContain('--ink-line-on-dark:#');
+      expect(svg).toContain(`stroke="${color}"`);
+      expect(svg).not.toContain(`fill="${color}"`);
       expect(svg).not.toContain('is-dark-ink');
       expect(svg).not.toContain('is-light-ink');
     }
+  });
+});
+
+describe('Large scan PDF zoom floor and fast annotation pre-scan', () => {
+  it('supports zooming far enough out to fit 4000x6000pt scan pages', () => {
+    expect(MIN_ZOOM).toBeLessThanOrEqual(0.1);
+  });
+
+  it('skips pdf-lib pre-parse when clean PDF bytes have no annotation/VEditor markers', () => {
+    const clean = new TextEncoder().encode('%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF');
+    expect(bytesMayContainAnnotationsOrVEditorState(clean)).toBe(false);
+    const annotated = new TextEncoder().encode('%PDF-1.7\n1 0 obj << /Annots [2 0 R] >> endobj\n%%EOF');
+    expect(bytesMayContainAnnotationsOrVEditorState(annotated)).toBe(true);
   });
 });
 
@@ -203,13 +207,11 @@ describe('Per-document zoom preservation & tab display setting (store)', () => {
     store.setActiveDocument(null);
   });
 
-  it('persists the tab display mode selection', () => {
-    store.updateAppSettings({ tabDisplayMode: 'minimal' });
-    expect(store.appSettings.tabDisplayMode).toBe('minimal');
-    store.updateAppSettings({ tabDisplayMode: 'compact' });
-    expect(store.appSettings.tabDisplayMode).toBe('compact');
-    store.updateAppSettings({ tabDisplayMode: 'standard' });
-    expect(store.appSettings.tabDisplayMode).toBe('standard');
+  it('persists the tab display mode selection (auto / dropdown)', () => {
+    store.updateAppSettings({ tabDisplayMode: 'dropdown' });
+    expect(store.appSettings.tabDisplayMode).toBe('dropdown');
+    store.updateAppSettings({ tabDisplayMode: 'auto' });
+    expect(store.appSettings.tabDisplayMode).toBe('auto');
   });
 });
 
@@ -273,9 +275,10 @@ describe('Wiring guards (source-level)', () => {
     expect(toolbar).toContain("focusedBtn.classList.contains('active')");
   });
 
-  it('settings: tab display segmented control is wired to the store', () => {
+  it('settings: tab display preview cards are wired to the store', () => {
     const templates = read('../src/ui/components/settings-templates.ts');
-    expect(templates).toContain('data-set-tab-display="minimal"');
+    expect(templates).toContain('data-set-tab-display="auto"');
+    expect(templates).toContain('data-set-tab-display="dropdown"');
     const modal = read('../src/ui/components/settings-modal.ts');
     expect(modal).toContain("store.updateAppSettings({ tabDisplayMode: mode })");
   });

@@ -281,13 +281,23 @@ function registerIpcHandlers() {
     try {
       const chokidar = require('chokidar');
       libraryWatcher = chokidar.watch(folderPath, {
-        ignored: /(^|[\\/\\])\../,
+        ignored: /(^|[\\/])(\.|node_modules|\.git)([\\/]|$)/,
         persistent: true,
         ignoreInitial: true,
-        depth: 99
+        usePolling: false,
+        depth: 8,
+        awaitWriteFinish: {
+          stabilityThreshold: 400,
+          pollInterval: 150
+        }
       });
 
       const notifyEvent = (eventType, filePath) => {
+        if (eventType !== 'addDir' && eventType !== 'unlinkDir') {
+          if (typeof filePath !== 'string' || !filePath.toLowerCase().endsWith('.pdf')) {
+            return;
+          }
+        }
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('library:fs-event', { eventType, filePath });
         }

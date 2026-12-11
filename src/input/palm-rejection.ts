@@ -24,8 +24,10 @@ export class PalmRejectionEngine {
   private _penActiveThresholdMs: number = 650; // Reject touches within 650ms of active pen stroke
   private _penHoverThresholdMs: number = 320;  // Reject resting palm while pen hovers above PDF
   // Windows HID / Surface touchscreens commonly report normal adult fingertips at
-  // ~24–48 CSS px across depending on DPI scaling; real palm/wrist contacts are >= 56px.
-  private _maxTouchContactSize: number = 56;
+  // ~18–42 CSS px across depending on DPI scaling; real palm/wrist contacts are >= 48px
+  // or cover a wide contact area (> 1800 px^2).
+  private _maxTouchContactSize: number = 48;
+  private _maxTouchContactArea: number = 1800;
 
   public registerPointer(e: PointerEvent): boolean {
     const isStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
@@ -80,21 +82,26 @@ export class PalmRejectionEngine {
 
       let rejected = false;
 
-      // Rule 1a: Reject any touch while the stylus nib/eraser is actively pressed
-      if (this._activeStylusPointerIds.size > 0) {
+      // Rule 1a: Reject any touch while the stylus is actively pressed OR hovering above the digitizer
+      if (this._activeStylusPointerIds.size > 0 || this._penPresentIds.size > 0) {
         rejected = true;
-      // Rule 1b: Reject touch if pen was actively used or is hovering over the writing area
+      // Rule 1b: Reject touch if pen was recently active or hovering over the writing area
       } else if (
         now - this._lastPenActivityTime < this._penActiveThresholdMs ||
         now - this._lastPenHoverTime < this._penHoverThresholdMs
       ) {
         rejected = true; // Palm rejected!
-      // Rule 2: Large contact geometry rejection (palm/wrist contact)
-      } else if (
-        (typeof e.width === 'number' && Number.isFinite(e.width) && e.width > this._maxTouchContactSize) ||
-        (typeof e.height === 'number' && Number.isFinite(e.height) && e.height > this._maxTouchContactSize)
-      ) {
-        rejected = true; // Palm rejected!
+      // Rule 2: Large contact geometry rejection (palm/wrist width, height, or area)
+      } else {
+        const hasW = typeof e.width === 'number' && Number.isFinite(e.width) && e.width > 0;
+        const hasH = typeof e.height === 'number' && Number.isFinite(e.height) && e.height > 0;
+        if (
+          (hasW && e.width > this._maxTouchContactSize) ||
+          (hasH && e.height > this._maxTouchContactSize) ||
+          (hasW && hasH && e.width * e.height > this._maxTouchContactArea)
+        ) {
+          rejected = true; // Palm rejected!
+        }
       }
 
       if (rejected && pointerId >= 0) {
