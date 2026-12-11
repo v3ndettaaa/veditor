@@ -626,6 +626,9 @@ export type ToolbarDock = 'top' | 'bottom' | 'left' | 'right' | 'float';
 /** Header document-tab presentation: side-by-side pills collapsing into a pull-down menu when crowded, or always pull-down menu. */
 export type TabDisplayMode = 'auto' | 'dropdown';
 
+/** Toolbar tool icon rendering style: direct colored vector icons or legacy monochrome icons with a bottom color bar. */
+export type ToolIconStyle = 'colored' | 'legacy';
+
 export interface ToolbarFloatPos {
   x: number;
   y: number;
@@ -776,6 +779,8 @@ export interface AppSettings {
   windowControlsMode?: 'auto' | 'show' | 'hide';
   /** How open-document tabs are rendered in the header (persisted). */
   tabDisplayMode?: TabDisplayMode;
+  /** How pen, highlighter, and shape icons are rendered in the toolbar ('colored' dynamic icons or 'legacy' monochrome icons with color bar). */
+  toolIconStyle?: ToolIconStyle;
   /**
    * User-added colors, offered as extra swatches after the built-in set on
    * every pen/highlighter/shape/text color picker so a personal palette

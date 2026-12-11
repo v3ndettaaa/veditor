@@ -690,6 +690,16 @@ export class SettingsModalComponent {
       });
     });
 
+    // Tool icon style (Current Colored vs Legacy Monochrome + Color Bar)
+    this._container.querySelectorAll<HTMLElement>('[data-set-icon-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const style = btn.getAttribute('data-set-icon-style') as AppSettings['toolIconStyle'] | null;
+        if (style === 'colored' || style === 'legacy') {
+          store.updateAppSettings({ toolIconStyle: style });
+        }
+      });
+    });
+
     // Desktop window controls visibility mode (Auto / Show / Hide)
     this._container.querySelectorAll<HTMLElement>('[data-set-window-controls]').forEach((btn) => {
       btn.addEventListener('click', () => {

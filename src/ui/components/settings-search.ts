@@ -120,6 +120,19 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     ],
   },
   {
+    id: 'tool-icon-style',
+    tab: 'appearance',
+    icon: 'pen',
+    titleEn: 'Tool Icon Style',
+    titleFa: 'سبک آیکون ابزارها',
+    descEn: 'Switch between outline-only pen icons or previous filled icons with accent outlines',
+    descFa: 'انتخاب بین آیکون‌های خطی فعلی قلم یا آیکون‌های توپر نسخه قبلی با خطوط حاشیه هم‌طیف',
+    keywords: [
+      'icon', 'icons', 'pen', 'highlighter', 'shape', 'legacy', 'previous', 'filled', 'accent', 'outline', 'colored', 'toolbar', 'style',
+      'آیکون', 'قلم', 'هایلایتر', 'قبلی', 'توپر', 'خطی', 'رنگی', 'سبک', 'شکل',
+    ],
+  },
+  {
     id: 'fullscreen-autohide',
     tab: 'appearance',
     icon: 'eye',

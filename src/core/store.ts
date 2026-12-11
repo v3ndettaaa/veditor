@@ -221,6 +221,7 @@ class StateStore {
     toolbarPopoverTrigger: 'double-click',
     windowControlsMode: 'auto',
     tabDisplayMode: 'auto',
+    toolIconStyle: 'colored',
     customPalette: [],
     removedDefaultColors: [],
     checkUpdatesOnStartup: true
@@ -335,6 +336,12 @@ class StateStore {
             this._appSettings.tabDisplayMode !== 'dropdown'
           ) {
             this._appSettings.tabDisplayMode = 'auto';
+          }
+          if (
+            this._appSettings.toolIconStyle !== 'colored' &&
+            this._appSettings.toolIconStyle !== 'legacy'
+          ) {
+            this._appSettings.toolIconStyle = 'colored';
           }
         }
       }
@@ -1199,6 +1206,7 @@ class StateStore {
       toolbarPopoverTrigger: 'double-click',
       windowControlsMode: 'auto',
       tabDisplayMode: 'auto',
+      toolIconStyle: 'colored',
       customPalette: [],
       removedDefaultColors: [],
       checkUpdatesOnStartup: true

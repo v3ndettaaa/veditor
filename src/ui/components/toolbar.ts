@@ -9,7 +9,7 @@ import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
 import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
-import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
+import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolIconStyle, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
 import { COLOR_PICKER_POPOVER_ID, openCustomColorPickerForInput } from './color-picker';
 import {
@@ -223,6 +223,7 @@ export class ToolbarComponent {
   private _lastEdgeBar: boolean = false;
   private _lastFloatKey: string = '';
   private _lastLang: string = '';
+  private _lastToolIconStyle: ToolIconStyle = 'colored';
   private _lastReadOnly: boolean = false;
   private _pinnedKey: string | null = null;
   private _justClickedKey: string | null = null;
@@ -282,6 +283,7 @@ export class ToolbarComponent {
     const edgeBar = isToolbarEdgeBarActive(dock, store.appSettings.toolbarEdgeBar);
     const floatKey = dock === 'float' ? JSON.stringify(store.appSettings.toolbarFloatPos ?? null) : '';
     const lang = store.appSettings.language;
+    const toolIconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
     const readOnly = store.isActiveDocumentReadOnly;
 
     const isStructuralChange =
@@ -292,7 +294,8 @@ export class ToolbarComponent {
       dock !== this._lastDock ||
       edgeBar !== this._lastEdgeBar ||
       floatKey !== this._lastFloatKey ||
-      lang !== this._lastLang;
+      lang !== this._lastLang ||
+      toolIconStyle !== this._lastToolIconStyle;
 
     if (!isSliderDragging() && isStructuralChange) {
       this._lastHasDoc = hasDoc;
@@ -305,6 +308,7 @@ export class ToolbarComponent {
       this._lastEdgeBar = edgeBar;
       this._lastFloatKey = floatKey;
       this._lastLang = lang;
+      this._lastToolIconStyle = toolIconStyle;
       this.render();
     } else if (
       !isSliderDragging() &&
@@ -675,13 +679,14 @@ export class ToolbarComponent {
     const isPinned = this._pinnedKey === slot.id;
     const displayName = getCustomSlotDisplayName(slot, allSlots);
     const iconName = TOOL_ICON_MAP[slot.tool] ?? 'pen';
+    const toolIconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
     const isShape = isShapeTool(slot.tool);
     const isInk = slot.tool === 'pen' || slot.tool === 'highlighter';
     const primaryColor = isShape ? null : getSlotPrimaryColor(slot);
     const iconHtml = isShape
       ? renderShapeToolIconSvg(slot.tool as ShapeToolType, store.getEffectiveShapeSettings(slot.tool as ShapeToolType, slot.id), 18)
       : isInk
-        ? renderInkToolIconSvg(slot.tool as 'pen' | 'highlighter', primaryColor ?? undefined, 18)
+        ? renderInkToolIconSvg(slot.tool as 'pen' | 'highlighter', primaryColor ?? undefined, 18, 2, toolIconStyle)
         : getIconSvg(iconName);
     const showColorDot = !isShape && !isInk && Boolean(primaryColor);
     const badge = getSlotMicroBadge(slot);
@@ -751,6 +756,8 @@ export class ToolbarComponent {
       ? JSON.stringify(store.appSettings.toolbarFloatPos ?? null)
       : '';
     this._lastLang = store.appSettings.language;
+    const toolIconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+    this._lastToolIconStyle = toolIconStyle;
 
     const handleTitle = isEdgeDocked
       ? (isEdgeBar
@@ -835,7 +842,7 @@ export class ToolbarComponent {
           <!-- Pen with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'pen' ? 'is-pinned' : ''}" data-wrapper-key="pen" data-wrapper-tool="pen">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'pen' ? 'active' : ''}" data-tool="pen" title="${t('tools.pen')}">
-              ${renderInkToolIconSvg('pen', builtinS.penColor, 18)}
+              ${renderInkToolIconSvg('pen', builtinS.penColor, 18, 2, toolIconStyle)}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="pen">
@@ -930,7 +937,7 @@ export class ToolbarComponent {
           <!-- Highlighter with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'highlighter' ? 'is-pinned' : ''}" data-wrapper-key="highlighter" data-wrapper-tool="highlighter">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'highlighter' ? 'active' : ''}" data-tool="highlighter" title="${t('tools.highlighter')}">
-              ${renderInkToolIconSvg('highlighter', builtinS.highlighterColor, 18)}
+              ${renderInkToolIconSvg('highlighter', builtinS.highlighterColor, 18, 2, toolIconStyle)}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="highlighter">
@@ -1725,7 +1732,8 @@ export class ToolbarComponent {
     if (!btn) return;
     const oldSvg = btn.querySelector<SVGElement>(':scope > svg');
     if (oldSvg) {
-      oldSvg.outerHTML = renderInkToolIconSvg(tool, color, 18);
+      const iconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+      oldSvg.outerHTML = renderInkToolIconSvg(tool, color, 18, 2, iconStyle);
     }
   }
 

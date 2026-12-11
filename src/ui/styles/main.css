@@ -3074,13 +3074,38 @@ body.theme-light .tool-color-dot {
   overflow: visible;
 }
 
-body:not(.theme-light) .tool-ink-icon.is-dark-ink .ink-icon-body {
+/* Filled & Accent style: pen/highlighter icons are FILLED in the selected color
+   (`paint-order: stroke fill` keeps the fill 100% pure inside the silhouette)
+   while outline/detail LINES use a contrasting saturated accent tint per theme. */
+.tool-ink-icon.is-filled-accent .ink-icon-body {
+  paint-order: stroke fill;
+}
+
+body:not(.theme-light) .tool-ink-icon.is-filled-accent .ink-icon-body,
+body:not(.theme-light) .tool-ink-icon.is-filled-accent .ink-icon-detail {
+  stroke: var(--ink-line-on-dark, currentColor);
+}
+
+body.theme-light .tool-ink-icon.is-filled-accent .ink-icon-body,
+body.theme-light .tool-ink-icon.is-filled-accent .ink-icon-detail {
+  stroke: var(--ink-line-on-light, currentColor);
+}
+
+body:not(.theme-light) .tool-btn > svg.tool-ink-icon.is-filled-accent {
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
+}
+
+body.theme-light .tool-btn > svg.tool-ink-icon.is-filled-accent {
+  filter: drop-shadow(0 0.75px 1px rgba(15, 23, 42, 0.14));
+}
+
+body:not(.theme-light) .tool-ink-icon.is-dark-ink:not(.is-filled-accent) .ink-icon-body {
   stroke: #9aa3b2;
   fill: rgba(5, 6, 9, 0.92);
 }
 
-body:not(.theme-light) .tool-btn:hover .tool-ink-icon.is-dark-ink .ink-icon-body,
-body:not(.theme-light) .tool-btn.active .tool-ink-icon.is-dark-ink .ink-icon-body {
+body:not(.theme-light) .tool-btn:hover .tool-ink-icon.is-dark-ink:not(.is-filled-accent) .ink-icon-body,
+body:not(.theme-light) .tool-btn.active .tool-ink-icon.is-dark-ink:not(.is-filled-accent) .ink-icon-body {
   stroke: #b4bcc9;
 }
 

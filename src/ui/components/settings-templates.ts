@@ -650,6 +650,59 @@ function renderAppearanceTab(app: AppSettings): string {
               >${tr('Hide', 'مخفی')}</button>
             </div>
           </div>
+          <div class="sg-stack" data-setting-key="tool-icon-style">
+            <div class="sg-row-body">
+              <div class="sg-row-title">${tr('Tool Icon Style', 'سبک آیکون ابزارها')}</div>
+              <div class="sg-row-desc">${tr('Choose between outline-only pen and highlighter icons or the previous filled icons with hue-matched accent outlines.', 'انتخاب بین آیکون‌های خطوط ظریف فعلی برای قلم و هایلایتر یا آیکون‌های توپر نسخه قبلی با خطوط حاشیه هم‌طیف رنگ.')}</div>
+            </div>
+            <div class="sg-tab-mode-grid sg-icon-style-grid" role="group" aria-label="${tr('Tool Icon Style', 'سبک آیکون ابزارها')}">
+              <button
+                type="button"
+                class="sg-theme-card sg-icon-style-card ${app.toolIconStyle !== 'legacy' ? 'is-selected' : ''}"
+                data-set-icon-style="colored"
+                aria-pressed="${app.toolIconStyle !== 'legacy'}"
+              >
+                <div class="sg-icon-style-preview is-colored" aria-hidden="true">
+                  <div class="sg-icon-prev-capsule">
+                    <span class="sg-icon-prev-btn is-active">${renderInkToolIconSvg('pen', '#4f46e5', 16, 2, 'colored')}</span>
+                    <span class="sg-icon-prev-btn">${renderInkToolIconSvg('highlighter', '#fef08a', 16, 2, 'colored')}</span>
+                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('rectangle', { shapeColor: '#ef4444', shapeOutline: true }, 16)}</span>
+                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('ellipse', { shapeColor: '#3b82f6', shapeOutline: true }, 16)}</span>
+                  </div>
+                </div>
+                <div class="sg-theme-foot">
+                  <div class="sg-theme-meta">
+                    <span class="sg-theme-name">${tr('Outline (Current)', 'خطی (فعلی)')}</span>
+                    <span class="sg-theme-caption">${tr('Clean outline-only pen and highlighter strokes in your exact active ink color', 'خطوط ظریف و شفاف برای قلم و هایلایتر دقیقاً با رنگ انتخابی شما')}</span>
+                  </div>
+                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                class="sg-theme-card sg-icon-style-card ${app.toolIconStyle === 'legacy' ? 'is-selected' : ''}"
+                data-set-icon-style="legacy"
+                aria-pressed="${app.toolIconStyle === 'legacy'}"
+              >
+                <div class="sg-icon-style-preview is-legacy" aria-hidden="true">
+                  <div class="sg-icon-prev-capsule">
+                    <span class="sg-icon-prev-btn is-active">${renderInkToolIconSvg('pen', '#4f46e5', 16, 2, 'legacy')}</span>
+                    <span class="sg-icon-prev-btn">${renderInkToolIconSvg('highlighter', '#fef08a', 16, 2, 'legacy')}</span>
+                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('rectangle', { shapeColor: '#ef4444', shapeOutline: true }, 16)}</span>
+                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('ellipse', { shapeColor: '#3b82f6', shapeOutline: true }, 16)}</span>
+                  </div>
+                </div>
+                <div class="sg-theme-foot">
+                  <div class="sg-theme-meta">
+                    <span class="sg-theme-name">${tr('Filled & Accent (Previous)', 'توپر و هم‌طیف (نسخه قبلی)')}</span>
+                    <span class="sg-theme-caption">${tr('Previous filled pen and highlighter icons with theme-adaptive accent outlines', 'آیکون‌های توپر نسخه قبلی به همراه خطوط حاشیه هم‌طیف رنگ متناسب با تم')}</span>
+                  </div>
+                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                </div>
+              </button>
+            </div>
+          </div>
         </div>
       </section>
     </div>
@@ -855,7 +908,9 @@ function renderToolbarTab(
                               slot
                                 ? (slotColor ?? undefined)
                                 : (item.tool === 'pen' ? store.getBuiltinToolSettings().penColor : store.getBuiltinToolSettings().highlighterColor),
-                              15
+                              15,
+                              2,
+                              app.toolIconStyle === 'legacy' ? 'legacy' : 'colored'
                             )
                           : `${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}`
                     }

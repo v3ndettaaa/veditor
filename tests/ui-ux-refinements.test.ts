@@ -163,6 +163,58 @@ describe('Pen & highlighter outline-only exact-color icon rendering', () => {
       expect(svg).not.toContain('is-light-ink');
     }
   });
+
+  it('legacy filled-accent mode renders pure ink fills with paint-order and non-whitish saturated accents', () => {
+    const extractVar = (svg: string, varName: string): string => {
+      const m = svg.match(new RegExp(`${varName}:(#[0-9a-fA-F]{6})`));
+      return m ? m[1] : '';
+    };
+    const hexLightness = (hex: string): number => {
+      const r = parseInt(hex.slice(1, 3), 16) / 255;
+      const g = parseInt(hex.slice(3, 5), 16) / 255;
+      const b = parseInt(hex.slice(5, 7), 16) / 255;
+      return (Math.max(r, g, b) + Math.min(r, g, b)) / 2;
+    };
+
+    const penSvg = renderInkToolIconSvg('pen', '#ef4444', 18, 2, 'legacy');
+    expect(penSvg).toContain('is-filled-accent');
+    expect(penSvg).toContain('fill="#ef4444"');
+    expect(penSvg).toContain('fill-opacity="1"');
+    expect(penSvg).toContain('paint-order="stroke fill"');
+    expect(penSvg).toContain('class="ink-icon-detail"');
+    const redOnDark = extractVar(penSvg, '--ink-line-on-dark');
+    expect(redOnDark).toMatch(/^#[0-9a-fA-F]{6}$/);
+    // Vivid red accent must stay rich ruby, never wash out towards white (l <= 0.45)
+    expect(hexLightness(redOnDark)).toBeLessThanOrEqual(0.45);
+
+    const blueSvg = renderInkToolIconSvg('pen', '#3b82f6', 18, 2, 'legacy');
+    const blueOnDark = extractVar(blueSvg, '--ink-line-on-dark');
+    expect(hexLightness(blueOnDark)).toBeLessThanOrEqual(0.45);
+
+    const hlSvg = renderInkToolIconSvg('highlighter', '#fef08a', 18, 2, 'legacy');
+    expect(hlSvg).toContain('is-filled-accent');
+    expect(hlSvg).toContain('is-light-ink');
+    expect(hlSvg).toContain('fill="#fef08a"');
+    expect(hlSvg).toContain('fill-opacity="0.96"');
+    expect(hlSvg).toContain('fill-opacity="0.82"');
+    const yellowOnDark = extractVar(hlSvg, '--ink-line-on-dark');
+    expect(hexLightness(yellowOnDark)).toBeLessThanOrEqual(0.45);
+
+    const blackSvg = renderInkToolIconSvg('pen', '#000000', 18, 2, 'legacy');
+    expect(blackSvg).toContain('is-dark-ink');
+    expect(blackSvg).toContain('fill="#000000"');
+    const blackOnDark = extractVar(blackSvg, '--ink-line-on-dark');
+    const blackOnLight = extractVar(blackSvg, '--ink-line-on-light');
+    expect(hexLightness(blackOnDark)).toBeGreaterThanOrEqual(0.5);
+    expect(hexLightness(blackOnDark)).toBeLessThanOrEqual(0.68);
+    expect(hexLightness(blackOnLight)).toBeLessThanOrEqual(0.45);
+
+    const css = readFileSync(resolve(__dirname, '../src/ui/styles/main.css'), 'utf8');
+    expect(css).toContain('body:not(.theme-light) .tool-ink-icon.is-filled-accent .ink-icon-body');
+    expect(css).toContain('var(--ink-line-on-dark, currentColor)');
+    expect(css).toContain('body.theme-light .tool-ink-icon.is-filled-accent .ink-icon-body');
+    expect(css).toContain('var(--ink-line-on-light, currentColor)');
+  });
 });
 
 describe('Large scan PDF zoom floor and fast annotation pre-scan', () => {
@@ -281,5 +333,36 @@ describe('Wiring guards (source-level)', () => {
     expect(templates).toContain('data-set-tab-display="dropdown"');
     const modal = read('../src/ui/components/settings-modal.ts');
     expect(modal).toContain("store.updateAppSettings({ tabDisplayMode: mode })");
+  });
+
+  it('settings & toolbar: legacy vs colored tool icon style is wired end-to-end', () => {
+    const prevStyle = store.appSettings.toolIconStyle;
+    expect(prevStyle === 'colored' || prevStyle === 'legacy').toBe(true);
+    store.updateAppSettings({ toolIconStyle: 'legacy' });
+    expect(store.appSettings.toolIconStyle).toBe('legacy');
+    store.updateAppSettings({ toolIconStyle: 'colored' });
+    expect(store.appSettings.toolIconStyle).toBe('colored');
+    if (prevStyle) store.updateAppSettings({ toolIconStyle: prevStyle });
+
+    const templates = read('../src/ui/components/settings-templates.ts');
+    expect(templates).toContain('data-set-icon-style="colored"');
+    expect(templates).toContain('data-set-icon-style="legacy"');
+    expect(templates).toContain("app.toolIconStyle !== 'legacy'");
+
+    const modal = read('../src/ui/components/settings-modal.ts');
+    expect(modal).toContain('[data-set-icon-style]');
+    expect(modal).toContain('store.updateAppSettings({ toolIconStyle: style })');
+
+    const toolbar = read('../src/ui/components/toolbar.ts');
+    expect(toolbar).toContain("store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored'");
+    expect(toolbar).toContain("renderInkToolIconSvg('pen', builtinS.penColor, 18, 2, toolIconStyle)");
+    expect(toolbar).toContain("renderInkToolIconSvg('highlighter', builtinS.highlighterColor, 18, 2, toolIconStyle)");
+    expect(toolbar).toContain('toolIconStyle !== this._lastToolIconStyle');
+    expect(toolbar).not.toContain('tool-color-dot pen-dot');
+    expect(toolbar).not.toContain('tool-color-dot hl-dot');
+    expect(toolbar).not.toContain('tool-color-dot shape-dot');
+
+    const search = read('../src/ui/components/settings-search.ts');
+    expect(search).toContain("id: 'tool-icon-style'");
   });
 });

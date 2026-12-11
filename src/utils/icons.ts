@@ -3,7 +3,7 @@
  * Clean, lightweight SVG icons inspired by Lucide.
  */
 
-import type { ShapeToolSettings, ShapeToolType } from '../core/types';
+import type { ShapeToolSettings, ShapeToolType, ToolIconStyle } from '../core/types';
 
 function sanitizeSvgColorAttr(raw: string | undefined, fallback: string): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -26,27 +26,143 @@ function getHexRelativeLuminance(color: string): number | null {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
+function parseHexToRgb(color: string): { r: number; g: number; b: number } | null {
+  let h = color.trim();
+  if (!h.startsWith('#')) return null;
+  if (/^#[0-9a-fA-F]{3}$/.test(h)) h = '#' + h.slice(1).split('').map(c => c + c).join('');
+  if (!/^#[0-9a-fA-F]{6}$/.test(h)) return null;
+  return {
+    r: parseInt(h.slice(1, 3), 16) / 255,
+    g: parseInt(h.slice(3, 5), 16) / 255,
+    b: parseInt(h.slice(5, 7), 16) / 255
+  };
+}
+
+function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return { h: h * 60, s, l };
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; }
+  else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const to2 = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, '0');
+  return `#${to2(r)}${to2(g)}${to2(b)}`;
+}
+
+/**
+ * Accent line tint of a pen color: keeps every ink hue rich, saturated, and legible
+ * on both dark and light toolbars without washing medium or pastel colors towards white.
+ * Dark inks receive a vibrant mid-tone accent of the same hue; vivid and light inks
+ * receive a deeply saturated shade of their hue so the filled body stays 100% pure
+ * and the nib/barrel contours remain razor-sharp. Computed per icon and carried as
+ * CSS custom properties (`--ink-line-on-dark` / `--ink-line-on-light`).
+ */
+function deriveInkLineTint(color: string, mode: 'on-dark' | 'on-light'): string | null {
+  const rgb = parseHexToRgb(color);
+  if (!rgb) return null;
+  const { h, s, l } = rgbToHsl(rgb.r, rgb.g, rgb.b);
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const lum = 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+  const achromatic = s < 0.08;
+
+  if (achromatic) {
+    const light =
+      mode === 'on-dark'
+        ? (l < 0.35 ? 0.60 : Math.max(0.24, Math.min(l - 0.42, 0.42)))
+        : (l < 0.25 ? 0.36 : Math.max(0.24, Math.min(l - 0.36, 0.42)));
+    return hslToHex(218, 0.16, light);
+  }
+
+  // Shift yellow slightly warmer towards gold so deeper accents stay clean rather than olive.
+  const tunedHue = h >= 46 && h <= 68 ? h - 10 : h;
+
+  if (mode === 'on-dark') {
+    if (lum < 0.12 && l < 0.52) {
+      const sat = Math.min(0.92, Math.max(s, 0.72));
+      const light = Math.min(0.62, Math.max(l + 0.26, 0.54));
+      return hslToHex(h, sat, light);
+    }
+    const sat = Math.min(0.96, Math.max(s, 0.78));
+    const light = Math.max(0.22, Math.min(l - 0.25, 0.40));
+    return hslToHex(tunedHue, sat, light);
+  }
+
+  if (lum < 0.08 && l < 0.30) {
+    const sat = Math.min(0.90, Math.max(s, 0.70));
+    const light = Math.min(0.56, Math.max(l + 0.24, 0.48));
+    return hslToHex(h, sat, light);
+  }
+  const sat = Math.min(0.96, Math.max(s, 0.76));
+  const light = Math.max(0.20, Math.min(l - 0.26, 0.38));
+  return hslToHex(tunedHue, sat, light);
+}
+
 /**
  * Renders the pen or highlighter SVG icon directly colored with its selected stroke color.
- * Adds a subtle contrast outline behind light colors (e.g. yellow highlighter, white pen)
- * and marks very dark colors so dark-theme glass surfaces keep crisp edge definition.
+ * In `'colored'` mode, renders outline-only strokes with contrast protection on light/dark extremes.
+ * In `'legacy'` mode, fills the icon body with the true active ink color (`paint-order: stroke fill`
+ * so the border never eats the fill) and draws contours/details in a saturated accent tint.
  */
 export function renderInkToolIconSvg(
   tool: 'pen' | 'highlighter',
   color: string | undefined,
   size: number = 18,
-  strokeWidth: number = 2
+  strokeWidth: number = 2,
+  iconStyle: ToolIconStyle = 'colored'
 ): string {
   const fallback = tool === 'highlighter' ? '#fef08a' : '#4f46e5';
   const safeColor = sanitizeSvgColorAttr(color, fallback);
   const lum = getHexRelativeLuminance(safeColor);
-  const isLight = lum !== null && lum >= 0.62;
-  const isDark = lum !== null && lum <= 0.04;
-  const contrastClass = isLight ? ' is-light-ink' : isDark ? ' is-dark-ink' : '';
 
   const body = tool === 'pen'
     ? '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/>'
     : '<path d="m9 11-6 6v3h3l6-6"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>';
+
+  if (iconStyle === 'legacy') {
+    const isLight = lum !== null && lum >= 0.55;
+    const isDark = lum !== null && lum <= 0.1;
+    const contrastClass = isLight ? ' is-light-ink' : isDark ? ' is-dark-ink' : '';
+    const outerWidth = Math.max(strokeWidth * 0.85, 1.65);
+    const detailWidth = Math.max(strokeWidth * 0.72, 1.4);
+
+    const styleVars: string[] = [];
+    const lineOnDark = deriveInkLineTint(safeColor, 'on-dark');
+    if (lineOnDark) styleVars.push(`--ink-line-on-dark:${lineOnDark}`);
+    const lineOnLight = deriveInkLineTint(safeColor, 'on-light');
+    if (lineOnLight) styleVars.push(`--ink-line-on-light:${lineOnLight}`);
+    const styleAttr = styleVars.length > 0 ? ` style="${styleVars.join(';')}"` : '';
+
+    if (tool === 'pen') {
+      const penShell = '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>';
+      const penDetail = '<path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/>';
+      return `<svg class="tool-ink-icon tool-ink-icon-pen${contrastClass} is-filled-accent" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"${styleAttr}><g class="ink-icon-body" stroke="${safeColor}" stroke-width="${outerWidth.toFixed(2)}" fill="${safeColor}" fill-opacity="1" paint-order="stroke fill">${penShell}</g><g class="ink-icon-detail" stroke="${safeColor}" stroke-width="${detailWidth.toFixed(2)}" fill="none">${penDetail}</g></svg>`;
+    }
+
+    const hlBody = '<path d="m9 11-6 6v3h3l6-6" fill-opacity="0.96"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" fill-opacity="0.82"/>';
+    return `<svg class="tool-ink-icon tool-ink-icon-highlighter${contrastClass} is-filled-accent" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"${styleAttr}><g class="ink-icon-body" stroke="${safeColor}" stroke-width="${outerWidth.toFixed(2)}" fill="${safeColor}" paint-order="stroke fill">${hlBody}</g></svg>`;
+  }
+
+  const isLight = lum !== null && lum >= 0.62;
+  const isDark = lum !== null && lum <= 0.04;
+  const contrastClass = isLight ? ' is-light-ink' : isDark ? ' is-dark-ink' : '';
 
   const outlineLayer = isLight
     ? `<g class="ink-icon-contrast-outline" stroke="rgba(15,23,42,0.52)" stroke-width="${(strokeWidth + 1.35).toFixed(2)}" fill="none">${body}</g>`
