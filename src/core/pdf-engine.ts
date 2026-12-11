@@ -11,6 +11,13 @@ import { extensionApi } from '../utils/browser-compat';
 import { isElectron } from './platform';
 import { store } from './store';
 import {
+  drawWithReadingTint,
+  isDarkReadingTint,
+  normalizeReadingTint,
+  resolveActiveReadingTint,
+  type ReadingTintMode,
+} from './reading-tint';
+import {
   ADAPTIVE_CANVAS_MAX_DIMENSION,
   ADAPTIVE_CANVAS_MAX_PIXELS,
   resolveAdaptiveCanvasDpr,
@@ -69,42 +76,30 @@ export function bytesMayContainAnnotationsOrVEditorState(bytes: Uint8Array): boo
 
 export const PDF_DARK_MODE_FILTER = 'invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(1.05)';
 
+export function getActiveReadingTint(): ReadingTintMode {
+  try {
+    return resolveActiveReadingTint(store.appSettings.readingTint, store.appSettings.invertDocumentOled);
+  } catch (_) {
+    return 'normal';
+  }
+}
+
 export function isPdfDarkModeActive(): boolean {
   try {
     if (typeof document !== 'undefined' && document.body?.classList.contains('invert-pdf-document')) {
       return true;
     }
-    return Boolean(store.appSettings.invertDocumentOled);
+    return isDarkReadingTint(getActiveReadingTint());
   } catch (_) {
     return false;
   }
 }
 
-function applyDarkModeInvertFallback(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-  try {
-    const img = ctx.getImageData(0, 0, width, height);
-    const data = img.data;
-    for (let i = 0; i < data.length; i += 4) {
-      // Luminance-preserving invert approximation when Canvas2D ctx.filter is unavailable
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const invR = 255 - r;
-      const invG = 255 - g;
-      const invB = 255 - b;
-      const max = Math.max(invR, invG, invB);
-      const min = Math.min(invR, invG, invB);
-      const mid = max + min;
-      // Hue-rotate 180deg reflects RGB channels across (max+min)/2, plus slight brightness/contrast curve
-      const hr = mid - invR;
-      const hg = mid - invG;
-      const hb = mid - invB;
-      data[i] = Math.max(18, Math.min(242, Math.round(hr * 0.96 + 12)));
-      data[i + 1] = Math.max(18, Math.min(242, Math.round(hg * 0.96 + 12)));
-      data[i + 2] = Math.max(18, Math.min(242, Math.round(hb * 0.96 + 12)));
-    }
-    ctx.putImageData(img, 0, 0);
-  } catch (_) {}
+function resolveBlitTint(tintOrDark: ReadingTintMode | boolean): ReadingTintMode {
+  if (typeof tintOrDark === 'boolean') {
+    return tintOrDark ? 'oled-dark' : 'normal';
+  }
+  return normalizeReadingTint(tintOrDark);
 }
 
 function blitPdfBitmap(
@@ -112,7 +107,7 @@ function blitPdfBitmap(
   target: HTMLCanvasElement,
   targetWidth: number,
   targetHeight: number,
-  darkMode: boolean,
+  tintOrDark: ReadingTintMode | boolean,
   highQuality: boolean = false,
   revealContainer: boolean = true
 ): void {
@@ -120,6 +115,7 @@ function blitPdfBitmap(
     target.width = targetWidth;
     target.height = targetHeight;
   }
+  const tint = resolveBlitTint(tintOrDark);
   // Use alpha-enabled 2D context so canvas reallocation initializes to
   // transparent rather than opaque black (#000000), preventing black flashes.
   const ctx = target.getContext('2d');
@@ -127,18 +123,10 @@ function blitPdfBitmap(
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = highQuality ? 'medium' : 'low';
-  const hasFilter = typeof (ctx as any).filter === 'string';
-  if (darkMode && hasFilter) {
-    ctx.filter = PDF_DARK_MODE_FILTER;
-  } else if (hasFilter) {
-    ctx.filter = 'none';
-  }
-  ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+  drawWithReadingTint(ctx, source, targetWidth, targetHeight, tint);
   ctx.restore();
-  if (darkMode && !hasFilter) {
-    applyDarkModeInvertFallback(ctx, targetWidth, targetHeight);
-  }
-  target.dataset.darkMode = darkMode ? '1' : '0';
+  target.dataset.darkMode = isDarkReadingTint(tint) ? '1' : '0';
+  target.dataset.readingTint = tint;
   target.dataset.rendered = '1';
 
   if (revealContainer) {
@@ -988,7 +976,7 @@ export class PDFEngine {
     const exact = this._renderedBitmaps.get(bitmapKey(pageIndex, scale, totalRotation));
     const cached = exact ?? this.findAnyBitmap(pageIndex);
     if (!cached || cached.rotation !== totalRotation || cached.width <= 0 || cached.height <= 0) return false;
-    blitPdfBitmap(cached.canvas, canvas, cached.width, cached.height, isPdfDarkModeActive(), !exact);
+    blitPdfBitmap(cached.canvas, canvas, cached.width, cached.height, getActiveReadingTint(), !exact);
     return true;
   }
 
@@ -1056,11 +1044,11 @@ export class PDFEngine {
 
     // Fast path: if we already have an exact cached bitmap for this page/scale/rotation,
     // blit it synchronously (applying Dark Mode tones if active) without async work.
-    const darkMode = isPdfDarkModeActive();
+    const activeTint = getActiveReadingTint();
     const exactKey = bitmapKey(pageIndex, scale, totalRotation);
     const exactCached = this._renderedBitmaps.get(exactKey);
     if (exactCached && exactCached.width > 0 && exactCached.height > 0) {
-      blitPdfBitmap(exactCached.canvas, canvas, exactCached.width, exactCached.height, darkMode, false);
+      blitPdfBitmap(exactCached.canvas, canvas, exactCached.width, exactCached.height, activeTint, false);
       return;
     }
 
@@ -1143,7 +1131,7 @@ export class PDFEngine {
     // only the backing store is touched here to avoid ±1px seam drift.
     const cached = this._renderedBitmaps.get(exactKey) ?? this.findAnyBitmap(pageIndex);
     if (cached) {
-      blitPdfBitmap(cached.canvas, canvas, targetWidth, targetHeight, isPdfDarkModeActive(), true);
+      blitPdfBitmap(cached.canvas, canvas, targetWidth, targetHeight, getActiveReadingTint(), true);
 
       if (cached.scale === scale && cached.rotation === totalRotation && cached.width === targetWidth && cached.height === targetHeight) {
         return;
@@ -1151,7 +1139,7 @@ export class PDFEngine {
     }
 
     // If an identical full-page raster is already in flight, let it finish instead of restarting.
-    const renderKey = `${exactKey}|${targetWidth}x${targetHeight}|${isPdfDarkModeActive() ? 1 : 0}`;
+    const renderKey = `${exactKey}|${targetWidth}x${targetHeight}|${getActiveReadingTint()}`;
     if (this._activeRenderTasks.has(pageIndex) && this._activeRenderKeys.get(pageIndex) === renderKey) {
       return;
     }
@@ -1266,7 +1254,7 @@ export class PDFEngine {
 
       // Atomic blit to visible canvas with zero flicker, zero blank frame, and pre-baked theme.
       // Backing store only — CSS size stays owned by the viewport layout.
-      blitPdfBitmap(offscreen, canvas, targetWidth, targetHeight, isPdfDarkModeActive(), false);
+      blitPdfBitmap(offscreen, canvas, targetWidth, targetHeight, getActiveReadingTint(), false);
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
         console.error(`Error rendering page ${pageIndex}, retrying at safe fallback resolution:`, err);
@@ -1305,7 +1293,7 @@ export class PDFEngine {
               try {
                 await fbTask.promise;
                 if (canvas.isConnected && renderDocId === this._currentDocId) {
-                  blitPdfBitmap(fbCanvas, canvas, fbW, fbH, isPdfDarkModeActive(), false);
+                  blitPdfBitmap(fbCanvas, canvas, fbW, fbH, getActiveReadingTint(), false);
                   fallbackSucceeded = true;
                 }
               } catch (_) {
@@ -1402,8 +1390,8 @@ export class PDFEngine {
     const chunkPixelW = Math.max(1, Math.round(rect.width * chunkDpr));
     const chunkPixelH = Math.max(1, Math.round(rect.height * chunkDpr));
 
-    const darkMode = isPdfDarkModeActive();
-    const chunkKey = `${scale.toFixed(4)}|${totalRotation}|${chunkPixelX},${chunkPixelY},${chunkPixelW},${chunkPixelH}|${darkMode ? 1 : 0}`;
+    const activeTint = getActiveReadingTint();
+    const chunkKey = `${scale.toFixed(4)}|${totalRotation}|${chunkPixelX},${chunkPixelY},${chunkPixelW},${chunkPixelH}|${activeTint}`;
     if (chunkCanvas.dataset.chunkKey === chunkKey && chunkCanvas.style.display !== 'none') {
       return;
     }
@@ -1463,7 +1451,7 @@ export class PDFEngine {
       chunkCanvas.dataset.baseWidth = String(rect.width);
       chunkCanvas.dataset.baseHeight = String(rect.height);
 
-      blitPdfBitmap(offscreen, chunkCanvas, chunkPixelW, chunkPixelH, darkMode, false, false);
+      blitPdfBitmap(offscreen, chunkCanvas, chunkPixelW, chunkPixelH, activeTint, false, false);
       chunkCanvas.style.display = 'block';
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
@@ -1488,7 +1476,7 @@ export class PDFEngine {
   public refreshRenderedCanvasTheme(
     pageIndex: number,
     canvas: HTMLCanvasElement,
-    darkMode: boolean,
+    tintOrDark: ReadingTintMode | boolean,
     scale: number = 1.0,
     rotation: number = 0
   ): boolean {
@@ -1498,7 +1486,7 @@ export class PDFEngine {
     if (!cached || cached.width <= 0 || cached.height <= 0) return false;
     const targetW = canvas.width > 1 ? canvas.width : cached.width;
     const targetH = canvas.height > 1 ? canvas.height : cached.height;
-    blitPdfBitmap(cached.canvas, canvas, targetW, targetH, darkMode, true);
+    blitPdfBitmap(cached.canvas, canvas, targetW, targetH, tintOrDark, true);
     return true;
   }
 

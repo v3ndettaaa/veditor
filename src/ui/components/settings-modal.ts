@@ -9,6 +9,7 @@ import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
 import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, ToolType, isShapeTool } from '../../core/types';
+import { DEFAULT_GUIDES_SETTINGS, type GuidesSettings } from '../../core/guides-config';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
 import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
@@ -61,6 +62,7 @@ const VALID_TABS: SettingsTab[] = [
   'appearance',
   'toolbar',
   'input',
+  'guides',
   'shortcuts',
   'viewer',
   'performance',
@@ -708,6 +710,35 @@ export class SettingsModalComponent {
           store.updateAppSettings({ windowControlsMode: mode });
         }
       });
+    });
+
+    // Guides & Snapping individual toggles
+    this._container.querySelectorAll<HTMLInputElement>('[data-guide-toggle]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const key = input.getAttribute('data-guide-toggle') as keyof GuidesSettings | null;
+        if (!key || key === 'smartSnapStrength') return;
+        store.updateGuidesSettings({ [key]: input.checked } as Partial<GuidesSettings>);
+      });
+    });
+
+    // Guides & Snapping magnetic snap radius
+    this._container.querySelectorAll<HTMLElement>('[data-guide-strength]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const strength = btn.getAttribute('data-guide-strength') as GuidesSettings['smartSnapStrength'] | null;
+        if (strength === 'off' || strength === 'subtle' || strength === 'balanced' || strength === 'strong') {
+          store.updateGuidesSettings({ smartSnapStrength: strength });
+        }
+      });
+    });
+
+    // Reset Guides to Defaults
+    const resetGuidesBtn = this._container.querySelector<HTMLButtonElement>('#reset-guides-btn');
+    resetGuidesBtn?.addEventListener('click', () => {
+      store.updateGuidesSettings({ ...DEFAULT_GUIDES_SETTINGS });
+      showToast(
+        tr('Guides & snapping reset to defaults', 'تنظیمات خطوط راهنما به حالت پیش‌فرض بازگشت'),
+        'info'
+      );
     });
 
     // Custom Toolbar Tool Picker — opens the exact Goodnotes-style tool popover modal

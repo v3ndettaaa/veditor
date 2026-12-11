@@ -13,6 +13,15 @@ import { pdfExporter } from '../../io/export-pdf';
 import { getIconSvg } from '../../utils/icons';
 import { showToast } from './toast';
 import { tr } from '../i18n';
+import {
+  READING_TINT_MODES,
+  READING_TINT_PRESETS,
+  createTintedPageCanvas,
+  getReadingTintPreset,
+  isDarkReadingTint,
+  normalizeReadingTint,
+  type ReadingTintMode,
+} from '../../core/reading-tint';
 
 import {
   parsePrintPageRange,
@@ -29,6 +38,7 @@ export interface PrintOptions {
   includeAnnotations: boolean;
   dpi: 150 | 300;
   colorMode: PrintColorMode;
+  readingTint?: ReadingTintMode;
   pagesPerSheet: PrintPagesPerSheet;
 }
 
@@ -98,25 +108,19 @@ async function renderSinglePrintPageCanvas(
   pageIdx: number,
   scale: number,
   includeAnnotations: boolean,
-  colorMode: PrintColorMode
+  colorMode: PrintColorMode,
+  readingTint?: ReadingTintMode
 ): Promise<HTMLCanvasElement> {
   const userRot = store.pageRotations[pageIdx] || 0;
   const baseCanvas = document.createElement('canvas');
   await pdfEngine.renderPageAtScale(pageIdx, baseCanvas, scale, userRot);
 
-  let working = baseCanvas;
-  if (colorMode === 'dark') {
-    const darkCanvas = document.createElement('canvas');
-    darkCanvas.width = baseCanvas.width;
-    darkCanvas.height = baseCanvas.height;
-    const dctx = darkCanvas.getContext('2d');
-    if (dctx) {
-      dctx.filter = 'invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(1.05)';
-      dctx.drawImage(baseCanvas, 0, 0);
-      dctx.filter = 'none';
-      working = darkCanvas;
-    }
-  }
+  const effectiveTint: ReadingTintMode = readingTint
+    ? normalizeReadingTint(readingTint)
+    : (colorMode === 'dark' ? 'oled-dark' : 'normal');
+  const isDarkCanvas = isDarkReadingTint(effectiveTint);
+
+  let working = createTintedPageCanvas(baseCanvas, effectiveTint);
 
   if (includeAnnotations) {
     const ctx = working.getContext('2d');
@@ -125,7 +129,20 @@ async function renderSinglePrintPageCanvas(
       const anns = doc.annotations[pageIdx] || [];
       const layers = doc.layers[pageIdx] || [];
       if (anns.length > 0) {
-        annotationEngine.renderCommittedAnnotations(ctx, anns, layers, scale);
+        annotationEngine.setDarkModeOverride(isDarkCanvas);
+        try {
+          if (isDarkCanvas) {
+            annotationEngine.renderAnnotationsToCanvas(ctx, pageIdx, scale, null, null, 'non-highlighter');
+            ctx.save();
+            ctx.globalCompositeOperation = 'screen';
+            annotationEngine.renderAnnotationsToCanvas(ctx, pageIdx, scale, null, null, 'highlighter-only');
+            ctx.restore();
+          } else {
+            annotationEngine.renderCommittedAnnotations(ctx, anns, layers, scale);
+          }
+        } finally {
+          annotationEngine.setDarkModeOverride(null);
+        }
       }
       await renderPageFormValuesToCanvas(ctx, pageIdx, scale, userRot);
     }
@@ -152,15 +169,16 @@ async function composeSheetCanvas(
   scale: number,
   pagesPerSheet: PrintPagesPerSheet,
   includeAnnotations: boolean,
-  colorMode: PrintColorMode
+  colorMode: PrintColorMode,
+  readingTint?: ReadingTintMode
 ): Promise<HTMLCanvasElement> {
   if (pagesPerSheet === 1) {
-    return renderSinglePrintPageCanvas(sheetPages[0], scale, includeAnnotations, colorMode);
+    return renderSinglePrintPageCanvas(sheetPages[0], scale, includeAnnotations, colorMode, readingTint);
   }
 
   const pageCanvases: HTMLCanvasElement[] = [];
   for (let i = 0; i < sheetPages.length; i++) {
-    pageCanvases.push(await renderSinglePrintPageCanvas(sheetPages[i], scale, includeAnnotations, colorMode));
+    pageCanvases.push(await renderSinglePrintPageCanvas(sheetPages[i], scale, includeAnnotations, colorMode, readingTint));
     if (i > 0 && i % 4 === 0) await nextAnimationFrame();
   }
 
@@ -182,7 +200,12 @@ async function composeSheetCanvas(
   const sctx = sheetCanvas.getContext('2d');
   if (!sctx) return pageCanvases[0];
 
-  sctx.fillStyle = colorMode === 'dark' ? '#111318' : '#ffffff';
+  const effectiveTint: ReadingTintMode = readingTint
+    ? normalizeReadingTint(readingTint)
+    : colorMode === 'dark'
+      ? 'oled-dark'
+      : 'normal';
+  sctx.fillStyle = getReadingTintPreset(effectiveTint).pageBackdrop;
   sctx.fillRect(0, 0, sheetW, sheetH);
 
   pageCanvases.forEach((pCanvas, idx) => {
@@ -288,7 +311,8 @@ export async function executeDocumentPrint(opts: PrintOptions): Promise<ExecuteP
       effectiveScale,
       opts.pagesPerSheet,
       opts.includeAnnotations,
-      opts.colorMode
+      opts.colorMode,
+      opts.readingTint
     );
     const asset = await canvasToPngAsset(sheetCanvas);
     sheetCanvas.width = 0;
@@ -492,7 +516,12 @@ function showPrintFallbackModal(docName: string, sheets: RenderedSheetAsset[], r
   });
 }
 
-async function runDirectBrowserPrint(docName: string, pageCount: number, colorMode: PrintColorMode): Promise<void> {
+async function runDirectBrowserPrint(
+  docName: string,
+  pageCount: number,
+  colorMode: PrintColorMode,
+  readingTint: ReadingTintMode = 'normal'
+): Promise<void> {
   if (printInFlight) return;
   printInFlight = true;
   showToast(tr('Preparing print sheets…', 'در حال آماده‌سازی صفحات برای چاپ…'), 'progress');
@@ -503,6 +532,7 @@ async function runDirectBrowserPrint(docName: string, pageCount: number, colorMo
       includeAnnotations: true,
       dpi: 150,
       colorMode,
+      readingTint,
       pagesPerSheet: 1
     });
     if (result.opened) {
@@ -518,9 +548,8 @@ async function runDirectBrowserPrint(docName: string, pageCount: number, colorMo
 }
 
 /**
- * Triggers printing:
- * Always asks the user cleanly whether to print on Light Paper or Dark Mode
- * before opening the browser's built-in system print dialog.
+ * Triggers printing with optional Reading Tint selection (Normal, Sepia, Soft Cream,
+ * Soft Dark, OLED Dark) and optional Grayscale mode before invoking system print.
  */
 export function openPrintDialog(): void {
   const doc = store.activeDocument;
@@ -530,12 +559,11 @@ export function openPrintDialog(): void {
   }
   if (printInFlight) return;
 
-  const isDarkPdf = Boolean(
-    store.appSettings.invertDocumentOled ||
-    document.body.classList.contains('invert-pdf-document')
-  );
+  const activeTint = store.readingTint;
+  let applyTint = false;
+  let selectedTint: ReadingTintMode = activeTint !== 'normal' ? activeTint : 'sepia';
+  let grayscale = false;
 
-  // Ask user cleanly whether to print in Light Paper or Dark Mode before invoking browser print dialog.
   const host = document.createElement('div');
   document.body.appendChild(host);
   let closed = false;
@@ -556,14 +584,15 @@ export function openPrintDialog(): void {
   };
   window.addEventListener('keydown', onKey, true);
 
-  const descText = isDarkPdf
+  const activePreset = READING_TINT_PRESETS[activeTint];
+  const descText = activeTint !== 'normal'
     ? tr(
-        'Dark viewing mode is active. Choose how your printed pages should look before opening the system print dialog:',
-        'نمای تاریک فعال است. پیش از باز شدن پنجره چاپ سیستم، حالت کاغذ را انتخاب کنید:'
+        `Reading tint "${activePreset.labelEn}" is currently active. Original crisp white paper is used by default; enable the switch below if you want to include a reading tint in print.`,
+        `رنگ مطالعه «${activePreset.labelFa}» هم‌اکنون فعال است. به صورت پیش‌فرض کاغذ سفید اصلی چاپ می‌شود؛ در صورت تمایل تیک زیر را برای اعمال رنگ مطالعه فعال کنید.`
       )
     : tr(
-        'Choose whether to print your PDF on light paper or in dark mode before opening the system print dialog:',
-        'پیش از باز شدن پنجره چاپ سیستم، چاپ به صورت صفحه روشن یا تم تاریک را انتخاب کنید:'
+        'Choose your print appearance before opening the system print dialog:',
+        'پیش از باز شدن پنجره چاپ سیستم، ظاهر صفحات چاپی را تنظیم کنید:'
       );
 
   host.innerHTML = `
@@ -575,29 +604,109 @@ export function openPrintDialog(): void {
         </div>
         <div class="form-dialog-body print-theme-body">
           <p class="print-theme-desc">${descText}</p>
-          <div class="print-theme-choices">
-            <button type="button" id="print-choice-light" class="print-theme-card ${!isDarkPdf ? 'is-recommended' : ''}">
-              <span class="print-theme-swatch is-light" aria-hidden="true">Aa</span>
-              <span class="print-theme-info">
-                <span class="print-theme-title">${tr('Light Paper (Recommended)', 'کاغذ روشن (پیشنهادی)')}</span>
-                <span class="print-theme-sub">${tr('Crisp white background · saves printer ink', 'پس‌زمینه سفید اصلی · صرفه‌جویی در جوهر')}</span>
-              </span>
-            </button>
-            <button type="button" id="print-choice-dark" class="print-theme-card ${isDarkPdf ? 'is-recommended' : ''}">
-              <span class="print-theme-swatch is-dark" aria-hidden="true">Aa</span>
-              <span class="print-theme-info">
-                <span class="print-theme-title">${tr('Dark Mode (As Displayed)', 'تم تاریک (مشابه صفحه)')}</span>
-                <span class="print-theme-sub">${tr('Dark background · keeps current night look', 'پس‌زمینه تیره مطابق نمای فعلی برنامه')}</span>
-              </span>
-            </button>
+
+          <label class="saveas-toggle-row print-tint-toggle-row" for="print-apply-tint-toggle">
+            <span class="saveas-toggle-copy">
+              <span class="saveas-toggle-title">${tr('Apply reading tint when printing', 'اعمال رنگ مطالعه هنگام چاپ')}</span>
+              <span class="saveas-toggle-desc">${tr('Optional: print with Sepia, Soft Cream, Soft Dark, or OLED Dark paper tone', 'اختیاری: چاپ صفحات با رنگ سپیا، کرم، دارک ملایم یا OLED معکوس')}</span>
+            </span>
+            <span class="saveas-switch">
+              <input id="print-apply-tint-toggle" type="checkbox" role="switch" />
+              <span class="saveas-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+
+          <div class="saveas-tint-picker print-tint-picker" id="print-tint-rail" hidden>
+            <div class="saveas-tint-meta-row">
+              <span class="saveas-tint-meta-label">${tr('Paper tone', 'رنگ صفحه')}</span>
+              <span class="saveas-tint-active-name" id="print-tint-active-name">${tr(READING_TINT_PRESETS[selectedTint].labelEn, READING_TINT_PRESETS[selectedTint].labelFa)}</span>
+            </div>
+            <div class="saveas-tint-rail print-tint-rail" role="radiogroup" aria-label="${tr('Reading tint', 'رنگ مطالعه')}">
+              ${READING_TINT_MODES.map((mode) => {
+                const preset = READING_TINT_PRESETS[mode];
+                const isSelected = selectedTint === mode;
+                const fullLabel = tr(preset.labelEn, preset.labelFa);
+                return `
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked="${isSelected ? 'true' : 'false'}"
+                    aria-label="${fullLabel}"
+                    title="${fullLabel}"
+                    class="saveas-tint-btn ${isSelected ? 'active' : ''}"
+                    data-print-tint="${mode}"
+                    style="--swatch-bg:${preset.swatchBg};--swatch-fg:${preset.swatchFg};"
+                  >
+                    <span class="saveas-tint-check" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
           </div>
+
+          <label class="saveas-toggle-row print-tint-toggle-row" for="print-grayscale-toggle">
+            <span class="saveas-toggle-copy">
+              <span class="saveas-toggle-title">${tr('Grayscale (Black & White)', 'چاپ سیاه‌وسفید (Grayscale)')}</span>
+              <span class="saveas-toggle-desc">${tr('Saves color ink while keeping crisp text and diagrams', 'صرفه‌جویی در جوهر رنگی با حفظ وضوح متن و نمودارها')}</span>
+            </span>
+            <span class="saveas-switch">
+              <input id="print-grayscale-toggle" type="checkbox" role="switch" />
+              <span class="saveas-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+
           <div class="form-actions">
             <button type="button" id="print-theme-cancel" class="header-btn">${tr('Cancel', 'انصراف')}</button>
+            <button type="button" id="print-choice-submit" class="header-btn primary">
+              ${getIconSvg('printer', 14)}
+              <span>${tr('Print Document', 'چاپ سند')}</span>
+            </button>
           </div>
         </div>
       </div>
     </div>
   `;
+
+  const tintToggle = host.querySelector<HTMLInputElement>('#print-apply-tint-toggle');
+  const tintRail = host.querySelector<HTMLElement>('#print-tint-rail');
+  const tintActiveName = host.querySelector<HTMLElement>('#print-tint-active-name');
+  const grayToggle = host.querySelector<HTMLInputElement>('#print-grayscale-toggle');
+
+  const updatePrintTintLabel = (mode: ReadingTintMode) => {
+    if (!tintActiveName) return;
+    const preset = READING_TINT_PRESETS[mode];
+    tintActiveName.textContent = tr(preset.labelEn, preset.labelFa);
+  };
+
+  tintToggle?.addEventListener('change', () => {
+    applyTint = tintToggle.checked;
+    if (tintRail) tintRail.hidden = !applyTint;
+  });
+
+  host.querySelectorAll<HTMLButtonElement>('[data-print-tint]').forEach((btn) => {
+    btn.addEventListener('mouseenter', () => {
+      const mode = btn.getAttribute('data-print-tint') as ReadingTintMode | null;
+      if (mode) updatePrintTintLabel(mode);
+    });
+    btn.addEventListener('mouseleave', () => updatePrintTintLabel(selectedTint));
+    btn.addEventListener('click', () => {
+      const mode = btn.getAttribute('data-print-tint') as ReadingTintMode | null;
+      if (!mode) return;
+      selectedTint = mode;
+      applyTint = mode !== 'normal';
+      if (tintToggle) tintToggle.checked = applyTint;
+      host.querySelectorAll<HTMLButtonElement>('[data-print-tint]').forEach((el) => {
+        const isSel = el.getAttribute('data-print-tint') === mode;
+        el.classList.toggle('active', isSel);
+        el.setAttribute('aria-checked', isSel ? 'true' : 'false');
+      });
+      updatePrintTintLabel(mode);
+    });
+  });
+
+  grayToggle?.addEventListener('change', () => {
+    grayscale = grayToggle.checked;
+  });
 
   host.querySelector('#print-theme-close')?.addEventListener('click', cleanup);
   host.querySelector('#print-theme-cancel')?.addEventListener('click', cleanup);
@@ -605,14 +714,13 @@ export function openPrintDialog(): void {
     if ((e.target as HTMLElement).id === 'print-theme-overlay') cleanup();
   });
 
-  host.querySelector('#print-choice-light')?.addEventListener('click', () => {
+  host.querySelector('#print-choice-submit')?.addEventListener('click', () => {
+    const finalTint: ReadingTintMode = applyTint ? selectedTint : 'normal';
+    const finalColorMode: PrintColorMode = grayscale
+      ? 'grayscale'
+      : (isDarkReadingTint(finalTint) ? 'dark' : 'color');
     cleanup();
-    void runDirectBrowserPrint(doc.name, doc.pageCount, 'color');
-  });
-
-  host.querySelector('#print-choice-dark')?.addEventListener('click', () => {
-    cleanup();
-    void runDirectBrowserPrint(doc.name, doc.pageCount, 'dark');
+    void runDirectBrowserPrint(doc.name, doc.pageCount, finalColorMode, finalTint);
   });
 }
 

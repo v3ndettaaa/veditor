@@ -12,6 +12,14 @@ import { pageActions } from '../../core/page-actions';
 import { getIconSvg } from '../../utils/icons';
 import { showToast } from './toast';
 import { t, tr } from '../i18n';
+import {
+  READING_TINT_MODES,
+  READING_TINT_PRESETS,
+  applyReadingTintBodyClasses,
+  isDarkReadingTint,
+  normalizeReadingTint,
+  type ReadingTintMode,
+} from '../../core/reading-tint';
 
 type ActiveFitKind = 'page' | 'width' | 'height' | null;
 
@@ -88,6 +96,7 @@ const ICON_SWITCH_CHECK = `
 export class ViewControlsComponent {
   private _container: HTMLElement;
   private _invertDocument: boolean = false;
+  private _readingTint: ReadingTintMode = 'normal';
   private _activeFit: ActiveFitKind = null;
   private _isInitialized: boolean = false;
   /** Document the bound listeners / clamped totals belong to. */
@@ -205,10 +214,9 @@ export class ViewControlsComponent {
       this._lastLang = store.appSettings.language;
     }
 
-    this._invertDocument = typeof store.appSettings.invertDocumentOled === 'boolean'
-      ? store.appSettings.invertDocumentOled
-      : document.body.classList.contains('invert-pdf-document');
-    document.body.classList.toggle('invert-pdf-document', this._invertDocument);
+    this._readingTint = store.readingTint;
+    this._invertDocument = isDarkReadingTint(this._readingTint);
+    applyReadingTintBodyClasses(this._readingTint);
 
     this._container.style.display = 'flex';
     const zoomPct = Math.round(store.zoom * 100);
@@ -294,16 +302,36 @@ export class ViewControlsComponent {
               <span class="vc-switch-thumb">${ICON_SWITCH_CHECK}</span>
             </span>
           </button>
+        </div>
 
-          <button type="button" id="view-invert-doc" class="view-invert-btn vc-switch-row ${this._invertDocument ? 'active is-on' : ''}" role="switch" aria-checked="${this._invertDocument}" title="${tr('Toggle Dark OLED Document Reading Mode', 'حالت مطالعه تاریک OLED برای صفحات سند')}">
-            <span class="vc-switch-lead">
-              <span class="vc-switch-icon">${ICON_INVERT_DROP}</span>
-              <span class="vc-switch-label">${tr('Invert mode', 'حالت معکوس (تاریک)')}</span>
-            </span>
-            <span class="vc-switch-track" aria-hidden="true">
-              <span class="vc-switch-thumb">${ICON_SWITCH_CHECK}</span>
-            </span>
-          </button>
+        <div class="vc-tint-section" role="radiogroup" aria-label="${tr('Reading tint', 'رنگ مطالعه صفحه')}">
+          <div class="vc-tint-head">
+            <span class="vc-tint-heading">${ICON_INVERT_DROP} <span>${tr('Reading tint', 'رنگ مطالعه')}</span></span>
+            <span id="vc-tint-active-name" class="vc-tint-active-name">${tr(READING_TINT_PRESETS[this._readingTint].labelEn, READING_TINT_PRESETS[this._readingTint].labelFa)}</span>
+          </div>
+          <div class="vc-tint-grid">
+            ${READING_TINT_MODES.map((mode) => {
+              const preset = READING_TINT_PRESETS[mode];
+              const isSelected = this._readingTint === mode;
+              const btnId = mode === 'oled-dark' ? 'id="view-invert-doc"' : `id="view-tint-${mode}"`;
+              const fullLabel = tr(preset.labelEn, preset.labelFa);
+              return `
+                <button
+                  type="button"
+                  ${btnId}
+                  class="vc-tint-btn ${mode === 'oled-dark' ? 'view-invert-btn' : ''} ${isSelected ? 'is-active active' : ''}"
+                  data-reading-tint="${mode}"
+                  role="radio"
+                  aria-checked="${isSelected}"
+                  aria-label="${fullLabel}"
+                  title="${fullLabel}"
+                  style="--swatch-bg:${preset.swatchBg};--swatch-fg:${preset.swatchFg};"
+                >
+                  <span class="vc-tint-check" aria-hidden="true">${ICON_SWITCH_CHECK}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
         </div>
 
         <div class="vc-divider" aria-hidden="true"></div>
@@ -406,6 +434,8 @@ export class ViewControlsComponent {
     }
     if (btn) {
       btn.classList.toggle('is-open', isOpen);
+      btn.classList.toggle('has-reading-tint', this._readingTint !== 'normal');
+      btn.style.setProperty('--vc-active-tint-swatch', READING_TINT_PRESETS[this._readingTint].swatchBg);
       btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
       btn.title = isOpen
         ? tr('Close page settings', 'بستن تنظیمات صفحه')
@@ -460,9 +490,22 @@ export class ViewControlsComponent {
       contBtn.setAttribute('aria-checked', String(isContinuous));
     }
     if (invertBtn) {
-      invertBtn.classList.toggle('active', this._invertDocument);
-      invertBtn.classList.toggle('is-on', this._invertDocument);
-      invertBtn.setAttribute('aria-checked', String(this._invertDocument));
+      const isOled = this._readingTint === 'oled-dark';
+      invertBtn.classList.toggle('active', isOled);
+      invertBtn.classList.toggle('is-active', isOled);
+      invertBtn.setAttribute('aria-checked', String(isOled));
+    }
+    this._container.querySelectorAll<HTMLButtonElement>('[data-reading-tint]').forEach((el) => {
+      const mode = el.getAttribute('data-reading-tint') as ReadingTintMode | null;
+      const isSelected = mode === this._readingTint;
+      el.classList.toggle('is-active', isSelected);
+      el.classList.toggle('active', isSelected);
+      el.setAttribute('aria-checked', String(isSelected));
+    });
+    const tintNameEl = this._container.querySelector<HTMLElement>('#vc-tint-active-name');
+    if (tintNameEl) {
+      const preset = READING_TINT_PRESETS[this._readingTint];
+      tintNameEl.textContent = tr(preset.labelEn, preset.labelFa);
     }
 
     if (pageInput && document.activeElement !== pageInput) {
@@ -643,15 +686,35 @@ export class ViewControlsComponent {
       store.setViewMode(next);
     });
 
-    this._container.querySelector('#view-invert-doc')?.addEventListener('click', () => {
-      this._invertDocument = !this._invertDocument;
-      document.body.classList.toggle('invert-pdf-document', this._invertDocument);
-      store.updateAppSettings({ invertDocumentOled: this._invertDocument });
-      const invertBtn = this._container.querySelector<HTMLElement>('#view-invert-doc');
-      invertBtn?.classList.toggle('active', this._invertDocument);
-      invertBtn?.classList.toggle('is-on', this._invertDocument);
-      invertBtn?.setAttribute('aria-checked', String(this._invertDocument));
+    const applyReadingTint = (nextTint: ReadingTintMode) => {
+      const resolved = normalizeReadingTint(nextTint);
+      this._readingTint = resolved;
+      this._invertDocument = isDarkReadingTint(resolved);
+      applyReadingTintBodyClasses(resolved);
+      store.setReadingTint(resolved);
       (window as any).app?.refreshPdfDarkMode?.();
+    };
+
+    const setTintHeaderLabel = (mode: ReadingTintMode) => {
+      const tintNameEl = this._container.querySelector<HTMLElement>('#vc-tint-active-name');
+      if (!tintNameEl) return;
+      const preset = READING_TINT_PRESETS[mode];
+      tintNameEl.textContent = tr(preset.labelEn, preset.labelFa);
+    };
+
+    this._container.querySelectorAll<HTMLButtonElement>('[data-reading-tint]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => {
+        const mode = btn.getAttribute('data-reading-tint') as ReadingTintMode | null;
+        if (mode) setTintHeaderLabel(mode);
+      });
+      btn.addEventListener('mouseleave', () => setTintHeaderLabel(this._readingTint));
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-reading-tint') as ReadingTintMode | null;
+        if (!mode) return;
+        // Clicking the currently active non-normal tint toggles cleanly back to Normal
+        const next: ReadingTintMode = mode === this._readingTint && mode !== 'normal' ? 'normal' : mode;
+        applyReadingTint(next);
+      });
     });
 
     // Zoom slider & steppers
@@ -716,10 +779,11 @@ export class ViewControlsComponent {
     this._container.querySelector('#view-reset-btn')?.addEventListener('click', () => {
       this._activeFit = 'width';
       store.setViewMode('continuous');
-      if (this._invertDocument) {
+      if (this._readingTint !== 'normal' || this._invertDocument) {
+        this._readingTint = 'normal';
         this._invertDocument = false;
-        document.body.classList.remove('invert-pdf-document');
-        store.updateAppSettings({ invertDocumentOled: false });
+        applyReadingTintBodyClasses('normal');
+        store.setReadingTint('normal');
         (window as any).app?.refreshPdfDarkMode?.();
       }
       viewportManager.fitToWidth();

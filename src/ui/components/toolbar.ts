@@ -44,9 +44,12 @@ export const TOOL_SHORT_LABELS: Record<string, string> = {
   polygon: 'Polygon',
   text: 'Text',
   'sticky-note': 'Note',
+  latex: 'LaTeX Formula',
   link: 'Link',
   stamp: 'Stamp',
   'measure-distance': 'Measure',
+  ruler: 'Virtual Ruler',
+  snapshot: 'Snapshot',
   signature: 'Signature',
   scratchpad: 'Scratchpad'
 };
@@ -65,9 +68,12 @@ export const TOOL_SHORT_LABELS_FA: Record<string, string> = {
   polygon: 'چندضلعی',
   text: 'جعبه متن',
   'sticky-note': 'یادداشت چسبان',
+  latex: 'فرمول LaTeX',
   link: 'لینک',
   stamp: 'مهر و برچسب',
-  'measure-distance': 'خط‌کش و اندازه‌گیری',
+  'measure-distance': 'اندازه‌گیری',
+  ruler: 'خط‌کش مجازی',
+  snapshot: 'اسنپ‌شات (برش تصویر)',
   signature: 'امضا',
   scratchpad: 'چرک‌نویس شناور'
 };
@@ -94,9 +100,12 @@ const TOOL_ICON_MAP: Record<string, string> = {
   polygon: 'polygon',
   text: 'text',
   'sticky-note': 'sticky-note',
+  latex: 'latex',
   link: 'link',
   stamp: 'stamp',
   'measure-distance': 'measure',
+  ruler: 'ruler',
+  snapshot: 'snapshot',
   signature: 'signature',
   scratchpad: 'scratchpad',
 };
@@ -342,6 +351,10 @@ export class ToolbarComponent {
         return;
       }
       const rawTool = btn.getAttribute('data-tool');
+      if (rawTool === 'ruler') {
+        btn.classList.toggle('active', store.rulerOpen);
+        return;
+      }
       const isMatch =
         !activeSlotId &&
         (rawTool === activeTool || (rawTool === 'measure-distance' && isMeasureActive));
@@ -1518,6 +1531,21 @@ export class ToolbarComponent {
             `;
           })()}
 
+          <!-- Offline LaTeX Formula Tool -->
+          <button class="tool-btn ${!activeSlotId && activeTool === 'latex' ? 'active' : ''}" id="toolbar-latex-btn" data-tool="latex" title="${tr('LaTeX Formula (offline KaTeX)', 'فرمول ریاضی LaTeX (آفلاین)')}">
+            ${getIconSvg('latex')}
+          </button>
+
+          <!-- Virtual Drafting Ruler Overlay Toggle -->
+          <button class="tool-btn ${store.rulerOpen ? 'active' : ''}" id="toolbar-ruler-btn" data-tool="ruler" title="${tr('Virtual Ruler (magnetic edge snapping)', 'خط‌کش مجازی (آهنربایی برای قلم و خط)')}">
+            ${getIconSvg('ruler')}
+          </button>
+
+          <!-- Snapshot Area Capture Tool -->
+          <button class="tool-btn ${!activeSlotId && activeTool === 'snapshot' ? 'active' : ''}" id="toolbar-snapshot-btn" data-tool="snapshot" title="${tr('Snapshot Area Capture', 'اسنپ‌شات (برش و ارسال تصویر صفحه)')}">
+            ${getIconSvg('snapshot')}
+          </button>
+
           <!-- Signature Pad Trigger -->
           <button class="tool-btn ${!activeSlotId && activeTool === 'signature' ? 'active' : ''}" id="toolbar-signature-btn" data-tool="signature" title="${t('tools.signature')}">
             ${getIconSvg('signature')}
@@ -1763,6 +1791,8 @@ export class ToolbarComponent {
   private updateIndicators(): void {
     const s = store.toolSettings;
     const builtinS = store.getBuiltinToolSettings();
+    const rulerBtn = this._container.querySelector<HTMLElement>('.tool-btn[data-tool="ruler"]');
+    if (rulerBtn) rulerBtn.classList.toggle('active', store.rulerOpen);
 
     // 0. Live Indicator Dot, Shape SVG & Micro Badge across Custom Slots
     this._container.querySelectorAll<HTMLElement>('.tool-btn-wrapper.is-custom-slot').forEach(slotWrapper => {
@@ -2734,7 +2764,14 @@ export class ToolbarComponent {
         if (fromPointer && document.activeElement === btn) btn.blur();
 
         const slotId = btn.getAttribute('data-slot-id');
-        if (store.isActiveDocumentReadOnly && (slotId || (rawTool !== 'select' && rawTool !== 'hand'))) {
+        if (rawTool === 'ruler') {
+          this.unpinAll();
+          store.toggleRuler();
+          this.triggerButtonSpring('ruler');
+          this.updateIndicators();
+          return;
+        }
+        if (store.isActiveDocumentReadOnly && (slotId || (rawTool !== 'select' && rawTool !== 'hand' && rawTool !== 'snapshot'))) {
           return;
         }
         const wrapperKey = slotId || rawTool;
@@ -2748,6 +2785,8 @@ export class ToolbarComponent {
         const hasPopover =
           tool !== 'signature' &&
           tool !== 'scratchpad' &&
+          tool !== 'latex' &&
+          tool !== 'snapshot' &&
           (POPOVER_TOOLS.has(rawTool) || (rawTool === 'select' && store.selectedAnnotationIds.size > 0));
         const isDoubleClick =
           !wasPinned &&

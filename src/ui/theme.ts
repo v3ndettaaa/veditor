@@ -9,6 +9,7 @@
 
 import { store } from '../core/store';
 import { AppSettings, ThemeMode } from '../core/types';
+import { applyReadingTintBodyClasses, resolveActiveReadingTint } from '../core/reading-tint';
 
 export const DEFAULT_ACCENT = '#6366f1';
 
@@ -68,6 +69,7 @@ function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides =
   } else {
     body.classList.remove('header-peek');
   }
+  applyReadingTintBodyClasses(resolveActiveReadingTint(settings.readingTint, settings.invertDocumentOled));
 }
 
 /**

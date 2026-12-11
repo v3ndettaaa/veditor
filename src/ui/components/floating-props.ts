@@ -5,12 +5,15 @@
  */
 
 import { store } from '../../core/store';
-import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand, AddAnnotationCommand } from '../../core/history';
+import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand, AddAnnotationCommand } from '../../core/history';
 import { getAnnotationSelectionBox, offsetAnnotation } from '../../annotations/selection';
+import { computeMultiAlignDeltas, type MultiAlignAction } from '../../utils/smart-guides';
 import { mergeBoundingBoxes } from '../../utils/geometry';
 import { viewportManager } from '../../core/viewport';
 import { getIconSvg } from '../../utils/icons';
-import { Annotation, LinkAnnotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, ShapeToolType, isShapeTool, Point } from '../../core/types';
+import { Annotation, LatexAnnotation, LinkAnnotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, ShapeToolType, isShapeTool, Point } from '../../core/types';
+import { rasterizeLatexFormula } from '../../core/latex-renderer';
+import { annotationEngine } from '../../annotations/engine';
 import { textTool } from '../../annotations/tools/text';
 import { STICKY_NOTE_COLORS, stickyNoteTool } from '../../annotations/tools/sticky-note';
 import { pointerHandler } from '../../input/pointer-handler';
@@ -254,6 +257,7 @@ export class FloatingPropsBarComponent {
     const isSingleText = selected.length === 1 && first.type === 'text';
     const isSingleSticky = selected.length === 1 && first.type === 'sticky-note';
     const isSingleLink = selected.length === 1 && first.type === 'link';
+    const isSingleLatex = selected.length === 1 && first.type === 'latex';
     const isAllSticky = selected.every(a => a.type === 'sticky-note');
     const currentColor = first.color || first.strokeColor || '#4f46e5';
     const currentWidth = Math.round(Number(first.strokeWidth || first.fontSize || 3));
@@ -393,6 +397,15 @@ export class FloatingPropsBarComponent {
           </div>
         ` : ''}
 
+        ${isSingleLatex ? `
+          <div class="props-bar-divider"></div>
+          <div class="props-bar-group">
+            <button class="props-pill-btn" id="fp-edit-latex-btn" title="${tr('Double-click or click to edit LaTeX formula', 'ویرایش فرمول LaTeX')}">
+              ${tr('Edit Formula', 'ویرایش فرمول')}
+            </button>
+          </div>
+        ` : ''}
+
         ${isSingleSticky ? `
           <div class="props-bar-divider"></div>
           <div class="props-bar-group">
@@ -454,6 +467,22 @@ export class FloatingPropsBarComponent {
           </div>
         ` : ''}
 
+        ${selected.length >= 2 && selected.every((a) => a.pageIndex === selected[0].pageIndex) ? `
+          <div class="props-bar-divider"></div>
+          <div class="props-bar-group props-align-group" role="group" aria-label="${tr('Align & Distribute', 'تراز و توزیع')}">
+            <button class="props-icon-btn" data-fp-align="left" title="${tr('Align Left', 'تراز چپ')}">${getIconSvg('alignLeft', 14)}</button>
+            <button class="props-icon-btn" data-fp-align="center-x" title="${tr('Align Horizontal Center', 'تراز مرکز افقی')}">${getIconSvg('alignCenter', 14)}</button>
+            <button class="props-icon-btn" data-fp-align="right" title="${tr('Align Right', 'تراز راست')}">${getIconSvg('alignRight', 14)}</button>
+            <button class="props-icon-btn" data-fp-align="top" title="${tr('Align Top', 'تراز بالا')}">${getIconSvg('alignTop', 14)}</button>
+            <button class="props-icon-btn" data-fp-align="center-y" title="${tr('Align Vertical Middle', 'تراز وسط عمودی')}">${getIconSvg('alignMiddle', 14)}</button>
+            <button class="props-icon-btn" data-fp-align="bottom" title="${tr('Align Bottom', 'تراز پایین')}">${getIconSvg('alignBottom', 14)}</button>
+            ${selected.length >= 3 ? `
+              <button class="props-icon-btn" data-fp-align="distribute-x" title="${tr('Distribute Horizontally', 'توزیع افقی برابر')}">${getIconSvg('distributeH', 14)}</button>
+              <button class="props-icon-btn" data-fp-align="distribute-y" title="${tr('Distribute Vertically', 'توزیع عمودی برابر')}">${getIconSvg('distributeV', 14)}</button>
+            ` : ''}
+          </div>
+        ` : ''}
+
         <div class="props-bar-divider"></div>
         <div class="props-bar-group">
           <button class="props-icon-btn" id="fp-duplicate-btn" title="${tr('Duplicate (Ctrl+D)', 'تکثیر (Ctrl+D)')}">
@@ -508,6 +537,32 @@ export class FloatingPropsBarComponent {
         e.stopPropagation();
         const color = btn.getAttribute('data-fp-color');
         if (color) this.applyColor(selected, color);
+      });
+    });
+
+    // Multi-selection Align & Distribute buttons
+    this._container.querySelectorAll<HTMLButtonElement>('[data-fp-align]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const action = btn.getAttribute('data-fp-align') as MultiAlignAction | null;
+        if (!action) return;
+        const currentSelected = this.getSelectedAnnotations().filter((a) => !a.locked);
+        if (currentSelected.length < 2) return;
+        const deltas = computeMultiAlignDeltas(currentSelected, action);
+        if (deltas.size === 0) return;
+        const pairs: Array<{ prev: Annotation; next: Annotation }> = [];
+        for (const ann of currentSelected) {
+          const d = deltas.get(ann.id);
+          if (!d) continue;
+          const next = offsetAnnotation(ann, d.dx, d.dy);
+          next.updatedAt = Date.now();
+          pairs.push({ prev: ann, next });
+        }
+        if (pairs.length > 0) {
+          history.execute(new BulkModifyCommand(pageIndex, pairs));
+          window.app?.repaintAllRenderedAnnotations();
+          this.updatePosition();
+        }
       });
     });
 
@@ -774,6 +829,15 @@ export class FloatingPropsBarComponent {
       }
     });
 
+    // Edit LaTeX Formula button
+    this._container.querySelector('#fp-edit-latex-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const first = selected[0];
+      if (!first || first.type !== 'latex') return;
+      this.hideImmediate();
+      void window.app?.editLatexAnnotation?.(first as LatexAnnotation);
+    });
+
     // Sticky Note Text & Ink Color Picker
     const noteTextColorPicker = this._container.querySelector<HTMLInputElement>('#fp-note-textcolor-picker');
     noteTextColorPicker?.addEventListener('input', (e) => {
@@ -937,6 +1001,28 @@ export class FloatingPropsBarComponent {
 
   private applyColor(selected: Annotation[], color: string): void {
     selected.forEach(ann => {
+      if (ann.type === 'latex') {
+        const latexAnn = ann as LatexAnnotation;
+        store.updateToolSettings({ latexColor: color });
+        void rasterizeLatexFormula({
+          latex: latexAnn.latex,
+          displayMode: latexAnn.displayMode !== false,
+          color,
+          fontSize: latexAnn.fontSize || 22,
+          backgroundColor: latexAnn.backgroundColor,
+        }).then((res) => {
+          annotationEngine.primeLatexImage(res.pngDataUrl);
+          const next: LatexAnnotation = {
+            ...latexAnn,
+            color,
+            pngDataUrl: res.pngDataUrl,
+            updatedAt: Date.now(),
+          };
+          history.execute(new ModifyAnnotationCommand(latexAnn.pageIndex, latexAnn, next));
+          window.app?.repaintAllRenderedAnnotations();
+        });
+        return;
+      }
       const prev = ann as any;
       const next = { ...prev, updatedAt: Date.now() };
       if ('color' in next) next.color = color;
@@ -955,6 +1041,38 @@ export class FloatingPropsBarComponent {
   private adjustWidth(selected: Annotation[], delta: number): void {
     selected.forEach(ann => {
       const a = ann as any;
+      if (ann.type === 'latex') {
+        const latexAnn = ann as LatexAnnotation;
+        const nf = Math.max(12, Math.min(64, (latexAnn.fontSize || 22) + delta * 2));
+        store.updateToolSettings({ latexFontSize: nf });
+        void rasterizeLatexFormula({
+          latex: latexAnn.latex,
+          displayMode: latexAnn.displayMode !== false,
+          color: latexAnn.color || '#111827',
+          fontSize: nf,
+          backgroundColor: latexAnn.backgroundColor,
+        }).then((res) => {
+          annotationEngine.primeLatexImage(res.pngDataUrl);
+          const cx = latexAnn.box.x + latexAnn.box.width / 2;
+          const cy = latexAnn.box.y + latexAnn.box.height / 2;
+          const next: LatexAnnotation = {
+            ...latexAnn,
+            fontSize: nf,
+            pngDataUrl: res.pngDataUrl,
+            box: {
+              x: Math.max(4, cx - res.widthPt / 2),
+              y: Math.max(4, cy - res.heightPt / 2),
+              width: res.widthPt,
+              height: res.heightPt,
+            },
+            updatedAt: Date.now(),
+          };
+          history.execute(new ModifyAnnotationCommand(latexAnn.pageIndex, latexAnn, next));
+          window.app?.repaintAllRenderedAnnotations();
+          this.renderContent();
+        });
+        return;
+      }
       if ('strokeWidth' in a) {
         const nw = Math.max(0.5, Math.min(80, (a.strokeWidth || 3) + delta));
         const next = { ...a, strokeWidth: nw, updatedAt: Date.now() };

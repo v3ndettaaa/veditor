@@ -3,6 +3,7 @@
  * Main Application Bootstrap
  */
 
+import 'katex/dist/katex.min.css';
 import { store } from './core/store';
 import { pdfEngine } from './core/pdf-engine';
 import { getWordOrMathRangeAtPoint } from './core/pdf-text-layout';
@@ -34,6 +35,8 @@ import { ShortcutsModalComponent } from './ui/components/shortcuts-modal';
 import { SettingsModalComponent } from './ui/components/settings-modal';
 import { SignatureDialogComponent } from './ui/components/signature-dialog';
 import { FloatingPropsBarComponent, floatingPropsBar } from './ui/components/floating-props';
+import { VirtualRulerComponent } from './ui/components/virtual-ruler';
+import { SnapshotController } from './ui/components/snapshot-tool';
 import { AnnotationContextMenu } from './ui/components/context-menu';
 import { installCustomColorPickerInterceptor } from './ui/components/color-picker';
 import { showToast } from './ui/components/toast';
@@ -97,8 +100,9 @@ import { bidiIsolate } from './utils/bidi';
 import { stickyNoteTool, findExpandedStickyNoteTarget, getStickyNoteContentRect, hitTestStickyNoteEmbeddedItem } from './annotations/tools/sticky-note';
 import { normalizeLinkUrl } from './annotations/tools/link';
 import { openLinkDialog } from './ui/components/link-dialog';
+import { openLatexDialog } from './ui/components/latex-dialog';
 import { duplicateSelectedAnnotations } from './annotations/duplicate';
-import { Annotation, DocumentSession, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem } from './core/types';
+import { Annotation, DocumentSession, LatexAnnotation, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem } from './core/types';
 import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
@@ -486,7 +490,10 @@ class VeditorApp {
       new HistoryControlsComponent(historyControlsEl);
     }
     new ScratchpadComponent(document.getElementById('app-scratchpad') as HTMLElement);
-    new FloatingPropsBarComponent(document.getElementById('app-viewport-container') as HTMLElement);
+    const viewportHost = document.getElementById('app-viewport-container') as HTMLElement;
+    new FloatingPropsBarComponent(viewportHost);
+    new VirtualRulerComponent(viewportHost);
+    new SnapshotController(this._scrollContainer, viewportHost);
 
     const pp = document.getElementById('app-properties-panel');
     if (pp) pp.style.display = 'none';
@@ -1671,7 +1678,7 @@ class VeditorApp {
       store.zoom.toFixed(4),
       store.viewMode,
       store.appSettings.targetDPI ?? 0,
-      store.appSettings.invertDocumentOled ? 1 : 0,
+      store.readingTint,
       doc?.pageCount ?? 0,
       rotSig
     ].join('|');
@@ -2897,15 +2904,13 @@ class VeditorApp {
    * and refreshes High-DPI viewport chunks so Dark Mode uses pre-baked pixels with zero CSS filter lag.
    */
   public refreshPdfDarkMode(): void {
-    const darkMode =
-      document.body.classList.contains('invert-pdf-document') ||
-      Boolean(store.appSettings.invertDocumentOled);
+    const activeTint = store.readingTint;
     for (const [pageIndex, p] of this._renderedPages) {
       const rot = store.pageRotations[pageIndex] || 0;
       const didBlit = pdfEngine.refreshRenderedCanvasTheme(
         pageIndex,
         p.pdfCanvas,
-        darkMode,
+        activeTint,
         store.zoom,
         rot
       );
@@ -5377,12 +5382,18 @@ class VeditorApp {
         return;
       }
 
-      // Double-clicking a TextAnnotation, StickyNoteAnnotation, or LinkAnnotation
-      if (store.activeTool === 'select' || store.activeTool === 'hand' || store.activeTool === 'text' || store.activeTool === 'sticky-note' || store.activeTool === 'link') {
+      // Double-clicking a TextAnnotation, StickyNoteAnnotation, LinkAnnotation, or LatexAnnotation
+      if (store.activeTool === 'select' || store.activeTool === 'hand' || store.activeTool === 'text' || store.activeTool === 'sticky-note' || store.activeTool === 'link' || store.activeTool === 'latex') {
         const point = pointerHandler.pagePointForEvent(e, canvas);
         const hit = selectionManager.findAnnotationAtPoint(
           point, store.activeDocument?.annotations[pageIndex] || []
         );
+        if (hit && hit.type === 'latex') {
+          store.setActiveTool('select');
+          store.selectAnnotation(hit.id);
+          void this.editLatexAnnotation(hit);
+          return;
+        }
         if (hit && hit.type === 'link' && (store.activeTool === 'select' || store.activeTool === 'link')) {
           store.setActiveTool('select');
           store.selectAnnotation(hit.id);
@@ -6799,6 +6810,93 @@ class VeditorApp {
     this.repaintAllRenderedAnnotations();
   }
 
+  public async createLatexAnnotationAt(pt: Point, pageIndex: number): Promise<void> {
+    const doc = store.activeDocument;
+    if (!doc || doc.readOnly) return;
+    const res = await openLatexDialog({ isEdit: false });
+    if (!res) return;
+
+    const pageMeta = doc.pages?.[pageIndex];
+    const rot = (((store.pageRotations?.[pageIndex] ?? pageMeta?.rotation ?? 0) % 360) + 360) % 360;
+    const swapped = rot === 90 || rot === 270;
+    const pageW = pageMeta ? (swapped ? pageMeta.height : pageMeta.width) : 612;
+    const pageH = pageMeta ? (swapped ? pageMeta.width : pageMeta.height) : 792;
+
+    const w = Math.min(pageW * 0.85, Math.max(36, res.widthPt));
+    const aspect = res.widthPt > 0 ? res.heightPt / res.widthPt : 0.45;
+    const h = Math.max(24, w * aspect);
+    const x = Math.max(8, Math.min(pageW - w - 8, pt.x - w / 2));
+    const y = Math.max(8, Math.min(pageH - h - 8, pt.y - h / 2));
+
+    const now = Date.now();
+    const ann: LatexAnnotation = {
+      id: `ann_${Math.random().toString(36).slice(2, 10)}`,
+      type: 'latex',
+      pageIndex,
+      layerId: 'layer-default',
+      box: { x, y, width: w, height: h },
+      latex: res.latex,
+      displayMode: res.displayMode,
+      color: res.color,
+      fontSize: res.fontSize,
+      backgroundColor: res.backgroundColor,
+      pngDataUrl: res.pngDataUrl,
+      opacity: 1.0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    annotationEngine.primeLatexImage(res.pngDataUrl);
+    history.execute(new AddAnnotationCommand(pageIndex, ann));
+    store.setActiveTool('select');
+    store.selectAnnotation(ann.id);
+    triggerAutoSave();
+    this.repaintAllRenderedAnnotations();
+  }
+
+  public async editLatexAnnotation(ann: LatexAnnotation): Promise<void> {
+    const doc = store.activeDocument;
+    if (!doc || doc.readOnly) return;
+    const res = await openLatexDialog({
+      isEdit: true,
+      initial: {
+        latex: ann.latex,
+        displayMode: ann.displayMode,
+        color: ann.color,
+        fontSize: ann.fontSize,
+        backgroundColor: ann.backgroundColor,
+      },
+    });
+    if (!res) return;
+
+    // Preserve user center point while adapting box to new formula aspect/dimensions
+    const cx = ann.box.x + ann.box.width / 2;
+    const cy = ann.box.y + ann.box.height / 2;
+    const w = Math.max(32, res.widthPt);
+    const h = Math.max(22, res.heightPt);
+    const next: LatexAnnotation = {
+      ...ann,
+      latex: res.latex,
+      displayMode: res.displayMode,
+      color: res.color,
+      fontSize: res.fontSize,
+      backgroundColor: res.backgroundColor,
+      pngDataUrl: res.pngDataUrl,
+      box: {
+        x: Math.max(4, cx - w / 2),
+        y: Math.max(4, cy - h / 2),
+        width: w,
+        height: h,
+      },
+      updatedAt: Date.now(),
+    };
+
+    annotationEngine.primeLatexImage(res.pngDataUrl);
+    history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
+    triggerAutoSave();
+    this.repaintAllRenderedAnnotations();
+  }
+
   private setupGlobalShortcuts() {
     // When Spacebar is configured to 'hold-hand', releasing Space restores the previous tool.
     window.addEventListener('keyup', (e) => {
@@ -6822,6 +6920,15 @@ class VeditorApp {
       // Pressing Escape anywhere immediately aborts/resets active search & highlights
       // and clears any PDF text selection, even if focus is inside the search input.
       if (e.key === 'Escape') {
+        const modalOpenNow =
+          store.settingsModalOpen ||
+          store.shortcutsModalOpen ||
+          store.signatureModalOpen ||
+          store.commandPaletteOpen ||
+          !!document.querySelector('.modal-overlay, .latex-modal-backdrop');
+        if (modalOpenNow) {
+          return;
+        }
         const hadSearch = Boolean(store.searchQuery || store.searchMatches.length > 0);
         const hadTextSel = Boolean(store.textSelection);
         if (hadSearch) {
@@ -6839,22 +6946,27 @@ class VeditorApp {
           }
           return;
         }
-        // Mid-drag marquee/lasso first, then polygons/selection.
+        // Mid-drag marquee/lasso first, then polygons/selection & virtual ruler.
         if (pointerHandler.cancelLasso()) { this.repaintAllRenderedAnnotations(); return; }
         pointerHandler.cancelPolygon();
-        store.clearSelection();
+        if (store.selectedAnnotationIds.size > 0) {
+          store.clearSelection();
+        }
+        if (store.rulerOpen) {
+          store.setRulerOpen(false);
+        }
         this.repaintAllRenderedAnnotations();
         return;
       }
 
       // Ignore canvas/tool shortcuts whenever a modal dialog or overlay is open
-      // (e.g. Settings -> Keyboard Shortcuts rebinding, Signature Pad, Print, Save As).
+      // (e.g. Settings -> Keyboard Shortcuts rebinding, Signature Pad, Print, Save As, LaTeX).
       const hasOpenModal =
         store.settingsModalOpen ||
         store.shortcutsModalOpen ||
         store.signatureModalOpen ||
         store.commandPaletteOpen ||
-        !!document.querySelector('.modal-overlay');
+        !!document.querySelector('.modal-overlay, .latex-modal-backdrop');
       if (hasOpenModal) {
         return;
       }

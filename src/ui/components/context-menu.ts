@@ -14,6 +14,7 @@ import {
 } from '../../core/history';
 import {
   Annotation,
+  LatexAnnotation,
   LinkAnnotation,
   Point,
   StickyNoteAnnotation
@@ -214,6 +215,21 @@ export class AnnotationContextMenu {
           icon: 'sliders',
           run: () => {
             void window.app?.editLinkAnnotation?.(linkAnn);
+          }
+        },
+        { kind: 'separator' }
+      );
+    }
+    if (selection.length === 1 && selection[0].type === 'latex') {
+      const latexAnn = selection[0] as LatexAnnotation;
+      entries.push(
+        {
+          kind: 'action',
+          id: 'edit-latex',
+          label: tr('Edit formula', 'ویرایش فرمول'),
+          icon: 'latex',
+          run: () => {
+            void window.app?.editLatexAnnotation?.(latexAnn);
           }
         },
         { kind: 'separator' }

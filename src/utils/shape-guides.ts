@@ -9,6 +9,7 @@
  */
 
 import { Point } from '../core/types';
+import { store } from '../core/store';
 
 export type ShapeGuideLineKind =
   | 'alignment'
@@ -68,6 +69,16 @@ export function renderShapeAdjustmentGuides(
   if (!guides) return;
   if (guides.lines.length === 0 && guides.rightAngles.length === 0) return;
 
+  const gs = store.guidesSettings;
+  if (!gs.enabled) return;
+
+  const filteredLines = guides.lines.filter((line) => {
+    if (line.kind === 'symmetry') return gs.shapeSymmetry;
+    return gs.shapeAlignment;
+  });
+  const filteredRightAngles = gs.shapeRightAngles ? guides.rightAngles : [];
+  if (filteredLines.length === 0 && filteredRightAngles.length === 0) return;
+
   const safeZoom = Math.max(0.1, zoom || 1);
   const invZoom = 1 / safeZoom;
 
@@ -77,8 +88,8 @@ export function renderShapeAdjustmentGuides(
   ctx.lineJoin = 'round';
 
   // 1. Contextual dashed alignment / symmetry guide lines
-  for (let i = 0; i < guides.lines.length; i++) {
-    const line = guides.lines[i];
+  for (let i = 0; i < filteredLines.length; i++) {
+    const line = filteredLines[i];
     const color = guideColor(line.kind);
     const dash = line.kind === 'symmetry'
       ? [5 * invZoom, 3.5 * invZoom]
@@ -102,8 +113,8 @@ export function renderShapeAdjustmentGuides(
   }
 
   // 2. Small interior 90° right-angle corner indicators
-  for (let i = 0; i < guides.rightAngles.length; i++) {
-    const ra = guides.rightAngles[i];
+  for (let i = 0; i < filteredRightAngles.length; i++) {
+    const ra = filteredRightAngles[i];
     const s = (ra.sizePx ?? 9) * invZoom;
     const pA = { x: ra.vertex.x + ra.dirA.x * s, y: ra.vertex.y + ra.dirA.y * s };
     const pCorner = {

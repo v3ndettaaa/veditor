@@ -9442,6 +9442,309 @@ body.theme-light .update-banner {
   background: var(--bg-surface-hover);
 }
 
+/* ==========================================================================
+   Export & Print Dialogs — Reading Tint Toggle & Swatch Rail
+   ========================================================================== */
 
+.saveas-tint-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-family);
+}
 
+.saveas-tint-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 
+.saveas-tint-picker[hidden] {
+  display: none;
+}
+
+.saveas-tint-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.saveas-tint-meta-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.saveas-tint-active-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.saveas-tint-rail {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+}
+
+.saveas-tint-rail[hidden] {
+  display: none;
+}
+
+.saveas-tint-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: var(--swatch-bg, #ffffff);
+  color: var(--swatch-fg, #0f172a);
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.14);
+  transition: transform 130ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+body:not(.theme-light) .saveas-tint-btn {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.saveas-tint-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 8px rgba(0, 0, 0, 0.22);
+}
+
+.saveas-tint-btn.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.saveas-tint-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+
+.saveas-tint-btn.active .saveas-tint-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.print-tint-toggle-row {
+  margin-top: 6px;
+}
+
+.print-tint-picker {
+  margin-top: 2px;
+}
+
+/* ==========================================================================
+   Offline LaTeX Formula Modal (Matches gn-config-modal-card / gn-link-modal-card)
+   ========================================================================== */
+
+.gn-popover.gn-config-modal-card.gn-latex-modal-card {
+  width: 472px;
+  max-height: min(88vh, 720px);
+}
+
+.gn-latex-modal-card .is-hidden {
+  display: none !important;
+}
+
+.gn-latex-top-chrome {
+  padding-bottom: 11px;
+}
+
+.gn-preview-stage.gn-latex-preview-stage {
+  position: relative;
+  min-height: 88px;
+  max-height: 152px;
+  height: auto;
+  overflow: auto;
+  padding: 14px 36px;
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 7%, transparent) 0%, transparent 72%),
+    radial-gradient(circle, rgba(15, 23, 42, 0.1) 1px, transparent 1px);
+  background-size: 100% 100%, 14px 14px;
+  background-position: 0 0, 7px 7px;
+  border: 1px solid color-mix(in srgb, var(--border-medium) 90%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    inset 0 1px 4px rgba(15, 23, 42, 0.08),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.gn-preview-stage.gn-latex-preview-stage.is-dark-paper {
+  background-color: #13161f;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 72%),
+    radial-gradient(circle, rgba(248, 250, 252, 0.11) 1px, transparent 1px);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.gn-latex-stage-toggle {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.06);
+  color: #475569;
+}
+
+.gn-latex-stage-toggle:hover {
+  background: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+
+.gn-latex-preview-stage.is-dark-paper .gn-latex-stage-toggle {
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+
+.gn-latex-preview-stage.is-dark-paper .gn-latex-stage-toggle:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #f8fafc;
+}
+
+.gn-latex-preview-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 11px;
+  border-radius: 8px;
+  line-height: 1.25;
+}
+
+.gn-latex-preview-card.has-card-bg {
+  padding: 7px 13px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.gn-latex-preview-card .katex-display {
+  margin: 0 !important;
+}
+
+.gn-latex-preview-placeholder {
+  font-family: var(--font-family);
+  font-size: 12px;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.gn-latex-modal-body {
+  gap: 11px;
+}
+
+.gn-latex-presets-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.gn-latex-preset-pill {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.gn-link-input.gn-latex-textarea {
+  height: auto;
+  min-height: 68px;
+  padding: 9px 11px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.gn-link-input.gn-latex-textarea::placeholder {
+  font-family: var(--font-family);
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.gn-latex-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.gn-latex-chip {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: 12.5px;
+  font-weight: 600;
+  justify-content: center;
+  align-items: center;
+}
+
+body.theme-light .gn-latex-chip {
+  background: #f8fafc;
+}
+
+.gn-latex-chip:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  color: var(--accent);
+}
+
+.gn-latex-split-row {
+  margin-top: 2px;
+}
+
+.gn-latex-bg-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+}
+
+.gn-latex-bg-swatch.is-transparent {
+  background-image:
+    linear-gradient(45deg, #cbd5e1 25%, transparent 25%),
+    linear-gradient(-45deg, #cbd5e1 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #cbd5e1 75%),
+    linear-gradient(-45deg, transparent 75%, #cbd5e1 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+  background-color: #ffffff;
+}
+
+.gn-latex-modal-card .sg-primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 520px) {
+  .gn-popover.gn-config-modal-card.gn-latex-modal-card {
+    width: calc(100vw - 24px);
+  }
+  .gn-latex-chip-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .gn-latex-split-row {
+    grid-template-columns: 1fr;
+  }
+}

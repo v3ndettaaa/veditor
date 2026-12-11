@@ -30,6 +30,16 @@ import type { PdfSearchMatch, PdfTextSelection } from './pdf-text-layout';
 import { getSystemDpi } from '../utils/dpi';
 import { pruneUnsupportedAnnotations } from '../annotations/migrate';
 import { DEFAULT_APP_FONT } from './fonts';
+import {
+  isDarkReadingTint,
+  normalizeReadingTint,
+  type ReadingTintMode,
+} from './reading-tint';
+import {
+  DEFAULT_GUIDES_SETTINGS,
+  normalizeGuidesSettings,
+  type GuidesSettings,
+} from './guides-config';
 
 import {
   CustomToolbarSlot,
@@ -195,6 +205,10 @@ class StateStore {
     linkIcon: 'auto',
     linkIconPosition: 'left',
     linkShadow: false,
+    latexColor: '#111827',
+    latexFontSize: 22,
+    latexDisplayMode: true,
+    latexBgColor: 'transparent',
     snapAngle15: {},
     connectLines: {}
   };
@@ -214,6 +228,8 @@ class StateStore {
     uiDensity: 'comfortable',
     smoothScroll: true,
     invertDocumentOled: false,
+    readingTint: 'normal',
+    guides: { ...DEFAULT_GUIDES_SETTINGS },
     autoHideHeaderInFullscreen: true,
     targetDPI: 150,
     toolbarDock: 'top',
@@ -274,6 +290,7 @@ class StateStore {
   private _signatureModalOpen: boolean = false;
   private _scratchpadOpen: boolean = false;
   private _scratchpadMinimized: boolean = false;
+  private _rulerOpen: boolean = false;
 
   // Listeners
   private _listeners: Set<StoreListener> = new Set();
@@ -331,6 +348,12 @@ class StateStore {
             delete parsed.connectLines;
           }
           this._appSettings = { ...this._appSettings, ...parsed } as AppSettings;
+          this._appSettings.readingTint = normalizeReadingTint(
+            this._appSettings.readingTint,
+            Boolean(this._appSettings.invertDocumentOled)
+          );
+          this._appSettings.invertDocumentOled = isDarkReadingTint(this._appSettings.readingTint);
+          this._appSettings.guides = normalizeGuidesSettings(this._appSettings.guides);
           if (
             this._appSettings.tabDisplayMode !== 'auto' &&
             this._appSettings.tabDisplayMode !== 'dropdown'
@@ -548,12 +571,22 @@ class StateStore {
    * for any tool the user has not toggled.
    */
   public toolOption(tool: ToolType, key: ToolOptionKey): boolean {
-    return this._toolSettings[key]?.[tool] === true;
+    const g = this.guidesSettings;
+    if (!g.enabled) return false;
+    const explicit = this._toolSettings[key]?.[tool];
+    if (explicit !== undefined) return explicit === true;
+    return key === 'snapAngle15' ? g.defaultSnapAngle15 : g.defaultConnectLines;
   }
   /** Persists a per-tool drawing option through the normal settings save path. */
   public setToolOption(tool: ToolType, key: ToolOptionKey, value: boolean): void {
     const next = { ...(this._toolSettings[key] || {}), [tool]: value };
     this.updateToolSettings({ [key]: next } as Partial<ToolSettings>);
+  }
+  get readingTint(): ReadingTintMode {
+    return normalizeReadingTint(this._appSettings.readingTint, this._appSettings.invertDocumentOled);
+  }
+  get guidesSettings(): GuidesSettings {
+    return normalizeGuidesSettings(this._appSettings.guides);
   }
   get suppressAutoPanels() { return this._suppressAutoPanels; }
   public setSuppressAutoPanels(value: boolean) { this._suppressAutoPanels = value; }
@@ -572,6 +605,7 @@ class StateStore {
   get signatureModalOpen() { return this._signatureModalOpen; }
   get scratchpadOpen() { return this._scratchpadOpen; }
   get scratchpadMinimized() { return this._scratchpadMinimized; }
+  get rulerOpen() { return this._rulerOpen; }
 
   // Setters & Actions
   public onTabClosed(listener: (tabId: string, closedDoc?: DocumentSession) => void) {
@@ -1112,7 +1146,17 @@ class StateStore {
   }
 
   public updateAppSettings(partial: Partial<AppSettings>) {
-    this._appSettings = { ...this._appSettings, ...partial };
+    const next: AppSettings = { ...this._appSettings, ...partial };
+    if (partial.readingTint !== undefined) {
+      next.readingTint = normalizeReadingTint(partial.readingTint);
+      next.invertDocumentOled = isDarkReadingTint(next.readingTint);
+    } else if (partial.invertDocumentOled !== undefined) {
+      next.readingTint = partial.invertDocumentOled ? 'oled-dark' : 'normal';
+    }
+    if (partial.guides !== undefined) {
+      next.guides = normalizeGuidesSettings({ ...this.guidesSettings, ...partial.guides });
+    }
+    this._appSettings = next;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         localStorage.setItem('veditor_app_settings', JSON.stringify(this._appSettings));
@@ -1121,6 +1165,35 @@ class StateStore {
       console.warn('Failed to persist app settings:', e);
     }
     this.notify();
+  }
+
+  public updateGuidesSettings(partial: Partial<GuidesSettings>) {
+    // When the user explicitly toggles default line snapping in Settings, clear
+    // stale per-tool overrides so the Settings switch immediately governs Line & Arrow.
+    const toolPatch: Partial<ToolSettings> = {};
+    if (partial.defaultSnapAngle15 !== undefined) {
+      toolPatch.snapAngle15 = {};
+    }
+    if (partial.defaultConnectLines !== undefined) {
+      toolPatch.connectLines = {};
+    }
+    if (Object.keys(toolPatch).length > 0) {
+      this._toolSettings = { ...this._toolSettings, ...toolPatch };
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          localStorage.setItem('veditor_tool_settings', JSON.stringify(this._toolSettings));
+        }
+      } catch (_) {
+        // Ignore storage quota errors
+      }
+    }
+    this.updateAppSettings({
+      guides: normalizeGuidesSettings({ ...this.guidesSettings, ...partial }),
+    });
+  }
+
+  public setReadingTint(tint: ReadingTintMode) {
+    this.updateAppSettings({ readingTint: normalizeReadingTint(tint) });
   }
 
   public resetSettingsToDefault() {
@@ -1181,6 +1254,10 @@ class StateStore {
       noteAuthor: '',
       linkColor: '#2563eb',
       linkStyle: 'button',
+      latexColor: '#111827',
+      latexFontSize: 22,
+      latexDisplayMode: true,
+      latexBgColor: 'transparent',
       snapAngle15: {},
       connectLines: {}
     };
@@ -1199,6 +1276,8 @@ class StateStore {
       uiDensity: 'comfortable',
       smoothScroll: true,
       invertDocumentOled: false,
+      readingTint: 'normal',
+      guides: { ...DEFAULT_GUIDES_SETTINGS },
       autoHideHeaderInFullscreen: true,
       targetDPI: 150,
       toolbarDock: 'top',
@@ -1601,6 +1680,17 @@ class StateStore {
       this._scratchpadMinimized = minimized;
       this.notify();
     }
+  }
+
+  public setRulerOpen(open: boolean) {
+    if (this._rulerOpen !== open) {
+      this._rulerOpen = open;
+      this.notify();
+    }
+  }
+
+  public toggleRuler() {
+    this.setRulerOpen(!this._rulerOpen);
   }
 }
 

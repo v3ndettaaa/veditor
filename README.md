@@ -7,7 +7,7 @@
 **High-Frame-Rate, Offline-First PDF Editor, Annotator & Digital Notebook**  
 *Native Desktop App (Linux, Windows, macOS) & Browser Extension (Chrome, Brave, Edge, Firefox)*
 
-[![Latest Release](https://img.shields.io/badge/release-v7.4.0-6366f1?style=flat-square&logo=github)](https://github.com/v3ndettaaa/veditor/releases/latest)
+[![Latest Release](https://img.shields.io/badge/release-v8.0.0-6366f1?style=flat-square&logo=github)](https://github.com/v3ndettaaa/veditor/releases/latest)
 [![AppImage Catalog](https://img.shields.io/badge/AppImage-Catalog-2b6cb0?style=flat-square&logo=linux)](https://appimage.github.io/veditor/)
 [![Build & Release](https://img.shields.io/github/actions/workflow/status/v3ndettaaa/veditor/release.yml?branch=main&style=flat-square&logo=githubactions&label=build)](https://github.com/v3ndettaaa/veditor/actions/workflows/release.yml)
 [![Tests](https://img.shields.io/badge/tests-396%20passed-10b981?style=flat-square)](#-development--testing)
@@ -15,7 +15,7 @@
 [![Languages](https://img.shields.io/badge/i18n-English%20%7C%20%D9%81%D8%A7%D8%B1%D8%B3%DB%8C%20(RTL)-f59e0b?style=flat-square)](#-customization--localization)
 [![License](https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square)](LICENSE)
 
-[**Download v7.4.0**](#-download--install) • [**Screenshots**](#-visual-showcase) • [**Features**](#-features) • [**Keyboard Shortcuts**](#%EF%B8%8F-keyboard-shortcuts) • [**Build from Source**](#-development--testing)
+[**Download v8.0.0**](#-download--install) • [**Screenshots**](#-visual-showcase) • [**Features**](#-features) • [**Keyboard Shortcuts**](#%EF%B8%8F-keyboard-shortcuts) • [**Build from Source**](#-development--testing)
 
 </div>
 
@@ -67,10 +67,10 @@ All official desktop installers and browser extension packages are built automat
 
 | Platform | Architecture | Format | Download Link |
 | :--- | :--- | :--- | :--- |
-| **Linux** *(Arch, Ubuntu, Fedora)* | `x86_64` | `PKGBUILD` / `.AppImage` / `.deb` / `.rpm` | [**Download for Linux (v7.4.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
-| **Windows** *(10 / 11)* | `x86_64` | `.exe` Setup / `WinGet` / `Scoop` | [**Download for Windows (v7.4.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
-| **macOS** *(Apple Silicon)* | `aarch64` (`M1–M4`) | `.dmg` / `Homebrew` | [**Download for macOS ARM64 (v7.4.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
-| **macOS** *(Intel)* | `x86_64` | `.dmg` / `Homebrew` | [**Download for macOS Intel (v7.4.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
+| **Linux** *(Arch, Ubuntu, Fedora)* | `x86_64` | `PKGBUILD` / `.AppImage` / `.deb` / `.rpm` | [**Download for Linux (v8.0.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
+| **Windows** *(10 / 11)* | `x86_64` | `.exe` Setup / `WinGet` / `Scoop` | [**Download for Windows (v8.0.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
+| **macOS** *(Apple Silicon)* | `aarch64` (`M1–M4`) | `.dmg` / `Homebrew` | [**Download for macOS ARM64 (v8.0.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
+| **macOS** *(Intel)* | `x86_64` | `.dmg` / `Homebrew` | [**Download for macOS Intel (v8.0.0)**](https://github.com/v3ndettaaa/veditor/releases/latest) |
 
 ### Browser Extensions
 
@@ -89,21 +89,21 @@ All official desktop installers and browser extension packages are built automat
   ```
 - **Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)**:
   ```bash
-  curl -LO https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor_7.4.0_amd64.deb
-  sudo apt install ./veditor_7.4.0_amd64.deb
+  curl -LO https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor_8.0.0_amd64.deb
+  sudo apt install ./veditor_8.0.0_amd64.deb
   ```
 - **Fedora / RHEL / openSUSE (`.rpm`)**:
   ```bash
-  sudo dnf install https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor-7.4.0-1.x86_64.rpm
+  sudo dnf install https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor-8.0.0-1.x86_64.rpm
   ```
 - **Official AppImage Catalog / AM Package Manager (Any Linux Distro)**:
   ```bash
   # Install via AM / AppMan from the official AppImage Catalog (https://appimage.github.io/veditor/):
   am -i veditor
   # or run the portable AppImage directly:
-  curl -LO https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor_7.4.0_amd64.AppImage
-  chmod +x veditor_7.4.0_amd64.AppImage
-  ./veditor_7.4.0_amd64.AppImage
+  curl -LO https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor_8.0.0_amd64.AppImage
+  chmod +x veditor_8.0.0_amd64.AppImage
+  ./veditor_8.0.0_amd64.AppImage
   ```
   *Note: Automatically configures WebKitGTK (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) and host Mesa GPU driver compatibility on rolling-release distributions such as Arch Linux.*
 </details>

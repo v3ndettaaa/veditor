@@ -7,6 +7,13 @@
 
 import { getIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
+import {
+  READING_TINT_MODES,
+  READING_TINT_PRESETS,
+  isDarkReadingTint,
+  normalizeReadingTint,
+  type ReadingTintMode,
+} from '../../core/reading-tint';
 
 export type SaveAsFormat = 'pdf' | 'png' | 'jpeg' | 'xfdf' | 'json';
 type SaveAsDpi = 72 | 150 | 300 | 600;
@@ -19,6 +26,8 @@ export interface SaveAsOptions {
   flatten: boolean;
   /** Bake the dark viewing theme into the saved pages (PDF, PNG, JPEG). */
   darkMode?: boolean;
+  /** Optional Reading Tint to bake into exported pages (Normal, Sepia, Soft Cream, Soft Dark, OLED Dark). */
+  readingTint?: ReadingTintMode;
   /** Optional RC4-128 encryption password for PDF exports. */
   password?: string;
   pageRange?: { start: number; end: number };
@@ -32,6 +41,8 @@ interface SaveAsDialogOpts {
   selectedPageIndices?: number[];
   /** Preselects the theme choice to match the current on-screen appearance. */
   displayedDark?: boolean;
+  /** Currently active Reading Tint on screen. */
+  displayedReadingTint?: ReadingTintMode;
   supportsPicker: boolean;
   onSubmit: (opts: SaveAsOptions) => void | Promise<void>;
   onImportJson?: () => void | Promise<void>;
@@ -67,7 +78,8 @@ export class SaveAsDialogComponent {
   private _opts: SaveAsDialogOpts;
   private _format: SaveAsFormat = 'pdf';
   private _dpi: SaveAsDpi = 150;
-  private _darkMode: boolean;
+  private _applyReadingTint: boolean = false;
+  private _selectedTint: ReadingTintMode = 'normal';
   private _rangeMode: SaveAsRangeMode = 'all';
   private _busy = false;
   private _keyHandler?: (e: KeyboardEvent) => void;
@@ -75,7 +87,9 @@ export class SaveAsDialogComponent {
   constructor(container: HTMLElement, opts: SaveAsDialogOpts) {
     this._container = container;
     this._opts = opts;
-    this._darkMode = Boolean(opts.displayedDark);
+    const activeTint = normalizeReadingTint(opts.displayedReadingTint, opts.displayedDark);
+    this._selectedTint = activeTint !== 'normal' ? activeTint : 'sepia';
+    this._applyReadingTint = false;
   }
 
   public render(): void {
@@ -180,8 +194,8 @@ export class SaveAsDialogComponent {
               </div>
             </div>
 
-            <!-- Quality (DPI) & Paper Appearance Split Row -->
-            <div class="saveas-controls-split" id="saveas-visual-controls">
+            <!-- Quality (DPI) & Optional Reading Tint -->
+            <div class="saveas-controls-stack" id="saveas-visual-controls">
               <div class="saveas-section" id="saveas-dpi-group">
                 <div class="saveas-label-row">
                   <span class="saveas-label">${t('saveAs.quality')}</span>
@@ -200,29 +214,44 @@ export class SaveAsDialogComponent {
                 </div>
               </div>
 
-              <div class="saveas-section" id="saveas-theme-group">
-                <span class="saveas-label">${tr('Paper', 'تم صفحه')}</span>
-                <div class="saveas-segment-rail saveas-theme-rail" role="radiogroup" aria-label="${tr('Page Theme', 'تم رنگی صفحات')}">
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked="${!this._darkMode ? 'true' : 'false'}"
-                    class="saveas-seg-btn saveas-theme-btn ${!this._darkMode ? 'active' : ''}"
-                    data-saveas-theme="light"
-                  >
-                    ${getIconSvg('sun', 13)}
-                    <span>${tr('Light', 'روشن')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked="${this._darkMode ? 'true' : 'false'}"
-                    class="saveas-seg-btn saveas-theme-btn ${this._darkMode ? 'active' : ''}"
-                    data-saveas-theme="dark"
-                  >
-                    ${getIconSvg('moon', 13)}
-                    <span>${tr('Dark', 'تاریک')}</span>
-                  </button>
+              <div class="saveas-tint-block" id="saveas-theme-group">
+                <label class="saveas-toggle-row saveas-tint-toggle-row" for="saveas-apply-tint-toggle">
+                  <span class="saveas-toggle-copy">
+                    <span class="saveas-toggle-title">${tr('Apply reading tint to exported pages', 'اعمال رنگ مطالعه روی صفحات خروجی')}</span>
+                    <span class="saveas-toggle-desc">${tr('Optional: bake Sepia, Soft Cream, Soft Dark, or OLED Dark into exported pages', 'اختیاری: اعمال رنگ سپیا، کرم، دارک ملایم یا OLED معکوس روی فایل خروجی')}</span>
+                  </span>
+                  <span class="saveas-switch">
+                    <input id="saveas-apply-tint-toggle" type="checkbox" role="switch" ${this._applyReadingTint ? 'checked' : ''} />
+                    <span class="saveas-switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <div class="saveas-tint-picker" id="saveas-tint-rail" ${this._applyReadingTint ? '' : 'hidden'}>
+                  <div class="saveas-tint-meta-row">
+                    <span class="saveas-tint-meta-label">${tr('Paper tone', 'رنگ صفحه')}</span>
+                    <span class="saveas-tint-active-name" id="saveas-tint-active-name">${tr(READING_TINT_PRESETS[this._selectedTint].labelEn, READING_TINT_PRESETS[this._selectedTint].labelFa)}</span>
+                  </div>
+                  <div class="saveas-tint-rail" role="radiogroup" aria-label="${tr('Reading tint', 'رنگ مطالعه صفحات')}">
+                    ${READING_TINT_MODES.map((mode) => {
+                      const preset = READING_TINT_PRESETS[mode];
+                      const isSelected = this._selectedTint === mode;
+                      const fullLabel = tr(preset.labelEn, preset.labelFa);
+                      return `
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked="${isSelected ? 'true' : 'false'}"
+                          aria-label="${fullLabel}"
+                          title="${fullLabel}"
+                          class="saveas-tint-btn ${isSelected ? 'active' : ''}"
+                          data-saveas-tint="${mode}"
+                          style="--swatch-bg:${preset.swatchBg};--swatch-fg:${preset.swatchFg};"
+                        >
+                          <span class="saveas-tint-check" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                        </button>
+                      `;
+                    }).join('')}
+                  </div>
                 </div>
               </div>
             </div>
@@ -418,7 +447,11 @@ export class SaveAsDialogComponent {
       } else if (fmt === 'json') {
         liveSummary.textContent = tr('Annotations & layers · Lossless backup', 'حاشیه‌نویسی‌ها و لایه‌ها · نسخه پشتیبان کامل');
       } else {
-        const themeText = this._darkMode ? tr('Dark paper', 'کاغذ تاریک') : tr('Light paper', 'کاغذ روشن');
+        const effTint: ReadingTintMode = this._applyReadingTint ? this._selectedTint : 'normal';
+        const tintPreset = READING_TINT_PRESETS[effTint];
+        const themeText = effTint === 'normal'
+          ? tr('Original paper', 'کاغذ اصلی')
+          : tr(tintPreset.labelEn, tintPreset.labelFa);
         const extra = outputsZip
           ? ` · ${tr('ZIP archive', 'آرشیو ZIP')}`
           : passwordChecked && isPdf
@@ -538,17 +571,40 @@ export class SaveAsDialogComponent {
       });
     });
 
-    // Paper theme segmented toggle
-    this._container.querySelectorAll<HTMLButtonElement>('[data-saveas-theme]').forEach(btn => {
+    // Optional Reading Tint toggle + 5-preset selector
+    const tintToggle = q<HTMLInputElement>('#saveas-apply-tint-toggle');
+    const tintRail = q<HTMLElement>('#saveas-tint-rail');
+    const tintActiveName = q<HTMLElement>('#saveas-tint-active-name');
+    const updateSaveAsTintLabel = (mode: ReadingTintMode) => {
+      if (!tintActiveName) return;
+      const preset = READING_TINT_PRESETS[mode];
+      tintActiveName.textContent = tr(preset.labelEn, preset.labelFa);
+    };
+    tintToggle?.addEventListener('change', () => {
+      this._applyReadingTint = tintToggle.checked;
+      if (tintRail) tintRail.hidden = !this._applyReadingTint;
+      this.syncUI();
+    });
+
+    this._container.querySelectorAll<HTMLButtonElement>('[data-saveas-tint]').forEach(btn => {
+      btn.addEventListener('mouseenter', () => {
+        const mode = btn.getAttribute('data-saveas-tint') as ReadingTintMode | null;
+        if (mode) updateSaveAsTintLabel(mode);
+      });
+      btn.addEventListener('mouseleave', () => updateSaveAsTintLabel(this._selectedTint));
       btn.addEventListener('click', () => {
-        const dark = btn.getAttribute('data-saveas-theme') === 'dark';
-        if (dark === this._darkMode) return;
-        this._darkMode = dark;
-        this._container.querySelectorAll<HTMLButtonElement>('[data-saveas-theme]').forEach(el => {
-          const isActive = (el.getAttribute('data-saveas-theme') === 'dark') === dark;
+        const mode = btn.getAttribute('data-saveas-tint') as ReadingTintMode | null;
+        if (!mode) return;
+        this._selectedTint = mode;
+        this._applyReadingTint = mode !== 'normal';
+        if (tintToggle) tintToggle.checked = this._applyReadingTint;
+        if (tintRail) tintRail.hidden = false;
+        this._container.querySelectorAll<HTMLButtonElement>('[data-saveas-tint]').forEach(el => {
+          const isActive = el.getAttribute('data-saveas-tint') === mode;
           el.classList.toggle('active', isActive);
           el.setAttribute('aria-checked', isActive ? 'true' : 'false');
         });
+        updateSaveAsTintLabel(mode);
         this.syncUI();
       });
     });
@@ -650,12 +706,14 @@ export class SaveAsDialogComponent {
         submitBtn.classList.add('is-busy');
       }
       try {
+        const effectiveTint: ReadingTintMode = this._applyReadingTint ? this._selectedTint : 'normal';
         await this._opts.onSubmit({
           format: this._format,
           filename: name,
           dpi: this._dpi,
           flatten,
-          darkMode: this._darkMode,
+          darkMode: isDarkReadingTint(effectiveTint),
+          readingTint: effectiveTint,
           password,
           pageRange,
           pageIndices

@@ -3,8 +3,30 @@
  * Supports high-resolution annotation flattening and native vector/composite embedding.
  */
 
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNull, PDFNumber, PDFPage, PDFString, degrees } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFFont,
+  PDFHexString,
+  PDFName,
+  PDFNull,
+  PDFNumber,
+  PDFPage,
+  PDFRef,
+  PDFStream,
+  PDFString,
+  StandardFonts,
+  degrees,
+} from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
 import { store } from '../core/store';
+import {
+  drawWithReadingTint,
+  isDarkReadingTint,
+  normalizeReadingTint,
+  type ReadingTintMode,
+} from '../core/reading-tint';
 import { pdfEngine } from '../core/pdf-engine';
 import { annotationEngine } from '../annotations/engine';
 import { normalizeLinkUrl } from '../annotations/tools/link';
@@ -19,9 +41,12 @@ import {
   getPageBoxMetrics,
   isolatePageContentStream,
   resolveSafeRasterScale,
-  screenRectToPdfRect
+  screenPointToPdf,
+  screenRectToPdfRect,
+  type PageBoxMetrics,
 } from '../core/pdf-flatten';
-import type { Annotation, DocumentSession, LinkAnnotation } from '../core/types';
+import { latexToSelectableText } from '../core/latex-renderer';
+import type { Annotation, DocumentSession, LatexAnnotation, LinkAnnotation } from '../core/types';
 import unicodeFontUrl from '@fontsource/vazirmatn/files/vazirmatn-arabic-400-normal.woff?url';
 
 let cachedUnicodeFontBytes: Uint8Array | null = null;
@@ -42,6 +67,206 @@ async function loadUnicodeFont(): Promise<Uint8Array> {
   if (!response.ok) throw new Error('Could not load the bundled Unicode font');
   cachedUnicodeFontBytes = new Uint8Array(await response.arrayBuffer());
   return cachedUnicodeFontBytes;
+}
+
+function isWinAnsiSafe(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+
+function sanitizeToAscii(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    out += c >= 0x20 && c <= 0x7e ? text[i] : ' ';
+  }
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * Strips any previously embedded `/VEditorLatexText` invisible-text streams from
+ * a PDFPage's `/Contents` so repeated saves never duplicate selectable formula text.
+ */
+function stripVEditorLatexTextStreams(pdfDoc: PDFDocument, pdfPage: PDFPage): void {
+  const contentsKey = PDFName.of('Contents');
+  const rawContents = pdfPage.node.get(contentsKey);
+  if (!rawContents) return;
+
+  const isLatexTextStream = (item: any): boolean => {
+    const resolved = pdfDoc.context.lookup(item);
+    if (resolved instanceof PDFStream) {
+      return resolved.dict.lookupMaybe(PDFName.of('VEditorLatexText'), PDFNumber)?.asNumber() === 1;
+    }
+    return false;
+  };
+
+  const resolved = pdfDoc.context.lookup(rawContents);
+  if (resolved instanceof PDFArray) {
+    const kept: any[] = [];
+    let removed = false;
+    for (let i = 0; i < resolved.size(); i++) {
+      const entry = resolved.get(i);
+      if (isLatexTextStream(entry)) {
+        removed = true;
+      } else {
+        kept.push(entry);
+      }
+    }
+    if (removed) {
+      if (kept.length === 0) {
+        pdfPage.node.delete(contentsKey);
+      } else {
+        pdfPage.node.set(contentsKey, pdfDoc.context.obj(kept));
+      }
+    }
+  } else if (isLatexTextStream(rawContents)) {
+    pdfPage.node.delete(contentsKey);
+  }
+}
+
+/**
+ * Embeds a spec-standard PDF invisible selectable text layer (`3 Tr`) aligned
+ * precisely to each LaTeX formula's bounding box on the page. Works in both
+ * flattened and non-flattened PDFs across Chrome, Acrobat, Preview, Firefox,
+ * and veditor — keeping crisp KaTeX visual rendering while making every formula
+ * selectable, copyable, and Ctrl+F searchable.
+ */
+async function embedSelectableLatexTextLayer(
+  pdfDoc: PDFDocument,
+  pdfPage: PDFPage,
+  latexAnns: LatexAnnotation[],
+  metrics: PageBoxMetrics,
+  fontCache: { standard?: PDFFont; unicode?: PDFFont | null }
+): Promise<void> {
+  if (latexAnns.length === 0) return;
+
+  const ops: string[] = [];
+  let stdFontKey: PDFName | null = null;
+  let uniFontKey: PDFName | null = null;
+
+  const ensureStandardFont = async (): Promise<{ font: PDFFont; key: PDFName }> => {
+    if (!fontCache.standard) {
+      fontCache.standard = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    }
+    if (!stdFontKey) {
+      stdFontKey = pdfPage.node.newFontDictionary('VEdLtxS', fontCache.standard.ref);
+    }
+    return { font: fontCache.standard, key: stdFontKey };
+  };
+
+  const ensureUnicodeFont = async (): Promise<{ font: PDFFont; key: PDFName } | null> => {
+    if (fontCache.unicode === undefined) {
+      try {
+        const bytes = await loadUnicodeFont();
+        pdfDoc.registerFontkit(fontkit);
+        fontCache.unicode = await pdfDoc.embedFont(bytes, { subset: true });
+      } catch (_) {
+        fontCache.unicode = null;
+      }
+    }
+    if (!fontCache.unicode) return null;
+    if (!uniFontKey) {
+      uniFontKey = pdfPage.node.newFontDictionary('VEdLtxU', fontCache.unicode.ref);
+    }
+    return { font: fontCache.unicode, key: uniFontKey };
+  };
+
+  for (const ann of latexAnns) {
+    const rawText = latexToSelectableText(ann.latex);
+    if (!rawText) continue;
+
+    const b = ann.box;
+    if (!b || b.width <= 1 || b.height <= 1) continue;
+
+    let chosenFont: PDFFont;
+    let chosenKey: PDFName;
+    let textToEncode = rawText;
+
+    if (isWinAnsiSafe(rawText)) {
+      const std = await ensureStandardFont();
+      chosenFont = std.font;
+      chosenKey = std.key;
+    } else {
+      const uni = await ensureUnicodeFont();
+      if (uni) {
+        try {
+          uni.font.encodeText(rawText);
+          chosenFont = uni.font;
+          chosenKey = uni.key;
+        } catch (_) {
+          const std = await ensureStandardFont();
+          chosenFont = std.font;
+          chosenKey = std.key;
+          textToEncode = sanitizeToAscii(rawText);
+        }
+      } else {
+        const std = await ensureStandardFont();
+        chosenFont = std.font;
+        chosenKey = std.key;
+        textToEncode = sanitizeToAscii(rawText);
+      }
+    }
+
+    if (!textToEncode) continue;
+
+    let encodedHex: string;
+    let naturalWidth: number;
+    const fontSize = Math.max(6, Math.min(48, b.height * 0.58));
+    try {
+      encodedHex = chosenFont.encodeText(textToEncode).toString();
+      naturalWidth = Math.max(1, chosenFont.widthOfTextAtSize(textToEncode, fontSize));
+    } catch (_) {
+      continue;
+    }
+
+    const targetWidth = Math.max(4, b.width * 0.94);
+    const hScalePct = Math.max(5, Math.min(400, (targetWidth / naturalWidth) * 100));
+
+    // Position baseline near visual lower-third of the formula box in screen space
+    const screenOrigin = { x: b.x + b.width * 0.03, y: b.y + b.height * 0.74 };
+    const [tx, ty] = screenPointToPdf(screenOrigin, metrics);
+
+    // Orient text matrix to match page /Rotate so drag-selection aligns with reading direction
+    let a = 1;
+    let bMat = 0;
+    let c = 0;
+    let d = 1;
+    if (metrics.pageRot === 90) {
+      a = 0; bMat = 1; c = -1; d = 0;
+    } else if (metrics.pageRot === 180) {
+      a = -1; bMat = 0; c = 0; d = -1;
+    } else if (metrics.pageRot === 270) {
+      a = 0; bMat = -1; c = 1; d = 0;
+    }
+
+    ops.push(
+      `q\nBT\n3 Tr\n${chosenKey.toString()} ${fontSize.toFixed(2)} Tf\n${hScalePct.toFixed(2)} Tz\n${a} ${bMat} ${c} ${d} ${tx.toFixed(2)} ${ty.toFixed(2)} Tm\n${encodedHex} Tj\nET\nQ\n`
+    );
+  }
+
+  if (ops.length === 0) return;
+
+  const stream = pdfDoc.context.flateStream(new TextEncoder().encode(ops.join('')), {
+    VEditorLatexText: PDFNumber.of(1),
+  });
+  const streamRef = pdfDoc.context.register(stream);
+  const contentsKey = PDFName.of('Contents');
+  const rawContents = pdfPage.node.get(contentsKey);
+
+  if (!rawContents) {
+    pdfPage.node.set(contentsKey, streamRef);
+    return;
+  }
+
+  const resolved = pdfDoc.context.lookup(rawContents);
+  if (resolved instanceof PDFArray) {
+    resolved.push(streamRef);
+  } else if (resolved instanceof PDFStream || rawContents instanceof PDFRef) {
+    pdfPage.node.set(contentsKey, pdfDoc.context.obj([rawContents, streamRef]));
+  }
 }
 
 /**
@@ -87,6 +312,8 @@ export interface PDFExportOptions {
    * colors untouched. Only ever applied when explicitly requested.
    */
   darkMode?: boolean;
+  /** Optional Reading Tint to bake into exported PDF pages (Normal, Sepia, Soft Cream, Soft Dark, OLED Dark). */
+  readingTint?: ReadingTintMode;
   /**
    * When flatten is false, embeds composite annotations (signatures and
    * measurements) onto exported pages so external PDF viewers display them.
@@ -144,6 +371,9 @@ export class PDFExporter {
         if (!Array.isArray(list)) continue;
         normalizedAnnotations[pageIdx] = list
           .filter((a) => {
+            if (a.type === 'latex') {
+              return false;
+            }
             if (a.type === 'stamp' && a.stampType === 'custom') {
               fallbackBakedIds.add(a.id);
               return false;
@@ -215,6 +445,7 @@ export class PDFExporter {
       const comp = pageAnns.filter(
         (a) =>
           a.type === 'signature' ||
+          a.type === 'latex' ||
           a.type === 'measure-distance' ||
           a.type === 'measure-angle' ||
           a.type === 'measure-area' ||
@@ -227,52 +458,66 @@ export class PDFExporter {
       }
     }
 
+    const latexFontCache: { standard?: PDFFont; unicode?: PDFFont | null } = {};
+
     for (const i of selectedIndices) {
       const pdfPage = pages[i];
       const pageAnnotations = doc.annotations[i] || [];
+      const pageLatexAnns = pageAnnotations.filter((a): a is LatexAnnotation => a.type === 'latex');
       const metrics = getPageBoxMetrics(pdfPage);
       const { boxX, boxY, width, height, pageRot, screenWidth, screenHeight } = metrics;
 
-      if (options.darkMode && typeof document !== 'undefined') {
-        // Dark theme baking: isolate existing content stream, render with safe clamped
-        // canvas size through the dark inversion filter, and draw onto the page.
+      // Remove any prior veditor invisible LaTeX text stream before rewriting so re-saves never duplicate text
+      stripVEditorLatexTextStreams(pdfDoc, pdfPage);
+
+      const exportTint: ReadingTintMode = options.readingTint
+        ? normalizeReadingTint(options.readingTint)
+        : (options.darkMode ? 'oled-dark' : 'normal');
+
+      if (exportTint !== 'normal' && typeof document !== 'undefined') {
+        // Reading Tint baking: isolate existing content stream, render with safe clamped
+        // canvas size through the shared Reading Tint pipeline, and draw onto the page.
         const desiredScale = (options.dpi || 150) / 72;
         const safeScale = resolveSafeRasterScale(screenWidth, screenHeight, desiredScale);
         const totalRotation = store.pageRotations[i] || 0;
+        const isDarkTint = isDarkReadingTint(exportTint);
 
         const rawCanvas = document.createElement('canvas');
         const rendered = await pdfEngine.renderPageAtScale(i, rawCanvas, safeScale, totalRotation);
         if (rendered && rawCanvas.width > 0 && rawCanvas.height > 0) {
-          const darkCanvas = document.createElement('canvas');
-          darkCanvas.width = rawCanvas.width;
-          darkCanvas.height = rawCanvas.height;
-          const darkCtx = darkCanvas.getContext('2d');
-          if (darkCtx) {
-            darkCtx.filter = 'invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(1.05)';
-            darkCtx.drawImage(rawCanvas, 0, 0);
-            darkCtx.filter = 'none';
+          const tintedCanvas = document.createElement('canvas');
+          tintedCanvas.width = rawCanvas.width;
+          tintedCanvas.height = rawCanvas.height;
+          const tintedCtx = tintedCanvas.getContext('2d');
+          if (tintedCtx) {
+            drawWithReadingTint(tintedCtx, rawCanvas, tintedCanvas.width, tintedCanvas.height, exportTint);
 
             if (options.flatten && pageAnnotations.length > 0) {
-              annotationEngine.setDarkModeOverride(true);
+              annotationEngine.setDarkModeOverride(isDarkTint);
               try {
-                annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'non-highlighter');
-                darkCtx.save();
-                darkCtx.globalCompositeOperation = 'screen';
-                annotationEngine.renderAnnotationsToCanvas(darkCtx, i, safeScale, null, null, 'highlighter-only');
-                darkCtx.restore();
+                annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, null, null, 'non-highlighter');
+                tintedCtx.save();
+                tintedCtx.globalCompositeOperation = isDarkTint ? 'screen' : 'multiply';
+                annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, null, null, 'highlighter-only');
+                tintedCtx.restore();
               } finally {
                 annotationEngine.setDarkModeOverride(null);
               }
             }
 
-            const orientedCanvas = orientCanvasForPdfPage(darkCanvas, pageRot);
+            const orientedCanvas = orientCanvasForPdfPage(tintedCanvas, pageRot);
             const jpgBytes = await this.canvasToBytes(orientedCanvas, 'image/jpeg', 0.92);
             const embeddedImg = await pdfDoc.embedJpg(jpgBytes);
             isolatePageContentStream(pdfDoc, pdfPage);
             pdfPage.drawImage(embeddedImg, { x: boxX, y: boxY, width, height, opacity: 1.0 });
           }
         }
-        continue;
+        if (options.flatten) {
+          if (pageLatexAnns.length > 0) {
+            await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache);
+          }
+          continue;
+        }
       }
 
       if (options.flatten) {
@@ -329,12 +574,23 @@ export class PDFExporter {
             });
           }
         }
+        if (pageLatexAnns.length > 0) {
+          await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache);
+        }
         continue;
       }
 
+      // Non-flattened export: ALWAYS embed invisible selectable/copyable text layer for LaTeX
+      // formulas directly into the page content stream so users can drag-select, copy, and
+      // Ctrl+F search every formula in external PDF viewers while veditor keeps full editability.
+      if (pageLatexAnns.length > 0) {
+        isolatePageContentStream(pdfDoc, pdfPage);
+        await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache);
+      }
+
       if (options.embedCompositeAnnotations !== false && typeof document !== 'undefined') {
-        // Embed composite annotations (signatures, measurements, custom image stamps,
-        // and any fallback items) as a removable, tight-bbox /Stamp annotation
+        // Embed composite annotations (signatures, LaTeX visuals, measurements, custom image stamps,
+        // and any fallback items) as a removable, ReadOnly tight-bbox /Stamp annotation
         // (`VEditorComposite = 1`) with hash caching so unchanged pages skip PNG encoding!
         const compositeAnns = (compositeStateByPage[i] || []).filter(
           (a) => !(a.type === 'link' && a.style === 'invisible')
@@ -405,16 +661,25 @@ export class PDFExporter {
             }
           });
           const formRef = pdfDoc.context.register(formStream);
-          const compDict = pdfDoc.context.obj({
+          const latexContents = pageLatexAnns
+            .map((l) => latexToSelectableText(l.latex))
+            .filter(Boolean)
+            .join('\n');
+          const compDictEntries: Record<string, any> = {
             Type: 'Annot',
             Subtype: 'Stamp',
             NM: PDFHexString.fromText(`veditor-composite-${i}`),
             VEditorComposite: PDFNumber.of(1),
             VEditorCompositeHash: PDFString.of(compHash),
-            F: PDFNumber.of(4),
+            // Print (4) + ReadOnly (64) = 68 so external viewers do not hijack text drag-selection
+            F: PDFNumber.of(68),
             Rect: rect,
             AP: { N: formRef }
-          }) as PDFDict;
+          };
+          if (latexContents) {
+            compDictEntries.Contents = PDFHexString.fromText(latexContents);
+          }
+          const compDict = pdfDoc.context.obj(compDictEntries) as PDFDict;
           const compRef = pdfDoc.context.register(compDict);
           keptAnnots.push(compRef);
           pdfPage.node.set(PDFName.of('Annots'), pdfDoc.context.obj(keptAnnots));

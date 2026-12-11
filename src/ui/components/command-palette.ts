@@ -81,7 +81,17 @@ export class CommandPaletteComponent {
       { id: 'tool-measure-area', title: tr('Measure Area Tool (Polygon)', 'ابزار اندازه‌گیری مساحت (چندضلعی)'), category: catTools, action: () => store.setActiveTool('measure-area') },
       { id: 'tool-measure-angle', title: tr('Measure Angle Tool (3-Point)', 'ابزار اندازه‌گیری زاویه (۳ نقطه‌ای)'), category: catTools, action: () => store.setActiveTool('measure-angle') },
       { id: 'tool-lasso', title: tr('Lasso Select Tool', 'ابزار انتخاب کمند (آزاد)'), category: catTools, shortcut: 'Q', action: () => store.setActiveTool('lasso') },
+      { id: 'tool-latex', title: tr('LaTeX Formula Tool (offline KaTeX)', 'ابزار فرمول ریاضی LaTeX (آفلاین)'), category: catTools, action: () => store.setActiveTool('latex') },
+      { id: 'tool-ruler', title: tr('Toggle Virtual Ruler (magnetic edge snapping)', 'نمایش / مخفی‌سازی خط‌کش مجازی آهنربایی'), category: catTools, action: () => store.toggleRuler() },
+      { id: 'tool-snapshot', title: tr('Snapshot Area Capture Tool', 'ابزار اسنپ‌شات (برش و ارسال بخشی از صفحه)'), category: catTools, action: () => store.setActiveTool('snapshot') },
       { id: 'tool-scratchpad', title: tr('Floating Scratchpad', 'چرک‌نویس شناور'), category: catTools, shortcut: 'N', action: () => { store.setActiveTool('scratchpad'); store.setScratchpadOpen(true); } },
+
+      { id: 'tint-normal', title: tr('Reading Tint: Normal Paper', 'رنگ مطالعه: عادی'), category: catView, action: () => store.setReadingTint('normal') },
+      { id: 'tint-sepia', title: tr('Reading Tint: Sepia (Warm)', 'رنگ مطالعه: سپیا (گرم)'), category: catView, action: () => store.setReadingTint('sepia') },
+      { id: 'tint-cream', title: tr('Reading Tint: Soft Cream', 'رنگ مطالعه: کرم ملایم'), category: catView, action: () => store.setReadingTint('cream') },
+      { id: 'tint-soft-dark', title: tr('Reading Tint: Soft Dark (Low Glare)', 'رنگ مطالعه: دارک ملایم'), category: catView, action: () => store.setReadingTint('soft-dark') },
+      { id: 'tint-oled-dark', title: tr('Reading Tint: OLED Inverted Dark', 'رنگ مطالعه: دارک OLED معکوس'), category: catView, action: () => store.setReadingTint('oled-dark') },
+      { id: 'settings-guides', title: tr('Guides & Snapping Settings', 'تنظیمات خطوط راهنما و آهنربا'), category: catSettings, action: () => { store.settingsTabRequest = 'guides'; store.setSettingsModalOpen(true); } },
 
       { id: 'view-annotations-summary', title: tr('Sidebar: Annotations & Highlights Summary', 'نوار کناری: فهرست حاشیه‌نویسی‌ها و هایلایت‌ها'), category: catView, action: () => store.toggleSidebar('annotations') },
       { id: 'view-customize-toolbar', title: tr('Customize toolbar layout', 'شخصی‌سازی چیدمان نوار ابزار'), category: catView, action: () => { store.setSettingsModalOpen(true); store.settingsTabRequest = 'toolbar'; } },

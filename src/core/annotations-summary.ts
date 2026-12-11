@@ -75,6 +75,14 @@ export function describeAnnotationItem(ann: Annotation, lang: 'en' | 'fa' = 'en'
         color: ann.color || '#0ea5e9',
         category: 'shapes'
       };
+    case 'latex':
+      return {
+        title: (ann.latex || '').trim() || (fa ? 'فرمول LaTeX' : 'LaTeX Formula'),
+        subtitle: fa ? 'فرمول ریاضی LaTeX' : 'LaTeX Formula',
+        icon: 'latex',
+        color: ann.color || '#111827',
+        category: 'text'
+      };
     case 'measure-distance':
     case 'measure-area':
     case 'measure-angle': {

@@ -3,7 +3,8 @@
  * Coordinates multi-layer rendering, background paper patterns, and tool dispatching.
  */
 
-import { Annotation, BackgroundPattern, BoundingBox, ShapeAnnotation, PenAnnotation } from '../core/types';
+import { Annotation, BackgroundPattern, BoundingBox, ShapeAnnotation, PenAnnotation, LatexAnnotation } from '../core/types';
+import { rasterizeLatexFormula } from '../core/latex-renderer';
 
 /**
  * Returns true when a closed shape annotation renders in Highlight Mode
@@ -128,6 +129,18 @@ export class AnnotationEngine {
    */
   private _editingAnnotationId: string | null = null;
   private _darkModeOverride: boolean | null = null;
+  private _latexImageCache: Map<string, HTMLImageElement> = new Map();
+  private _latexRerasterizing: Set<string> = new Set();
+
+  public primeLatexImage(pngDataUrl: string): void {
+    if (!pngDataUrl || typeof Image === 'undefined' || this._latexImageCache.has(pngDataUrl)) return;
+    const img = new Image();
+    img.onload = () => {
+      window.app?.repaintAllRenderedAnnotations?.();
+    };
+    img.src = pngDataUrl;
+    this._latexImageCache.set(pngDataUrl, img);
+  }
 
   public setEditingAnnotationId(id: string | null): void {
     this._editingAnnotationId = id;
@@ -411,7 +424,81 @@ export class AnnotationEngine {
       case 'signature':
         signatureTool.renderToCanvas(ctx, ann, scale);
         break;
+
+      case 'latex':
+        this.renderLatexAnnotation(ctx, ann, scale);
+        break;
     }
+  }
+
+  private renderLatexAnnotation(ctx: CanvasRenderingContext2D, ann: LatexAnnotation, scale: number): void {
+    const b = ann.box;
+    if (!b || b.width <= 0 || b.height <= 0) return;
+
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const src = ann.pngDataUrl;
+    if (src && typeof Image !== 'undefined') {
+      let img = this._latexImageCache.get(src);
+      if (!img) {
+        img = new Image();
+        img.onload = () => {
+          window.app?.repaintAllRenderedAnnotations?.();
+        };
+        img.src = src;
+        this._latexImageCache.set(src, img);
+        // Bound cache size cleanly
+        if (this._latexImageCache.size > 200) {
+          const firstKey = this._latexImageCache.keys().next().value;
+          if (firstKey) this._latexImageCache.delete(firstKey);
+        }
+      }
+
+      if (img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, b.x, b.y, b.width, b.height);
+        ctx.restore();
+        return;
+      }
+    } else if (ann.latex && !this._latexRerasterizing.has(ann.id) && typeof document !== 'undefined') {
+      // Self-heal formulas imported without cached PNG data URL
+      this._latexRerasterizing.add(ann.id);
+      void rasterizeLatexFormula({
+        latex: ann.latex,
+        displayMode: ann.displayMode !== false,
+        color: ann.color || '#111827',
+        fontSize: ann.fontSize || 22,
+        backgroundColor: ann.backgroundColor,
+      }).then((res) => {
+        if (res.pngDataUrl) {
+          ann.pngDataUrl = res.pngDataUrl;
+          this.primeLatexImage(res.pngDataUrl);
+          window.app?.repaintAllRenderedAnnotations?.();
+        }
+      }).finally(() => {
+        this._latexRerasterizing.delete(ann.id);
+      });
+    }
+
+    // Crisp fallback preview while decoding or in non-DOM test environments
+    if (ann.backgroundColor && ann.backgroundColor !== 'transparent') {
+      ctx.fillStyle = ann.backgroundColor;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(b.x, b.y, b.width, b.height, 6);
+      } else {
+        ctx.rect(b.x, b.y, b.width, b.height);
+      }
+      ctx.fill();
+    }
+    ctx.fillStyle = ann.color || '#111827';
+    ctx.font = `italic ${Math.max(10, Math.min(32, ann.fontSize || 18))}px Georgia, "Times New Roman", serif`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.fillText(ann.latex || 'f(x)', b.x + b.width / 2, b.y + b.height / 2, Math.max(20, b.width - 8));
+    ctx.restore();
   }
 
   private renderShapeAnnotation(ctx: CanvasRenderingContext2D, ann: any, scale: number) {

@@ -2,6 +2,12 @@
  * Core Type Definitions for veditor
  */
 
+import type { ReadingTintMode } from './reading-tint';
+import type { GuidesSettings } from './guides-config';
+
+export type { ReadingTintMode } from './reading-tint';
+export type { GuidesSettings, SmartSnapStrength } from './guides-config';
+
 export type ToolType =
   | 'select'
   | 'lasso'
@@ -16,6 +22,7 @@ export type ToolType =
   | 'polygon'
   | 'freeform-shape'
   | 'text'
+  | 'latex'
   | 'sticky-note'
   | 'link'
   | 'stamp'
@@ -23,6 +30,8 @@ export type ToolType =
   | 'measure-angle'
   | 'measure-area'
   | 'signature'
+  | 'snapshot'
+  | 'ruler'
   | 'scratchpad';
 
 export type ShapeToolType =
@@ -332,11 +341,26 @@ export interface LinkAnnotation extends BaseAnnotation {
   subtitle?: string;
 }
 
+export interface LatexAnnotation extends BaseAnnotation {
+  type: 'latex';
+  /** Raw LaTeX source expression for lossless re-editing. */
+  latex: string;
+  /** True for centered display-math layout (`$$...$$`), false for compact inline math. */
+  displayMode: boolean;
+  color: string;
+  fontSize: number;
+  backgroundColor?: string;
+  padding?: number;
+  /** Cached high-DPI transparent PNG rendered locally via KaTeX for 120fps canvas & PDF export. */
+  pngDataUrl?: string;
+}
+
 export type Annotation =
   | PenAnnotation
   | HighlighterAnnotation
   | ShapeAnnotation
   | TextAnnotation
+  | LatexAnnotation
   | StickyNoteAnnotation
   | LinkAnnotation
   | StampAnnotation
@@ -438,7 +462,7 @@ export const DEFAULT_TOOLBAR_ORDER: ToolType[] = [
   'select', 'lasso', 'hand',
   'pen', 'highlighter', 'eraser',
   'rectangle', 'ellipse', 'line', 'arrow', 'polygon',
-  'text', 'sticky-note', 'link', 'stamp', 'measure-distance', 'signature', 'scratchpad'
+  'text', 'latex', 'sticky-note', 'link', 'stamp', 'measure-distance', 'signature', 'snapshot', 'ruler', 'scratchpad'
 ];
 
 /** Visual family per toolbar tool; separators render between families. */
@@ -735,6 +759,10 @@ export interface ToolSettings {
   linkCustomIconEmoji?: string;
   linkCustomIconDataUrl?: string;
   linkShadow?: boolean;
+  latexColor?: string;
+  latexFontSize?: number;
+  latexDisplayMode?: boolean;
+  latexBgColor?: string;
   /**
    * Per-tool: constrain the tool's segments to 15° increments. Lives here (and
    * not in AppSettings) because it is a drawing option of the shape tools, so
@@ -759,6 +787,10 @@ export interface AppSettings {
   uiDensity: 'comfortable' | 'compact';
   smoothScroll: boolean;
   invertDocumentOled: boolean;
+  /** Document paper reading tint: normal, sepia, soft cream, soft dark, or OLED dark. */
+  readingTint?: ReadingTintMode;
+  /** Granular switches for Smart Object Guidelines, existing shape/drawing guides, and Ruler guides. */
+  guides?: GuidesSettings;
   /** Whether the top tab/header bar auto-hides in Fullscreen mode and reveals on top-edge hover. */
   autoHideHeaderInFullscreen: boolean;
   /**

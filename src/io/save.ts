@@ -245,6 +245,7 @@ async function buildSavedBytes(opts?: Partial<PDFExportOptions>): Promise<Uint8A
     pageRange: opts?.pageRange,
     pageIndices: opts?.pageIndices,
     darkMode: opts?.darkMode === true,
+    readingTint: opts?.readingTint,
     embedCompositeAnnotations: opts?.embedCompositeAnnotations ?? true,
     bakePageRotations: opts?.bakePageRotations ?? true,
     password: opts?.password,
@@ -646,6 +647,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
         store.appSettings.invertDocumentOled,
         document.body.classList.contains('invert-pdf-document')
       ),
+      displayedReadingTint: store.readingTint,
       onImportJson: () => promptImportAnnotationsJson(),
       onClose: () => resolve(false),
       onSubmit: async (opts: SaveAsOptions) => {
@@ -691,6 +693,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             const baseName = opts.filename.replace(/\.(png|jpe?g|zip)$/i, '') || 'document';
             const ext = opts.format === 'png' ? 'png' : 'jpg';
             const darkMode = opts.darkMode === true;
+            const readingTint = opts.readingTint ?? (darkMode ? 'oled-dark' : 'normal');
 
             if (targetPages.length === 1 && !opts.password) {
               const blob = await imageExporter.exportPageToImage(targetPages[0], {
@@ -698,7 +701,8 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
                 dpi: opts.dpi,
                 quality: 0.92,
                 includeAnnotations: true,
-                darkMode
+                darkMode,
+                readingTint
               });
               imageExporter.downloadImage(blob, `${baseName}.${ext}`);
             } else {
@@ -710,7 +714,8 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
                   dpi: opts.dpi,
                   quality: 0.92,
                   includeAnnotations: true,
-                  darkMode
+                  darkMode,
+                  readingTint
                 });
                 const buf = new Uint8Array(await blob.arrayBuffer());
                 const pageLabel = String(pageIdx + 1).padStart(padDigits, '0');
@@ -750,6 +755,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             dpi: opts.dpi,
             flatten: opts.flatten,
             darkMode: opts.darkMode === true,
+            readingTint: opts.readingTint,
             pageRange: opts.pageRange,
             pageIndices: opts.pageIndices,
             embedCompositeAnnotations: true,
@@ -766,7 +772,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           const isPartialPageExport = Boolean(opts.pageRange || opts.pageIndices?.length);
 
           // Preserve the open document's original Library/file association when exporting a separate copy via Save As
-          if (isPartialPageExport || opts.flatten || opts.darkMode || opts.password) {
+          if (isPartialPageExport || opts.flatten || opts.darkMode || (opts.readingTint && opts.readingTint !== 'normal') || opts.password) {
             const label = isPartialPageExport
               ? tr(`Saved selected pages as ${chosenName}`, `صفحات انتخابی با نام ${chosenName} ذخیره شد`)
               : opts.flatten

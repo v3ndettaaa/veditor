@@ -12,7 +12,7 @@ export class DataExporter {
     if (!doc) throw new Error('No active document');
 
     const payload = {
-      version: '7.4.0',
+      version: '8.0.0',
       generator: 'veditor',
       documentName: doc.name,
       pageCount: doc.pageCount,
@@ -122,6 +122,10 @@ export class DataExporter {
             xfdf += `<OnActivation><Action><URI Name="${escapeXml(ann.url)}" /></Action></OnActivation>`;
           }
           xfdf += `</link>\n`;
+        } else if (ann.type === 'latex') {
+          xfdf += `    <freetext page="${pageIndex}" rect="${rectStr}" color="${escapeXml(ann.color || '#111827')}" subject="LaTeX"${opAttr}>\n`;
+          xfdf += `      <contents>${escapeXml(ann.latex || '')}</contents>\n`;
+          xfdf += `    </freetext>\n`;
         }
       }
     }

@@ -1,6 +1,6 @@
 {
   "name": "veditor",
-  "version": "7.4.0",
+  "version": "8.0.0",
   "description": "a simple extention for pdf annotation!",
   "main": "index.js",
   "scripts": {
@@ -43,8 +43,10 @@
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7.3",
     "@tauri-apps/plugin-fs": "^2.5.2",
+    "@types/katex": "^0.16.8",
     "chokidar": "^6.0.0",
     "idb": "^8.0.3",
+    "katex": "^0.19.1",
     "lucide": "^1.39.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.3.289"

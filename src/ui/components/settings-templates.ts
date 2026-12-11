@@ -34,10 +34,13 @@ import {
   type SettingsSearchResult,
 } from './settings-search';
 
+import { normalizeGuidesSettings } from '../../core/guides-config';
+
 export type SettingsTab =
   | 'appearance'
   | 'toolbar'
   | 'input'
+  | 'guides'
   | 'shortcuts'
   | 'viewer'
   | 'performance'
@@ -70,10 +73,13 @@ export const TOOLBAR_ICONS: Record<string, string> = {
   polygon: 'polygon',
   text: 'text',
   'sticky-note': 'stickyNote',
+  latex: 'latex',
   link: 'link',
   stamp: 'stamp',
   'measure-distance': 'measure',
   signature: 'signature',
+  snapshot: 'snapshot',
+  ruler: 'ruler',
   scratchpad: 'scratchpad',
 };
 
@@ -106,6 +112,14 @@ export function getTabHeaderMeta(tab: SettingsTab): TabHeaderMeta {
         subtitle: tr(
           'Calibrate stylus pressure curves, stroke stabilization, and palm handling.',
           'تنظیم دقیق منحنی فشار قلم، لرزش‌گیر دست‌خط و رفتار سخت‌افزار قلم نوری.'
+        ),
+      };
+    case 'guides':
+      return {
+        title: tr('Guides & Alignment', 'خطوط راهنما و تراز'),
+        subtitle: tr(
+          'Control every helper line shown when moving items, drawing shapes, or using the ruler.',
+          'کنترل تک‌تک خطوط کمکی که هنگام جابه‌جایی یادداشت‌ها، رسم اشکال یا کار با خط‌کش روی صفحه نمایش داده می‌شوند.'
         ),
       };
     case 'shortcuts':
@@ -176,6 +190,7 @@ export function renderSettingsNav(activeTab: SettingsTab): string {
       label: tr('Canvas & Reading', 'نگارش و مطالعه'),
       items: [
         { id: 'input', icon: 'pen', label: tr('Pen & Input', 'قلم و ورودی') },
+        { id: 'guides', icon: 'magnet', label: tr('Guides & Snapping', 'خطوط راهنما و آهنربا') },
         { id: 'viewer', icon: 'eye', label: tr('Viewer & Reading', 'نمایش و مطالعه') },
         { id: 'shortcuts', icon: 'command', label: tr('Keyboard Shortcuts', 'کلیدهای میانبر') },
       ],
@@ -276,6 +291,8 @@ export function renderTabPane(
       return renderToolbarTab(app, toolbarLayout, toolbarComposer);
     case 'input':
       return renderInputTab(tools);
+    case 'guides':
+      return renderGuidesTab(app);
     case 'shortcuts':
       return renderShortcutsTab(bindings, tools, toolbarLayout);
     case 'viewer':
@@ -289,6 +306,232 @@ export function renderTabPane(
     case 'about':
       return renderAboutTab(app);
   }
+}
+
+/* --------------------------------------------------------------------------
+ * 3b. GUIDES & SNAPPING
+ * -------------------------------------------------------------------------- */
+function renderGuidesTab(app: AppSettings): string {
+  const g = normalizeGuidesSettings(app.guides);
+  const softDisabled = g.enabled ? '' : ' is-soft-disabled';
+  const strengths: { id: 'off' | 'subtle' | 'balanced' | 'strong'; label: string }[] = [
+    { id: 'off', label: tr('Show Only', 'فقط نمایش') },
+    { id: 'subtle', label: tr('Light', 'ملایم') },
+    { id: 'balanced', label: tr('Balanced', 'متعادل') },
+    { id: 'strong', label: tr('Strong', 'قوی') },
+  ];
+
+  return `
+    <div class="sg-pane">
+      <!-- Master Control -->
+      <section class="sg-section" data-setting-key="guides-master">
+        <div class="sg-section-head">
+          <div class="sg-section-head-left">
+            <h3 class="sg-heading">${tr('General', 'تنظیمات کلی')}</h3>
+            <span class="sg-meta-quiet">${
+              g.enabled
+                ? tr('Hold Alt while dragging to pause guides temporarily', 'با نگه‌داشتن کلید Alt هنگام جابه‌جایی، خطوط موقتاً غیرفعال می‌شوند')
+                : tr('All guide lines are currently off', 'همه خطوط راهنما در حال حاضر خاموش هستند')
+            }</span>
+          </div>
+          <button type="button" id="reset-guides-btn" class="sg-inline-btn">
+            ${getIconSvg('rotate', 12)}
+            <span>${tr('Reset Defaults', 'بازنشانی پیش‌فرض')}</span>
+          </button>
+        </div>
+
+        <div class="sg-group">
+          ${renderSwitchRow({
+            id: 'guides-master-enabled',
+            dataAttr: 'data-guide-toggle="enabled"',
+            settingKey: 'guides-master',
+            checked: g.enabled,
+            title: tr('Show Alignment Guides', 'نمایش خطوط راهنمای تراز'),
+            desc: tr(
+              'Turn all helper lines and gentle snapping on or off together.',
+              'روشن یا خاموش کردن یکجای همه خطوط کمکی که هنگام چیدمان، رسم شکل و کار با خط‌کش روی صفحه دیده می‌شوند.'
+            ),
+            note: tr(
+              'You can also keep this on and customize each guide individually below.',
+              'می‌توانید این گزینه را روشن بگذارید و از بخش‌های پایین دقیقاً انتخاب کنید کدام خطوط راهنما نمایش داده شوند.'
+            ),
+          })}
+
+          <div class="sg-row sg-row-stacked${softDisabled}" data-setting-key="guides-snap-strength">
+            <div class="sg-row-top-split">
+              <div class="sg-row-body">
+                <div class="sg-row-title">${tr('Snap Pull Strength', 'میزان کشش به خطوط راهنما')}</div>
+                <div class="sg-row-desc">${tr(
+                  'Choose whether items gently pull into alignment or only show guide lines.',
+                  'مشخص کنید وقتی نوشته یا شکلی به خط راهنما نزدیک می‌شود چقدر به آن بچسبد، یا فقط خط راهنما نشان داده شود.'
+                )}</div>
+              </div>
+              <div class="sg-segmented" role="radiogroup" aria-label="${tr('Snap Pull Strength', 'میزان کشش به خطوط راهنما')}">
+                ${strengths
+                  .map(
+                    (s) => `
+                  <button
+                    type="button"
+                    class="sg-seg-btn ${g.smartSnapStrength === s.id ? 'is-active' : ''}"
+                    data-guide-strength="${s.id}"
+                    aria-pressed="${g.smartSnapStrength === s.id}"
+                  >${s.label}</button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+            ${renderNote(
+              tr(
+                'Show Only displays alignment lines without moving your item. Balanced works best for everyday notes and diagrams.',
+                'در حالت «فقط نمایش» خطوط راهنما دیده می‌شوند اما جای نوشته یا شکل خودکار تغییر نمی‌کند. حالت «متعادل» برای بیشتر کارها بهترین انتخاب است.'
+              )
+            )}
+          </div>
+        </div>
+      </section>
+
+      <!-- Moving & Arranging Items -->
+      <section class="sg-section${softDisabled}">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Moving & Arranging Items', 'هنگام جابه‌جایی و چیدمان روی صفحه')}</h3>
+          <span class="sg-meta-quiet">${tr('Shown while dragging or resizing items', 'هنگام کشیدن یا تغییر اندازه یادداشت‌ها و اشکال')}</span>
+        </div>
+        <div class="sg-group">
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="smartPageCenter"',
+            settingKey: 'guides-page-center',
+            checked: g.smartPageCenter,
+            title: tr('Page Center & Margins', 'وسط صفحه و حاشیه برگه'),
+            desc: tr(
+              'Shows a helper line when an item reaches the middle of the page or lines up with clean page margins.',
+              'وقتی متن، فرمول یا شکلی را به وسط افقی و عمودی صفحه یا نزدیک حاشیه استاندارد برگه می‌برید، خط راهنما نشان می‌دهد.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="smartObjectEdges"',
+            settingKey: 'guides-object-edges',
+            checked: g.smartObjectEdges,
+            title: tr('Line Up Edges with Other Items', 'هم‌تراز کردن لبه‌ها با بقیه آیتم‌ها'),
+            desc: tr(
+              'Helps you align the left, right, top, or bottom edge of an item cleanly with other notes or shapes.',
+              'کمک می‌کند لبه چپ، راست، بالا یا پایین یک نوشته یا شکل دقیقاً در یک خط با بقیه آیتم‌های صفحه قرار بگیرد.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="smartObjectCenters"',
+            settingKey: 'guides-object-centers',
+            checked: g.smartObjectCenters,
+            title: tr('Line Up Centers with Other Items', 'هم‌مرکز کردن با بقیه آیتم‌ها'),
+            desc: tr(
+              'Shows a guide line when the center of your item lines up directly above, below, or beside another item.',
+              'وقتی مرکز یک آیتم دقیقاً روبه‌روی مرکز نوشته یا شکل دیگری قرار بگیرد، با خط راهنما آن را نشان می‌دهد.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="smartEqualSpacing"',
+            settingKey: 'guides-equal-spacing',
+            checked: g.smartEqualSpacing,
+            title: tr('Equal Gaps Between Items', 'فاصله مساوی بین آیتم‌ها'),
+            desc: tr(
+              'Shows matching gap indicators when three or more items are spaced evenly in a row or column.',
+              'وقتی چند آیتم را کنار هم یا زیر هم می‌چینید، به شما نشان می‌دهد چه زمانی فاصله بین آن‌ها کاملاً برابر است.'
+            ),
+          })}
+        </div>
+      </section>
+
+      <!-- Drawing Shapes & Lines -->
+      <section class="sg-section${softDisabled}">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Drawing Shapes & Lines', 'هنگام رسم خط، فلش و اشکال')}</h3>
+          <span class="sg-meta-quiet">${tr('Built-in drawing helpers', 'راهنماهای کمکی ترسیم')}</span>
+        </div>
+        <div class="sg-group">
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="shapeAlignment"',
+            settingKey: 'guides-shape-alignment',
+            checked: g.shapeAlignment,
+            title: tr('Straight Horizontal & Vertical Guides', 'خط‌چین صاف شدن افقی و عمودی'),
+            desc: tr(
+              'Shows a thin dashed line when a line or shape edge becomes perfectly horizontal or vertical.',
+              'هنگام رسم یا اصلاح خط و اشکال، وقتی ضلع شکل کاملاً افقی یا عمودی می‌شود یک خط‌چین راهنما نشان می‌دهد.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="shapeSymmetry"',
+            settingKey: 'guides-shape-symmetry',
+            checked: g.shapeSymmetry,
+            title: tr('Symmetry Line for Shapes', 'خط تقارن برای اشکال'),
+            desc: tr(
+              'Shows a subtle center line when both sides of a triangle or polygon are balanced and symmetrical.',
+              'هنگام رسم مثلث یا چندضلعی، وقتی دو طرف شکل کاملاً قرینه و مساوی می‌شوند خط میانی تقارن را نشان می‌دهد.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="shapeRightAngles"',
+            settingKey: 'guides-shape-right-angles',
+            checked: g.shapeRightAngles,
+            title: tr('90° Right-Angle Corner Mark', 'علامت گوشه ۹۰ درجه (زاویه قائمه)'),
+            desc: tr(
+              'Shows a small square symbol in a corner whenever two sides meet at an exact 90-degree angle.',
+              'وقتی دو ضلع یک شکل دقیقاً زاویه ۹۰ درجه بسازند، علامت مربع کوچک زاویه قائمه را در گوشه آن نمایش می‌دهد.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="defaultSnapAngle15"',
+            settingKey: 'guides-snap-angle-15',
+            checked: g.defaultSnapAngle15,
+            title: tr('Keep Lines & Arrows at Neat Angles', 'رسم خطوط و فلش‌ها با زاویه‌های منظم'),
+            desc: tr(
+              'Locks lines and arrows to clean 15° steps (0°, 15°, 30°, 45°, 90°) so straight lines are effortless.',
+              'زاویه خط و فلش را به‌صورت پیش‌فرض روی زاویه‌های منظم (مثل ۰، ۱۵، ۳۰، ۴۵ و ۹۰ درجه) نگه می‌دارد تا خط صاف راحت‌تر کشیده شود.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="defaultConnectLines"',
+            settingKey: 'guides-connect-lines',
+            checked: g.defaultConnectLines,
+            title: tr('Join Line Endpoints Automatically', 'وصل شدن خودکار سر و ته خطوط به هم'),
+            desc: tr(
+              'Snaps the start or end of a new line onto nearby line corners so connected diagrams meet cleanly.',
+              'وقتی خط یا فلش جدیدی نزدیک انتهای خط دیگری می‌کشید، سر آن‌ها به‌طور خودکار و تمیز به هم وصل می‌شود.'
+            ),
+          })}
+        </div>
+      </section>
+
+      <!-- Virtual Ruler -->
+      <section class="sg-section${softDisabled}">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Virtual Ruler', 'خط‌کش روی صفحه')}</h3>
+          <span class="sg-meta-quiet">${tr('Behavior when ruler is open', 'رفتار خط‌کش هنگام فعال بودن')}</span>
+        </div>
+        <div class="sg-group">
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="rulerEdgeSnap"',
+            settingKey: 'guides-ruler-edge-snap',
+            checked: g.rulerEdgeSnap,
+            title: tr('Draw Straight Along Ruler Edge', 'کشیدن خط صاف روی لبه خط‌کش'),
+            desc: tr(
+              'Guides your pen, highlighter, line, or arrow straight along the top or bottom edge of the ruler.',
+              'وقتی با قلم، هایلایتر، خط یا فلش کنار لبه بالا یا پایین خط‌کش می‌کشید، خط شما کاملاً صاف در امتداد خط‌کش رسم می‌شود.'
+            ),
+          })}
+          ${renderSwitchRow({
+            dataAttr: 'data-guide-toggle="rulerAngleSnap"',
+            settingKey: 'guides-ruler-angle-snap',
+            checked: g.rulerAngleSnap,
+            title: tr('Easy Stops at Common Ruler Angles', 'توقف نرم خط‌کش روی زاویه‌های پرکاربرد'),
+            desc: tr(
+              'Makes it easy to land the ruler on exact angles like 0°, 45°, and 90° while rotating.',
+              'هنگام چرخاندن خط‌کش، روی زاویه‌های پرکاربرد مثل ۰، ۱۵، ۳۰، ۴۵ و ۹۰ درجه مکث نرم دارد (با نگه‌داشتن Alt آزادانه می‌چرخد).'
+            ),
+          })}
+        </div>
+      </section>
+    </div>
+  `;
 }
 
 /* --------------------------------------------------------------------------
