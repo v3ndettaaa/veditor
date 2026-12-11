@@ -552,9 +552,56 @@ export class ViewportManager {
       clearTimeout(this._activePageTimer);
       this._activePageTimer = null;
     }
+    this._programmaticPageLock = null;
     this._visiblePages.clear();
     this._onScreenPages.clear();
     this._zoomAnchor = null;
+  }
+
+  /**
+   * Captures the currently viewed page and normalized vertical scroll ratio
+   * (0..0.95 within that page) from the live layout before a view-mode change
+   * rebuilds geometry, so switching between Single Page, Two-Page, and
+   * Continuous Scrolling preserves the user's exact reading position.
+   */
+  public captureScrollAnchor(): { pageIndex: number; offsetYRatio: number } {
+    const doc = store.activeDocument;
+    const maxPage = Math.max(0, (doc?.pageCount ?? 1) - 1);
+    const fallbackPage = Math.max(0, Math.min(maxPage, store.activePageIndex || 0));
+
+    if (!this._scrollContainer || this._pageLayouts.length === 0) {
+      return { pageIndex: fallbackPage, offsetYRatio: 0 };
+    }
+
+    const scrollTop = this._scrollContainer.scrollTop / this._previewScale;
+    const viewH = this._scrollContainer.clientHeight / this._previewScale;
+    const viewportCenterY = scrollTop + viewH / 2;
+
+    let bestLayout = this._pageLayouts[0];
+    let minDistanceToCenter = Infinity;
+
+    for (const layout of this._pageLayouts) {
+      const pageCenterY = layout.top + layout.height / 2;
+      const dist = Math.abs(pageCenterY - viewportCenterY);
+      if (
+        dist < minDistanceToCenter - 1 ||
+        (Math.abs(dist - minDistanceToCenter) <= 1 && layout.pageIndex === fallbackPage)
+      ) {
+        minDistanceToCenter = dist;
+        bestLayout = layout;
+      }
+    }
+
+    const pageIndex = Math.max(0, Math.min(maxPage, bestLayout.pageIndex));
+    if (bestLayout.height <= 0) {
+      return { pageIndex, offsetYRatio: 0 };
+    }
+
+    // Match scrollToPage()'s 20px top margin so sitting at the top of a page
+    // captures offsetYRatio = 0 and restores pixel-for-pixel.
+    const rawOffset = scrollTop + 20 - bestLayout.top;
+    const offsetYRatio = Math.max(0, Math.min(0.95, rawOffset / bestLayout.height));
+    return { pageIndex, offsetYRatio };
   }
 
   /** Pages directly intersecting the user's visible viewport (highest render priority). */
@@ -748,7 +795,10 @@ export class ViewportManager {
 
       const pageCenterY = layout.top + layout.height / 2;
       const dist = Math.abs(pageCenterY - viewportCenterY);
-      if (dist < minDistanceToCenter) {
+      if (
+        dist < minDistanceToCenter - 1 ||
+        (Math.abs(dist - minDistanceToCenter) <= 1 && layout.pageIndex === store.activePageIndex)
+      ) {
         minDistanceToCenter = dist;
         centerPage = layout.pageIndex;
       }
@@ -808,7 +858,7 @@ export class ViewportManager {
       }
     }
     const isPageLocked = this._programmaticPageLock !== null;
-    if (!store.isDocSwitching && !isPageLocked && centerPage !== store.activePageIndex && store.viewMode === 'continuous') {
+    if (!store.isDocSwitching && !isPageLocked && centerPage !== store.activePageIndex && store.viewMode !== 'single') {
       if (this._activePageTimer !== null) {
         clearTimeout(this._activePageTimer);
         this._activePageTimer = null;
@@ -820,7 +870,7 @@ export class ViewportManager {
         this._activePageTimer = setTimeout(() => {
           this._activePageTimer = null;
           if (this._programmaticPageLock) return;
-          if (!store.isDocSwitching && store.viewMode === 'continuous' && targetPage !== store.activePageIndex) {
+          if (!store.isDocSwitching && store.viewMode !== 'single' && targetPage !== store.activePageIndex) {
             store.setActivePageIndex(targetPage);
           }
         }, 75) as unknown as number;

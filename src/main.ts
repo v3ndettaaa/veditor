@@ -191,6 +191,8 @@ class VeditorApp {
   private _structureBytes: { doc: DocumentSession; bytes: Uint8Array } | null = null;
   /** Generation token: concurrent tab switches invalidate stale async work. */
   private _docSwitchSeq: number = 0;
+  /** Guards against duplicate background session recoveries for the same docId. */
+  private _reloadingDocIds: Set<string> = new Set();
 
   private _zoomCommitTimer: number | null = null;
   private _chunkUpdateTimer: number | null = null;
@@ -1665,7 +1667,11 @@ class VeditorApp {
    * rotations. Any change means backing stores were sized for other
    * geometry, so the stash must be destroyed and pages remounted fresh.
    */
-  private pageStashSignature(docId: string): string {
+  private pageStashSignature(
+    docId: string,
+    zoomOverride?: number,
+    viewModeOverride?: string
+  ): string {
     const doc =
       store.openDocuments.get(docId) ??
       (store.activeDocument?.id === docId ? store.activeDocument : null);
@@ -1674,9 +1680,11 @@ class VeditorApp {
       .sort()
       .map(k => `${k}:${rots[Number(k)]}`)
       .join(',');
+    const zoom = zoomOverride ?? store.zoom;
+    const viewMode = viewModeOverride ?? store.viewMode;
     return [
-      store.zoom.toFixed(4),
-      store.viewMode,
+      zoom.toFixed(4),
+      viewMode,
       store.appSettings.targetDPI ?? 0,
       store.readingTint,
       doc?.pageCount ?? 0,
@@ -1714,7 +1722,11 @@ class VeditorApp {
    * Annotations cannot change while a document is inactive, so the painted
    * layers stay correct. Stash is LRU-capped to the 4 most recent tabs.
    */
-  private stashLivePageDom(docId: string | null): void {
+  private stashLivePageDom(
+    docId: string | null,
+    zoomOverride?: number,
+    viewModeOverride?: string
+  ): void {
     if (!docId) return;
     if (this._renderedPages.size === 0 && this._pageShells.size === 0) return;
     const rendered = new Map<number, any>();
@@ -1738,7 +1750,7 @@ class VeditorApp {
     if (prev) this.destroyPageDomStashEntry(prev);
     this._pageDomStash.delete(docId);
     this._pageDomStash.set(docId, {
-      sig: this.pageStashSignature(docId),
+      sig: this.pageStashSignature(docId, zoomOverride, viewModeOverride),
       rendered,
       shells
     });
@@ -1763,6 +1775,35 @@ class VeditorApp {
       return false;
     }
     for (const [pageIndex, p] of entry.rendered) {
+      const hasDocBitmap =
+        p.pdfCanvas.width > 1 &&
+        p.pdfCanvas.height > 1 &&
+        p.pdfCanvas.dataset.rendered === '1' &&
+        p.pdfCanvas.dataset.docId === docId;
+      const tintMatches = p.pdfCanvas.dataset.readingTint === store.readingTint;
+      if (!hasDocBitmap) {
+        // Stashed mid-render (or with a cancelled render): force re-raster on restore
+        // so returning to this tab never strands a permanent white canvas.
+        p.needsRaster = true;
+        p.container.classList.remove('is-page-rendered');
+      } else {
+        if (!tintMatches) {
+          p.needsRaster = true;
+        }
+        // Ensure .is-page-rendered is present if the 1-frame reveal RAF fired
+        // while the container was detached from the DOM during stash.
+        p.container.classList.add('is-page-rendered');
+      }
+      if (
+        p.chunkCanvas &&
+        p.chunkCanvas.style.display === 'block' &&
+        (p.chunkCanvas.width <= 1 ||
+          p.chunkCanvas.height <= 1 ||
+          p.chunkCanvas.dataset.readingTint !== store.readingTint)
+      ) {
+        p.chunkCanvas.style.display = 'none';
+        delete p.chunkCanvas.dataset.chunkKey;
+      }
       this._renderedPages.set(pageIndex, p);
       this._pagesWrapper.appendChild(p.container);
     }
@@ -1899,6 +1940,9 @@ class VeditorApp {
           void flushAutoSave(previousDoc.id);
         }
         this._docSwitchSeq++;
+        store.endDocSwitch();
+        const prevZoom = this._lastZoom;
+        const prevViewMode = this._lastViewMode;
         this._lastDocId = null;
         this.resetZoomPreviewState();
         history.switchDocument(null);
@@ -1906,7 +1950,7 @@ class VeditorApp {
         // it from the landing page restores instantly (tab stays open). If
         // the document was actually closed, destroy the live pages instead.
         if (previousDoc) {
-          this.stashLivePageDom(previousDoc.id);
+          this.stashLivePageDom(previousDoc.id, prevZoom, prevViewMode);
         } else {
           this.clearRenderedPages();
         }
@@ -1949,6 +1993,10 @@ class VeditorApp {
       const targetScrollTop = targetDoc.savedScrollTop;
       const targetScrollLeft = targetDoc.savedScrollLeft ?? 0;
 
+      // Capture outgoing tab's actual zoom/viewMode before updating _lastZoom/_lastViewMode
+      // so the outgoing DOM stash records the geometry its canvases were rendered at.
+      const prevZoom = this._lastZoom;
+      const prevViewMode = this._lastViewMode;
       this._lastDocId = targetDoc.id;
       this._lastZoom = store.zoom;
       this._lastViewMode = store.viewMode;
@@ -1966,7 +2014,7 @@ class VeditorApp {
       // the incoming document's live page maps.
       this._visibleRenderGen++;
       if (prevDoc && prevDoc.id !== targetDoc.id) {
-        this.stashLivePageDom(prevDoc.id);
+        this.stashLivePageDom(prevDoc.id, prevZoom, prevViewMode);
       } else if (outgoingDocId && outgoingDocId !== targetDoc.id) {
         this.clearRenderedPages();
       }
@@ -1976,6 +2024,11 @@ class VeditorApp {
       try {
         this.cancelTouchKineticScroll();
         this.resetZoomPreviewState();
+        if (this._scrollIdleTimer !== null) {
+          window.clearTimeout(this._scrollIdleTimer);
+          this._scrollIdleTimer = null;
+        }
+        this._isScrollingActive = false;
         this._singlePageEdgeScroller.reset();
         // Reset scroll synchronously BEFORE layout so handleScroll can't map
         // the stale offset onto the new document's page rects.
@@ -1985,9 +2038,7 @@ class VeditorApp {
 
         // Instant switch: synchronously activate the cached pdfEngine
         // session when possible; only uncached documents pay the async load.
-        const engineCached = targetDoc.fileData
-          ? pdfEngine.activateCachedDocument(targetDoc.id)
-          : false;
+        const engineCached = pdfEngine.activateCachedDocument(targetDoc.id);
         if (!engineCached && targetDoc.fileData) {
           await pdfEngine.loadFromBytes(targetDoc.fileData, targetDoc.id);
         }
@@ -2045,13 +2096,60 @@ class VeditorApp {
       this._lastViewMode = store.viewMode;
       this._lastRotationSig = rotationSig;
       if (viewModeChanged) {
-        this.resetZoomPreviewState();
-        this._singlePageEdgeScroller.reset();
-        this._scrollContainer.scrollTop = 0;
-        this._scrollContainer.scrollLeft = 0;
-        viewportManager.clearVisible();
-        this.clearRenderedPages();
-        this.triggerViewModeTransition();
+        const doc = store.activeDocument;
+        const prevActivePage = store.activePageIndex;
+        // Capture current page + intra-page vertical scroll ratio BEFORE tearing
+        // down the old layout so toggling Single / Two-Page / Continuous keeps
+        // the user right where they were reading instead of jumping to page 1.
+        const anchor = viewportManager.captureScrollAnchor();
+        const targetPage = Math.max(0, Math.min((doc?.pageCount ?? 1) - 1, anchor.pageIndex));
+
+        store.beginDocSwitch();
+        try {
+          this.cancelTouchKineticScroll();
+          this.resetZoomPreviewState();
+          if (this._scrollIdleTimer !== null) {
+            window.clearTimeout(this._scrollIdleTimer);
+            this._scrollIdleTimer = null;
+          }
+          this._isScrollingActive = false;
+          this._singlePageEdgeScroller.reset();
+          viewportManager.clearVisible();
+          this.clearRenderedPages();
+          this.triggerViewModeTransition();
+
+          // Ensure single-page layout builds the preserved page rather than page 0.
+          store.setActivePageIndex(targetPage);
+          viewportManager.updateLayout(true, { deferMount: true });
+
+          const newLayout = viewportManager.getLayout(targetPage);
+          if (newLayout) {
+            const offsetPx = anchor.offsetYRatio > 0
+              ? Math.max(0, Math.min(Math.max(0, newLayout.height - 40), anchor.offsetYRatio * newLayout.height))
+              : 0;
+            const restoredTop = Math.max(0, newLayout.top + offsetPx - 20);
+            this._scrollContainer.scrollTop = restoredTop;
+            this._scrollContainer.scrollLeft = 0;
+            if (doc) {
+              doc.savedScrollTop = restoredTop;
+              doc.savedScrollLeft = 0;
+            }
+          } else {
+            this._scrollContainer.scrollTop = 0;
+            this._scrollContainer.scrollLeft = 0;
+          }
+        } finally {
+          store.endDocSwitch();
+        }
+
+        if (!this._isZoomGestureActive) {
+          this.updateCanvasCursors();
+        }
+        viewportManager.handleScroll(true);
+        if (store.activePageIndex !== prevActivePage) {
+          store.notify();
+        }
+        return;
       } else if (rotationChanged) {
         this.resetZoomPreviewState();
         this.invalidateRenderedPagesInPlace(store.activeDocument.pageCount);
@@ -3980,6 +4078,32 @@ class VeditorApp {
     if (!doc) return;
     const docId = doc.id;
 
+    // Guarantee pdfEngine's live proxy matches the active tab before rastering.
+    // If an overlapping load or eviction desynchronized pdfEngine, re-activate
+    // from cache synchronously or recover from doc.fileData without stranding white pages.
+    if (pdfEngine.currentDocId !== docId) {
+      const activated = pdfEngine.activateCachedDocument(docId);
+      if (!activated) {
+        if (doc.fileData && !this._reloadingDocIds.has(docId)) {
+          this._reloadingDocIds.add(docId);
+          void pdfEngine
+            .loadFromBytes(doc.fileData, docId)
+            .then(() => {
+              if (store.activeDocument?.id === docId && !store.isDocSwitching) {
+                viewportManager.handleScroll(true);
+              }
+            })
+            .catch((err) => {
+              console.warn('Could not recover cached PDF session on tab switch:', err);
+            })
+            .finally(() => {
+              this._reloadingDocIds.delete(docId);
+            });
+        }
+        return;
+      }
+    }
+
     // Keep lightweight zero-VRAM placeholder shells mounted and positioned
     // ahead of the viewport so fast scrolls always glide over designed pages.
     this.syncPlaceholderShells(visibleIndices[0] ?? store.activePageIndex);
@@ -4235,12 +4359,30 @@ class VeditorApp {
         // When zoomed into High-DPI chunk mode and a base bitmap is already cached,
         // skip the redundant low-res full-page raster so the PDF.js worker finishes
         // the crisp visible viewport chunk with zero worker contention.
-        if (!useChunk || !pdfEngine.hasCachedBitmap(pageIndex) || p.pdfCanvas.width <= 300) {
-          if (pdfEngine.hasExactCachedBitmap(pageIndex, store.zoom, rot)) {
+        if (
+          !useChunk ||
+          !pdfEngine.hasCachedBitmap(pageIndex) ||
+          p.pdfCanvas.width <= 300 ||
+          p.pdfCanvas.dataset.rendered !== '1'
+        ) {
+          const blitted =
+            pdfEngine.hasExactCachedBitmap(pageIndex, store.zoom, rot) &&
             pdfEngine.blitCachedPreview(pageIndex, p.pdfCanvas, store.zoom, rot);
-          } else {
+          if (!blitted) {
             onScreenRenderPromises.push(
-              pdfEngine.renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot)
+              pdfEngine
+                .renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot)
+                .finally(() => {
+                  // If the render was cancelled or aborted before painting, keep
+                  // needsRaster=true so returning to this page/tab always retries.
+                  if (
+                    p.pdfCanvas.dataset.rendered !== '1' ||
+                    p.pdfCanvas.width <= 1 ||
+                    p.pdfCanvas.height <= 1
+                  ) {
+                    p.needsRaster = true;
+                  }
+                })
             );
           }
         }
@@ -4264,8 +4406,10 @@ class VeditorApp {
 
       if (p.needsRaster) {
         const rot = store.pageRotations[pageIndex] || 0;
-        if (pdfEngine.hasExactCachedBitmap(pageIndex, store.zoom, rot)) {
-          pdfEngine.blitCachedPreview(pageIndex, p.pdfCanvas, store.zoom, rot);
+        if (
+          pdfEngine.hasExactCachedBitmap(pageIndex, store.zoom, rot) &&
+          pdfEngine.blitCachedPreview(pageIndex, p.pdfCanvas, store.zoom, rot)
+        ) {
           p.needsRaster = false;
         } else {
           deferredTier2.push(pageIndex);
@@ -4319,6 +4463,13 @@ class VeditorApp {
         p.needsRaster = false;
         const rot = store.pageRotations[pageIndex] || 0;
         await pdfEngine.renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot);
+        if (
+          p.pdfCanvas.dataset.rendered !== '1' ||
+          p.pdfCanvas.width <= 1 ||
+          p.pdfCanvas.height <= 1
+        ) {
+          p.needsRaster = true;
+        }
         if (renderGen !== this._visibleRenderGen || !docStillCurrent()) return;
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
       }
@@ -4547,6 +4698,27 @@ class VeditorApp {
       p.needsRepaint = true;
       p.annotBaseDirty = true;
       p.hlBaseDirty = true;
+    }
+
+    // Self-healing invariant: any mounted page whose PDF canvas is blank,
+    // mismatched in docId/tint, or missing its reveal class is healed immediately
+    // so tab switches and cancelled renders can never leave permanent white pages.
+    const hasDocBitmap =
+      p.pdfCanvas.width > 1 &&
+      p.pdfCanvas.height > 1 &&
+      p.pdfCanvas.dataset.rendered === '1' &&
+      p.pdfCanvas.dataset.docId === docId;
+    const tintMatches = p.pdfCanvas.dataset.readingTint === store.readingTint;
+    if (!hasDocBitmap) {
+      p.needsRaster = true;
+      p.container.classList.remove('is-page-rendered');
+    } else {
+      if (!tintMatches) {
+        p.needsRaster = true;
+      }
+      if (!p.container.classList.contains('is-page-rendered')) {
+        p.container.classList.add('is-page-rendered');
+      }
     }
   }
 

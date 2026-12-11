@@ -110,7 +110,10 @@ function blitPdfBitmap(
   tintOrDark: ReadingTintMode | boolean,
   highQuality: boolean = false,
   revealContainer: boolean = true
-): void {
+): boolean {
+  if (!source || source.width <= 0 || source.height <= 0 || targetWidth <= 0 || targetHeight <= 0) {
+    return false;
+  }
   if (target.width !== targetWidth || target.height !== targetHeight) {
     target.width = targetWidth;
     target.height = targetHeight;
@@ -119,7 +122,7 @@ function blitPdfBitmap(
   // Use alpha-enabled 2D context so canvas reallocation initializes to
   // transparent rather than opaque black (#000000), preventing black flashes.
   const ctx = target.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return false;
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = highQuality ? 'medium' : 'low';
@@ -146,6 +149,7 @@ function blitPdfBitmap(
       }
     }
   }
+  return true;
 }
 
 function resolveAssetUrl(path: string): string {
@@ -262,6 +266,7 @@ export class PDFEngine {
   private _pageCache: Map<number, pdfjsLib.PDFPageProxy> = new Map();
   private _activeRenderTasks: Map<number, any> = new Map();
   private _activeRenderKeys: Map<number, string> = new Map();
+  private _activeRenderTargets: Map<number, HTMLCanvasElement> = new Map();
   private _activeChunkTasks: Map<number, any> = new Map();
   private _activeChunkKeys: Map<number, string> = new Map();
   private _renderedBitmaps = new Map<string, CachedBitmap>();
@@ -296,6 +301,10 @@ export class PDFEngine {
     return this._pdfDoc;
   }
 
+  public get currentDocId(): string | null {
+    return this._currentDocId;
+  }
+
   /**
    * Synchronously activates an already-cached document session (tab switch
    * fast path): swaps the live PDF proxy/page-cache/bitmap references and
@@ -305,7 +314,13 @@ export class PDFEngine {
    */
   public activateCachedDocument(docId: string): boolean {
     if (!docId || !this._docSessions.has(docId)) return false;
-    if (this._currentDocId === docId) return true;
+    if (this._currentDocId === docId) {
+      // Always advance _activationSeq even when re-activating the already-current
+      // docId so any in-flight loadFromBytes() for another tab is superseded and
+      // cannot hijack _pdfDoc/_currentDocId when it settles later.
+      this._activationSeq++;
+      return true;
+    }
 
     // Save previous active session state
     if (this._currentDocId && this._docSessions.has(this._currentDocId)) {
@@ -321,6 +336,7 @@ export class PDFEngine {
     }
     this._activeRenderTasks.clear();
     this._activeRenderKeys.clear();
+    this._activeRenderTargets.clear();
     for (const [, task] of this._activeChunkTasks) {
       try { task.cancel(); } catch (e) {}
     }
@@ -455,6 +471,7 @@ export class PDFEngine {
       }
       this._activeRenderTasks.clear();
       this._activeRenderKeys.clear();
+      this._activeRenderTargets.clear();
       for (const [, task] of this._activeChunkTasks) {
         try { task.cancel(); } catch (e) {}
       }
@@ -917,6 +934,7 @@ export class PDFEngine {
       }
       this._activeRenderTasks.delete(pageIndex);
       this._activeRenderKeys.delete(pageIndex);
+      this._activeRenderTargets.delete(pageIndex);
     }
     if (includeChunk) {
       this.cancelPageChunkRender(pageIndex);
@@ -959,7 +977,14 @@ export class PDFEngine {
   public hasExactCachedBitmap(pageIndex: number, scale: number, rotation: number = 0): boolean {
     const totalRotation = ((rotation || 0) % 360 + 360) % 360;
     const entry = this._renderedBitmaps.get(bitmapKey(pageIndex, scale, totalRotation));
-    return Boolean(entry && entry.width > 0 && entry.height > 0);
+    return Boolean(
+      entry &&
+      entry.width > 0 &&
+      entry.height > 0 &&
+      entry.canvas &&
+      entry.canvas.width > 0 &&
+      entry.canvas.height > 0
+    );
   }
 
   /**
@@ -974,10 +999,20 @@ export class PDFEngine {
   ): boolean {
     const totalRotation = ((rotation || 0) % 360 + 360) % 360;
     const exact = this._renderedBitmaps.get(bitmapKey(pageIndex, scale, totalRotation));
-    const cached = exact ?? this.findAnyBitmap(pageIndex);
-    if (!cached || cached.rotation !== totalRotation || cached.width <= 0 || cached.height <= 0) return false;
-    blitPdfBitmap(cached.canvas, canvas, cached.width, cached.height, getActiveReadingTint(), !exact);
-    return true;
+    const exactValid = exact && exact.canvas && exact.canvas.width > 0 && exact.canvas.height > 0 ? exact : undefined;
+    const cached = exactValid ?? this.findAnyBitmap(pageIndex);
+    if (
+      !cached ||
+      cached.rotation !== totalRotation ||
+      cached.width <= 0 ||
+      cached.height <= 0 ||
+      !cached.canvas ||
+      cached.canvas.width <= 0 ||
+      cached.canvas.height <= 0
+    ) {
+      return false;
+    }
+    return blitPdfBitmap(cached.canvas, canvas, cached.width, cached.height, getActiveReadingTint(), !exactValid);
   }
 
   private saveLightweightPreview(entry: CachedBitmap): void {
@@ -1025,9 +1060,15 @@ export class PDFEngine {
   private findAnyBitmap(pageIndex: number): CachedBitmap | undefined {
     const prefix = `${pageIndex}@`;
     for (const [key, entry] of this._renderedBitmaps) {
-      if (key.startsWith(prefix)) return entry;
+      if (key.startsWith(prefix) && entry.canvas && entry.canvas.width > 0 && entry.canvas.height > 0) {
+        return entry;
+      }
     }
-    return this._previewBitmaps.get(pageIndex);
+    const preview = this._previewBitmaps.get(pageIndex);
+    if (preview && preview.canvas && preview.canvas.width > 0 && preview.canvas.height > 0) {
+      return preview;
+    }
+    return undefined;
   }
 
   public async renderPageToCanvas(
@@ -1047,8 +1088,15 @@ export class PDFEngine {
     const activeTint = getActiveReadingTint();
     const exactKey = bitmapKey(pageIndex, scale, totalRotation);
     const exactCached = this._renderedBitmaps.get(exactKey);
-    if (exactCached && exactCached.width > 0 && exactCached.height > 0) {
-      blitPdfBitmap(exactCached.canvas, canvas, exactCached.width, exactCached.height, activeTint, false);
+    if (
+      exactCached &&
+      exactCached.width > 0 &&
+      exactCached.height > 0 &&
+      exactCached.canvas &&
+      exactCached.canvas.width > 0 &&
+      exactCached.canvas.height > 0 &&
+      blitPdfBitmap(exactCached.canvas, canvas, exactCached.width, exactCached.height, activeTint, false)
+    ) {
       return;
     }
 
@@ -1130,17 +1178,29 @@ export class PDFEngine {
     // canvas space while re-rendering. CSS size is owned by main.ts layout —
     // only the backing store is touched here to avoid ±1px seam drift.
     const cached = this._renderedBitmaps.get(exactKey) ?? this.findAnyBitmap(pageIndex);
-    if (cached) {
-      blitPdfBitmap(cached.canvas, canvas, targetWidth, targetHeight, getActiveReadingTint(), true);
+    if (cached && cached.canvas && cached.canvas.width > 0 && cached.canvas.height > 0) {
+      const blitted = blitPdfBitmap(cached.canvas, canvas, targetWidth, targetHeight, getActiveReadingTint(), true);
 
-      if (cached.scale === scale && cached.rotation === totalRotation && cached.width === targetWidth && cached.height === targetHeight) {
+      if (
+        blitted &&
+        cached.scale === scale &&
+        cached.rotation === totalRotation &&
+        cached.width === targetWidth &&
+        cached.height === targetHeight
+      ) {
         return;
       }
     }
 
-    // If an identical full-page raster is already in flight, let it finish instead of restarting.
+    // If an identical full-page raster is already in flight for THIS exact target canvas,
+    // let it finish instead of restarting. A different canvas element (e.g. after remount
+    // or tab switch) must never be skipped or it would stay blank forever.
     const renderKey = `${exactKey}|${targetWidth}x${targetHeight}|${getActiveReadingTint()}`;
-    if (this._activeRenderTasks.has(pageIndex) && this._activeRenderKeys.get(pageIndex) === renderKey) {
+    if (
+      this._activeRenderTasks.has(pageIndex) &&
+      this._activeRenderKeys.get(pageIndex) === renderKey &&
+      this._activeRenderTargets.get(pageIndex) === canvas
+    ) {
       return;
     }
 
@@ -1174,6 +1234,7 @@ export class PDFEngine {
     const task = page.render(renderContext);
     this._activeRenderTasks.set(pageIndex, task);
     this._activeRenderKeys.set(pageIndex, renderKey);
+    this._activeRenderTargets.set(pageIndex, canvas);
     let storedInCache = false;
 
     try {
@@ -1304,6 +1365,7 @@ export class PDFEngine {
                 if (this._activeRenderTasks.get(pageIndex) === fbTask) {
                   this._activeRenderTasks.delete(pageIndex);
                   this._activeRenderKeys.delete(pageIndex);
+                  this._activeRenderTargets.delete(pageIndex);
                 }
               }
             }
@@ -1321,6 +1383,7 @@ export class PDFEngine {
       if (this._activeRenderTasks.get(pageIndex) === task) {
         this._activeRenderTasks.delete(pageIndex);
         this._activeRenderKeys.delete(pageIndex);
+        this._activeRenderTargets.delete(pageIndex);
       }
     }
   }
@@ -1502,6 +1565,7 @@ export class PDFEngine {
         } catch (_) {}
         this._activeRenderTasks.delete(pageIndex);
         this._activeRenderKeys.delete(pageIndex);
+        this._activeRenderTargets.delete(pageIndex);
       }
     }
     for (const [pageIndex, task] of this._activeChunkTasks) {
@@ -2208,6 +2272,17 @@ export class PDFEngine {
     }
 
     if (this._currentDocId === docId) {
+      for (const [, task] of this._activeRenderTasks) {
+        try { task.cancel(); } catch (e) {}
+      }
+      this._activeRenderTasks.clear();
+      this._activeRenderKeys.clear();
+      this._activeRenderTargets.clear();
+      for (const [, task] of this._activeChunkTasks) {
+        try { task.cancel(); } catch (e) {}
+      }
+      this._activeChunkTasks.clear();
+      this._activeChunkKeys.clear();
       this._pdfDoc = null;
       this._pageCache.clear();
       this.clearBitmapCache();
@@ -2234,6 +2309,7 @@ export class PDFEngine {
     }
     this._activeRenderTasks.clear();
     this._activeRenderKeys.clear();
+    this._activeRenderTargets.clear();
     for (const [, task] of this._activeChunkTasks) {
       try {
         task.cancel();
