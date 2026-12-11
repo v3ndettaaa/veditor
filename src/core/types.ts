@@ -627,6 +627,8 @@ export interface DocumentSession {
   readOnly?: boolean;
   /** Original document ID when this session is a read-only view of an open document. */
   sourceDocId?: string;
+  /** True once native/embedded annotations have been resolved or user-edited for this session. */
+  annotationsInitialized?: boolean;
 }
 
 /**
@@ -856,5 +858,7 @@ export interface RecentDocItem {
   /** Persistent manual sort order for shelf drag-and-drop reordering. */
   order?: number;
   filePath?: string;
+  /** Byte size from last library scan to help match moved/renamed files without duplicating entries. */
+  fileSize?: number;
 }
 

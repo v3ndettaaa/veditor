@@ -9,7 +9,7 @@
  *  - HITBOX: calculates AABB bounds [minX, minY, maxX, maxY] padded with stroke width.
  */
 
-import { PDFDocument, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
+import { PDFDocument, PDFHexString, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
 import type { PenAnnotation, HighlighterAnnotation, StrokePoint } from './types';
 
 export interface Point2D {
@@ -143,9 +143,38 @@ export function parseColorAlpha(colorStr: string): number | null {
   return null;
 }
 
-/** Quick presence check for /Ink annotations. */
+function bytesMatchAscii(bytes: Uint8Array, offset: number, token: string): boolean {
+  if (offset + token.length > bytes.length) return false;
+  for (let i = 0; i < token.length; i++) {
+    if (bytes[offset + i] !== token.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function readPdfDictText(dict: PDFDict | undefined, key: string): string | undefined {
+  if (!dict) return undefined;
+  const obj = dict.lookupMaybe(PDFName.of(key), PDFString, PDFHexString);
+  if (!obj) return undefined;
+  try {
+    return obj.decodeText();
+  } catch {
+    return (obj as PDFString).asString?.();
+  }
+}
+
+/**
+ * Zero-allocation linear scan for native `/Ink` annotations (or compressed `/ObjStm`
+ * object streams that can hold them). Safe on multi-hundred-MB PDFs.
+ */
 export function bytesMayContainInkAnnotations(bytes: Uint8Array): boolean {
-  return new TextDecoder('latin1').decode(bytes).includes('/Ink');
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x2f /* '/' */) {
+      if (bytesMatchAscii(bytes, i, '/Ink') || bytesMatchAscii(bytes, i, '/ObjStm')) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 const INK_NAME = PDFName.of('Ink').asString();
@@ -227,7 +256,7 @@ export function syncNativeInkAnnotations(
     const rotation = page.getRotation()?.angle || 0;
 
     const veditorInkAnns = (annotationsByPage[pageIdx] || []).filter(
-      a => (a.type === 'pen' || a.type === 'highlighter') && a.points?.length >= 2
+      a => (a.type === 'pen' || a.type === 'highlighter') && a.points?.length >= 1
     ) as Array<PenAnnotation | HighlighterAnnotation>;
 
     const annotsArray = page.node.Annots();
@@ -241,8 +270,7 @@ export function syncNativeInkAnnotations(
         const dict = annotsArray.lookupMaybe(i, PDFDict);
         const subtype = dict?.lookupMaybe(PDFName.of('Subtype'), PDFName);
         if (subtype?.asString() === INK_NAME && dict) {
-          const nmObj = dict.lookupMaybe(PDFName.of('NM'), PDFString);
-          const nmStr = nmObj?.asString();
+          const nmStr = readPdfDictText(dict, 'NM');
           const managed = dict.lookupMaybe(PDFName.of('VEditorManaged'), PDFNumber)?.asNumber() === 1;
           if (nmStr && (managed || inkIdSet.has(nmStr))) {
             existingInkMap.set(nmStr, { ref: rawItem, dict });
@@ -260,15 +288,16 @@ export function syncNativeInkAnnotations(
 
     for (const ann of veditorInkAnns) {
       const annotId = ann.id;
-      const filteredPoints = ann.points;
-      if (filteredPoints.length < 2) continue;
+      const rawPoints = ann.points;
+      if (!rawPoints || rawPoints.length < 1) continue;
+      const filteredPoints = rawPoints.length === 1 ? [rawPoints[0], rawPoints[0]] : rawPoints;
 
       const fingerprint = computeInkFingerprint(ann, boxX, boxY, pageWidth, pageHeight, rotation);
       const existingEntry = existingInkMap.get(annotId);
 
       // Fast incremental path: if the stroke's fingerprint and /AP stream match, reuse its ref untouched!
       if (existingEntry) {
-        const prevHash = existingEntry.dict.lookupMaybe(PDFName.of('VEditorInkHash'), PDFString)?.decodeText();
+        const prevHash = readPdfDictText(existingEntry.dict, 'VEditorInkHash');
         if (prevHash === fingerprint && existingEntry.dict.has(PDFName.of('AP'))) {
           existingInkMap.delete(annotId);
           updatedInkRefs.push(existingEntry.ref);
@@ -437,8 +466,8 @@ export function extractNativeInkToolMap(pdfDoc: PDFDocument): Map<string, 'pen' 
       const dict = annots.lookupMaybe(i, PDFDict);
       const subtype = dict?.lookupMaybe(PDFName.of('Subtype'), PDFName);
       if (subtype?.asString() !== INK_NAME || !dict) continue;
-      const nm = dict.lookupMaybe(PDFName.of('NM'), PDFString)?.asString();
-      const tool = dict.lookupMaybe(PDFName.of('VEditorTool'), PDFString)?.asString();
+      const nm = readPdfDictText(dict, 'NM');
+      const tool = readPdfDictText(dict, 'VEditorTool');
       if (nm && (tool === 'highlighter' || tool === 'pen')) {
         toolMap.set(nm, tool);
       }
@@ -456,10 +485,10 @@ export function extractNativeInkMetaMap(pdfDoc: PDFDocument): Map<string, { tool
       const dict = annots.lookupMaybe(i, PDFDict);
       const subtype = dict?.lookupMaybe(PDFName.of('Subtype'), PDFName);
       if (subtype?.asString() !== INK_NAME || !dict) continue;
-      const nm = dict.lookupMaybe(PDFName.of('NM'), PDFString)?.asString();
+      const nm = readPdfDictText(dict, 'NM');
       if (!nm) continue;
-      const tool = dict.lookupMaybe(PDFName.of('VEditorTool'), PDFString)?.asString();
-      const tipShape = dict.lookupMaybe(PDFName.of('VEditorTipShape'), PDFString)?.asString();
+      const tool = readPdfDictText(dict, 'VEditorTool');
+      const tipShape = readPdfDictText(dict, 'VEditorTipShape');
       const ca = dict.lookupMaybe(PDFName.of('CA'), PDFNumber)?.asNumber();
       metaMap.set(nm, {
         tool: tool === 'highlighter' || tool === 'pen' ? tool : undefined,

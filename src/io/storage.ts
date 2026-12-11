@@ -13,6 +13,7 @@ import {
   CustomNotebookCover
 } from '../core/types';
 import { store } from '../core/store';
+import { canonicalizeFilePath } from '../utils/path';
 
 interface VeditorDB extends DBSchema {
   documents: {
@@ -32,6 +33,8 @@ interface VeditorDB extends DBSchema {
       starred?: boolean;
       trashedAt?: number | null;
       order?: number;
+      filePath?: string;
+      fileSize?: number;
     };
   };
   signatures: {
@@ -113,6 +116,20 @@ export function createDocumentId(): string {
 }
 
 let idbWriteQueue: Promise<void> = Promise.resolve();
+let persistenceErrorHandler: ((message: string, err?: unknown) => void) | null = null;
+
+export function setPersistenceErrorHandler(
+  handler: ((message: string, err?: unknown) => void) | null
+): void {
+  persistenceErrorHandler = handler;
+}
+
+function reportPersistenceFailure(message: string, err?: unknown): void {
+  console.warn(message, err);
+  try {
+    persistenceErrorHandler?.(message, err);
+  } catch (_) {}
+}
 
 function enqueueIdbWrite(task: () => Promise<void>): Promise<void> {
   const next = idbWriteQueue.catch(() => {}).then(task);
@@ -200,15 +217,39 @@ function applyStoredPosition(session: DocumentSession | undefined): DocumentSess
   return session;
 }
 
-export async function getDocumentSessionByPath(path: string): Promise<DocumentSession | undefined> {
+export async function findExistingDocByPath(path: string): Promise<{
+  session?: DocumentSession;
+  recent?: RecentDocItem;
+}> {
+  const targetKey = canonicalizeFilePath(path);
+  if (!targetKey) return {};
   try {
     const db = await getDB();
-    const all = await db.getAll('documents');
-    return applyStoredPosition(all.find(d => d.nativeFilePath === path));
+    const [allDocs, allRecent] = await Promise.all([
+      db.getAll('documents'),
+      db.getAll('recent')
+    ]);
+
+    const matchingRecent = allRecent.find(
+      (r) => canonicalizeFilePath(r.filePath) === targetKey
+    );
+    const matchingDoc =
+      allDocs.find((d) => canonicalizeFilePath(d.nativeFilePath) === targetKey) ??
+      (matchingRecent ? allDocs.find((d) => d.id === matchingRecent.id) : undefined);
+
+    return {
+      session: applyStoredPosition(matchingDoc),
+      recent: matchingRecent
+    };
   } catch (err) {
     console.warn('Could not look up document by path:', err);
-    return undefined;
+    return {};
   }
+}
+
+export async function getDocumentSessionByPath(path: string): Promise<DocumentSession | undefined> {
+  const { session } = await findExistingDocByPath(path);
+  return session;
 }
 
 export async function getDocumentSession(id: string): Promise<DocumentSession | undefined> {
@@ -221,46 +262,82 @@ export async function getDocumentSession(id: string): Promise<DocumentSession | 
   }
 }
 
+export async function getAllDocumentSessions(): Promise<DocumentSession[]> {
+  try {
+    const db = await getDB();
+    return await db.getAll('documents');
+  } catch (err) {
+    console.warn('Could not list document sessions from IndexedDB:', err);
+    return [];
+  }
+}
+
+function hasAnyAnnotations(annotations?: DocumentSession['annotations']): boolean {
+  if (!annotations) return false;
+  for (const list of Object.values(annotations)) {
+    if (Array.isArray(list) && list.length > 0) return true;
+  }
+  return false;
+}
+
 export async function saveDocumentSession(
   session: DocumentSession,
-  opts?: { includeBytes?: boolean; folderId?: string | null }
+  opts?: { includeBytes?: boolean; folderId?: string | null; fileSize?: number; rethrowOnError?: boolean }
 ): Promise<void> {
   if (session.readOnly) return;
+  if (typeof indexedDB === 'undefined') return;
   return enqueueIdbWrite(async () => {
     try {
       const db = await getDB();
       let fileData = session.fileData;
-      let existing: DocumentSession | undefined;
-      if (!opts?.includeBytes || !session.nativeFilePath) {
-        try {
-          existing = await db.get('documents', session.id);
-        } catch (_) {}
-      }
+      const existing = await db.get('documents', session.id).catch(() => undefined);
+      const existingRecent = await db.get('recent', session.id).catch(() => undefined);
+
       if (!opts?.includeBytes && existing?.fileData && existing.fileData.byteLength > 0) {
         // Autosave / metadata path: preserve already stored PDF bytes so annotation saves stay cheap.
         fileData = existing.fileData;
       }
-      const resolvedNativeFilePath = session.nativeFilePath ?? existing?.nativeFilePath;
+      const resolvedNativeFilePath =
+        session.nativeFilePath ?? existing?.nativeFilePath ?? existingRecent?.filePath;
       // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB;
       // openRecentById reloads bytes directly from `nativeFilePath`.
       const persistFileData =
         resolvedNativeFilePath && fileData && fileData.byteLength > 40 * 1024 * 1024
           ? new Uint8Array(0)
           : fileData;
+
+      // Never replace previously persisted non-empty annotations with an uninitialized empty map
+      const incomingHasAnns = hasAnyAnnotations(session.annotations);
+      const existingHasAnns = hasAnyAnnotations(existing?.annotations);
+      const initialized =
+        session.annotationsInitialized === true ||
+        incomingHasAnns;
+      const safeAnnotations =
+        !initialized && existingHasAnns && existing?.annotations
+          ? existing.annotations
+          : session.annotations;
+
       const cleanSession: DocumentSession = {
         ...session,
+        annotations: safeAnnotations,
+        annotationsInitialized: initialized || Boolean(existing?.annotationsInitialized),
         fileData: persistFileData,
         nativeFilePath: resolvedNativeFilePath
       };
       await db.put('documents', cleanSession);
 
-      const existingRecent = await db.get('recent', session.id);
       const resolvedFolderId =
         opts?.folderId !== undefined
           ? opts.folderId
           : (existingRecent?.folderId || null);
       const resolvedTrashedAt =
         opts?.folderId ? null : (existingRecent?.trashedAt ?? null);
+      const resolvedRecentFilePath = resolvedNativeFilePath ?? existingRecent?.filePath;
+      const resolvedFileSize =
+        opts?.fileSize ??
+        existingRecent?.fileSize ??
+        (fileData && fileData.byteLength > 0 ? fileData.byteLength : undefined);
+
       await db.put('recent', {
         id: session.id,
         name: session.name,
@@ -271,10 +348,15 @@ export async function saveDocumentSession(
         notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook),
         starred: existingRecent?.starred ?? false,
         trashedAt: resolvedTrashedAt,
-        order: existingRecent?.order
+        order: existingRecent?.order,
+        ...(resolvedRecentFilePath ? { filePath: resolvedRecentFilePath } : {}),
+        ...(typeof resolvedFileSize === 'number' && resolvedFileSize > 0 ? { fileSize: resolvedFileSize } : {})
       });
     } catch (err) {
-      console.warn('Could not auto-save document to IndexedDB:', err);
+      reportPersistenceFailure('Could not auto-save document to IndexedDB', err);
+      if (opts?.rethrowOnError) {
+        throw err;
+      }
     }
   });
 }
@@ -464,6 +546,40 @@ export async function deleteRecentDocument(docId: string): Promise<void> {
   } catch (err) {
     console.warn('Could not delete recent document:', err);
   }
+}
+
+/** Deletes redundant duplicate `recent` rows (and empty duplicate sessions) after merging metadata. */
+export async function deleteDuplicateRecentIds(docIds: string[]): Promise<void> {
+  if (docIds.length === 0) return;
+  try {
+    const db = await getDB();
+    for (const docId of docIds) {
+      await db.delete('recent', docId);
+      const docSession = await db.get('documents', docId).catch(() => undefined);
+      if (docSession && !hasAnyAnnotations(docSession.annotations)) {
+        await db.delete('documents', docId);
+      }
+    }
+  } catch (err) {
+    console.warn('Could not clean up duplicate recent records:', err);
+  }
+}
+
+/** Updates the stored nativeFilePath on an existing document session when a synced file is moved/renamed. */
+export async function updateDocumentSessionPath(docId: string, newPath: string, newName?: string): Promise<void> {
+  if (!docId || !newPath) return;
+  return enqueueIdbWrite(async () => {
+    try {
+      const db = await getDB();
+      const existing = await db.get('documents', docId).catch(() => undefined);
+      if (!existing) return;
+      existing.nativeFilePath = newPath;
+      if (newName) existing.name = newName;
+      await db.put('documents', existing);
+    } catch (err) {
+      console.warn('Could not update document session path:', err);
+    }
+  });
 }
 
 export async function savePersistedFileHandle(docId: string, handle: any): Promise<void> {
@@ -751,8 +867,13 @@ function clearAutoSaveHandles(): void {
 }
 
 async function persistPendingDocs(targetDocId?: string, sessionOverride?: DocumentSession): Promise<void> {
+  const isOverrideDirty = Boolean(
+    sessionOverride &&
+    !sessionOverride.readOnly &&
+    (sessionOverride.lastModifiedAt ?? 0) > (sessionOverride.lastSavedAt ?? sessionOverride.createdAt ?? 0)
+  );
   const ids = targetDocId
-    ? (pendingAutoSaveDocIds.has(targetDocId) ? [targetDocId] : [])
+    ? ((pendingAutoSaveDocIds.has(targetDocId) || (sessionOverride?.id === targetDocId && isOverrideDirty)) ? [targetDocId] : [])
     : Array.from(pendingAutoSaveDocIds);
 
   if (ids.length === 0) return;
@@ -768,7 +889,15 @@ async function persistPendingDocs(targetDocId?: string, sessionOverride?: Docume
     const snapshotModifiedAt = doc.lastModifiedAt ?? 0;
 
     // 1. Always commit lightweight session + annotations to IndexedDB immediately.
-    await saveDocumentSession(doc, { includeBytes: false });
+    try {
+      await saveDocumentSession(doc, { includeBytes: false, rethrowOnError: true });
+    } catch (err) {
+      // Re-queue so edits are not dropped if IndexedDB recovers; failure was already reported.
+      if (store.openDocuments.has(id)) {
+        pendingAutoSaveDocIds.add(id);
+      }
+      continue;
+    }
 
     // 2. When the document has an already-authorized disk destination (desktop file path
     //    or granted File System Access handle), silently write updated PDF bytes to disk
@@ -777,7 +906,7 @@ async function persistPendingDocs(targetDocId?: string, sessionOverride?: Docume
       try {
         await autoSaveDiskWriter(doc);
       } catch (err) {
-        console.warn('Silent disk auto-save failed (IndexedDB copy is safe):', err);
+        reportPersistenceFailure('Silent disk auto-save failed (IndexedDB copy is safe)', err);
       }
     }
 

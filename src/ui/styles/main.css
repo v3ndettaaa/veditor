@@ -4429,6 +4429,22 @@ body.invert-pdf-document .pdf-ph-num {
   transition: none;
 }
 
+.pdf-page-container.is-page-render-error .pdf-page-placeholder::after {
+  content: 'Unable to render page — scroll or click to retry';
+  position: absolute;
+  inset-inline: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted, #64748b);
+  background: rgba(248, 250, 252, 0.92);
+  border: 1px solid rgba(100, 116, 139, 0.25);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
 .pdf-chunk-canvas {
   z-index: 1;
   display: none;

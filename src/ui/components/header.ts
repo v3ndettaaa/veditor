@@ -766,7 +766,6 @@ export class HeaderComponent {
       if (!ok) return;
       await discardDocumentChanges(tabId);
     }
-    forgetFileHandle(tabId);
     store.closeDocumentTab(tabId);
   }
 
@@ -785,7 +784,6 @@ export class HeaderComponent {
       }
     }
     for (const tabId of tabIds) {
-      forgetFileHandle(tabId);
       store.closeDocumentTab(tabId);
     }
   }

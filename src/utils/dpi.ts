@@ -182,3 +182,118 @@ export function resolveChunkBaseAnnotationDpr(
   }
   return mult;
 }
+
+export interface HeavyPdfClassificationInput {
+  byteLength: number;
+  pageCount: number;
+  maxPageWidthPt: number;
+  maxPageHeightPt: number;
+}
+
+/**
+ * Identifies image-heavy or huge-page PDFs (e.g. 500-page 4000x6000 books or large scans)
+ * so the rendering engine tightens page proxy pooling and uses tiled strip rasterization.
+ */
+export function classifyHeavyPdfDocument(input: HeavyPdfClassificationInput): boolean {
+  const bytes = Math.max(0, input.byteLength || 0);
+  const pages = Math.max(0, input.pageCount || 0);
+  const maxDimPt = Math.max(0, input.maxPageWidthPt || 0, input.maxPageHeightPt || 0);
+  const areaPt = Math.max(0, input.maxPageWidthPt || 0) * Math.max(0, input.maxPageHeightPt || 0);
+
+  if (bytes > 25 * 1024 * 1024) return true;
+  if (maxDimPt > 1800 || areaPt > 1800 * 1800) return true;
+  if (pages >= 150 && bytes > 10 * 1024 * 1024) return true;
+  if (pages > 0 && bytes / pages > 350 * 1024) return true;
+  return false;
+}
+
+export interface SafeRasterSizeResult {
+  width: number;
+  height: number;
+  renderScale: number;
+  wasCapped: boolean;
+}
+
+/**
+ * Computes a bounded raster backing-store size that respects both max edge dimension
+ * and total pixel area while keeping exact aspect ratio.
+ */
+export function computeSafeTargetRasterSize(
+  pageWidthPt: number,
+  pageHeightPt: number,
+  requestedScale: number,
+  dpr: number,
+  maxDimension: number,
+  maxPixels: number
+): SafeRasterSizeResult {
+  const safeW = Math.max(1, Number.isFinite(pageWidthPt) ? pageWidthPt : 612);
+  const safeH = Math.max(1, Number.isFinite(pageHeightPt) ? pageHeightPt : 792);
+  const safeScale = Math.max(0.05, Number.isFinite(requestedScale) ? requestedScale : 1);
+  const safeDpr = Math.max(0.5, Number.isFinite(dpr) ? dpr : 1);
+  const baseRenderScale = safeScale * safeDpr;
+
+  let renderScale = baseRenderScale;
+  const rawW = safeW * renderScale;
+  const rawH = safeH * renderScale;
+  const largest = Math.max(rawW, rawH);
+  if (largest > maxDimension && largest > 0) {
+    renderScale *= maxDimension / largest;
+  }
+  const scaledW = safeW * renderScale;
+  const scaledH = safeH * renderScale;
+  const area = scaledW * scaledH;
+  if (area > maxPixels && area > 0) {
+    renderScale *= Math.sqrt(maxPixels / area);
+  }
+  const width = Math.max(1, Math.floor(safeW * renderScale));
+  const height = Math.max(1, Math.floor(safeH * renderScale));
+  return {
+    width,
+    height,
+    renderScale,
+    wasCapped: renderScale < baseRenderScale * 0.999
+  };
+}
+
+export interface PageTileStrip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Splits a large target page raster into horizontal strips so each intermediate
+ * PDF.js render canvas stays within `maxTilePixels` (eliminating multi-million-pixel
+ * GPU/OffscreenCanvas allocation failures on 4000x6000 image pages).
+ */
+export function computePageTilePlan(
+  targetWidth: number,
+  targetHeight: number,
+  maxTilePixels: number = 1_500_000,
+  maxStripHeight: number = 1024
+): PageTileStrip[] {
+  const w = Math.max(1, Math.floor(targetWidth));
+  const h = Math.max(1, Math.floor(targetHeight));
+  const budget = Math.max(64 * 64, Math.floor(maxTilePixels));
+
+  if (w * h <= budget && h <= maxStripHeight) {
+    return [{ x: 0, y: 0, width: w, height: h }];
+  }
+
+  const stripHeight = Math.max(
+    1,
+    Math.min(h, maxStripHeight, Math.max(128, Math.floor(budget / w)))
+  );
+  const tiles: PageTileStrip[] = [];
+  for (let y = 0; y < h; y += stripHeight) {
+    tiles.push({
+      x: 0,
+      y,
+      width: w,
+      height: Math.min(stripHeight, h - y)
+    });
+  }
+  return tiles;
+}
+

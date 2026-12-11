@@ -20,6 +20,9 @@ import {
 import {
   ADAPTIVE_CANVAS_MAX_DIMENSION,
   ADAPTIVE_CANVAS_MAX_PIXELS,
+  classifyHeavyPdfDocument,
+  computePageTilePlan,
+  computeSafeTargetRasterSize,
   resolveAdaptiveCanvasDpr,
   resolveRenderDpr
 } from '../utils/dpi';
@@ -131,21 +134,23 @@ function blitPdfBitmap(
   target.dataset.darkMode = isDarkReadingTint(tint) ? '1' : '0';
   target.dataset.readingTint = tint;
   target.dataset.rendered = '1';
+  delete target.dataset.renderError;
 
   if (revealContainer) {
     const parent = target.parentElement;
-    if (parent && !parent.classList.contains('is-page-rendered')) {
+    parent?.classList?.remove?.('is-page-render-error');
+    if (parent && !parent.classList?.contains?.('is-page-rendered')) {
       // Wait 1 compositor frame while the canvas sits at `opacity: 0` above the
       // designed loading placeholder so the GPU finishes uploading the bitmap
       // before fading in — eliminating 1-frame black texture blinks on Firefox/Chromium.
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
           if (target.isConnected && target.dataset.rendered === '1') {
-            target.parentElement?.classList.add('is-page-rendered');
+            target.parentElement?.classList?.add?.('is-page-rendered');
           }
         });
       } else {
-        parent.classList.add('is-page-rendered');
+        parent.classList?.add?.('is-page-rendered');
       }
     }
   }
@@ -274,6 +279,7 @@ export class PDFEngine {
   private _textLayoutCache = new Map<string, PageTextLayout>();
   private _textLayoutInFlight = new Map<string, Promise<PageTextLayout | null>>();
   private _docSessions: Map<string, CachedDocSession> = new Map();
+  private _strippedPdfDocs: WeakSet<pdfjsLib.PDFDocumentProxy> = new WeakSet();
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
   /**
@@ -392,6 +398,7 @@ export class PDFEngine {
     // Skip pdf-lib completely on clean PDFs (such as multi-hundred-MB scanned
     // image PDFs) so we never parse the whole file on the main thread.
     let dataCopy: Uint8Array = data.slice(0);
+    let wasStrippedForRender = false;
     if (bytesMayContainAnnotationsOrVEditorState(dataCopy)) {
       try {
         const renderDocument = await PDFDocument.load(dataCopy, { ignoreEncryption: true, updateMetadata: false });
@@ -400,6 +407,7 @@ export class PDFEngine {
           const nativeStripped = stripImportedNativeAnnotations(renderDocument);
           if (inkStripped || nativeStripped) {
             dataCopy = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
+            wasStrippedForRender = true;
           }
         }
       } catch (e) {
@@ -409,6 +417,7 @@ export class PDFEngine {
 
     await ensurePdfWorkerReady();
     const localBase = resolveAssetUrl('');
+    const preHeavyByBytes = data.byteLength > 25 * 1024 * 1024;
     const loadingTask = pdfjsLib.getDocument({
       data: dataCopy,
       ...(password ? { password } : {}),
@@ -418,11 +427,18 @@ export class PDFEngine {
       cMapPacked: true,
       standardFontDataUrl: `${localBase}standard_fonts/`,
       useSystemFonts: true,
+      // Never set maxImageSize to a low finite limit (PDF.js deletes images exceeding maxImageSize,
+      // causing blank pages). Instead use canvasMaxAreaInBytes so PDF.js ImageResizer safely
+      // downscales extreme raster images (e.g. 4000x6000 scans) without dropping them.
       maxImageSize: -1,
+      canvasMaxAreaInBytes: preHeavyByBytes ? 48 * 1024 * 1024 : 96 * 1024 * 1024,
       verbosity: 0
     });
 
     const newPdfDoc = await loadingTask.promise;
+    if (wasStrippedForRender) {
+      this._strippedPdfDocs.add(newPdfDoc);
+    }
     const newPageCache = new Map<number, pdfjsLib.PDFPageProxy>();
     const newRenderedBitmaps = new Map<string, CachedBitmap>();
     const pageCount = newPdfDoc.numPages;
@@ -487,8 +503,8 @@ export class PDFEngine {
           oldSession.pageCache.clear();
           for (const [, entry] of oldSession.renderedBitmaps) {
             if (entry.canvas) {
-              entry.canvas.width = 1;
-              entry.canvas.height = 1;
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
             }
           }
           oldSession.renderedBitmaps.clear();
@@ -509,9 +525,12 @@ export class PDFEngine {
       }
     }
 
-    const isHeavyDocument =
-      data.byteLength > 25 * 1024 * 1024 ||
-      Math.max(defaultWidth, defaultHeight) > 2000;
+    const isHeavyDocument = classifyHeavyPdfDocument({
+      byteLength: data.byteLength,
+      pageCount,
+      maxPageWidthPt: defaultWidth,
+      maxPageHeightPt: defaultHeight
+    });
 
     const newPreviewBitmaps = new Map<number, CachedBitmap>();
     if (!superseded) {
@@ -590,6 +609,16 @@ export class PDFEngine {
             }
           }
           const info = meta.pages[pageNum - 1];
+          if (
+            session &&
+            !session.isHeavyDocument &&
+            (Math.max(vp.width, vp.height) > 1800 || vp.width * vp.height > 1800 * 1800)
+          ) {
+            session.isHeavyDocument = true;
+            if (this._currentDocId === docId) {
+              this._currentDocIsHeavy = true;
+            }
+          }
           if (info && (Math.abs(info.originalWidth - vp.width) > 0.5 || Math.abs(info.originalHeight - vp.height) > 0.5 || info.rotation !== vp.rotation)) {
             info.width = vp.width;
             info.height = vp.height;
@@ -799,7 +828,8 @@ export class PDFEngine {
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
       let doc: pdfjsLib.PDFDocumentProxy;
-      if (reuseLoadedDoc && this._pdfDoc) {
+      // NEVER reuse `_pdfDoc` when `loadFromBytes` stripped `/Ink` + native annotations from its copy!
+      if (reuseLoadedDoc && this._pdfDoc && !this._strippedPdfDocs.has(this._pdfDoc)) {
         doc = this._pdfDoc;
       } else {
         await ensurePdfWorkerReady();
@@ -852,7 +882,10 @@ export class PDFEngine {
               const [vx, vy] = viewport.convertToViewportPoint(list[p], list[p + 1]);
               points.push({ x: vx, y: vy, pressure: 0.5 });
             }
-            if (points.length < 2) continue;
+            if (points.length === 0) continue;
+            if (points.length === 1) {
+              points.push({ ...points[0] });
+            }
 
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
             for (const pt of points) {
@@ -974,6 +1007,25 @@ export class PDFEngine {
     return this.findAnyBitmap(pageIndex) !== undefined;
   }
 
+  public hasFullResBitmap(pageIndex: number, rotation: number = 0): boolean {
+    const totalRotation = ((rotation || 0) % 360 + 360) % 360;
+    const prefix = `${pageIndex}@`;
+    for (const [key, entry] of this._renderedBitmaps) {
+      if (
+        key.startsWith(prefix) &&
+        entry.rotation === totalRotation &&
+        entry.width > 0 &&
+        entry.height > 0 &&
+        entry.canvas &&
+        entry.canvas.width > 0 &&
+        entry.canvas.height > 0
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public hasExactCachedBitmap(pageIndex: number, scale: number, rotation: number = 0): boolean {
     const totalRotation = ((rotation || 0) % 360 + 360) % 360;
     const entry = this._renderedBitmaps.get(bitmapKey(pageIndex, scale, totalRotation));
@@ -1000,7 +1052,7 @@ export class PDFEngine {
     const totalRotation = ((rotation || 0) % 360 + 360) % 360;
     const exact = this._renderedBitmaps.get(bitmapKey(pageIndex, scale, totalRotation));
     const exactValid = exact && exact.canvas && exact.canvas.width > 0 && exact.canvas.height > 0 ? exact : undefined;
-    const cached = exactValid ?? this.findAnyBitmap(pageIndex);
+    const cached = exactValid ?? this.findAnyBitmap(pageIndex, totalRotation);
     if (
       !cached ||
       cached.rotation !== totalRotation ||
@@ -1027,7 +1079,11 @@ export class PDFEngine {
     preview.width = pw;
     preview.height = ph;
     const pctx = preview.getContext('2d');
-    if (!pctx) return;
+    if (!pctx) {
+      preview.width = 0;
+      preview.height = 0;
+      return;
+    }
     pctx.imageSmoothingEnabled = true;
     pctx.imageSmoothingQuality = 'low';
     pctx.drawImage(entry.canvas, 0, 0, pw, ph);
@@ -1036,7 +1092,8 @@ export class PDFEngine {
       existing.canvas.width = 0;
       existing.canvas.height = 0;
     }
-    while (this._previewBitmaps.size >= 64) {
+    const maxPreviews = this._currentDocIsHeavy ? 32 : 64;
+    while (this._previewBitmaps.size >= maxPreviews) {
       const oldestKey = this._previewBitmaps.keys().next().value;
       if (oldestKey === undefined) break;
       const old = this._previewBitmaps.get(oldestKey);
@@ -1057,18 +1114,197 @@ export class PDFEngine {
   }
 
   /** Any cached scale of a page (full-res first, then lightweight preview) for instant recall. */
-  private findAnyBitmap(pageIndex: number): CachedBitmap | undefined {
+  private findAnyBitmap(pageIndex: number, requiredRotation?: number): CachedBitmap | undefined {
     const prefix = `${pageIndex}@`;
     for (const [key, entry] of this._renderedBitmaps) {
-      if (key.startsWith(prefix) && entry.canvas && entry.canvas.width > 0 && entry.canvas.height > 0) {
+      if (
+        key.startsWith(prefix) &&
+        (requiredRotation === undefined || entry.rotation === requiredRotation) &&
+        entry.canvas &&
+        entry.canvas.width > 0 &&
+        entry.canvas.height > 0
+      ) {
         return entry;
       }
     }
     const preview = this._previewBitmaps.get(pageIndex);
-    if (preview && preview.canvas && preview.canvas.width > 0 && preview.canvas.height > 0) {
+    if (
+      preview &&
+      (requiredRotation === undefined || preview.rotation === requiredRotation) &&
+      preview.canvas &&
+      preview.canvas.width > 0 &&
+      preview.canvas.height > 0
+    ) {
       return preview;
     }
     return undefined;
+  }
+
+  private trimBitmapCacheForIncoming(incomingPixels: number, preserveKey?: string): void {
+    const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
+    const maxCachedBitmaps = this._currentDocIsHeavy
+      ? Math.max(4, Math.min(8, bufferPages + 2))
+      : store.zoom > 2.4
+        ? Math.max(6, bufferPages + 3)
+        : Math.max(12, bufferPages * 3 + 6);
+    const maxTotalPixels = isElectron()
+      ? (this._currentDocIsHeavy ? 16 * 1024 * 1024 : 32 * 1024 * 1024)
+      : (this._currentDocIsHeavy ? 24 * 1024 * 1024 : 48 * 1024 * 1024);
+
+    let totalCachedPixels = 0;
+    for (const [k, entry] of this._renderedBitmaps) {
+      if (k !== preserveKey) totalCachedPixels += entry.width * entry.height;
+    }
+
+    while (
+      this._renderedBitmaps.size > 0 &&
+      (this._renderedBitmaps.size >= maxCachedBitmaps || totalCachedPixels + incomingPixels > maxTotalPixels)
+    ) {
+      let oldestKey: string | undefined;
+      for (const k of this._renderedBitmaps.keys()) {
+        if (k !== preserveKey) {
+          oldestKey = k;
+          break;
+        }
+      }
+      if (oldestKey === undefined) break;
+      const entry = this._renderedBitmaps.get(oldestKey);
+      if (entry) {
+        totalCachedPixels = Math.max(0, totalCachedPixels - entry.width * entry.height);
+        this.saveLightweightPreview(entry);
+        if (entry.canvas) {
+          entry.canvas.width = 0;
+          entry.canvas.height = 0;
+        }
+      }
+      this._renderedBitmaps.delete(oldestKey);
+    }
+  }
+
+  /**
+   * Renders a page in bounded horizontal strips using PDF.js viewport offset clipping
+   * (`offsetX`/`offsetY`), keeping intermediate GPU/OffscreenCanvas allocations within
+   * `maxTilePixels` even for multi-thousand-pixel image pages.
+   */
+  private async renderPageToOffscreen(
+    page: pdfjsLib.PDFPageProxy,
+    pageIndex: number,
+    offscreen: HTMLCanvasElement,
+    offCtx: CanvasRenderingContext2D,
+    renderScale: number,
+    totalRotation: number,
+    targetWidth: number,
+    targetHeight: number,
+    renderDocId: string | null,
+    targetCanvas: HTMLCanvasElement,
+    renderKey: string,
+    useTiled: boolean,
+    maxTilePixels: number
+  ): Promise<void> {
+    offCtx.fillStyle = '#ffffff';
+    offCtx.fillRect(0, 0, targetWidth, targetHeight);
+
+    const isStillValid = () =>
+      renderDocId === this._currentDocId &&
+      (!targetCanvas.dataset.docId || !renderDocId || targetCanvas.dataset.docId === renderDocId);
+
+    const tilePlan = useTiled
+      ? computePageTilePlan(targetWidth, targetHeight, maxTilePixels, 1024)
+      : [{ x: 0, y: 0, width: targetWidth, height: targetHeight }];
+
+    if (tilePlan.length <= 1) {
+      const viewport = page.getViewport({ scale: renderScale, rotation: totalRotation });
+      const task = page.render({
+        canvas: offscreen,
+        canvasContext: offCtx,
+        viewport,
+        intent: 'display',
+        annotationMode: pdfjsLib.AnnotationMode.ENABLE
+      });
+      this._activeRenderTasks.set(pageIndex, task);
+      this._activeRenderKeys.set(pageIndex, renderKey);
+      this._activeRenderTargets.set(pageIndex, targetCanvas);
+      try {
+        await task.promise;
+      } finally {
+        if (this._activeRenderTasks.get(pageIndex) === task) {
+          this._activeRenderTasks.delete(pageIndex);
+          this._activeRenderKeys.delete(pageIndex);
+          this._activeRenderTargets.delete(pageIndex);
+        }
+      }
+      return;
+    }
+
+    // Progressive tiled strip rendering: reuse one bounded tileCanvas across strips.
+    const tileCanvas = document.createElement('canvas');
+    let cancelled = false;
+    let currentSubTask: any = null;
+    const stripController = {
+      cancel: () => {
+        cancelled = true;
+        try { currentSubTask?.cancel?.(); } catch (_) {}
+      }
+    };
+    this._activeRenderTasks.set(pageIndex, stripController);
+    this._activeRenderKeys.set(pageIndex, renderKey);
+    this._activeRenderTargets.set(pageIndex, targetCanvas);
+
+    try {
+      for (const tile of tilePlan) {
+        if (cancelled || !isStillValid() || !targetCanvas.isConnected) {
+          const cancelErr = new Error('Rendering cancelled');
+          cancelErr.name = 'RenderingCancelledException';
+          throw cancelErr;
+        }
+        if (tileCanvas.width !== tile.width || tileCanvas.height !== tile.height) {
+          tileCanvas.width = tile.width;
+          tileCanvas.height = tile.height;
+        }
+        const tileCtx = tileCanvas.getContext('2d', { alpha: false });
+        if (!tileCtx) {
+          throw new Error(`Could not allocate tile 2D context (${tile.width}x${tile.height})`);
+        }
+        tileCtx.fillStyle = '#ffffff';
+        tileCtx.fillRect(0, 0, tile.width, tile.height);
+
+        const stripViewport = page.getViewport({
+          scale: renderScale,
+          rotation: totalRotation,
+          offsetX: -tile.x,
+          offsetY: -tile.y
+        });
+        currentSubTask = page.render({
+          canvas: tileCanvas,
+          canvasContext: tileCtx,
+          viewport: stripViewport,
+          intent: 'display',
+          annotationMode: pdfjsLib.AnnotationMode.ENABLE
+        });
+        await currentSubTask.promise;
+        currentSubTask = null;
+
+        if (cancelled || !isStillValid() || !targetCanvas.isConnected) {
+          const cancelErr = new Error('Rendering cancelled');
+          cancelErr.name = 'RenderingCancelledException';
+          throw cancelErr;
+        }
+        offCtx.drawImage(tileCanvas, tile.x, tile.y, tile.width, tile.height);
+
+        // Progressive paint onto visible canvas after each completed strip so large pages
+        // appear immediately top-to-bottom without freezing the main thread.
+        blitPdfBitmap(offscreen, targetCanvas, targetWidth, targetHeight, getActiveReadingTint(), false);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    } finally {
+      tileCanvas.width = 0;
+      tileCanvas.height = 0;
+      if (this._activeRenderTasks.get(pageIndex) === stripController) {
+        this._activeRenderTasks.delete(pageIndex);
+        this._activeRenderKeys.delete(pageIndex);
+        this._activeRenderTargets.delete(pageIndex);
+      }
+    }
   }
 
   public async renderPageToCanvas(
@@ -1079,6 +1315,7 @@ export class PDFEngine {
   ): Promise<void> {
     if (!this._pdfDoc) return;
     const renderDocId = this._currentDocId;
+    const activeProxy = this._pdfDoc;
 
     const dpr = effectiveDpr();
     const totalRotation = ((rotation || 0) % 360 + 360) % 360;
@@ -1103,84 +1340,79 @@ export class PDFEngine {
     let page = this._pageCache.get(pageIndex);
     if (!page) {
       try {
-        page = await this._pdfDoc.getPage(pageIndex + 1);
+        page = await activeProxy.getPage(pageIndex + 1);
       } catch (e) {
+        if (renderDocId === this._currentDocId && canvas.isConnected) {
+          canvas.dataset.renderError = '1';
+          canvas.parentElement?.classList.remove('is-page-rendered');
+          canvas.parentElement?.classList.add('is-page-render-error');
+        }
         return;
       }
       // Stale fetch after a tab switch must not pollute the new doc's cache.
-      if (renderDocId !== this._currentDocId) return;
+      if (renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy) return;
       if (!canvas.isConnected) return;
+      if (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId) return;
+
       // Evict oldest page when cache gets large and release its PDF.js internal resources.
-      // Heavy documents (huge scanned pages / >25MB) keep a tighter pool so decoded
-      // multi-thousand-pixel RGBA image buffers are released promptly.
-      const maxPageCache = this._currentDocIsHeavy ? 6 : 24;
-      if (this._pageCache.size >= maxPageCache) {
+      const maxPageCache = this._currentDocIsHeavy ? 2 : 24;
+      while (this._pageCache.size >= maxPageCache) {
+        let evictedKey: number | undefined;
         for (const k of this._pageCache.keys()) {
           if (k !== pageIndex && !this._activeRenderTasks.has(k) && !this._activeChunkTasks.has(k)) {
-            const evicted = this._pageCache.get(k);
-            this._pageCache.delete(k);
-            try { evicted?.cleanup(); } catch (_) {}
+            evictedKey = k;
             break;
           }
         }
+        if (evictedKey === undefined) break;
+        const evicted = this._pageCache.get(evictedKey);
+        this._pageCache.delete(evictedKey);
+        try { evicted?.cleanup(); } catch (_) {}
       }
       this._pageCache.set(pageIndex, page);
-      // Heal placeholder geometry: a lazy fetch is proof the layout used a
-      // wrong size (pages beyond the background head). Correct the session
-      // meta so tops below stop overlapping.
+
+      // Heal placeholder geometry & dynamically detect heavy later pages (e.g. page 1 small, page 2+ 4000x6000)
       try {
         const session = renderDocId ? this._docSessions.get(renderDocId) : undefined;
         const info = session?.meta.pages[pageIndex];
-        if (info) {
-          const vp1 = page.getViewport({ scale: 1.0 });
-          if (Math.abs(info.originalWidth - vp1.width) > 0.5 || Math.abs(info.originalHeight - vp1.height) > 0.5) {
-            info.width = vp1.width;
-            info.height = vp1.height;
-            info.originalWidth = vp1.width;
-            info.originalHeight = vp1.height;
-            info.rotation = vp1.rotation;
-            if (renderDocId) this.emitDimensionsUpdated(renderDocId);
-          }
+        const vp1 = page.getViewport({ scale: 1.0 });
+        if (Math.max(vp1.width, vp1.height) > 1800 || vp1.width * vp1.height > 1800 * 1800) {
+          this._currentDocIsHeavy = true;
+          if (session) session.isHeavyDocument = true;
+        }
+        if (info && (Math.abs(info.originalWidth - vp1.width) > 0.5 || Math.abs(info.originalHeight - vp1.height) > 0.5 || info.rotation !== vp1.rotation)) {
+          info.width = vp1.width;
+          info.height = vp1.height;
+          info.originalWidth = vp1.width;
+          info.originalHeight = vp1.height;
+          info.rotation = vp1.rotation;
+          if (renderDocId) this.emitDimensionsUpdated(renderDocId);
         }
       } catch (_) {}
     }
 
-    // NOTE: getViewport's `rotation` already defaults to the PDF's native
-    // page rotation, so only the USER rotation is passed here. Adding
-    // page.rotate again double-rotated content out of its layout box and into
-    // neighbouring pages on rotated documents.
-    const rawViewport = page.getViewport({ scale: scale * dpr, rotation: totalRotation });
+    const vp1 = page.getViewport({ scale: 1.0, rotation: totalRotation });
+    const maxDim = this._currentDocIsHeavy
+      ? (scale > 2.2 ? 1920 : (isElectron() ? 2400 : 3072))
+      : (scale > 2.2 ? 2048 : ADAPTIVE_CANVAS_MAX_DIMENSION);
+    const maxPixels = this._currentDocIsHeavy
+      ? (scale > 2.2 ? 1920 * 1920 : (isElectron() ? 2_800_000 : 4_800_000))
+      : (scale > 2.2 ? 2048 * 2048 : ADAPTIVE_CANVAS_MAX_PIXELS);
 
-    // Cap backing-store size and total pixel budget at high zoom/dpr so
-    // integrated GPUs and WebKitGTK never allocate multi-hundred-MB canvases.
-    let renderScale = scale * dpr;
-    const rawW = Math.floor(rawViewport.width);
-    const rawH = Math.floor(rawViewport.height);
-    const largest = Math.max(rawW, rawH);
-    const maxDim = scale > 2.2 ? 2048 : ADAPTIVE_CANVAS_MAX_DIMENSION;
-    const maxPixels = scale > 2.2 ? 2048 * 2048 : ADAPTIVE_CANVAS_MAX_PIXELS;
-    if (largest > maxDim && largest > 0) {
-      renderScale *= maxDim / largest;
-    }
-    const cappedArea = (rawW * (renderScale / (scale * dpr))) * (rawH * (renderScale / (scale * dpr)));
-    if (cappedArea > maxPixels && cappedArea > 0) {
-      renderScale *= Math.sqrt(maxPixels / cappedArea);
-    }
-    const viewport = renderScale !== scale * dpr
-      ? page.getViewport({ scale: renderScale, rotation: totalRotation })
-      : rawViewport;
-
-    const targetWidth = Math.max(1, Math.floor(viewport.width));
-    const targetHeight = Math.max(1, Math.floor(viewport.height));
+    const { width: targetWidth, height: targetHeight, renderScale } = computeSafeTargetRasterSize(
+      vp1.width,
+      vp1.height,
+      scale,
+      dpr,
+      maxDim,
+      maxPixels
+    );
 
     // Zero-blank frame double buffering: paint any cached bitmap for this page
-    // immediately (even at a different zoom) so the user never sees white
-    // canvas space while re-rendering. CSS size is owned by main.ts layout —
-    // only the backing store is touched here to avoid ±1px seam drift.
-    const cached = this._renderedBitmaps.get(exactKey) ?? this.findAnyBitmap(pageIndex);
+    // immediately (matching exact rotation!) so the user never sees white canvas space while re-rendering.
+    const cached = this._renderedBitmaps.get(exactKey) ?? this.findAnyBitmap(pageIndex, totalRotation);
     if (cached && cached.canvas && cached.canvas.width > 0 && cached.canvas.height > 0) {
       const blitted = blitPdfBitmap(cached.canvas, canvas, targetWidth, targetHeight, getActiveReadingTint(), true);
-
       if (
         blitted &&
         cached.scale === scale &&
@@ -1192,9 +1424,6 @@ export class PDFEngine {
       }
     }
 
-    // If an identical full-page raster is already in flight for THIS exact target canvas,
-    // let it finish instead of restarting. A different canvas element (e.g. after remount
-    // or tab switch) must never be skipped or it would stay blank forever.
     const renderKey = `${exactKey}|${targetWidth}x${targetHeight}|${getActiveReadingTint()}`;
     if (
       this._activeRenderTasks.has(pageIndex) &&
@@ -1204,56 +1433,60 @@ export class PDFEngine {
       return;
     }
 
-    // Cancel only an outdated base-page render; never abort an in-flight High-DPI viewport chunk.
     this.cancelPageRender(pageIndex, false);
 
-    // Double-buffered rendering: render completely to isolated offscreen canvas first
-    const offscreen = document.createElement('canvas');
-    offscreen.width = targetWidth;
-    offscreen.height = targetHeight;
-    const offCtx = offscreen.getContext('2d', { alpha: false });
-    if (!offCtx) {
-      offscreen.width = 1;
-      offscreen.height = 1;
-      return;
-    }
+    // Proactively enforce cache memory limits before allocating offscreen canvas
+    this.trimBitmapCacheForIncoming(targetWidth * targetHeight, exactKey);
 
-    offCtx.fillStyle = '#ffffff';
-    offCtx.fillRect(0, 0, targetWidth, targetHeight);
+    const tilePixelThreshold = this._currentDocIsHeavy ? 1_600_000 : 3_200_000;
+    const tileBudget = this._currentDocIsHeavy ? 900_000 : 1_500_000;
+    const shouldTilePrimary = targetWidth * targetHeight > tilePixelThreshold;
 
-    const renderContext = {
-      // pdf.js v6 accepts either `canvas` or a raw 2d context; the offscreen
-      // element is passed explicitly to satisfy the stricter typings.
-      canvas: offscreen,
-      canvasContext: offCtx,
-      viewport: viewport,
-      intent: 'display',
-      annotationMode: pdfjsLib.AnnotationMode.ENABLE
+    const attemptRenderTier = async (
+      attemptWidth: number,
+      attemptHeight: number,
+      attemptScale: number,
+      useTiled: boolean,
+      subTilePixels: number
+    ): Promise<HTMLCanvasElement | null> => {
+      const offscreen = document.createElement('canvas');
+      offscreen.width = attemptWidth;
+      offscreen.height = attemptHeight;
+      const offCtx = offscreen.getContext('2d', { alpha: false });
+      if (!offCtx) {
+        offscreen.width = 0;
+        offscreen.height = 0;
+        return null;
+      }
+      try {
+        await this.renderPageToOffscreen(
+          page!,
+          pageIndex,
+          offscreen,
+          offCtx,
+          attemptScale,
+          totalRotation,
+          attemptWidth,
+          attemptHeight,
+          renderDocId,
+          canvas,
+          renderKey,
+          useTiled,
+          subTilePixels
+        );
+        return offscreen;
+      } catch (tierErr: any) {
+        offscreen.width = 0;
+        offscreen.height = 0;
+        throw tierErr;
+      }
     };
 
-    const task = page.render(renderContext);
-    this._activeRenderTasks.set(pageIndex, task);
-    this._activeRenderKeys.set(pageIndex, renderKey);
-    this._activeRenderTargets.set(pageIndex, canvas);
-    let storedInCache = false;
-
-    try {
-      await task.promise;
-
-      // Verify canvas is still mounted and bound to this page/doc before blit.
-      // Same pageIndex is reused across docs/zooms, so doc + connection checks
-      // stop a stale render from painting into a recycled canvas (ghost pages).
-      if (!canvas.isConnected) return;
-      if (renderDocId !== this._currentDocId) return;
-      if (canvas.dataset.pageIndex && canvas.dataset.pageIndex !== String(pageIndex)) {
-        return;
-      }
-      if (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId) {
-        return;
-      }
-
-      // Evict any older zoom/rotation scale of this SAME pageIndex so multi-step
-      // zooming never accumulates multiple full-page bitmaps for the same page.
+    const commitRenderedOffscreen = (
+      offscreen: HTMLCanvasElement,
+      w: number,
+      h: number
+    ): void => {
       for (const [k, entry] of this._renderedBitmaps) {
         if (entry.pageIndex === pageIndex && k !== exactKey) {
           if (entry.canvas) {
@@ -1263,127 +1496,109 @@ export class PDFEngine {
           this._renderedBitmaps.delete(k);
         }
       }
-
-      // Scale bitmap cache pool with the user's configured Off-screen Page Preload Buffer
-      // AND a total cached-pixel budget so 4000x6000 scanned PDFs stay inside VRAM limits.
-      const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
-      const maxCachedBitmaps = store.zoom > 2.4 ? Math.max(6, bufferPages + 3) : Math.max(12, bufferPages * 3 + 6);
-      const maxTotalPixels = isElectron() ? 32 * 1024 * 1024 : 64 * 1024 * 1024;
-      const incomingPixels = targetWidth * targetHeight;
-      const computeTotalCachedPixels = () => {
-        let sum = 0;
-        for (const [k, entry] of this._renderedBitmaps) {
-          if (k !== exactKey) sum += entry.width * entry.height;
-        }
-        return sum;
-      };
-      let totalCachedPixels = computeTotalCachedPixels();
-      while (
-        this._renderedBitmaps.size > 0 &&
-        !this._renderedBitmaps.has(exactKey) &&
-        (this._renderedBitmaps.size >= maxCachedBitmaps || totalCachedPixels + incomingPixels > maxTotalPixels)
-      ) {
-        const oldestKey = this._renderedBitmaps.keys().next().value;
-        if (oldestKey === undefined) break;
-        const entry = this._renderedBitmaps.get(oldestKey);
-        if (entry) {
-          totalCachedPixels = Math.max(0, totalCachedPixels - entry.width * entry.height);
-          this.saveLightweightPreview(entry);
-          if (entry.canvas) {
-            entry.canvas.width = 0;
-            entry.canvas.height = 0;
-          }
-        }
-        this._renderedBitmaps.delete(oldestKey);
-      }
+      this.trimBitmapCacheForIncoming(w * h, exactKey);
 
       const prevExact = this._renderedBitmaps.get(exactKey);
       if (prevExact?.canvas && prevExact.canvas !== offscreen) {
         prevExact.canvas.width = 0;
         prevExact.canvas.height = 0;
       }
-
       this._renderedBitmaps.set(exactKey, {
         pageIndex,
-        width: targetWidth,
-        height: targetHeight,
+        width: w,
+        height: h,
         scale,
         rotation: totalRotation,
         canvas: offscreen
       });
-      storedInCache = true;
+      blitPdfBitmap(offscreen, canvas, w, h, getActiveReadingTint(), false);
+    };
 
-      // Atomic blit to visible canvas with zero flicker, zero blank frame, and pre-baked theme.
-      // Backing store only — CSS size stays owned by the viewport layout.
-      blitPdfBitmap(offscreen, canvas, targetWidth, targetHeight, getActiveReadingTint(), false);
+    try {
+      const primaryOffscreen = await attemptRenderTier(
+        targetWidth,
+        targetHeight,
+        renderScale,
+        shouldTilePrimary,
+        tileBudget
+      );
+      if (!primaryOffscreen) {
+        throw new Error(`Could not allocate primary 2D context (${targetWidth}x${targetHeight})`);
+      }
+      if (
+        !canvas.isConnected ||
+        renderDocId !== this._currentDocId ||
+        this._pdfDoc !== activeProxy ||
+        (canvas.dataset.pageIndex && canvas.dataset.pageIndex !== String(pageIndex)) ||
+        (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId)
+      ) {
+        primaryOffscreen.width = 0;
+        primaryOffscreen.height = 0;
+        return;
+      }
+      commitRenderedOffscreen(primaryOffscreen, targetWidth, targetHeight);
     } catch (err: any) {
-      if (err?.name !== 'RenderingCancelledException') {
-        console.error(`Error rendering page ${pageIndex}, retrying at safe fallback resolution:`, err);
-        let fallbackSucceeded = false;
-        if (canvas.isConnected && renderDocId === this._currentDocId) {
-          const fbCapDim = 1600;
-          const fbCapPixels = 1600 * 1600;
-          let fbScale = renderScale;
-          const fbLargest = Math.max(targetWidth, targetHeight);
-          if (fbLargest > fbCapDim && fbLargest > 0) {
-            fbScale *= fbCapDim / fbLargest;
-          }
-          const fbArea = (targetWidth * (fbScale / renderScale)) * (targetHeight * (fbScale / renderScale));
-          if (fbArea > fbCapPixels && fbArea > 0) {
-            fbScale *= Math.sqrt(fbCapPixels / fbArea);
-          }
-          if (fbScale > 0 && fbScale < renderScale * 0.98) {
-            const fbVp = page.getViewport({ scale: fbScale, rotation: totalRotation });
-            const fbW = Math.max(1, Math.floor(fbVp.width));
-            const fbH = Math.max(1, Math.floor(fbVp.height));
-            const fbCanvas = document.createElement('canvas');
-            fbCanvas.width = fbW;
-            fbCanvas.height = fbH;
-            const fbCtx = fbCanvas.getContext('2d', { alpha: false });
-            if (fbCtx) {
-              fbCtx.fillStyle = '#ffffff';
-              fbCtx.fillRect(0, 0, fbW, fbH);
-              const fbTask = page.render({
-                canvas: fbCanvas,
-                canvasContext: fbCtx,
-                viewport: fbVp,
-                intent: 'display',
-                annotationMode: pdfjsLib.AnnotationMode.ENABLE
-              });
-              this._activeRenderTasks.set(pageIndex, fbTask);
-              try {
-                await fbTask.promise;
-                if (canvas.isConnected && renderDocId === this._currentDocId) {
-                  blitPdfBitmap(fbCanvas, canvas, fbW, fbH, getActiveReadingTint(), false);
-                  fallbackSucceeded = true;
-                }
-              } catch (_) {
-                // ignore fallback failure
-              } finally {
-                fbCanvas.width = 0;
-                fbCanvas.height = 0;
-                if (this._activeRenderTasks.get(pageIndex) === fbTask) {
-                  this._activeRenderTasks.delete(pageIndex);
-                  this._activeRenderKeys.delete(pageIndex);
-                  this._activeRenderTargets.delete(pageIndex);
-                }
-              }
-            }
-          }
+      if (err?.name === 'RenderingCancelledException') return;
+
+      console.warn(`Primary render failed for page ${pageIndex}, releasing caches & running progressive fallback:`, err);
+      // Free decoded page caches and non-essential bitmaps to recover memory before fallback
+      for (const [k, cachedPage] of this._pageCache) {
+        if (k !== pageIndex && !this._activeRenderTasks.has(k) && !this._activeChunkTasks.has(k)) {
+          this._pageCache.delete(k);
+          try { cachedPage.cleanup(); } catch (_) {}
         }
-        if (!fallbackSucceeded && canvas.isConnected && renderDocId === this._currentDocId) {
-          canvas.parentElement?.classList.add('is-page-rendered');
+      }
+      this.trimBitmapCacheForIncoming(1024 * 1024, exactKey);
+
+      let fallbackSucceeded = false;
+      const fallbackSpecs = [
+        // 1. If primary wasn't tiled, retry same resolution in small tiles
+        ...(!shouldTilePrimary
+          ? [{ w: targetWidth, h: targetHeight, s: renderScale, tilePx: 512 * 512 }]
+          : []),
+        // 2. Reduced ~0.65x resolution, tiled
+        (() => {
+          const sized = computeSafeTargetRasterSize(vp1.width, vp1.height, scale * 0.65, dpr, 1600, 1400 * 1400);
+          return { w: sized.width, h: sized.height, s: sized.renderScale, tilePx: 512 * 512 };
+        })(),
+        // 3. Emergency low-memory pass (max 1024px edge, small strips)
+        (() => {
+          const sized = computeSafeTargetRasterSize(vp1.width, vp1.height, Math.min(scale, 0.75), 1, 1024, 960 * 960);
+          return { w: sized.width, h: sized.height, s: sized.renderScale, tilePx: 384 * 384 };
+        })()
+      ];
+
+      for (const spec of fallbackSpecs) {
+        if (!canvas.isConnected || renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy) break;
+        if (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId) break;
+        try {
+          const fbCanvas = await attemptRenderTier(spec.w, spec.h, spec.s, true, spec.tilePx);
+          if (!fbCanvas) continue;
+          if (!canvas.isConnected || renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy) {
+            fbCanvas.width = 0;
+            fbCanvas.height = 0;
+            break;
+          }
+          commitRenderedOffscreen(fbCanvas, spec.w, spec.h);
+          fallbackSucceeded = true;
+          break;
+        } catch (fbErr: any) {
+          if (fbErr?.name === 'RenderingCancelledException') return;
         }
+      }
+
+      if (!fallbackSucceeded && canvas.isConnected && renderDocId === this._currentDocId) {
+        // NEVER reveal a blank white canvas when all render attempts fail:
+        // keep placeholder visible and mark page with a retryable error state.
+        delete canvas.dataset.rendered;
+        canvas.dataset.renderError = '1';
+        canvas.parentElement?.classList.remove('is-page-rendered');
+        canvas.parentElement?.classList.add('is-page-render-error');
       }
     } finally {
-      if (!storedInCache) {
-        offscreen.width = 0;
-        offscreen.height = 0;
-      }
-      if (this._activeRenderTasks.get(pageIndex) === task) {
-        this._activeRenderTasks.delete(pageIndex);
-        this._activeRenderKeys.delete(pageIndex);
-        this._activeRenderTargets.delete(pageIndex);
+      if (this._currentDocIsHeavy && page && !this._activeRenderTasks.has(pageIndex) && !this._activeChunkTasks.has(pageIndex)) {
+        // Release decoded 4000x6000 image operator buffers on heavy docs right after rasterizing
+        try { page.cleanup(); } catch (_) {}
       }
     }
   }
@@ -1436,15 +1651,18 @@ export class PDFEngine {
     const renderDocId = this._currentDocId;
     const totalRotation = ((rotation || 0) % 360 + 360) % 360;
 
+    const activeProxy = this._pdfDoc;
     let page = this._pageCache.get(pageIndex);
     if (!page) {
       try {
-        page = await this._pdfDoc.getPage(pageIndex + 1);
+        page = await activeProxy.getPage(pageIndex + 1);
       } catch (_) {
         return;
       }
-      if (renderDocId !== this._currentDocId || !chunkCanvas.isConnected) return;
-      this._pageCache.set(pageIndex, page);
+      if (renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy || !chunkCanvas.isConnected) return;
+      if (!this._currentDocIsHeavy && this._pageCache.size < 24) {
+        this._pageCache.set(pageIndex, page);
+      }
     }
 
     const chunkDpr = resolveAdaptiveCanvasDpr(rect.width, rect.height, store.appSettings.targetDPI);
@@ -1477,8 +1695,8 @@ export class PDFEngine {
     offscreen.height = chunkPixelH;
     const offCtx = offscreen.getContext('2d', { alpha: false });
     if (!offCtx) {
-      offscreen.width = 1;
-      offscreen.height = 1;
+      offscreen.width = 0;
+      offscreen.height = 0;
       return;
     }
 
@@ -1497,7 +1715,14 @@ export class PDFEngine {
 
     try {
       await task.promise;
-      if (!chunkCanvas.isConnected || renderDocId !== this._currentDocId) return;
+      if (
+        !chunkCanvas.isConnected ||
+        renderDocId !== this._currentDocId ||
+        this._pdfDoc !== activeProxy ||
+        (chunkCanvas.dataset.docId && renderDocId && chunkCanvas.dataset.docId !== renderDocId)
+      ) {
+        return;
+      }
 
       chunkCanvas.style.left = `${rect.x}px`;
       chunkCanvas.style.top = `${rect.y}px`;
@@ -2247,8 +2472,8 @@ export class PDFEngine {
         session.pageCache.clear();
         for (const [, entry] of session.renderedBitmaps) {
           if (entry.canvas) {
-            entry.canvas.width = 1;
-            entry.canvas.height = 1;
+            entry.canvas.width = 0;
+            entry.canvas.height = 0;
           }
         }
         session.renderedBitmaps.clear();

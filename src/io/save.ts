@@ -95,6 +95,11 @@ export function clearDiscardedFlag(docId: string): void {
 export async function discardDocumentChanges(docId: string): Promise<boolean> {
   discardedDocIds.add(docId);
   cancelPendingAutoSave(docId);
+  // Wait for any in-flight save/autosave of this doc to finish so we don't
+  // mutate annotations mid-export or leave a stale write overriding the revert.
+  while (activeSavesByDocId.has(docId)) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   await pendingSessionPersist.catch(() => {});
 
   const snapshot = savedSnapshots.get(docId);
@@ -124,9 +129,14 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
   doc.lastModifiedAt = snapshot.lastSavedAt;
   doc.activePageIndex = Math.min(Math.max(0, doc.activePageIndex || 0), Math.max(0, snapshot.pageCount - 1));
 
-  await saveDocumentSession(doc, { includeBytes: true });
-  savedSnapshots.delete(docId);
-  return true;
+  try {
+    await saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true });
+    savedSnapshots.delete(docId);
+    return true;
+  } catch (err) {
+    console.warn('Could not revert IndexedDB session cleanly during discard:', err);
+    return false;
+  }
 }
 
 function showSaveLoadingOverlay(
@@ -182,9 +192,13 @@ function persistSessionInBackground(doc: any): void {
   if (doc?.id) cancelPendingAutoSave(doc.id);
   pendingSessionPersist = pendingSessionPersist
     .catch(() => {})
-    .then(() => saveDocumentSession(doc, { includeBytes: true }))
+    .then(() => saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true }))
     .catch((err) => {
       console.warn('Background session persist failed:', err);
+      showToast(
+        tr('Could not save session locally (storage full or unavailable)', 'ذخیره محلی نشست با خطا مواجه شد'),
+        'error'
+      );
     });
 }
 
@@ -319,6 +333,9 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
   const isDirty = (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
   if (!isDirty) return false;
 
+  // Snapshot rotations synchronously before any `await` (e.g. during tab close).
+  const rotations = store.getPageRotationsForDoc(doc.id);
+
   let desktopPath = isDesktop() ? doc.nativeFilePath : undefined;
   if (isDesktop() && !desktopPath) {
     const stored = await getDocumentSession(doc.id);
@@ -350,7 +367,6 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
   activeSavesByDocId.add(doc.id);
   const snapshotModifiedAt = doc.lastModifiedAt ?? Date.now();
   try {
-    const rotations = store.getPageRotationsForDoc(doc.id);
     const sessionBytes = await buildSavedBytes({
       document: doc,
       pageRotations: rotations,
@@ -369,7 +385,15 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
       wrote = await writeHandleSilent(browserHandle, diskBytes);
     }
 
-    if (!wrote) return false;
+    if (!wrote) {
+      if (desktopPath) {
+        showToast(
+          tr('Auto-save could not write to disk; annotations are preserved in your local session.', 'ذخیره خودکار روی دیسک انجام نشد؛ یادداشت‌ها در نشست محلی حفظ شده‌اند.'),
+          'error'
+        );
+      }
+      return false;
+    }
 
     doc.fileData = sessionBytes;
     // Advance lastSavedAt ONLY to the snapshot timestamp we exported. If the user
@@ -383,6 +407,12 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
     return true;
   } catch (err) {
     console.warn('Silent auto-save to disk failed:', err);
+    if (desktopPath) {
+      showToast(
+        tr('Auto-save failed; previous saved file was kept intact.', 'ذخیره خودکار ناموفق بود؛ فایل قبلی دست‌نخورده باقی ماند.'),
+        'error'
+      );
+    }
     return false;
   } finally {
     activeSavesByDocId.delete(doc.id);

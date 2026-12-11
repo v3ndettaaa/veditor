@@ -782,9 +782,9 @@ class StateStore {
     const closedDoc = this._openDocuments.get(tabId);
     this._documentTabs = this._documentTabs.filter(t => t.id !== tabId);
     this._openDocuments.delete(tabId);
-    this._pageRotationsByDoc.delete(tabId);
 
-    // Notify listeners (e.g. pdfEngine and history to clean up cache)
+    // Notify listeners BEFORE deleting per-doc rotations so tab-close autosave
+    // flushes still capture any unsaved page rotations for `closedDoc`.
     for (const listener of this._closeTabListeners) {
       try {
         listener(tabId, closedDoc);
@@ -792,6 +792,7 @@ class StateStore {
         console.error('Error in closeTab listener:', e);
       }
     }
+    this._pageRotationsByDoc.delete(tabId);
 
     if (this._activeDocument?.id === tabId) {
       if (this._documentTabs.length > 0) {

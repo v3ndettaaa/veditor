@@ -41,8 +41,9 @@ import { AnnotationContextMenu } from './ui/components/context-menu';
 import { installCustomColorPickerInterceptor } from './ui/components/color-picker';
 import { showToast } from './ui/components/toast';
 import { updateNotificationController } from './ui/components/update-banner';
-import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, deleteRecentDocument, getDocumentSessionByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, getRecentDocuments } from './io/storage';
+import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, setPersistenceErrorHandler, getRecentDocuments } from './io/storage';
 import { stopBackgroundThumbnailQueue } from './io/library-sync';
+import { canonicalizeFilePath } from './utils/path';
 import {
   saveActiveDocument,
   saveActiveDocumentAs,
@@ -191,6 +192,8 @@ class VeditorApp {
   private _structureBytes: { doc: DocumentSession; bytes: Uint8Array } | null = null;
   /** Generation token: concurrent tab switches invalidate stale async work. */
   private _docSwitchSeq: number = 0;
+  /** Document ID currently in-flight for a tab switch (prevents re-entrant store.notify skips). */
+  private _switchingToDocId: string | null = null;
   /** Guards against duplicate background session recoveries for the same docId. */
   private _reloadingDocIds: Set<string> = new Set();
 
@@ -474,6 +477,9 @@ class VeditorApp {
     onCrossCursorAssetReady(() => {
       this.updateCanvasCursors(true);
     });
+    setPersistenceErrorHandler((msg) => {
+      showToast(msg, 'error');
+    });
 
     // 2. Initialize Components
     new HeaderComponent(
@@ -634,17 +640,24 @@ class VeditorApp {
       pdfEngine.unloadDoc(tabId);
       clearFormFieldsCache(tabId);
       history.removeDocument(tabId);
-      forgetFileHandle(tabId);
       const wasDiscarded = wasDocumentDiscarded(tabId);
       if (wasDiscarded) {
         clearDiscardedFlag(tabId);
       }
-      forgetSavedSnapshot(tabId);
       if (closedDoc) {
-        if (!wasDiscarded) {
-          void flushAutoSave(closedDoc.id, closedDoc);
-        }
         void flushDocPosition(closedDoc);
+        if (!wasDiscarded) {
+          void flushAutoSave(closedDoc.id, closedDoc).finally(() => {
+            forgetFileHandle(tabId);
+            forgetSavedSnapshot(tabId);
+          });
+        } else {
+          forgetFileHandle(tabId);
+          forgetSavedSnapshot(tabId);
+        }
+      } else {
+        forgetFileHandle(tabId);
+        forgetSavedSnapshot(tabId);
       }
       // Nothing left open: the landing page is about to show. Reset the
       // scroll container so it doesn't inherit a bottom-scrolled offset
@@ -772,6 +785,13 @@ class VeditorApp {
           fileHandle?: FileSystemFileHandle | null,
           nativeFilePath?: string
         ) => {
+          if (nativeFilePath) {
+            const docId = await this.openNativeFile(nativeFilePath, bytes, targetFolderId);
+            if (docId && fileHandle) {
+              rememberFileHandle(docId, fileHandle);
+            }
+            return;
+          }
           const isWelcomeSample = !nativeFilePath && !fileHandle && (Boolean(notebook) || name === 'Welcome to veditor.pdf');
           const docId = await this.loadPDF(
             name,
@@ -845,6 +865,7 @@ class VeditorApp {
         savedScrollTop: session?.savedScrollTop,
         savedScrollLeft: session?.savedScrollLeft,
         annotations: session?.annotations,
+        annotationsInitialized: session?.annotationsInitialized,
         userBookmarks: session?.userBookmarks,
         formValues: session?.formValues,
         fromLibrary: true
@@ -1040,6 +1061,13 @@ class VeditorApp {
         nativeFilePath?: string
       ) => {
         close();
+        if (nativeFilePath) {
+          const docId = await this.openNativeFile(nativeFilePath, bytes, targetFolderId);
+          if (docId && fileHandle) {
+            rememberFileHandle(docId, fileHandle);
+          }
+          return;
+        }
         const isWelcomeSample = !nativeFilePath && !fileHandle && (Boolean(notebook) || name === 'Welcome to veditor.pdf');
         const docId = await this.loadPDF(
           name,
@@ -1121,35 +1149,40 @@ class VeditorApp {
     path: string,
     preloadedBytes?: Uint8Array,
     targetFolderId?: string | null
-  ): Promise<void> {
+  ): Promise<string | null> {
+    const canonTarget = canonicalizeFilePath(path);
     for (const doc of store.openDocuments.values()) {
-      if (!doc.readOnly && doc.nativeFilePath === path) {
+      if (!doc.readOnly && canonicalizeFilePath(doc.nativeFilePath) === canonTarget && canonTarget) {
         await this.handleAlreadyOpenDocument(doc.id);
-        return;
+        return doc.id;
       }
     }
     const bytes = preloadedBytes ?? await nativeReadFile(path);
     if (!bytes) {
       showToast('Could not read that file', 'error');
-      return;
+      return null;
     }
     const name = path.split(/[\\/]/).pop() || 'document.pdf';
-    const existing = await getDocumentSessionByPath(path);
-    await this.loadPDF(
+    const { session: existing, recent: existingRecent } = await findExistingDocByPath(path);
+    const resolvedDocId = existing?.id ?? existingRecent?.id;
+    const resolvedFolderId = targetFolderId !== undefined ? targetFolderId : (existingRecent?.folderId ?? null);
+    return await this.loadPDF(
       name,
       bytes,
-      existing?.id,
-      existing?.notebook,
+      resolvedDocId,
+      existing?.notebook ?? existingRecent?.notebook,
       existing ? {
         activePageIndex: existing.activePageIndex || 0,
         savedScrollTop: existing.savedScrollTop,
         savedScrollLeft: existing.savedScrollLeft,
         annotations: existing.annotations,
+        annotationsInitialized: existing.annotationsInitialized,
         userBookmarks: existing.userBookmarks,
-        formValues: existing.formValues
-      } : undefined,
+        formValues: existing.formValues,
+        fromLibrary: true
+      } : (existingRecent ? { fromLibrary: true } : undefined),
       path,
-      targetFolderId
+      resolvedFolderId
     );
   }
 
@@ -1215,7 +1248,9 @@ class VeditorApp {
         if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
           const bytes = new Uint8Array(await file.arrayBuffer());
           const droppedPath = getNativePathForDroppedFile(file);
-          const docId = await this.loadPDF(file.name, bytes, undefined, undefined, undefined, droppedPath);
+          const docId = droppedPath
+            ? await this.openNativeFile(droppedPath, bytes)
+            : await this.loadPDF(file.name, bytes);
           if (docId && fileHandle) {
             rememberFileHandle(docId, fileHandle);
           }
@@ -1284,6 +1319,7 @@ class VeditorApp {
       savedScrollTop?: number;
       savedScrollLeft?: number;
       annotations?: DocumentSession['annotations'];
+      annotationsInitialized?: boolean;
       userBookmarks?: DocumentSession['userBookmarks'];
       formValues?: DocumentSession['formValues'];
       readOnly?: boolean;
@@ -1320,7 +1356,18 @@ class VeditorApp {
         showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
       }
 
-      const docId = existingDocId || createDocumentId();
+      const isReadOnly = Boolean(initialState?.readOnly);
+      let resolvedExistingDocId = existingDocId;
+      let matchedSession: DocumentSession | undefined;
+      let matchedRecent: RecentDocItem | undefined;
+      if (!resolvedExistingDocId && nativeFilePath && !isReadOnly) {
+        const match = await findExistingDocByPath(nativeFilePath);
+        matchedSession = match.session;
+        matchedRecent = match.recent;
+        resolvedExistingDocId = matchedSession?.id ?? matchedRecent?.id;
+      }
+
+      const docId = resolvedExistingDocId || createDocumentId();
       let loadedMeta: Awaited<ReturnType<typeof pdfEngine.loadFromBytes>> | null = null;
       let passwordAttempt: string | undefined = undefined;
 
@@ -1371,28 +1418,39 @@ class VeditorApp {
         '2 / 3'
       );
 
-      const existingSession = existingDocId ? store.openDocuments.get(existingDocId) : null;
+      const existingSession = resolvedExistingDocId ? (store.openDocuments.get(resolvedExistingDocId) ?? matchedSession) : null;
       const baseAnnotations = existingSession?.annotations || initialState?.annotations;
       const importedAnnotations: DocumentSession['annotations'] = baseAnnotations
         ? { ...baseAnnotations }
         : {};
+      let baseAnnCount = 0;
+      if (baseAnnotations) {
+        for (const list of Object.values(baseAnnotations)) {
+          if (Array.isArray(list)) baseAnnCount += list.length;
+        }
+      }
+      const isAnnotationsInitialized = Boolean(
+        existingSession?.annotationsInitialized ??
+        initialState?.annotationsInitialized ??
+        (baseAnnCount > 0)
+      );
 
-      // Only parse native annotations on brand-new document opens, never when
-      // restoring an existing session whose annotations are already persisted.
-      if (!baseAnnotations) {
+      // Extract native PDF annotations on first import OR when an uninitialized/empty
+      // session record is opened so persisted native /Ink and widgets are never dropped.
+      let extractedUserBookmarks: DocumentSession['userBookmarks'] = [];
+      let extractedFormValues: DocumentSession['formValues'] = {};
+      if (!baseAnnotations || !isAnnotationsInitialized) {
         for (const { pageIndex, annotation } of await pdfEngine.extractNativeAnnotations(masterBytes, passwordAttempt, true)) {
-          const list = (importedAnnotations[pageIndex] ??= []);
+          const existingList = importedAnnotations[pageIndex];
+          const list = existingList ? [...existingList] : [];
+          importedAnnotations[pageIndex] = list;
           if (!list.some(a => a.id === annotation.id)) {
             list.push(annotation);
           }
         }
+        extractedUserBookmarks = pdfEngine.getLastExtractedUserBookmarks();
+        extractedFormValues = pdfEngine.getLastExtractedFormValues();
       }
-      const extractedUserBookmarks = !baseAnnotations
-        ? pdfEngine.getLastExtractedUserBookmarks()
-        : [];
-      const extractedFormValues = !baseAnnotations
-        ? pdfEngine.getLastExtractedFormValues()
-        : {};
       const existingOrInitialBookmarks = existingSession?.userBookmarks?.length
         ? existingSession.userBookmarks
         : initialState?.userBookmarks?.length
@@ -1404,7 +1462,6 @@ class VeditorApp {
           ? initialState.formValues
           : extractedFormValues;
 
-      const isReadOnly = Boolean(initialState?.readOnly);
       const session: DocumentSession = {
         id: docId,
         name,
@@ -1415,16 +1472,17 @@ class VeditorApp {
         userBookmarks: existingOrInitialBookmarks,
         formValues: existingOrInitialFormValues,
         annotations: importedAnnotations,
-        layers: {},
-        activePageIndex: initialState?.activePageIndex ?? 0,
-        savedScrollTop: initialState?.savedScrollTop,
-        savedScrollLeft: initialState?.savedScrollLeft,
-        createdAt: Date.now(),
+        annotationsInitialized: true,
+        layers: existingSession?.layers ?? {},
+        activePageIndex: initialState?.activePageIndex ?? existingSession?.activePageIndex ?? 0,
+        savedScrollTop: initialState?.savedScrollTop ?? existingSession?.savedScrollTop,
+        savedScrollLeft: initialState?.savedScrollLeft ?? existingSession?.savedScrollLeft,
+        createdAt: existingSession?.createdAt ?? Date.now(),
         lastModifiedAt: Date.now(),
         lastSavedAt: Date.now(),
-        notebook,
-        nativeFilePath: isReadOnly ? undefined : (nativeFilePath ?? existingSession?.nativeFilePath),
-        ...(initialState?.fromLibrary || existingSession?.fromLibrary ? { fromLibrary: true } : {}),
+        notebook: notebook ?? matchedRecent?.notebook,
+        nativeFilePath: isReadOnly ? undefined : (nativeFilePath ?? existingSession?.nativeFilePath ?? matchedRecent?.filePath),
+        ...(initialState?.fromLibrary || existingSession?.fromLibrary || matchedRecent ? { fromLibrary: true } : {}),
         ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
       // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
@@ -1432,8 +1490,9 @@ class VeditorApp {
       if (!isReadOnly) {
         captureSavedSnapshot(session);
         void saveDocumentSession(session, {
-          includeBytes: !existingDocId,
-          ...(targetFolderId ? { folderId: targetFolderId } : {})
+          includeBytes: !resolvedExistingDocId || !(existingSession?.fileData && existingSession.fileData.byteLength > 0),
+          fileSize: masterBytes.byteLength,
+          ...((targetFolderId ?? matchedRecent?.folderId) ? { folderId: targetFolderId ?? matchedRecent?.folderId } : {})
         }).catch(() => {});
       }
 
@@ -1759,6 +1818,24 @@ class VeditorApp {
       if (oldest === undefined) break;
       this.destroyPageDomStash(oldest);
     }
+    // Also enforce a total stashed canvas pixel budget across background tabs
+    const MAX_STASH_PIXELS = 24 * 1024 * 1024;
+    const countStashPixels = () => {
+      let total = 0;
+      for (const [, st] of this._pageDomStash) {
+        for (const [, p] of st.rendered) {
+          for (const c of [p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas, p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas]) {
+            if (c && c.width > 0 && c.height > 0) total += c.width * c.height;
+          }
+        }
+      }
+      return total;
+    };
+    while (this._pageDomStash.size > 1 && countStashPixels() > MAX_STASH_PIXELS) {
+      const oldest = this._pageDomStash.keys().next().value;
+      if (oldest === undefined) break;
+      this.destroyPageDomStash(oldest);
+    }
   }
 
   /**
@@ -1932,14 +2009,17 @@ class VeditorApp {
       // page when a document is actually closed. Rebuilding unconditionally
       // discarded the landing page's own state (open dialogs, folder filter)
       // and re-queried IndexedDB on unrelated updates such as theme changes.
-      if (this._lastDocId !== null) {
-        const previousDoc = store.openDocuments.get(this._lastDocId);
+      if (this._lastDocId !== null || this._switchingToDocId !== null) {
+        const previousDoc = this._lastDocId ? store.openDocuments.get(this._lastDocId) : undefined;
         if (previousDoc) {
-          previousDoc.savedScrollTop = this._scrollContainer.scrollTop;
-          previousDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
+          if (this._renderedPages.size > 0) {
+            previousDoc.savedScrollTop = this._scrollContainer.scrollTop;
+            previousDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
+          }
           void flushAutoSave(previousDoc.id);
         }
         this._docSwitchSeq++;
+        this._switchingToDocId = null;
         store.endDocSwitch();
         const prevZoom = this._lastZoom;
         const prevViewMode = this._lastViewMode;
@@ -1972,23 +2052,36 @@ class VeditorApp {
     this._emptyStateView.style.display = 'none';
 
     // If zoom, document or viewMode changed, trigger full viewport re-layout
+    const targetDoc = store.activeDocument;
+    if (this._switchingToDocId !== null) {
+      // A tab switch is still awaiting async loadFromBytes: ignore re-entrant
+      // notifications for that SAME destination doc, while letting a switch
+      // to a DIFFERENT doc supersede the in-flight switch cleanly.
+      if (targetDoc.id === this._switchingToDocId) {
+        return;
+      }
+    }
     const zoomChanged = Math.abs(store.zoom - this._lastZoom) > 0.001;
-    const docChanged = store.activeDocument.id !== this._lastDocId;
+    const docChanged =
+      targetDoc.id !== this._lastDocId ||
+      (this._switchingToDocId !== null && targetDoc.id !== this._switchingToDocId);
     const viewModeChanged = store.viewMode !== this._lastViewMode;
 
     if (docChanged) {
       const mySeq = ++this._docSwitchSeq;
-      // scrollContainer still holds the OUTGOING doc position: snapshot it
-      // into the outgoing session before we lose it.
+      this._switchingToDocId = targetDoc.id;
+      // scrollContainer still holds the OUTGOING doc position if pages were mounted:
+      // snapshot it into the outgoing session before we lose it.
       const outgoingDocId = this._lastDocId;
       const prevDoc = this._lastDocId ? store.openDocuments.get(this._lastDocId) : undefined;
       if (prevDoc) {
-        prevDoc.savedScrollTop = this._scrollContainer.scrollTop;
-        prevDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
+        if (this._renderedPages.size > 0) {
+          prevDoc.savedScrollTop = this._scrollContainer.scrollTop;
+          prevDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
+        }
         const outgoingId = prevDoc.id;
         window.setTimeout(() => void flushAutoSave(outgoingId), 0);
       }
-      const targetDoc = store.activeDocument;
       const targetPage = store.activePageIndex;
       const targetScrollTop = targetDoc.savedScrollTop;
       const targetScrollLeft = targetDoc.savedScrollLeft ?? 0;
@@ -1997,21 +2090,8 @@ class VeditorApp {
       // so the outgoing DOM stash records the geometry its canvases were rendered at.
       const prevZoom = this._lastZoom;
       const prevViewMode = this._lastViewMode;
-      this._lastDocId = targetDoc.id;
-      this._lastZoom = store.zoom;
-      this._lastViewMode = store.viewMode;
-      try {
-        const rots = store.pageRotations;
-        this._lastRotationSig = Object.keys(rots).sort().map(k => `${k}:${rots[Number(k)]}`).join(',');
-      } catch (_) { this._lastRotationSig = ''; }
       history.switchDocument(targetDoc.id);
 
-      // Detach (do not destroy) the outgoing document's rendered page DOM so
-      // switching back restores painted canvases/annotation layers verbatim
-      // instead of paying teardown + remount + PDF blit + full repaint. When
-      // the outgoing tab was just closed (no longer in openDocuments), its
-      // pages must be destroyed instead so no stale containers leak into
-      // the incoming document's live page maps.
       this._visibleRenderGen++;
       if (prevDoc && prevDoc.id !== targetDoc.id) {
         this.stashLivePageDom(prevDoc.id, prevZoom, prevViewMode);
@@ -2039,21 +2119,36 @@ class VeditorApp {
         // Instant switch: synchronously activate the cached pdfEngine
         // session when possible; only uncached documents pay the async load.
         const engineCached = pdfEngine.activateCachedDocument(targetDoc.id);
-        if (!engineCached && targetDoc.fileData) {
-          await pdfEngine.loadFromBytes(targetDoc.fileData, targetDoc.id);
+        if (!engineCached) {
+          let loadBytes = targetDoc.fileData;
+          if ((!loadBytes || loadBytes.byteLength < 8) && targetDoc.nativeFilePath) {
+            const diskBytes = await nativeReadFile(targetDoc.nativeFilePath);
+            if (diskBytes && diskBytes.byteLength >= 8) {
+              targetDoc.fileData = diskBytes;
+              loadBytes = diskBytes;
+            }
+          }
+          if (loadBytes && loadBytes.byteLength >= 8) {
+            await pdfEngine.loadFromBytes(loadBytes, targetDoc.id);
+          }
         }
         if (mySeq !== this._docSwitchSeq) return; // superseded by newer switch
         if (store.activeDocument?.id !== targetDoc.id) return;
+
+        // Commit _lastDocId ONLY once pdfEngine & activeDocument match for this sequence.
+        this._lastDocId = targetDoc.id;
+        this._lastZoom = store.zoom;
+        this._lastViewMode = store.viewMode;
+        try {
+          const rots = store.pageRotations;
+          this._lastRotationSig = Object.keys(rots).sort().map(k => `${k}:${rots[Number(k)]}`).join(',');
+        } catch (_) { this._lastRotationSig = ''; }
 
         restoredStash = this.restorePageDomStash(targetDoc.id);
         if (!restoredStash) {
           this.clearRenderedPages();
         }
-        // Deferred mount: lay out + restore scroll first, then the finally
-        // handleScroll runs the single mount pass at the restored offset.
         viewportManager.updateLayout(true, { deferMount: true });
-        // Instant restore (never smooth): smooth would animate through
-        // intermediates and walk activePageIndex 0->1->2 via handleScroll.
         if (typeof targetScrollTop === 'number' && targetScrollTop > 0) {
           this._scrollContainer.scrollTo({ top: targetScrollTop, left: targetScrollLeft, behavior: 'auto' });
         } else if (targetPage > 0) {
@@ -2061,10 +2156,11 @@ class VeditorApp {
         } else {
           this._scrollContainer.scrollTop = 0;
         }
+      } catch (switchErr) {
+        console.error('Error switching documents:', switchErr);
       } finally {
-        // Only the latest switch ends the guard + mounts; a superseded
-        // invocation must not clear the newer switch's in-flight state.
         if (mySeq === this._docSwitchSeq) {
+          this._switchingToDocId = null;
           store.endDocSwitch();
           if (restoredStash) {
             window.requestAnimationFrame(() => {
@@ -4084,21 +4180,30 @@ class VeditorApp {
     if (pdfEngine.currentDocId !== docId) {
       const activated = pdfEngine.activateCachedDocument(docId);
       if (!activated) {
-        if (doc.fileData && !this._reloadingDocIds.has(docId)) {
+        if (!this._reloadingDocIds.has(docId)) {
           this._reloadingDocIds.add(docId);
-          void pdfEngine
-            .loadFromBytes(doc.fileData, docId)
-            .then(() => {
+          void (async () => {
+            try {
+              let bytesToLoad = doc.fileData;
+              if ((!bytesToLoad || bytesToLoad.byteLength < 8) && doc.nativeFilePath) {
+                const diskBytes = await nativeReadFile(doc.nativeFilePath);
+                if (diskBytes && diskBytes.byteLength >= 8) {
+                  doc.fileData = diskBytes;
+                  bytesToLoad = diskBytes;
+                }
+              }
+              if (bytesToLoad && bytesToLoad.byteLength >= 8) {
+                await pdfEngine.loadFromBytes(bytesToLoad, docId);
+              }
+            } catch (err) {
+              console.warn('Could not recover cached PDF session on tab switch:', err);
+            } finally {
+              this._reloadingDocIds.delete(docId);
               if (store.activeDocument?.id === docId && !store.isDocSwitching) {
                 viewportManager.handleScroll(true);
               }
-            })
-            .catch((err) => {
-              console.warn('Could not recover cached PDF session on tab switch:', err);
-            })
-            .finally(() => {
-              this._reloadingDocIds.delete(docId);
-            });
+            }
+          })();
         }
         return;
       }
@@ -4361,9 +4466,11 @@ class VeditorApp {
         // the crisp visible viewport chunk with zero worker contention.
         if (
           !useChunk ||
-          !pdfEngine.hasCachedBitmap(pageIndex) ||
+          !pdfEngine.hasFullResBitmap(pageIndex, rot) ||
           p.pdfCanvas.width <= 300 ||
-          p.pdfCanvas.dataset.rendered !== '1'
+          p.pdfCanvas.dataset.rendered !== '1' ||
+          p.pdfCanvas.dataset.docId !== docId ||
+          p.pdfCanvas.dataset.readingTint !== store.readingTint
         ) {
           const blitted =
             pdfEngine.hasExactCachedBitmap(pageIndex, store.zoom, rot) &&
@@ -7309,12 +7416,10 @@ class VeditorApp {
               ).then(async ok => {
                 if (ok) {
                   await discardDocumentChanges(activeDoc.id);
-                  forgetFileHandle(activeDoc.id);
                   store.closeDocumentTab(activeDoc.id);
                 }
               });
             } else {
-              forgetFileHandle(activeDoc.id);
               store.closeDocumentTab(activeDoc.id);
             }
           }
@@ -7581,10 +7686,18 @@ class VeditorApp {
     // 1. Explicit docId in URL query takes top priority
     if (docId) {
       const session = await getDocumentSession(docId);
-      if (session && session.fileData && this.hasValidPdfHeader(session.fileData)) {
+      let sessionBytes: Uint8Array | null =
+        session?.fileData && this.hasValidPdfHeader(session.fileData) ? session.fileData : null;
+      if (!sessionBytes && session?.nativeFilePath) {
+        const diskBytes = await nativeReadFile(session.nativeFilePath);
+        if (diskBytes && this.hasValidPdfHeader(diskBytes)) {
+          sessionBytes = diskBytes;
+        }
+      }
+      if (session && sessionBytes) {
         await this.loadPDF(
           session.name,
-          session.fileData,
+          sessionBytes,
           docId,
           session.notebook,
           {
@@ -7592,6 +7705,7 @@ class VeditorApp {
             savedScrollTop: session.savedScrollTop,
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
+            annotationsInitialized: session.annotationsInitialized,
             userBookmarks: session.userBookmarks,
             formValues: session.formValues,
             fromLibrary: true
@@ -7637,10 +7751,18 @@ class VeditorApp {
 
     if (savedSessionId) {
       const session = await getDocumentSession(savedSessionId);
-      if (session && session.fileData && this.hasValidPdfHeader(session.fileData)) {
+      let sessionBytes: Uint8Array | null =
+        session?.fileData && this.hasValidPdfHeader(session.fileData) ? session.fileData : null;
+      if (!sessionBytes && session?.nativeFilePath) {
+        const diskBytes = await nativeReadFile(session.nativeFilePath);
+        if (diskBytes && this.hasValidPdfHeader(diskBytes)) {
+          sessionBytes = diskBytes;
+        }
+      }
+      if (session && sessionBytes) {
         await this.loadPDF(
           session.name,
-          session.fileData,
+          sessionBytes,
           savedSessionId,
           session.notebook,
           {
@@ -7648,14 +7770,21 @@ class VeditorApp {
             savedScrollTop: session.savedScrollTop,
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
+            annotationsInitialized: session.annotationsInitialized,
             userBookmarks: session.userBookmarks,
             formValues: session.formValues,
             fromLibrary: true
           },
           session.nativeFilePath
         );
-      } else if (session) {
-        await deleteRecentDocument(savedSessionId).catch(() => {});
+      } else {
+        // Never delete a saved IndexedDB document/annotation session just because active-tab
+        // byte reload couldn't run here — clear only the active-tab pointer.
+        try {
+          if (typeof window !== 'undefined' && window.sessionStorage) {
+            sessionStorage.removeItem('veditor:active-doc-id');
+          }
+        } catch (_) {}
       }
     }
   }

@@ -21,6 +21,7 @@ import {
   emptyTrashDocuments,
   createDocumentId,
   saveDocumentSession,
+  findExistingDocByPath,
   clearAllStorage
 } from '../../io/storage';
 import { rememberFileHandle } from '../../io/save';
@@ -2715,26 +2716,33 @@ export class LandingPageComponent {
           // Leave pageCount as 0 if encrypted or non-standard; full parser reads it on open
         }
 
-        const docId = createDocumentId();
+        const existingMatch = nativePath ? await findExistingDocByPath(nativePath) : {};
+        const existingSession = existingMatch.session;
+        const existingRecent = existingMatch.recent;
+        const docId = existingSession?.id ?? existingRecent?.id ?? createDocumentId();
         const now = Date.now();
         const session: DocumentSession = {
           id: docId,
           name: file.name,
           fileData: bytes,
-          pageCount,
-          pages: [],
-          bookmarks: [],
-          annotations: {},
-          layers: {},
-          activePageIndex: 0,
-          createdAt: now,
+          pageCount: pageCount || existingSession?.pageCount || existingRecent?.pageCount || 0,
+          pages: existingSession?.pages ?? [],
+          bookmarks: existingSession?.bookmarks ?? [],
+          annotations: existingSession?.annotations ?? {},
+          annotationsInitialized: existingSession?.annotationsInitialized,
+          layers: existingSession?.layers ?? {},
+          activePageIndex: existingSession?.activePageIndex ?? 0,
+          savedScrollTop: existingSession?.savedScrollTop,
+          savedScrollLeft: existingSession?.savedScrollLeft,
+          createdAt: existingSession?.createdAt ?? now,
           lastModifiedAt: now,
           lastSavedAt: now,
-          nativeFilePath: nativePath
+          notebook: existingSession?.notebook ?? existingRecent?.notebook,
+          nativeFilePath: nativePath ?? existingSession?.nativeFilePath ?? existingRecent?.filePath
         };
         await saveDocumentSession(session, {
           includeBytes: true,
-          folderId: targetFolderId
+          folderId: targetFolderId ?? existingRecent?.folderId ?? null
         });
         if (handle) {
           rememberFileHandle(docId, handle);
