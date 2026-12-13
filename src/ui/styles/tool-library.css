@@ -22,16 +22,46 @@
 }
 .tl-trigger.tl-profile {
   width: auto;
-  max-width: 144px;
-  padding: 0 9px;
-  gap: 6px;
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  min-height: 28px;
+  padding: 0 6px;
+  gap: 0;
   color: var(--accent);
+  transition:
+    background 0.2s,
+    padding 0.25s;
 }
-.tl-profile span {
-  white-space: nowrap;
+.tl-profile span,
+.tl-profile svg:last-child {
+  max-width: 0;
+  opacity: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
+  transition:
+    max-width 0.26s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.18s,
+    margin 0.24s;
+}
+.tl-profile svg:first-child {
+  transition: transform 0.25s;
+}
+.tl-profile:is(:hover, :focus-visible) svg:first-child {
+  transform: translateY(-1px) rotate(-8deg);
+}
+.tl-profile:is(:hover, :focus-visible) :is(span, svg:last-child) {
+  max-width: 88px;
+  opacity: 1;
+  margin-inline-start: 6px;
+}
+.tl-trigger.tl-profile:is(:hover, :focus-visible) {
+  padding: 0 9px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-trigger.tl-profile,
+  .tl-profile * {
+    transition: none !important;
+  }
 }
 .tl-trigger svg {
   flex: none;
@@ -181,7 +211,7 @@
   padding: 6px 14px;
 }
 .tl-panel:has([data-pick]) {
-  width: 210px;
+  width: min(242px, calc(100vw - 20px));
 }
 .toolbar-scroll-area [data-favorite] > .tool-btn,
 .toolbar-scroll-area button[data-favorite] {
@@ -219,14 +249,14 @@
   scale: 1.12;
 }
 .floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-profile {
-  width: 34px;
+  width: 28px;
 }
 .floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-profile :is(span, svg:last-child) {
   display: none;
 }
-@media (max-width: 620px) {
+@media (max-width: 620px) and (hover: none) {
   .tl-trigger.tl-profile {
-    width: 34px;
+    width: 28px;
   }
   .tl-profile :is(span, svg:last-child) {
     display: none;
@@ -302,54 +332,6 @@ body.is-fullscreen #app-header:focus-within {
   transform: none;
   opacity: 1;
   pointer-events: auto;
-}
-.tl-pen {
-  display: grid;
-  gap: 6px;
-  margin: 4px 0 10px;
-}
-.tl-mode {
-  display: flex;
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  border-radius: 10px;
-  padding: 3px;
-}
-.tl-mode button {
-  flex: 1;
-  min-height: 30px;
-  background: none;
-  border: 0;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  font: 600 11px var(--font-family);
-  cursor: pointer;
-}
-.tl-mode button[aria-pressed='true'] {
-  color: var(--accent);
-  background: var(--bg-surface);
-  box-shadow: 0 1px 4px #0002;
-}
-.tl-pen small {
-  color: var(--text-secondary);
-  font-size: 11px;
-  text-align: center;
-}
-.tl-pen label {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  font-weight: 600;
-}
-.tl-pen input {
-  flex: 1;
-  min-width: 0;
-  accent-color: var(--accent);
-}
-.tl-pen output {
-  min-width: 36px;
-  text-align: end;
-  font-variant-numeric: tabular-nums;
 }
 .toolbar-main-row.tl-empty :is([data-scroll-anchor='end'], .toolbar-scroll-area) {
   display: none;
@@ -440,4 +422,84 @@ body.is-fullscreen #app-header:focus-within {
     padding-inline: 5px;
     gap: 4px;
   }
+}
+.tl-stack {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: 11px;
+  transition:
+    background 0.15s,
+    box-shadow 0.15s;
+}
+.tl-stack .tl-folded {
+  display: none !important;
+}
+.tl-stack:has(.tl-variants) .tool-chevron { visibility: hidden; }
+.tl-stack .tl-variants {
+  margin-inline-start: -2px;
+  width: 16px;
+}
+.tl-stack .tool-btn,
+.tl-panel [data-pick] {
+  touch-action: none;
+}
+.tl-panel [data-pick] {
+  user-select: none;
+}
+.tl-panel [data-pick] svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.tl-list .tl-grip {
+  flex: none;
+  font-size: 16px;
+
+  margin-inline-start: auto;
+  opacity: 0.45;
+  cursor: grab;
+}
+.tl-stack[data-drop='join'] {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.tl-stack:is([data-drop='before'], [data-drop='after'])::after {
+  content: '';
+  position: absolute;
+  inset-block: 4px;
+  width: 3px;
+  border-radius: 5px;
+  background: var(--accent);
+}
+.tl-stack[data-drop='before']::after {
+  inset-inline-start: -3px;
+}
+.tl-stack[data-drop='after']::after {
+  inset-inline-end: -3px;
+}
+.floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-stack {
+  flex-direction: column;
+}
+.floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-stack .tl-variants {
+  min-height: 15px;
+  width: 32px;
+  margin: -2px 0 0;
+}
+.floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-stack[data-drop]::after {
+  inset: auto 4px;
+  width: auto;
+  height: 3px;
+}
+.floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-stack[data-drop='before']::after {
+  top: -3px;
+}
+.floating-toolbar:is([data-dock='left'], [data-dock='right']) .tl-stack[data-drop='after']::after {
+  bottom: -3px;
+}
+
+/* Keep hover cards out of the way while picking a group member or dragging. */
+body:has(dialog.tl-panel[open], .toolbar-main-row.tl-sorting) .floating-toolbar .tool-hover-card {
+  display: none !important;
 }

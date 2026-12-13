@@ -1,3 +1,4 @@
+import { moveGroup, selectionIds } from '../../core/toolbar-groups';
 import { store } from '../../core/store';
 import { CONFIGURABLE_CUSTOM_TOOLS } from '../../core/toolbar-slots';
 import type { ToolType } from '../../core/types';
@@ -178,6 +179,10 @@ function library(anchor: HTMLElement, label: (id: string) => string, icons: Reco
 }
 
 function removeFavorite(id: string) {
+  if (selectionIds.includes(id)) {
+    if (id !== 'select') store.setToolbarGroups(moveGroup(store.toolbarGroups, id, 'select', 'join', true));
+    return;
+  }
   const profile = store.toolbarProfileName;
   const item = store.toolbarLayout.find((t) => t.id === id);
   if (!item?.visible) return;
@@ -193,33 +198,41 @@ function removeFavorite(id: string) {
   });
 }
 
-function favorite(el: HTMLElement, id: string, row: HTMLElement) {
-  const btn = el.matches('button') ? el : el.querySelector<HTMLElement>('.tool-btn')!;
-  el.dataset.favorite = id;
-  const reorder = (before: string[]) => {
-    const ids = store.toolbarLayout.map((i) => i.id);
-    const visible = new Set(before);
-    let n = 0;
-    store.setToolbarOrder(ids.map((v) => (visible.has(v) ? before[n++] : v)));
-  };
-  const items = () => Array.from(row.querySelectorAll<HTMLElement>('[data-favorite]'));
+export function syncGroupFaces(root: HTMLElement) {
+  root.querySelectorAll<HTMLElement>('.tl-stack').forEach((stack) => {
+    const nodes = Array.from(stack.querySelectorAll<HTMLElement>(':scope > [data-member]'));
+    const selected = nodes.find((n) => n.matches('.active') || n.querySelector('.tool-btn.active')) ?? nodes[0];
+    nodes.forEach((n) => n.classList.toggle('tl-folded', n !== selected));
+  });
+}
+
+function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDialogElement) {
+  const el = btn.closest<HTMLElement>('.tl-stack') ?? btn;
+  const single = !!menu || el.dataset.stack === 'select';
+  const items = () => Array.from(row.querySelectorAll<HTMLElement>('.tl-stack'));
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'Delete') {
       e.preventDefault();
       e.stopPropagation();
+      menu?.close();
       removeFavorite(id);
       return;
     }
     if (!e.altKey || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
-    const list = items().map((i) => i.dataset.favorite!);
-    const index = list.indexOf(id);
-    const to = index + (['ArrowLeft', 'ArrowUp'].includes(e.key) ? -1 : 1);
-    if (to < 0 || to >= list.length) return;
-    list.splice(index, 1);
-    list.splice(to, 0, id);
-    reorder(list);
+    const list = items().map((i) => i.dataset.stack!);
+    const index = list.indexOf(el.dataset.stack!);
+    const left = ['ArrowLeft', 'ArrowUp'].includes(e.key);
+    const to = index + (left ? -1 : 1);
+    if (!single && e.shiftKey && to >= 0 && to < list.length) {
+      store.setToolbarGroups(moveGroup(store.toolbarGroups, id, list[to], 'join'));
+    } else if (single) {
+      menu?.close();
+      store.setToolbarGroups(moveGroup(store.toolbarGroups, id, '', 'end', true));
+    } else if (to > 0 && to < list.length) {
+      store.setToolbarGroups(moveGroup(store.toolbarGroups, id, list[to], left ? 'before' : 'after'));
+    }
     const target = document.querySelector<HTMLElement>(`[data-favorite="${id}"]`);
     (target?.querySelector<HTMLElement>('button') ?? target)?.focus();
   });
@@ -227,6 +240,7 @@ function favorite(el: HTMLElement, id: string, row: HTMLElement) {
   btn.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (menu) return;
     if (!dragging)
       openContextMenu(e.clientX, e.clientY, [
         {
@@ -243,18 +257,17 @@ function favorite(el: HTMLElement, id: string, row: HTMLElement) {
     const abort = new AbortController(),
       opts = { signal: abort.signal, capture: true };
     const vertical = getComputedStyle(row).flexDirection === 'column';
-    const list = items(),
-      order = list.map((i) => i.dataset.favorite!);
-    const start = order.indexOf(id),
-      rects = list.map((i) => i.getBoundingClientRect());
-    let to = start,
-      over = false;
+    const list = items();
+    let drop: { target: string; action: 'before' | 'after' | 'join' | 'end' } | undefined;
+    let over = false;
+    const clear = () => list.forEach((n) => n.removeAttribute('data-drop'));
     const bin = document.createElement('div');
     const ghost = document.createElement('div');
     const begin = () => {
       if (!btn.isConnected) return;
       dragging = true;
-      btn.setPointerCapture?.(e.pointerId);
+      menu?.close();
+      row.setPointerCapture?.(e.pointerId);
       const rect = row.getBoundingClientRect();
       bin.className = 'tl-bin';
       bin.innerHTML = icon('trash', 20);
@@ -312,20 +325,34 @@ function favorite(el: HTMLElement, id: string, row: HTMLElement) {
           m.clientY > b.top - 8 &&
           m.clientY < b.bottom + 8;
         bin.classList.toggle('hot', over);
+        clear();
+        drop = undefined;
+        const box = row.getBoundingClientRect();
+        if (
+          over ||
+          m.clientX < box.left - 8 ||
+          m.clientX > box.right + 8 ||
+          m.clientY < box.top - 10 ||
+          m.clientY > box.bottom + 10
+        )
+          return;
         const axis = vertical ? m.clientY : m.clientX;
-        const dist = (r: DOMRect) => Math.abs(axis - (vertical ? r.top + r.height / 2 : r.left + r.width / 2));
-        to = rects.reduce((best, r, i) => (dist(r) < dist(rects[best]) ? i : best), start);
-        list.forEach((node, i) => {
-          const offset = i > start && i <= to ? -1 : i < start && i >= to ? 1 : 0;
-          const r = rects[i],
-            target = rects[i + offset];
-          node.style.translate =
-            i === start
-              ? vertical
-                ? '0 ' + dy + 'px'
-                : dx + 'px 0'
-              : target.left - r.left + 'px ' + (target.top - r.top) + 'px';
-        });
+        const rtl = !vertical && getComputedStyle(row).direction === 'rtl';
+        for (const node of list) {
+          const r = node.getBoundingClientRect();
+          let fraction = vertical ? (axis - r.top) / r.height : (axis - r.left) / r.width;
+          if (rtl) fraction = 1 - fraction;
+          if (fraction < -0.12 || fraction > 1.12) continue;
+          const target = node.dataset.stack!;
+          if (node === el && !single) return;
+          const action = fraction < 0.22 ? 'before' : fraction > 0.84 ? 'after' : 'join';
+          if (target === 'select' && action === 'before') return;
+          if (target === id && action === 'join') return;
+          drop = { target, action };
+          node.dataset.drop = action;
+          return;
+        }
+        drop = { target: '', action: 'end' };
       },
       opts
     );
@@ -339,7 +366,7 @@ function favorite(el: HTMLElement, id: string, row: HTMLElement) {
       ghost.remove();
       row.classList.remove('tl-sorting');
       el.classList.remove('tl-lift');
-      list.forEach((node) => node.style.removeProperty('translate'));
+      clear();
       event.stopImmediatePropagation();
       if (event.type !== 'pointerup' || !row.isConnected) return;
       const suppress = (ev: MouseEvent) => {
@@ -349,15 +376,12 @@ function favorite(el: HTMLElement, id: string, row: HTMLElement) {
       window.addEventListener('click', suppress, { capture: true, once: true });
       setTimeout(() => window.removeEventListener('click', suppress, true), 0);
       if (over) removeFavorite(id);
-      else if (start !== to) {
-        order.splice(start, 1);
-        order.splice(to, 0, id);
-        reorder(order);
-      }
+      else if (drop)
+        store.setToolbarGroups(moveGroup(store.toolbarGroups, id, drop.target, drop.action, single));
     };
     window.addEventListener('pointerup', end, opts);
     window.addEventListener('pointercancel', end, opts);
-    window.addEventListener('blur', end, opts);
+    window.addEventListener('blur', end, { signal: abort.signal });
     window.addEventListener(
       'keydown',
       (key) => {
@@ -398,7 +422,7 @@ export function setupToolLibrary(
     return b;
   };
   const nav = row.querySelector('.toolbar-fixed-nav')!;
-  if (!row.querySelector('.toolbar-scroll-area > *')) row.classList.add('tl-empty');
+
   const name = store.toolbarProfileName;
   const profile = add(
     nav,
@@ -408,27 +432,93 @@ export function setupToolLibrary(
     profiles
   );
   nav.prepend(profile);
-  add(nav, 'tl-variants', tr('Selection options', 'گزینه‌های انتخاب'), icon('chevronDown', 13), (b) => {
-    const d = panel(
-      b,
-      tr('Selection', 'انتخاب'),
-      `<div class="tl-list">${['select', 'lasso', 'text'].map((key, i) => `<button data-pick="${key}" ${i === 1 && store.isActiveDocumentReadOnly ? 'disabled' : ''}>${icon(key, 17)}${i === 2 ? tr('Text select', 'انتخاب متن') : esc(label(key))}</button>`).join('')}</div>`
-    );
-    d.querySelectorAll<HTMLButtonElement>('[data-pick]').forEach(
-      (item) =>
-        (item.onclick = () => {
-          d.close();
-          store.clearSelection();
-          store.setActiveTool(item.dataset.pick === 'lasso' ? 'lasso' : 'select', item.dataset.pick === 'text');
-        })
-    );
+  const area = row.querySelector<HTMLElement>('.toolbar-scroll-area')!;
+  const nodes = new Map<string, HTMLElement>();
+  const buttons = new Map<string, HTMLButtonElement>();
+  const text = document.createElement('button');
+  text.type = 'button';
+  text.className = 'tool-btn' + (store.textOnlySelection ? ' active' : '');
+  text.dataset.tool = 'text-select';
+  text.title = tr('Text select', 'انتخاب متن');
+  text.innerHTML = icon('text', 18);
+  text.onclick = () => {
+    store.clearSelection();
+    store.setActiveTool('select', true);
+  };
+  area.append(text);
+  row.querySelectorAll<HTMLButtonElement>('.tool-btn[data-tool]').forEach((btn) => {
+    const id = btn.dataset.slotId || btn.dataset.tool!;
+    btn.setAttribute('aria-label', btn.title || label(id));
+    if (id === 'hand') return;
+    buttons.set(id, btn);
+    nodes.set(id, btn.closest<HTMLElement>('[data-wrapper-key]') ?? btn);
   });
+  function openGroup(anchor: HTMLElement, members: string[]) {
+    const title = members.includes('select') ? tr('Selection', 'انتخاب') : tr('Tool group', 'گروه ابزارها');
+    const d = panel(anchor, title, '<div class="tl-list"></div>');
+    const list = d.querySelector('.tl-list')!;
+    for (const id of members) {
+      const source = buttons.get(id)!;
+      const option = document.createElement('button');
+      option.dataset.pick = id;
+      option.disabled = source.disabled;
+      option.setAttribute('aria-pressed', String(source.classList.contains('active')));
+      const svg = source.querySelector('svg');
+      if (svg) option.append(svg.cloneNode(true));
+      const name = document.createElement('span');
+      name.textContent = source.title || label(id);
+      option.append(name);
+      option.onclick = () => {
+        d.close();
+        source.click();
+      };
+      list.append(option);
+      if (id !== 'select') {
+        option.title = tr('Drag onto the toolbar to separate', 'برای جدا کردن روی نوار ابزار بکشید');
+        option.insertAdjacentHTML('beforeend', '<span class="tl-grip" aria-hidden="true">⠿</span>');
+        favorite(option, id, row, d);
+      }
+    }
+    d.style.left =
+      Math.max(8, Math.min(anchor.getBoundingClientRect().left, innerWidth - d.offsetWidth - 8)) + 'px';
+    const a = anchor.getBoundingClientRect();
+    d.style.top =
+      Math.max(
+        8,
+        Math.min(
+          innerHeight - d.offsetHeight - 8,
+          a.bottom + 12 + d.offsetHeight < innerHeight ? a.bottom + 12 : a.top - d.offsetHeight - 12
+        )
+      ) + 'px';
+    list.querySelector('button')?.focus();
+  }
+  for (const group of store.toolbarGroups) {
+    const members = group.filter((id) => nodes.has(id));
+    if (!members.length) continue;
+    const stack = document.createElement('div');
+    stack.className = 'tl-stack';
+    stack.dataset.stack = members[0];
+    const pinned = members.includes('select');
+    (pinned ? nav : area).append(stack);
+    for (const id of members) {
+      const node = nodes.get(id)!;
+      node.dataset.member = id;
+      stack.append(node);
+      if (id !== 'select') {
+        node.dataset.favorite = id;
+        favorite(buttons.get(id)!, id, row);
+      }
+    }
+    if (members.length > 1)
+      add(
+        stack,
+        'tl-variants',
+        pinned ? tr('Selection options', 'گزینه‌های انتخاب') : tr('Tool group', 'گروه ابزارها'),
+        icon('chevronDown', 13),
+        (b) => openGroup(b, members)
+      );
+  }
+  syncGroupFaces(row);
+  row.classList.toggle('tl-empty', !area.children.length);
   add(row, 'tl-add', tr('Add tool', 'افزودن ابزار'), icon('plus', 19), (b) => library(b, label, icons));
-  row
-    .querySelectorAll<HTMLElement>('.tool-btn')
-    .forEach((btn) => btn.setAttribute('aria-label', btn.title || label(btn.dataset.tool!)));
-  row.querySelectorAll<HTMLElement>('.toolbar-scroll-area > *').forEach((el) => {
-    const btn = el.matches('button') ? el : el.querySelector<HTMLElement>('.tool-btn');
-    if (btn?.dataset.tool) favorite(el, btn.dataset.slotId || btn.dataset.tool, row);
-  });
 }

@@ -7,7 +7,7 @@
  * — plus a dedicated Tool Name input at the top of every tool modal.
  */
 
-import { inkPreview, syncInkPreview } from './ink-preview';
+import { inkPreview, syncInkPreview, pressureRow } from './ink-preview';
 import { penModeMarkup, bindPenModes, syncPenModes } from './pen-modes';
 import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
@@ -329,8 +329,8 @@ export function openCustomToolConfigModal(
     if (tool === 'pen') {
       const penWidths = [1, 2, 4, 8];
       return `
-        ${penModeMarkup(draft)}
         ${inkPreview('pen')}
+              ${penModeMarkup(draft)}
 
         <div class="gn-section">
           <div class="gn-tile-grid cols-4" role="group" aria-label="${tr('Drawing cursor', 'نشانگر قلم')}">
@@ -505,7 +505,8 @@ export function openCustomToolConfigModal(
               )
               .join('')}
           </div>
-          <button type="button" class="gn-setting-row" data-m-hl-straight aria-pressed="${!!draft.highlighterStraightLine}">
+          ${pressureRow()}
+              <button type="button" class="gn-setting-row" data-m-hl-straight aria-pressed="${!!draft.highlighterStraightLine}">
             <span class="gn-setting-label">
               ${getIconSvg('lineStraight', 16)}
               <span>${tr('Draw Straight Line', 'رسم خط مستقیم خودکار')}</span>
@@ -1420,6 +1421,10 @@ export function openCustomToolConfigModal(
       syncLivePreviewAndMeta();
     });
 
+    overlay.querySelector('[data-hl-pressure]')?.addEventListener('click', () => {
+      draft.highlighterPressureEnabled = draft.highlighterPressureEnabled === false;
+      syncLivePreviewAndMeta();
+    });
     // Highlighter controls
     overlay.querySelectorAll<HTMLElement>('[data-m-hl-tip]').forEach((btn) => {
       btn.addEventListener('click', () => {

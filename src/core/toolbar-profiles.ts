@@ -1,3 +1,4 @@
+import { toolbarGroups } from './toolbar-groups';
 import { DEFAULT_TOOLBAR_ORDER } from './types';
 import {
   CONFIGURABLE_CUSTOM_TOOLS,
@@ -9,6 +10,7 @@ import {
 export interface ToolbarProfile {
   name: string;
   layout: PersistedToolbarState;
+  groups?: string[][];
 }
 export const pinnedTools = ['hand', 'select'];
 export const initialHidden = () => DEFAULT_TOOLBAR_ORDER.filter((id) => !pinnedTools.includes(id));
@@ -23,24 +25,25 @@ export function profileName(value: unknown) {
 export function readToolbarProfiles(raw: string | null) {
   const current = parsePersistedToolbarState(raw);
   if (!current || !raw) return;
-  const { name, others } = JSON.parse(raw);
+  const { name, others, groups } = JSON.parse(raw);
   const profiles: ToolbarProfile[] = [
-    { name: typeof name === 'string' && name.trim() ? name : 'Default', layout: current },
+    { name: typeof name === 'string' && name.trim() ? name : 'Default', layout: current, groups },
   ];
   if (Array.isArray(others))
     for (const entry of others) {
       if (typeof entry?.name !== 'string' || !entry.name.trim() || profiles.some((p) => p.name === entry.name))
         continue;
       const layout = parsePersistedToolbarState(JSON.stringify(entry.layout));
-      if (layout) profiles.push({ name: entry.name, layout });
+      if (layout) profiles.push({ name: entry.name, layout, groups: entry.groups });
     }
   return profiles;
 }
 
-export function exportProfile({ name, layout }: ToolbarProfile) {
+export function exportProfile({ name, layout, groups }: ToolbarProfile) {
   return JSON.stringify(
     {
       version: 1,
+      groups,
       name,
       tools: layout.order.filter((id) => !layout.hidden.includes(id)),
       customSlots: layout.customSlots.filter((slot) => !layout.hidden.includes(slot.id)),
@@ -149,5 +152,6 @@ export function importProfile(raw: string): ToolbarProfile {
   }
   const visible = new Set(order);
   parsed.hidden = parsed.order.filter((id) => !pinnedTools.includes(id) && !visible.has(id));
-  return { name, layout: parsed };
+  const groups = toolbarGroups(order, data.groups, true);
+  return { name, layout: parsed, groups };
 }

@@ -3,6 +3,7 @@
  * Ultra-fast event-driven store with zero framework overhead.
  */
 
+import { toolbarGroups, selectionIds } from './toolbar-groups';
 import { highlighterPressure } from './pen-modes';
 import { recordOpen } from './recent-opens';
 import { initialHidden, pinnedTools, profileName, readToolbarProfiles, importProfile, exportProfile, type ToolbarProfile } from './toolbar-profiles';
@@ -1449,6 +1450,27 @@ class StateStore {
 
   // Toolbar customization
   public textOnlySelection = false;
+  private _groups?: string[][];
+  private _groupRevision = 0;
+  get toolbarGroupRevision() { return this._groupRevision; }
+
+  get toolbarGroups() {
+    const hidden = new Set(this._toolbarHidden);
+    return toolbarGroups(this._toolbarOrder.filter(id => !hidden.has(id)), this._groups);
+  }
+
+  public setToolbarGroups(groups: string[][]) {
+    const visible = this.toolbarLayout.filter(t => t.visible).map(t => t.id);
+    this._groups = toolbarGroups(visible, groups, true);
+    const order = this._groups.flat().filter(id => !selectionIds.includes(id));
+    const moved = new Set(order);
+    let index = 0;
+    this._toolbarOrder = this._toolbarOrder.map(id => moved.has(id) ? order[index++] : id);
+    this._groupRevision++;
+    this.persistToolbarLayout();
+    this.notify();
+  }
+
   private _profileName = 'Default';
   private _otherProfiles: ToolbarProfile[] = [];
   get toolbarProfileName() {
@@ -1460,6 +1482,7 @@ class StateStore {
   private currentProfile(): ToolbarProfile {
     return {
       name: this._profileName,
+      groups: this.toolbarGroups,
       layout: {
         order: this._toolbarOrder,
         hidden: this._toolbarHidden,
@@ -1468,7 +1491,8 @@ class StateStore {
       },
     };
   }
-  private loadProfile({ name, layout }: ToolbarProfile) {
+  private loadProfile({ name, layout, groups }: ToolbarProfile) {
+    this._groups = groups;
     this._profileName = name;
     this._toolbarOrder = layout.order;
     this._toolbarHidden = layout.hidden.filter((id) => !pinnedTools.includes(id));
@@ -1551,6 +1575,7 @@ class StateStore {
           JSON.stringify({
             name: this._profileName,
             others: this._otherProfiles,
+            groups: this.toolbarGroups,
             order: this._toolbarOrder,
             hidden: this._toolbarHidden,
             customSlots: this._customToolbarSlots,
@@ -1566,6 +1591,12 @@ class StateStore {
   public setToolbarOrder(ids: string[]) {
     const customIds = this._customToolbarSlots.map((s) => s.id);
     this._toolbarOrder = normalizeToolbarOrder(ids, customIds);
+    if (this._groups) {
+      const [nav, ...rest] = this.toolbarGroups;
+      const rank = (group: string[]) => this._toolbarOrder.indexOf(group[0]);
+      this._groups = [nav, ...rest.sort((a, b) => rank(a) - rank(b))];
+      this._groupRevision++;
+    }
     this.persistToolbarLayout();
     this.notify();
   }
@@ -1669,6 +1700,8 @@ class StateStore {
     }
     this._customToolbarSlots = [];
     this._toolbarOrder = [...DEFAULT_TOOLBAR_ORDER];
+    this._groups = undefined;
+    this._groupRevision++;
     this._toolbarHidden = initialHidden();
     this._activeTool = 'hand';
     this.textOnlySelection = false;

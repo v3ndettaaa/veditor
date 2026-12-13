@@ -87,6 +87,7 @@ export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
         'highlighterOpacity',
         'highlighterBlendMode',
         'highlighterStraightLine',
+        'highlighterPressureEnabled',
         'highlighterTipShape',
         'highlighterCursor',
       ];

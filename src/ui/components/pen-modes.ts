@@ -24,12 +24,29 @@ export function penModeMarkup(s: ToolSettings) {
   const active = modeOf(s);
   const choices = modes();
   const opacity = Math.round((s.penOpacity ?? 1) * 100);
-  return `<div class="tl-pen">
-    <div class="tl-mode" role="group" aria-label="${tr('Pen mode', 'نوع قلم')}">
-      ${choices.map(([id, title, hint]) => `<button type="button" data-pen-mode="${id}" title="${hint}" aria-pressed="${id === active}">${title}</button>`).join('')}
+  const samples = {
+    basic:
+      '<path d="M2 13 Q7 2 13 9 T26 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+    pressure: '<path d="M1 14Q6 -3 15 7Q21 14 27 3Q22 19 12 10Q6 5 1 14Z"/>',
+    calligraphy: '<path d="M1 12L9 3L18 11L27 3L18 16L9 8L1 16Z"/>',
+  };
+  return `<div class="tl-pen gn-section">
+    <div class="gn-tile-grid cols-3" role="group" aria-label="${tr('Pen mode', 'نوع قلم')}">
+      ${choices
+        .map(
+          ([
+            id,
+            title,
+            hint,
+          ]) => `<button type="button" class="gn-icon-tile ${id === active ? 'active' : ''}" data-pen-mode="${id}" title="${hint}" aria-pressed="${id === active}">
+        <span class="gn-tile-icon"><svg width="28" height="20" viewBox="0 0 28 18" aria-hidden="true" fill="currentColor">${samples[id]}</svg></span>
+        <span class="gn-tile-label">${title}</span></button>`
+        )
+        .join('')}
     </div>
-    <small>${choices.find(([id]) => id === active)?.[2] ?? ''}</small>
-    <label>${tr('Opacity', 'کدری')}<input class="gn-range-slider" dir="ltr" type="range" min="5" max="100" value="${opacity}"><output>${opacity}%</output></label>
+    <div class="gn-section-header"><span class="gn-section-label">${tr('Opacity', 'کدری')}</span>
+    <output class="gn-card-meta">${opacity}%</output></div>
+    <div class="gn-slider-wrap"><input class="gn-range-slider" dir="ltr" type="range" aria-label="${tr('Opacity', 'کدری')}" min="5" max="100" value="${opacity}"></div>
   </div>`;
 }
 export function bindPenModes(
@@ -65,7 +82,7 @@ export function syncPenModes(root: HTMLElement, s: ToolSettings) {
     pane.querySelectorAll<HTMLButtonElement>('[data-pen-mode]').forEach((btn) => {
       const selected = btn.dataset.penMode === active;
       btn.setAttribute('aria-pressed', String(selected));
-      if (selected) pane.querySelector('small')!.textContent = btn.title;
+      btn.classList.toggle('active', selected);
     });
   }
 }

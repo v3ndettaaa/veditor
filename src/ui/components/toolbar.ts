@@ -5,9 +5,9 @@
  * In-place DOM updates ensure clicking swatches, sliders, or tiles never closes the popup.
  */
 
-import { inkPreview, syncInkPreview } from './ink-preview';
+import { inkPreview, syncInkPreview, pressureRow } from './ink-preview';
 import { penModeMarkup, bindPenModes, syncPenModes } from './pen-modes';
-import { setupToolLibrary } from './tool-library';
+import { setupToolLibrary, syncGroupFaces } from './tool-library';
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
 import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
@@ -276,7 +276,7 @@ export class ToolbarComponent {
   }
 
   private getStructuralLayoutKey(): string {
-    return store.toolbarProfileName + ':' + store.textOnlySelection + JSON.stringify(
+    return store.toolbarGroupRevision + ':' + store.toolbarProfileName + ':' + store.textOnlySelection + JSON.stringify(
       store.toolbarLayout.map(l => ({
         id: l.id,
         visible: l.visible,
@@ -358,18 +358,15 @@ export class ToolbarComponent {
         btn.classList.toggle('active', store.rulerOpen);
         return;
       }
-      if(rawTool==='select'){
-        const icon=activeTool==='lasso'?'lasso':store.textOnlySelection?'text':'select';
-        btn.innerHTML=getIconSvg(icon);
-        btn.title=store.textOnlySelection?tr('Text select','انتخاب متن'):getToolShortLabel(icon);
-        btn.setAttribute('aria-label',btn.title);
-      }
-      const isMatch =
-        !activeSlotId &&
-        (rawTool === activeTool || (rawTool==='select' && activeTool==='lasso') || (rawTool === 'measure-distance' && isMeasureActive));
+      const isMatch = !activeSlotId && (
+        (rawTool === activeTool && !store.textOnlySelection) ||
+        (rawTool === 'text-select' && store.textOnlySelection) ||
+        (rawTool === 'measure-distance' && isMeasureActive)
+      );
       btn.classList.toggle('active', isMatch);
     });
 
+    syncGroupFaces(this._container);
     // Tool switched without a click (shortcut/canvas): drop any focus ring
     // stranded on a now-inactive button — the highlight must follow the
     // active tool, not whichever button was last clicked.
@@ -826,8 +823,8 @@ export class ToolbarComponent {
         <div class="toolbar-scroll-area">
         <!-- Selection Tool -->
         <div class="tool-btn-wrapper ${this._pinnedKey === 'select' ? 'is-pinned' : ''}" data-wrapper-key="select" data-wrapper-tool="select">
-          <button class="tool-btn ${!activeSlotId && (activeTool === 'select'||activeTool==='lasso') ? 'active' : ''}" data-tool="select" title="${store.textOnlySelection?tr('Text select','انتخاب متن'):activeTool==='lasso'?getToolShortLabel('lasso'):t('tools.select')}">
-            ${getIconSvg(store.textOnlySelection?'text':activeTool==='lasso'?'lasso':'select')}
+          <button class="tool-btn ${activeTool === 'select' && !store.textOnlySelection ? 'active' : ''}" data-tool="select" title="${t('tools.select')}">
+            ${getIconSvg('select')}
           </button>
           ${selectedIds.length > 0 ? `
             <div class="tool-hover-card gn-popover gn-popover-compact" data-popover-for="select">
@@ -872,8 +869,8 @@ export class ToolbarComponent {
                 <span class="gn-card-meta pen-meta-badge">${s.penWidth}px</span>
               </div>
 
-              ${penModeMarkup(s)}
               ${inkPreview('pen')}
+              ${penModeMarkup(s)}
 
               <!-- Cursor Mode Visual Icon Tiles (replaces plain text buttons) -->
               <div class="gn-section">
@@ -1072,7 +1069,8 @@ export class ToolbarComponent {
                 </div>
 
                 <!-- Goodnotes Toggle Switch Row for Straight Line -->
-                <button type="button" class="gn-setting-row" data-hl-straight-toggle aria-pressed="${!!s.highlighterStraightLine}">
+                ${pressureRow()}
+              <button type="button" class="gn-setting-row" data-hl-straight-toggle aria-pressed="${!!s.highlighterStraightLine}">
                   <span class="gn-setting-label">
                     ${getIconSvg('lineStraight', 16)}
                     <span>${tr('Draw Straight Line', 'رسم خط مستقیم خودکار')}</span>
@@ -1570,6 +1568,9 @@ export class ToolbarComponent {
 
     this.bindEvents(s);
     bindPenModes(this._container);
+    this._container.querySelector('[data-hl-pressure]')?.addEventListener('click', () => {
+      store.updateToolSettings({ highlighterPressureEnabled: store.toolSettings.highlighterPressureEnabled === false });
+    });
     syncInkPreview(this._container, s, 'highlighter');
     this.applyCustomLayout();
     const row=this._container.querySelector<HTMLElement>('.toolbar-main-row');
@@ -1590,7 +1591,7 @@ export class ToolbarComponent {
     if (store.isActiveDocumentReadOnly) {
       this._container.querySelectorAll<HTMLButtonElement>('.tool-btn').forEach(btn => {
         const rawTool = btn.getAttribute('data-tool');
-        const isAllowed = !btn.hasAttribute('data-slot-id') && (rawTool === 'select' || rawTool === 'hand');
+        const isAllowed = !btn.hasAttribute('data-slot-id') && (rawTool === 'select' || rawTool === 'text-select' || rawTool === 'hand');
         if (!isAllowed) {
           btn.disabled = true;
           btn.setAttribute('aria-disabled', 'true');
@@ -1633,7 +1634,7 @@ export class ToolbarComponent {
       if (id && !byId.has(id)) byId.set(id, el);
     }
 
-    const shown = layout.filter(l => l.visible && l.id !== 'lasso');
+    const shown = layout.filter(l => l.visible || l.id === 'lasso');
     const shownIds = new Set(shown.map(l => l.id));
 
     // Preserve canonical popover cards of hidden built-in tools inside .toolbar-popover-bank
