@@ -1,0 +1,4 @@
+# Optional for local Linux desktops where the Huion event nodes are unreadable.
+# Only grant the active seat user access to this model's pen and pad, never its keyboard.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="256c", ATTRS{id/product}=="0064", ATTRS{name}=="*[Hh]610[Xx] Pen", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="256c", ATTRS{id/product}=="0064", ATTRS{name}=="*[Hh]610[Xx] Pad", TAG+="uaccess"

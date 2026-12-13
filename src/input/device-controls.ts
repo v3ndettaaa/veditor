@@ -47,6 +47,14 @@ class DeviceControls {
     this.padReady = undefined;
     if (enabled) {
       this.unwatchPad = bridge.onHuionPad((key, down) => {
+        if (key === -3) {
+          if (!down) for (const source of ['pen:1', 'pen:2']) this.switchEvent(source, 'linux', false, true);
+          return;
+        }
+        if (key === -1 || key === -2) {
+          this.switchEvent('pen:' + -key, 'linux', down);
+          return;
+        }
         if (key === 0) {
           for (let i = 1; i <= 8; i++) this.gestures.up('huion:' + i, true);
           this.padReady = down;
@@ -64,7 +72,32 @@ class DeviceControls {
   private bindings = new Map<string, Binding>();
   private events?: AbortController;
   private monitor?: Monitor;
+  // One physical switch may be reported by three paths. Keep a hold active
+  // until the last reporting path releases it, including during calibration.
+  private held = new Map<string, Set<string>>();
+  private switchEvent(source: string, channel: string, down: boolean, cancelled = false) {
+    const channels = this.held.get(source);
+    if (!down) {
+      if (channels?.delete(channel) && !channels.size) {
+        this.held.delete(source);
+        this.gestures.up(source, cancelled);
+      }
+      return false;
+    }
+    if (channels) {
+      channels.add(channel);
+      return this.monitor ? this.monitor.learning : this.bindings.has(source);
+    }
+    if (!document.hasFocus()) return false;
+    const handled = this.press(source);
+    if (handled || this.monitor) this.held.set(source, new Set([channel]));
+    return handled;
+  }
   private reader = new ButtonReader((source, down, cancelled) => {
+    if (source.startsWith('pen:')) {
+      this.switchEvent(source, 'hid', down, cancelled);
+      return;
+    }
     if (!down) this.gestures.up(source, cancelled);
     else if (document.hasFocus()) this.press(source);
   });
@@ -98,6 +131,7 @@ class DeviceControls {
 
   private clear = () => {
     this.gestures.cancel();
+    this.held.clear();
     this.keys.clear();
     this.pointers.clear();
     this.tipContacts.clear();
@@ -142,9 +176,18 @@ class DeviceControls {
     this.syncPad(
       h610 &&
         ((!!this.monitor && this.prefs.kind === 'tablet') ||
+          this.bindings.has('pen:1') ||
+          this.bindings.has('pen:2') ||
           [...this.bindings.keys()].some((s) => s.startsWith('huion:')))
     );
-    pointerHandler.mappedEraserButton = this.bindings.has('pen:5');
+    const lowerAsEraser =
+      h610 &&
+      !tablet.layout.eraser &&
+      !this.bindings.has('pen:5') &&
+      tablet.bindings.pen1?.source !== 'pen:5' &&
+      tablet.bindings.pen2?.source !== 'pen:5';
+    pointerHandler.mappedEraserButton =
+      this.bindings.has('pen:5') || (lowerAsEraser && this.bindings.has('pen:1'));
     this.reader.sync(ids);
     if (!this.bindings.size && !this.monitor) return;
 
@@ -199,7 +242,24 @@ class DeviceControls {
       );
     }
     if (this.monitor || sources.some((s) => s.startsWith('mouse:') || s.startsWith('pen:'))) {
+      let lastRightPen = -Infinity;
       const pointer = (e: PointerEvent) => {
+        // Some Linux compositors report hover switches only in the buttons mask.
+        if (h610 && e.pointerType === 'pen' && e.type === 'pointermove' && e.button < 0) {
+          if (!(e.buttons & (lowerAsEraser ? 38 : 6)) && !this.held.size) return;
+          for (const button of [1, 2]) {
+            const id = e.pointerId + ':' + button;
+            const source = 'pen:' + button;
+            const down = !!(e.buttons & (button === 1 ? (lowerAsEraser ? 36 : 4) : 2));
+            if (down === !!this.held.get(source)?.has(id)) continue;
+            if (down && !this.monitor && !onCanvas(e)) continue;
+            if (this.switchEvent(source, id, down)) {
+              this.pointers.set(id, source);
+              if (button === 2) lastRightPen = performance.now();
+            } else if (!down) this.pointers.delete(id);
+          }
+          return;
+        }
         if (e.button < 0 || e.pointerType === 'touch') return;
         // While a mapped barrel button is held the browser reports tip contact
         // as a chord, not a new pointerdown. Route just the two transitions
@@ -242,11 +302,23 @@ class DeviceControls {
             return;
           }
         }
-        const id = e.pointerId + ':' + e.button;
+        // PW100 has no inverted eraser. Some drivers expose the lower
+        // rocker as button 5. Explicitly learned inputs still take priority.
+        const button = lowerAsEraser && e.pointerType === 'pen' && e.button === 5 ? 1 : e.button;
+        const id = e.pointerId + ':' + button;
         // Pointer Events deliver extra button transitions as pointermove.
         const mask = [1, 4, 2, 8, 16, 32][e.button] ?? 0;
         if (e.type === 'pointerup' || (e.type === 'pointermove' && !(e.buttons & mask))) {
           const source = this.pointers.get(id);
+          if (h610 && e.pointerType === 'pen' && (button === 1 || button === 2)) {
+            this.switchEvent('pen:' + button, id, false);
+            if (source) {
+              if (e.button === 2) lastRightPen = performance.now();
+              this.pointers.delete(id);
+              consume(e);
+            }
+            return;
+          }
           if (source) {
             this.pointers.delete(id);
             consume(e);
@@ -266,8 +338,10 @@ class DeviceControls {
           )
             return;
         } else if (!onCanvas(e)) return;
-        const source = e.pointerType === 'eraser' ? 'pen:5' : e.pointerType + ':' + e.button;
-        if (this.press(source)) {
+        const source = e.pointerType === 'eraser' ? 'pen:5' : e.pointerType + ':' + button;
+        const barrel = h610 && (source === 'pen:1' || source === 'pen:2');
+        if (barrel ? this.switchEvent(source, id, true) : this.press(source)) {
+          if (source === 'pen:2') lastRightPen = performance.now();
           consume(e);
           this.pointers.set(id, source);
         }
@@ -279,6 +353,9 @@ class DeviceControls {
         'pointercancel',
         (e) => {
           this.tipContacts.delete(e.pointerId);
+          if (h610)
+            for (const button of [1, 2])
+              this.switchEvent('pen:' + button, e.pointerId + ':' + button, false, true);
           for (const [id, source] of this.pointers)
             if (id.startsWith(e.pointerId + ':')) {
               this.gestures.up(source, true);
@@ -293,6 +370,13 @@ class DeviceControls {
           (e) => {
             if (this.monitor || !onCanvas(e) || (e as PointerEvent).pointerType === 'touch') return;
             const kind = (e as PointerEvent).pointerType || 'mouse';
+            if (
+              h610 &&
+              type === 'contextmenu' &&
+              this.bindings.has('pen:2') &&
+              (this.held.has('pen:2') || performance.now() - lastRightPen < 300)
+            )
+              return consume(e);
             if (this.bindings.has(kind + ':' + e.button)) consume(e);
           },
           opts

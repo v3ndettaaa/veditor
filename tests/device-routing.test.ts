@@ -12,6 +12,7 @@ vi.mock('../src/input/device-actions', () => ({ performAction: vi.fn() }));
 afterEach(() => {
   deviceControls.prefs = defaults();
   deviceControls.watch();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -72,7 +73,7 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
       pointerType: 'pen',
       pointerId: 1,
       button,
-      buttons: down ? (button === 2 ? 2 : 4) : 0,
+      buttons: down ? (button === 2 ? 2 : button === 5 ? 32 : 4) : 0,
     });
     Object.defineProperty(event, 'target', { value: canvas });
     win.dispatchEvent(event);
@@ -86,5 +87,61 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
   hid(4);
   pointer(1, false);
   hid(0);
-  expect(vi.mocked(performAction).mock.calls.map(([action]) => action)).toEqual(['redo', 'undo', 'eraser']);
+  expect(vi.mocked(performAction).mock.calls.map(([action]) => action)).toEqual(['redo', 'eraser', 'undo']);
+
+  vi.useFakeTimers();
+  const release = vi.fn();
+  vi.mocked(performAction).mockClear().mockReturnValueOnce(release);
+  p.bindings = { pen2: { hold: 'highlighter' }, pen1: { tap: 'undo' } };
+  deviceControls.watch();
+  pad(-2, true);
+  pointer(2, true);
+  pointer(2, false);
+  vi.advanceTimersByTime(379);
+  expect(performAction).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(performAction).toHaveBeenCalledWith('highlighter', true);
+  const context = Object.assign(new Event('contextmenu', { cancelable: true }), {
+    button: 2,
+    pointerType: 'mouse',
+  });
+  Object.defineProperty(context, 'target', { value: canvas });
+  win.dispatchEvent(context);
+  expect(context.defaultPrevented).toBe(true);
+  pad(-2, false);
+  expect(release).toHaveBeenCalledOnce();
+  for (const buttons of [4, 4, 0]) {
+    const move = Object.assign(new Event('pointermove'), {
+      button: -1,
+      pointerType: 'pen',
+      pointerId: 1,
+      buttons,
+    });
+    Object.defineProperty(move, 'target', { value: canvas });
+    win.dispatchEvent(move);
+  }
+  expect(vi.mocked(performAction).mock.calls).toEqual([
+    ['highlighter', true],
+    ['undo', false],
+  ]);
+  pointer(5, true);
+  pointer(5, false);
+  expect(performAction).toHaveBeenCalledTimes(3);
+  expect(performAction).toHaveBeenLastCalledWith('undo', false);
+  const received = vi.fn();
+  deviceControls.watch({ learning: false, receive: received, cancel: vi.fn() });
+  pad(-1, true);
+  pointerMonitor(1, true);
+  pointerMonitor(1, false);
+  pad(-1, false);
+  expect(received.mock.calls).toEqual([['pen:1']]);
+  function pointerMonitor(button: number, down: boolean) {
+    const e = Object.assign(new Event(down ? 'pointerdown' : 'pointerup'), {
+      pointerType: 'pen',
+      pointerId: 1,
+      button,
+      buttons: down ? 4 : 0,
+    });
+    win.dispatchEvent(e);
+  }
 });

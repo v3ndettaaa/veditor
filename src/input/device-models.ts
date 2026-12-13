@@ -170,6 +170,14 @@ export function sourceOf(p: Profile, c: Control) {
   // can still carry the raw report-8 bit for the same physical switch.
   if (p.model === 'H610X' && learned && p.hardware?.interfaces.some((id) => learned === 'hid:' + id + ':8:1'))
     return 'pen:2';
+  // PW100 on the H610X: the upper rocker sends right-click, the
+  // switch nearest the nib sends middle-click. Preserve explicit calibration.
+  if (p.model === 'H610X' && !learned && (c.id === 'pen1' || c.id === 'pen2')) {
+    const other = p.bindings[c.id === 'pen1' ? 'pen2' : 'pen1']?.source;
+    if (other === 'pen:1') return 'pen:2';
+    if (other === 'pen:2') return 'pen:1';
+    return c.id === 'pen1' ? 'pen:1' : 'pen:2';
+  }
   if (p.model === 'H610X' && /^pad[1-8]$/.test(c.id) && !learned && !p.hardware?.sources[c.id]) {
     const bridge = getElectronBridge();
     if (bridge?.platform === 'linux' && bridge.watchHuionPad) return 'huion:' + c.id.slice(3);

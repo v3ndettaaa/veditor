@@ -33,3 +33,31 @@ test('decodes all eight keys across partial reads and ignores repeats and unrela
     ]).flat()
   );
 });
+
+test('reads only the H610X pen switches, ignoring tip, pressure, motion and repeat', () => {
+  assert.ok(matchesPad('Huion TabletH610x Pen', '256c', '0064', true));
+  assert.equal(matchesPad('Huion TabletH610x Keyboard', '256c', '0064', true), false);
+  const events = [];
+  const decode = decodePad((...e) => events.push(e), true);
+  for (const [type, code] of [
+    [3, 0],
+    [3, 24],
+    [1, 0x14a],
+    [1, 0x14b],
+    [1, 0x14c],
+  ]) {
+    for (const value of [1, 2, 0]) {
+      const data = Buffer.alloc(24);
+      data.writeUInt16LE(type, 16);
+      data.writeUInt16LE(code, 18);
+      data.writeInt32LE(value, 20);
+      decode(data);
+    }
+  }
+  assert.deepEqual(events, [
+    [-2, true],
+    [-2, false],
+    [-1, true],
+    [-1, false],
+  ]);
+});
