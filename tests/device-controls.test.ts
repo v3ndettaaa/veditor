@@ -9,7 +9,8 @@ import {
   readPrefs,
 } from '../src/input/device-models';
 import { DeviceGestures } from '../src/input/device-gestures';
-import { buttonBits, ButtonReader, deviceId } from '../src/input/device-hid';
+import { buttonBits, ButtonReader, deviceId, type Device } from '../src/input/device-hid';
+import { describeDevice, selectDevice } from '../src/input/device-discovery';
 import { deviceDrawing } from '../src/ui/components/device-drawing';
 
 describe('Device identification and layouts', () => {
@@ -17,9 +18,62 @@ describe('Device identification and layouts', () => {
     const shared = { vendorId: 0x256c, productId: 0x006d, productName: 'HUION tablet' };
     expect(matchModel(shared)).toBeUndefined();
     expect(matchModel({ ...shared, productName: 'Huion Tablet_H640P Pad' })?.keys).toBe(6);
-    expect(matchModel({ ...shared, productName: 'H420X' })).toBeUndefined();
+    expect(matchModel({ ...shared, productName: 'H420X' })?.id).toBe('H420X');
+    expect(matchModel({ ...shared, productName: 'H420XL' })).toBeUndefined();
     expect(matchModel({ vendorId: 0x056a, productId: 0x037a, productName: '' })?.keys).toBe(0);
     expect(matchModel({ vendorId: 0x28bd, productId: 0x0905, productName: '' })?.keys).toBe(8);
+  });
+
+  function huion(productName: string, usages: number[] = []) {
+    return {
+      vendorId: 0x256c,
+      productId: 0x0064,
+      productName,
+      collections: [
+        {
+          inputReports: [{ reportId: 3, items: [{ reportSize: 1, reportCount: usages.length, usages }] }],
+        },
+      ],
+    } as unknown as Device;
+  }
+
+  it.each(['Huion TabletH610x', 'Huion TabletH610x (256c:0064)', 'HUION_T212', 'HUION_T229'])(
+    'identifies %s even behind a mouse interface',
+    (productName) => {
+      const d = describeDevice([huion('Mouse'), huion(productName, [0xd0045])], 'mouse');
+      expect(d.model.id).toBe('H610X');
+      expect(d.hardware.name).toBe(productName);
+      expect(d.hardware.layout).toMatchObject({ keys: 8, edge: 'left', barrel: 2, eraser: false });
+      expect(d.hardware.interfaces).toHaveLength(2);
+    }
+  );
+
+  it('uses only declared switches and pad keys for unidentified Huion tablets', () => {
+    const d = describeDevice(
+      [huion('Huion Tablet', [0xd0042, 0xd0044]), huion('Pad', [0x90001, 0x90002])],
+      'tablet'
+    );
+    expect(d.hardware.known).toBe(false);
+    expect(d.hardware.layout).toMatchObject({ keys: 2, barrel: 1 });
+    expect(d.hardware.sources.pad2).toBe('hid:' + deviceId(huion('Pad')) + ':3:1');
+    expect(describeDevice([huion('Huion Tablet')], 'tablet').hardware.layout).toMatchObject({
+      keys: 0,
+      barrel: 0,
+    });
+  });
+
+  it('keeps learned inputs across reload and re-detection without sharing profiles by PID', () => {
+    const prefs = defaults();
+    const tablet = describeDevice([huion('Huion TabletH610x')], 'tablet');
+    const p = selectDevice(prefs, tablet);
+    p.bindings.pad8 = { source: 'key:k', tap: 'undo' };
+    p.layout.barrel = 1;
+    const saved = readPrefs(JSON.stringify(prefs));
+    const second = selectDevice(saved, describeDevice([huion('Huion TabletH640p')], 'tablet'));
+    expect(second.layout.keys).toBe(6);
+    expect(second.bindings).toEqual({});
+    expect(selectDevice(saved, tablet)).toEqual(p);
+    expect(saved.profiles).toHaveLength(4);
   });
 
   it.each(models)('draws every selectable control exactly once for $name', (model) => {

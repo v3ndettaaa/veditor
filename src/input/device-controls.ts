@@ -29,7 +29,7 @@ interface Monitor {
   learning: boolean;
   receive(source: string): void;
   cancel(): void;
-  device?: string;
+  devices?: string[];
 }
 
 class DeviceControls {
@@ -107,7 +107,7 @@ class DeviceControls {
       if (source.startsWith('hid:')) ids.add(source.split(':').slice(1, -2).join(':'));
     }
     for (const source of conflicts) this.bindings.delete(source);
-    if (this.monitor?.device) ids.add(this.monitor.device);
+    for (const id of this.monitor?.devices ?? []) ids.add(id);
     this.reader.sync(ids);
     if (!this.bindings.size && !this.monitor) return;
 

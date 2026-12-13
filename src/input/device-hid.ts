@@ -12,10 +12,12 @@ interface Item {
   usageMinimum?: number;
 }
 interface Collection {
+  usagePage?: number;
+  usage?: number;
   children: Collection[];
   inputReports: { reportId: number; items: Item[] }[];
 }
-interface Device extends Identity, EventTarget {
+export interface Device extends Identity, EventTarget {
   opened: boolean;
   open(): Promise<void>;
   close(): Promise<void>;
@@ -31,19 +33,40 @@ export function hidApi() {
 export function deviceId(d: Identity) {
   return [d.vendorId, d.productId, encodeURIComponent(d.productName)].join(':');
 }
-export function buttonBits(items: Item[]) {
-  const bits: number[] = [];
+export function buttonFields(items: Item[]) {
+  const fields: { bit: number; usage: number }[] = [];
   let offset = 0;
   for (const item of items) {
     if (!item.isConstant && !item.isArray && item.reportSize === 1) {
       for (let i = 0; i < item.reportCount; i++) {
         const usage = item.usages?.[i] ?? (item.usageMinimum ?? 0) + i;
-        if (usage >>> 16 === 9 || [0xd0042, 0xd0044, 0xd0045, 0xd005a].includes(usage)) bits.push(offset + i);
+        if (usage >>> 16 === 9 || [0xd0042, 0xd0044, 0xd0045, 0xd005a].includes(usage))
+          fields.push({ bit: offset + i, usage });
       }
     }
     offset += item.reportSize * item.reportCount;
   }
-  return bits;
+  return fields;
+}
+export function buttonBits(items: Item[]) {
+  return buttonFields(items).map((f) => f.bit);
+}
+export function reportsOf(device: Device) {
+  const reports = new Map<number, ReturnType<typeof buttonFields>>();
+  function collect(collection: Collection) {
+    for (const report of collection.inputReports ?? []) {
+      const fields = buttonFields(report.items);
+      // Top-level reports include nested fields. Don't replace their offsets
+      // with offsets relative to a child collection.
+      if (fields.length && !reports.has(report.reportId)) reports.set(report.reportId, fields);
+    }
+    for (const child of collection.children ?? []) collect(child);
+  }
+  for (const collection of device.collections ?? []) collect(collection);
+  return reports;
+}
+export function hidSource(device: Device, reportId: number, bit: number) {
+  return 'hid:' + deviceId(device) + ':' + reportId + ':' + bit;
 }
 
 export class ButtonReader {
@@ -91,15 +114,7 @@ export class ButtonReader {
 
   private async open(device: Device) {
     if (this.handlers.has(device) || this.pending.has(device)) return;
-    const reports = new Map<number, number[]>();
-    function collect(collection: Collection) {
-      for (const report of collection.inputReports) {
-        const bits = buttonBits(report.items);
-        if (bits.length) reports.set(report.reportId, bits);
-      }
-      collection.children.forEach(collect);
-    }
-    device.collections.forEach(collect);
+    const reports = reportsOf(device);
     if (!reports.size) return;
     this.pending.add(device);
     try {
@@ -113,7 +128,7 @@ export class ButtonReader {
       this.down.set(device, pressed);
       const listener = (event: Event) => {
         const { reportId, data } = event as Event & { reportId: number; data: DataView };
-        for (const bit of reports.get(reportId) ?? []) {
+        for (const { bit } of reports.get(reportId) ?? []) {
           if (bit >> 3 >= data.byteLength) continue;
           const down = !!(data.getUint8(bit >> 3) & (1 << (bit % 8)));
           const source = 'hid:' + id + ':' + reportId + ':' + bit;

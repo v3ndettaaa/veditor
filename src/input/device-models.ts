@@ -47,6 +47,14 @@ export const models: Model[] = [
   tablet('CTL-472', 'One by Wacom S · CTL-472', 0, 'left', 0x056a, 0x37a),
   tablet('CTL-672', 'One by Wacom M · CTL-672', 0, 'left', 0x056a, 0x37b),
   tablet('H420', 'Huion H420', 3, 'left', 0x256c),
+  tablet('H420X', 'Huion Inspiroy H420X', 0, 'left', 0x256c),
+  tablet('H430P', 'Huion Inspiroy H430P', 4, 'top', 0x256c),
+  tablet('HS64', 'Huion HS64', 4, 'top', 0x256c),
+  tablet('H610X', 'Huion Inspiroy H610X', 8, 'left', 0x256c),
+  tablet('H1060P', 'Huion H1060P', 12, 'left', 0x256c),
+  tablet('GS1331', 'Huion Kamvas 13 · GS1331', 8, 'left', 0x256c),
+  tablet('GS1562', 'Huion Kamvas 16 · GS1562', 10, 'left', 0x256c),
+  tablet('CT1060', 'XP-Pen Deco Fun L · CT1060', 0, 'left', 0x28bd, 0x932),
   tablet('H640P', 'Huion H640P', 6, 'left', 0x256c),
   tablet('H950P', 'Huion H950P', 8, 'left', 0x256c),
   tablet('deco01v2', 'XP-Pen Deco 01 V2', 8, 'left', 0x28bd, 0x905),
@@ -64,13 +72,27 @@ export interface Identity {
   productName: string;
 }
 export function matchModel(device: Identity): Model | undefined {
-  return models.find(
-    (m) =>
-      m.vendor === device.vendorId &&
-      (m.products?.includes(device.productId) ||
-        (m.vendor === 0x256c &&
-          new RegExp('(?:^|[^a-z0-9])' + m.id + '(?![a-z0-9])', 'i').test(device.productName)))
+  // Several receivers expose one PID for multiple variants. Prefer a
+  // complete model token, never a substring (e.g. H420 inside H420X).
+  const name = (device.productName || '')
+    .normalize('NFKC')
+    .replace(/(tablet|inspiroy|huion)(?=[a-z]+[0-9])/gi, '$1 ')
+    .replace(/HUION[_ -]T(?:212|229)\b/i, 'H610X')
+    .replace(/\bH[ _-]+(?=\d)/gi, 'H');
+  const vendor = device.vendorId;
+  const candidates = models.filter(
+    (m) => m.vendor !== undefined && (m.vendor === vendor || (vendor === 0x2d1f && m.vendor === 0x056a))
   );
+  const explicit = candidates.filter((m) => {
+    const pattern = m.id
+      .replace('-', '[ _-]?')
+      .replace('deco01v2', 'deco[ _-]?01[ _-]?v2')
+      .replace('decoL', 'deco[ _-]?l')
+      .replace('mini', 'mini[ _-]?');
+    return new RegExp('(?:^|[^a-z0-9])' + pattern + '(?![a-z0-9])', 'i').test(name);
+  });
+  if (explicit.length) return explicit.length === 1 ? explicit[0] : undefined;
+  return candidates.find((m) => m.products?.includes(device.productId));
 }
 
 export interface Control {
@@ -110,7 +132,16 @@ export interface Binding {
   double?: string;
   hold?: string;
 }
+export interface Hardware {
+  id: string;
+  name: string;
+  interfaces: string[];
+  sources: Record<string, string>;
+  layout: Layout;
+  known: boolean;
+}
 export interface Profile {
+  hardware?: Hardware;
   model: string;
   name: string;
   layout: Layout;
@@ -133,7 +164,7 @@ export function defaults(): Preferences {
   };
 }
 export function sourceOf(p: Profile, c: Control) {
-  return p.bindings[c.id]?.source ?? c.source ?? '';
+  return p.bindings[c.id]?.source ?? p.hardware?.sources[c.id] ?? c.source ?? '';
 }
 export function mapped(b?: Binding) {
   return !!(b?.tap || b?.double || b?.hold);
@@ -149,6 +180,24 @@ export function readPrefs(raw: string | null): Preferences {
     const prefs: Preferences = JSON.parse(raw || 'null');
     if (!['tablet', 'mouse'].includes(prefs.kind) || !Array.isArray(prefs.profiles)) return defaults();
     for (const p of prefs.profiles) {
+      const h = p.hardware;
+      if (
+        h &&
+        (typeof h.name !== 'string' ||
+          typeof h.id !== 'string' ||
+          !Array.isArray(h.interfaces) ||
+          !h.interfaces.every((i) => typeof i === 'string') ||
+          !h.sources ||
+          !Object.values(h.sources).every((v) => typeof v === 'string') ||
+          !h.layout ||
+          !Number.isInteger(h.layout.keys) ||
+          h.layout.keys < 0 ||
+          h.layout.keys > 24 ||
+          !Number.isInteger(h.layout.barrel) ||
+          h.layout.barrel < 0 ||
+          h.layout.barrel > 4)
+      )
+        delete p.hardware;
       const layout = p.layout;
       if (
         !models.some((m) => m.id === p.model) ||
