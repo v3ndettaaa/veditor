@@ -8,6 +8,26 @@ import { JumpHistoryItem, PageInfo, ViewMode, MIN_ZOOM, MAX_ZOOM } from './types
 import { persistDocPosition } from '../io/storage';
 import { isElectron } from './platform';
 
+// The floating toolbar is a sibling of the document, so native wheel
+// scrolling over a tool cannot bubble to the document scroll container.
+export function routeToolbarWheel(
+  event: WheelEvent,
+  container: HTMLElement,
+  handleDocumentWheel: (event: WheelEvent) => void
+): void {
+  if (event.defaultPrevented || !event.cancelable || event.ctrlKey || event.metaKey ||
+      event.shiftKey || event.altKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest('.toolbar-main-row') ||
+      target.closest('.gn-popover, .tool-hover-card, input, textarea, select, [contenteditable]')) return;
+
+  handleDocumentWheel(event);
+  if (event.defaultPrevented) return; // A single-page flip consumed this notch.
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? container.clientHeight : 1;
+  container.scrollBy({ top: event.deltaY * unit, behavior: 'instant' });
+}
+
 /** Horizontal breathing room (left + right combined) reserved by Fit Width. */
 export const FIT_WIDTH_PADDING = 16;
 

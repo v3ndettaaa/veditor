@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { SinglePageEdgeScroller } from '../src/core/viewport';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { SinglePageEdgeScroller, routeToolbarWheel } from '../src/core/viewport';
 
 describe('Single-Page Scroll Boundary Navigation', () => {
   it('flips to next page on downward wheel notch when page fits in viewport', () => {
@@ -373,5 +373,40 @@ describe('Single-Page Scroll Boundary Navigation', () => {
         pageCount: 3
       })
     ).toEqual({ action: 'flip', targetPage: 1, direction: 1 });
+  });
+});
+
+describe('Wheel over the floating tool row', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  class Tool {
+    constructor(private popover: boolean) {}
+    closest(selector: string) { return selector === '.toolbar-main-row' || this.popover; }
+  }
+
+  function wheel(options = {}, popover = false) {
+    vi.stubGlobal('Element', Tool);
+    const event = Object.assign(new Event('wheel', { cancelable: true }), {
+      deltaY: 2, deltaX: 0, deltaMode: 0, ...options,
+    });
+    return Object.defineProperty(event, 'target', { value: new Tool(popover) }) as WheelEvent;
+  }
+
+  it.each([[0, 2], [1, 64], [2, 1200]])('forwards mode %i to the document', (deltaMode, top) => {
+    const scrollBy = vi.fn();
+    const event = wheel({ deltaMode });
+    routeToolbarWheel(event, { scrollBy, clientHeight: 600 } as unknown as HTMLElement, vi.fn());
+    expect(scrollBy).toHaveBeenCalledWith({ top, behavior: 'instant' });
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('does not scroll twice on a flip or intercept popovers and horizontal gestures', () => {
+    const scrollBy = vi.fn();
+    const handle = vi.fn((event: WheelEvent) => event.preventDefault());
+    for (const event of [wheel(), wheel({}, true), wheel({ deltaX: 5 }), wheel({ shiftKey: true })]) {
+      routeToolbarWheel(event, { scrollBy } as unknown as HTMLElement, handle);
+    }
+    expect(handle).toHaveBeenCalledTimes(1);
+    expect(scrollBy).not.toHaveBeenCalled();
   });
 });

@@ -107,6 +107,25 @@ function resolveBlitTint(tintOrDark: ReadingTintMode | boolean): ReadingTintMode
   return normalizeReadingTint(tintOrDark);
 }
 
+// PDF.js resolves failed page-local image decodes to null even when the
+// render promise succeeds. Only inspect pixels when that actually happened.
+// A broken logo must not hide an otherwise readable text page.
+function hasMissingScan(page: pdfjsLib.PDFPageProxy, canvas: HTMLCanvasElement): boolean {
+  for (const [id, data] of page.objs) {
+    if (data !== null || !id.startsWith('img_')) continue;
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 64;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    ctx.drawImage(canvas, 0, 0, 64, 64);
+    const pixels = ctx.getImageData(0, 0, 64, 64).data;
+    const background = pixels[0];
+    if (background !== 0 && background !== 255) return false;
+    return pixels.every((value, i) => i % 4 === 3 || value === background);
+  }
+  return false;
+}
+
 function blitPdfBitmap(
   source: HTMLCanvasElement,
   target: HTMLCanvasElement,
@@ -127,7 +146,7 @@ function blitPdfBitmap(
   // Use alpha-enabled 2D context so canvas reallocation initializes to
   // transparent rather than opaque black (#000000), preventing black flashes.
   const ctx = target.getContext('2d');
-  if (!ctx) return false;
+  if (!ctx || ctx.isContextLost?.() || source.getContext('2d')?.isContextLost?.()) return false;
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = highQuality ? 'medium' : 'low';
@@ -1290,6 +1309,7 @@ export class PDFEngine {
         });
         await currentSubTask.promise;
         currentSubTask = null;
+        if (tileCtx.isContextLost?.()) throw new Error('Lost PDF tile context');
 
         if (cancelled || !isStillValid() || !targetCanvas.isConnected) {
           const cancelErr = new Error('Rendering cancelled');
@@ -1298,10 +1318,11 @@ export class PDFEngine {
         }
         offCtx.drawImage(tileCanvas, tile.x, tile.y, tile.width, tile.height);
 
-        // Progressive paint onto visible canvas after each completed strip so large pages
-        // appear immediately top-to-bottom without freezing the main thread.
-        blitPdfBitmap(offscreen, targetCanvas, targetWidth, targetHeight, getActiveReadingTint(), false);
-        await new Promise((r) => setTimeout(r, 0));
+        // Keep the last complete frame until every strip is ready. A partial
+        // blit marks the page rendered even if scrolling cancels the next strip.
+        if (tile !== tilePlan[tilePlan.length - 1]) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
     } finally {
       tileCanvas.width = 0;
@@ -1454,12 +1475,13 @@ export class PDFEngine {
       attemptHeight: number,
       attemptScale: number,
       useTiled: boolean,
-      subTilePixels: number
+      subTilePixels: number,
+      recovery = false
     ): Promise<HTMLCanvasElement | null> => {
       const offscreen = document.createElement('canvas');
       offscreen.width = attemptWidth;
       offscreen.height = attemptHeight;
-      const offCtx = offscreen.getContext('2d', { alpha: false });
+      const offCtx = offscreen.getContext('2d', { alpha: false, willReadFrequently: recovery });
       if (!offCtx) {
         offscreen.width = 0;
         offscreen.height = 0;
@@ -1481,6 +1503,10 @@ export class PDFEngine {
           useTiled,
           subTilePixels
         );
+        if (offCtx.isContextLost?.()) throw new Error('Lost PDF page context');
+        if (this._currentDocIsHeavy && hasMissingScan(page!, offscreen)) {
+          throw new Error('PDF.js could not decode the scanned page');
+        }
         return offscreen;
       } catch (tierErr: any) {
         offscreen.width = 0;
@@ -1494,6 +1520,10 @@ export class PDFEngine {
       w: number,
       h: number
     ): void => {
+      if (!blitPdfBitmap(offscreen, canvas, w, h, getActiveReadingTint(), false)) {
+        offscreen.width = offscreen.height = 0;
+        throw new Error('Could not display PDF page');
+      }
       for (const [k, entry] of this._renderedBitmaps) {
         if (entry.pageIndex === pageIndex && k !== exactKey) {
           if (entry.canvas) {
@@ -1518,7 +1548,6 @@ export class PDFEngine {
         rotation: totalRotation,
         canvas: offscreen
       });
-      blitPdfBitmap(offscreen, canvas, w, h, getActiveReadingTint(), false);
     };
 
     try {
@@ -1579,7 +1608,12 @@ export class PDFEngine {
         if (!canvas.isConnected || renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy) break;
         if (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId) break;
         try {
-          const fbCanvas = await attemptRenderTier(spec.w, spec.h, spec.s, true, spec.tilePx);
+          // Reusing a failed image object just paints the same blank page at
+          // every resolution. Release it before asking PDF.js to decode again.
+          if (!this._activeChunkTasks.has(pageIndex) && !this._activeRenderTasks.has(pageIndex)) {
+            page.cleanup();
+          }
+          const fbCanvas = await attemptRenderTier(spec.w, spec.h, spec.s, true, spec.tilePx, true);
           if (!fbCanvas) continue;
           if (!canvas.isConnected || renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy) {
             fbCanvas.width = 0;
@@ -1731,6 +1765,11 @@ export class PDFEngine {
         return;
       }
 
+      if (offCtx.isContextLost?.() || (this._currentDocIsHeavy && hasMissingScan(page, offscreen))) {
+        chunkCanvas.style.display = 'none';
+        delete chunkCanvas.dataset.chunkKey;
+        return;
+      }
       chunkCanvas.style.left = `${rect.x}px`;
       chunkCanvas.style.top = `${rect.y}px`;
       chunkCanvas.style.width = `${rect.width}px`;
@@ -1746,8 +1785,12 @@ export class PDFEngine {
       chunkCanvas.dataset.baseWidth = String(rect.width);
       chunkCanvas.dataset.baseHeight = String(rect.height);
 
-      blitPdfBitmap(offscreen, chunkCanvas, chunkPixelW, chunkPixelH, activeTint, false, false);
-      chunkCanvas.style.display = 'block';
+      if (blitPdfBitmap(offscreen, chunkCanvas, chunkPixelW, chunkPixelH, activeTint, false, false)) {
+        chunkCanvas.style.display = 'block';
+      } else {
+        chunkCanvas.style.display = 'none';
+        delete chunkCanvas.dataset.chunkKey;
+      }
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
         console.error(`Error rendering chunk for page ${pageIndex}:`, err);

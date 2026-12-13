@@ -17,6 +17,7 @@ import {
   computeZoomCommitTarget,
   computeAnimatedZoomStep,
   SinglePageEdgeScroller,
+  routeToolbarWheel,
   ZoomGestureTransformState,
   type AnimatedZoomOptions
 } from './core/viewport';
@@ -3725,7 +3726,7 @@ class VeditorApp {
   private setupZoomAndNavigation() {
     // Wheel zoom: Ctrl + Wheel (or trackpad pinch to zoom). Feeds the lag-free
     // preview; the real zoom commits once the gesture pauses.
-    this._scrollContainer.addEventListener('wheel', (e) => {
+    const handleDocumentWheel = (e: WheelEvent) => {
       this.cancelTouchKineticScroll();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
@@ -3771,6 +3772,12 @@ class VeditorApp {
             scrollToBottom: decision.direction === -1
           });
         }
+      }
+    };
+    this._scrollContainer.addEventListener('wheel', handleDocumentWheel, { passive: false });
+    document.getElementById('app-floating-toolbar')?.addEventListener('wheel', (event) => {
+      if (store.activeDocument && !store.isDocSwitching) {
+        routeToolbarWheel(event, this._scrollContainer, handleDocumentWheel);
       }
     }, { passive: false });
 

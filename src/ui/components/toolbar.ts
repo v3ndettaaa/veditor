@@ -2761,7 +2761,11 @@ export class ToolbarComponent {
         // shortcut switch (e.g. Spacebar Toggle Pan) the ring would keep
         // highlighting the previously clicked tool. Keyboard activation
         // (Enter/Space, click detail 0) keeps focus for Tab navigation.
-        if (fromPointer && document.activeElement === btn) btn.blur();
+        if (fromPointer) {
+          // Pen drivers may send PageUp/PageDown to the focused element.
+          document.getElementById('document-scroll-container')?.focus({ preventScroll: true });
+          if (document.activeElement === btn) btn.blur();
+        }
 
         const slotId = btn.getAttribute('data-slot-id');
         if (rawTool === 'ruler') {
