@@ -1,4 +1,4 @@
-import type { Identity } from './device-models';
+import { matchModel, type Identity } from './device-models';
 
 // WebHID is optional (notably absent on Safari, Firefox and some webviews).
 // Only use declared one-bit buttons. Never interpret arbitrary vendor data,
@@ -40,7 +40,7 @@ export function buttonFields(items: Item[]) {
     if (!item.isConstant && !item.isArray && item.reportSize === 1) {
       for (let i = 0; i < item.reportCount; i++) {
         const usage = item.usages?.[i] ?? (item.usageMinimum ?? 0) + i;
-        if (usage >>> 16 === 9 || [0xd0042, 0xd0044, 0xd0045, 0xd005a].includes(usage))
+        if (usage >>> 16 === 9 || [0xd0042, 0xd0044, 0xd0045, 0xd0046, 0xd005a].includes(usage))
           fields.push({ bit: offset + i, usage });
       }
     }
@@ -116,6 +116,24 @@ export class ButtonReader {
     if (this.handlers.has(device) || this.pending.has(device)) return;
     const reports = reportsOf(device);
     if (!reports.size) return;
+    // hid-uclogic uses Tablet Pick for the second barrel switch. Use
+    // pointer names for both paths so a learned press also consumes the
+    // matching canvas event instead of invoking the default tool.
+    const h610 = matchModel(device)?.id === 'H610X';
+    const inputs = new Map<number, { bit: number; source: string }[]>();
+    for (const [reportId, fields] of reports) {
+      const stylus = h610 && fields.some((f) => f.usage === 0xd0042);
+      inputs.set(
+        reportId,
+        fields.map(({ bit, usage }) => {
+          let source = hidSource(device, reportId, bit);
+          if (stylus && usage === 0xd0044) source = 'pen:2';
+          if (stylus && (usage === 0xd0046 || usage === 0xd005a)) source = 'pen:1';
+          if (stylus && usage === 0xd0042) source = 'pen:0';
+          return { bit, source };
+        })
+      );
+    }
     this.pending.add(device);
     try {
       if (!device.opened) await device.open();
@@ -128,10 +146,10 @@ export class ButtonReader {
       this.down.set(device, pressed);
       const listener = (event: Event) => {
         const { reportId, data } = event as Event & { reportId: number; data: DataView };
-        for (const { bit } of reports.get(reportId) ?? []) {
+        for (const { bit, source } of inputs.get(reportId) ?? []) {
           if (bit >> 3 >= data.byteLength) continue;
           const down = !!(data.getUint8(bit >> 3) & (1 << (bit % 8)));
-          const source = 'hid:' + id + ':' + reportId + ':' + bit;
+          if (source === 'pen:0') continue; // tip must remain canvas-local
           if (pressed.has(source) === down) continue;
           if (down) pressed.add(source);
           else pressed.delete(source);

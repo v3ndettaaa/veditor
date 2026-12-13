@@ -33,6 +33,8 @@ export interface ElectronBridge {
   readonly platform: string;
   readonly arch?: string;
   readonly isAppImage?: boolean;
+  watchHuionPad?(enabled: boolean): void;
+  onHuionPad?(callback: (key: number, down: boolean) => void): () => void;
   getVersion(): Promise<string>;
   takeStartupFile(): Promise<string | null>;
   setDefaultPdfOpener?(): Promise<DefaultPdfOpenerResult>;

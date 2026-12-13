@@ -7,6 +7,7 @@ import {
   models,
   profile,
   readPrefs,
+  sourceOf,
 } from '../src/input/device-models';
 import { DeviceGestures } from '../src/input/device-gestures';
 import { buttonBits, ButtonReader, deviceId, type Device } from '../src/input/device-hid';
@@ -157,6 +158,55 @@ describe('Device gestures', () => {
 describe('Permissioned HID button input', () => {
   afterEach(() => vi.unstubAllGlobals());
   const item = { reportSize: 1, reportCount: 2, isArray: false, isConstant: false, usageMinimum: 0x90001 };
+  it('uses native Linux pad keys when no other source exists and respects learned shortcuts', () => {
+    vi.stubGlobal('window', {
+      __VEDITOR_ELECTRON__: { isElectron: true, platform: 'linux', watchHuionPad: vi.fn() },
+    });
+    const p = profile(models.find((m) => m.id === 'H610X')!);
+    const keys = controls('tablet', p.layout).filter((c) => c.id.startsWith('pad'));
+    expect(keys.map((c) => sourceOf(p, c))).toEqual(Array.from({ length: 8 }, (_, i) => 'huion:' + (i + 1)));
+    p.bindings.pad1 = { source: 'key:ctrl+z' };
+    expect(sourceOf(p, keys[0])).toBe('key:ctrl+z');
+    expect(sourceOf(profile(models[0]), keys[0])).toBe('');
+  });
+
+  it('routes the two Linux H610X switches to pointer bindings without binding tip contact', async () => {
+    const d = Object.assign(new EventTarget(), {
+      vendorId: 0x256c,
+      productId: 0x64,
+      productName: 'Huion TabletH610x',
+      opened: true,
+      close: async () => {},
+      collections: [
+        {
+          inputReports: [
+            { reportId: 8, items: [{ reportSize: 1, reportCount: 3, usages: [0xd0042, 0xd0044, 0xd0046] }] },
+          ],
+        },
+      ],
+    });
+    const api = Object.assign(new EventTarget(), { getDevices: async () => [d] });
+    vi.stubGlobal('navigator', { hid: api });
+    const emit = vi.fn(),
+      reader = new ButtonReader(emit);
+    reader.sync(new Set([deviceId(d)]));
+    await Promise.resolve();
+    for (const value of [1, 0, 2, 2, 0, 4, 0])
+      d.dispatchEvent(
+        Object.assign(new Event('inputreport'), {
+          reportId: 8,
+          data: new DataView(Uint8Array.of(value).buffer),
+        })
+      );
+    expect(emit.mock.calls).toEqual([
+      ['pen:2', true],
+      ['pen:2', false],
+      ['pen:1', true],
+      ['pen:1', false],
+    ]);
+    reader.sync(new Set());
+  });
+
   it('skips axes, padding and unrelated usage pages', () => {
     expect(
       buttonBits([

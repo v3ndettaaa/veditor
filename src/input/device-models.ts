@@ -1,3 +1,4 @@
+import { getElectronBridge } from '../core/platform';
 export type DeviceKind = 'tablet' | 'mouse';
 export type Edge = 'left' | 'right' | 'top';
 export interface Layout {
@@ -164,7 +165,16 @@ export function defaults(): Preferences {
   };
 }
 export function sourceOf(p: Profile, c: Control) {
-  return p.bindings[c.id]?.source ?? p.hardware?.sources[c.id] ?? c.source ?? '';
+  const learned = p.bindings[c.id]?.source;
+  // Profiles saved before the Linux barrel switches used pointer names
+  // can still carry the raw report-8 bit for the same physical switch.
+  if (p.model === 'H610X' && learned && p.hardware?.interfaces.some((id) => learned === 'hid:' + id + ':8:1'))
+    return 'pen:2';
+  if (p.model === 'H610X' && /^pad[1-8]$/.test(c.id) && !learned && !p.hardware?.sources[c.id]) {
+    const bridge = getElectronBridge();
+    if (bridge?.platform === 'linux' && bridge.watchHuionPad) return 'huion:' + c.id.slice(3);
+  }
+  return learned ?? p.hardware?.sources[c.id] ?? c.source ?? '';
 }
 export function mapped(b?: Binding) {
   return !!(b?.tap || b?.double || b?.hold);

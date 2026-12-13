@@ -45,6 +45,7 @@ function inputLabel(source: string) {
   if (!source) return tr('No input yet', 'ورودی ثبت نشده');
   const [type, code] = source.split(':');
   if (type === 'key') return formatShortcutKeyLabel(source.slice(4));
+  if (type === 'huion') return 'Huion · ' + code;
   if (type === 'hid') return 'HID · ' + source.split(':').slice(-2).join('/');
   if (type === 'wheel') return code === 'up' ? '↑' : '↓';
   const names =
@@ -114,6 +115,13 @@ export function mountDeviceSettings(root: HTMLElement) {
   }
   const items = () => controls(prefs.kind, group().layout);
   const current = () => items().find((c) => c.id === selected)!;
+
+  function padHint() {
+    return tr(
+      'Pad unavailable. Check Linux tablet permissions or learn driver shortcuts.',
+      'کلیدهای صفحه در دسترس نیستند. دسترسی قلم در لینوکس را بررسی کنید یا میان‌برهای درایور را ثبت کنید.'
+    );
+  }
 
   function render() {
     const p = group(),
@@ -214,7 +222,7 @@ export function mountDeviceSettings(root: HTMLElement) {
             learning
               ? `<div class="dc-listen"><span class="dc-badge">${getIconSvg('recenter', 21)}</span><strong>${calibration ? tr('Press ', 'فشار دهید · ') + tr(c.en, c.fa) : tr('Press a button here', 'دکمه را اینجا فشار دهید')}</strong>
             ${calibration ? `<bdi dir="ltr">${calibration.sources.length + 1} / ${calibration.controls.length}</bdi>` : ''}
-            <span>${esc(message || (calibration ? tr('Start at the tip end of the pen or the top of the pad.', 'از سمت نوک قلم یا بالای صفحه شروع کنید.') : tr('Or press the shortcut sent by your driver.', 'یا میانبر تنظیم‌شده در درایور را فشار دهید.')))}</span>
+            <span>${esc(message || (source.startsWith('huion:') && deviceControls.padReady === false ? padHint() : calibration ? tr('Start at the tip end of the pen or the top of the pad.', 'از سمت نوک قلم یا بالای صفحه شروع کنید.') : tr('Or press the shortcut sent by your driver.', 'یا میانبر تنظیم‌شده در درایور را فشار دهید.')))}</span>
             <button class="sg-inline-btn" data-dc-cancel>${tr('Cancel', 'لغو')} · Esc</button></div>`
               : ''
           }
@@ -265,20 +273,22 @@ export function mountDeviceSettings(root: HTMLElement) {
         message ||
           notice ||
           warning ||
-          (!hidApi()
-            ? tr(
-                'WebHID unavailable. Select a model and use Learn.',
-                'WebHID در دسترس نیست. مدل را انتخاب و ورودی را ثبت کنید.'
-              )
-            : !source
+          (source.startsWith('huion:') && deviceControls.padReady === false
+            ? padHint()
+            : !hidApi()
               ? tr(
-                  'Set a unique shortcut in the driver, then choose Learn.',
-                  'در درایور یک میانبر یکتا تنظیم کنید، سپس «ثبت ورودی» را بزنید.'
+                  'WebHID unavailable. Select a model and use Learn.',
+                  'WebHID در دسترس نیست. مدل را انتخاب و ورودی را ثبت کنید.'
                 )
-              : tr(
-                  'Saved locally. Hold a tool to use it until release.',
-                  'ذخیرهٔ محلی خودکار است. ابزارِ نگه‌داشتنی با رها کردن دکمه برمی‌گردد.'
-                ))
+              : !source
+                ? tr(
+                    'Set a unique shortcut in the driver, then choose Learn.',
+                    'در درایور یک میانبر یکتا تنظیم کنید، سپس «ثبت ورودی» را بزنید.'
+                  )
+                : tr(
+                    'Saved locally. Hold a tool to use it until release.',
+                    'ذخیرهٔ محلی خودکار است. ابزارِ نگه‌داشتنی با رها کردن دکمه برمی‌گردد.'
+                  ))
       )}</span></div>
       <details><summary>${getIconSvg('chevronDown', 14)}${tr('How input matching works', 'نحوهٔ تشخیص ورودی')}</summary>
         <p>${tr('Detect uses WebHID with permission. Some drivers hide the model or buttons. Check the diagram and adjust Layout for your hardware. Learn accepts exposed HID buttons, mouse or pen events and keyboard shortcuts.', 'شناسایی با اجازهٔ شما از WebHID استفاده می‌کند. اگر درایور مدل یا دکمه‌ها را پنهان کرد، چیدمان را دستی تنظیم کنید. ورودی قلم، ماوس، کلیدهای قابل دسترس HID و میانبرها قابل ثبت هستند.')}</p>
@@ -327,6 +337,14 @@ export function mountDeviceSettings(root: HTMLElement) {
   const monitor = {
     learning: false,
     devices: group().hardware?.interfaces,
+    padStatus(ready: boolean) {
+      if (disposed || !sourceOf(group(), current()).startsWith('huion:')) return;
+      if (learning) {
+        const hint = root.querySelector('.dc-listen > span:last-of-type');
+        if (hint) hint.textContent = ready ? tr('Press a pad key', 'کلید صفحه را فشار دهید') : padHint();
+      } else if (!root.querySelector('[aria-expanded="true"]') && !root.contains(document.activeElement))
+        render();
+    },
     cancel() {
       monitor.learning = learning = false;
       calibration = undefined;
@@ -337,6 +355,8 @@ export function mountDeviceSettings(root: HTMLElement) {
       if (disposed) return;
       if (learning) {
         message = '';
+        if (source.startsWith('huion:') && !selected.startsWith('pad')) return;
+        if (calibration && selected.startsWith('pad') && source.startsWith('pen:')) return;
         if (calibration) {
           const { controls: sequence, sources } = calibration;
           // A driver can emit both HID and a synthetic shortcut for one press.
@@ -344,7 +364,7 @@ export function mountDeviceSettings(root: HTMLElement) {
           const now = performance.now();
           if (
             previous &&
-            previous.startsWith('hid:') !== source.startsWith('hid:') &&
+            (previous === source || previous.split(':')[0] !== source.split(':')[0]) &&
             now - (calibration.lastPress ?? 0) < 150
           )
             return;

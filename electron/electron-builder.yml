@@ -10,6 +10,7 @@ directories:
 
 files:
   - main.cjs
+  - huion-pad.cjs
   - atomic-write.cjs
   - preload.cjs
   - desktop-integration.cjs

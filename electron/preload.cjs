@@ -16,6 +16,12 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   arch: process.arch,
   isAppImage: Boolean(process.env?.APPIMAGE),
 
+  watchHuionPad: (enabled) => ipcRenderer.send('huion:watch', enabled === true),
+  onHuionPad: (callback) => {
+    const listener = (_event, key, down) => callback(key, down);
+    ipcRenderer.on('huion:pad', listener);
+    return () => ipcRenderer.off('huion:pad', listener);
+  },
   getVersion: () => ipcRenderer.invoke('app:get-version'),
   takeStartupFile: () => ipcRenderer.invoke('app:take-startup-file'),
   setDefaultPdfOpener: () => ipcRenderer.invoke('system:set-default-pdf-opener'),

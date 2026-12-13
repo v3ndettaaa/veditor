@@ -1,3 +1,4 @@
+import { getElectronBridge } from '../core/platform';
 import { store } from '../core/store';
 import { pointerHandler } from './pointer-handler';
 import { shortcutComboFromEvent } from './shortcuts';
@@ -30,10 +31,35 @@ interface Monitor {
   receive(source: string): void;
   cancel(): void;
   devices?: string[];
+  padStatus?(ready: boolean): void;
 }
 
 class DeviceControls {
   prefs = defaults();
+  padReady?: boolean;
+  private unwatchPad?: () => void;
+  private syncPad(enabled: boolean) {
+    const bridge = getElectronBridge();
+    if (bridge?.platform !== 'linux' || !bridge.onHuionPad || !bridge.watchHuionPad) return;
+    if (enabled === !!this.unwatchPad) return;
+    this.unwatchPad?.();
+    this.unwatchPad = undefined;
+    this.padReady = undefined;
+    if (enabled) {
+      this.unwatchPad = bridge.onHuionPad((key, down) => {
+        if (key === 0) {
+          for (let i = 1; i <= 8; i++) this.gestures.up('huion:' + i, true);
+          this.padReady = down;
+          this.monitor?.padStatus?.(down);
+          return;
+        }
+        const source = 'huion:' + key;
+        if (!down) this.gestures.up(source);
+        else if (document.hasFocus()) this.press(source);
+      });
+    }
+    bridge.watchHuionPad(enabled);
+  }
   private gestures = new DeviceGestures();
   private bindings = new Map<string, Binding>();
   private events?: AbortController;
@@ -108,6 +134,17 @@ class DeviceControls {
     }
     for (const source of conflicts) this.bindings.delete(source);
     for (const id of this.monitor?.devices ?? []) ids.add(id);
+    const tablet = this.prefs.profiles[this.prefs.active.tablet];
+    const h610 = tablet.model === 'H610X';
+    if (h610 && (this.bindings.has('pen:1') || this.bindings.has('pen:2'))) {
+      for (const id of tablet.hardware?.interfaces ?? []) ids.add(id);
+    }
+    this.syncPad(
+      h610 &&
+        ((!!this.monitor && this.prefs.kind === 'tablet') ||
+          [...this.bindings.keys()].some((s) => s.startsWith('huion:')))
+    );
+    pointerHandler.mappedEraserButton = this.bindings.has('pen:5');
     this.reader.sync(ids);
     if (!this.bindings.size && !this.monitor) return;
 
@@ -218,9 +255,11 @@ class DeviceControls {
           return;
         }
         if (this.monitor) {
-          if (!this.monitor.learning && !(e.target as Element)?.closest?.('.dc-stage')) return;
+          const sideButton = e.pointerType === 'pen' && e.button > 0;
+          if (!this.monitor.learning && !sideButton && !(e.target as Element)?.closest?.('.dc-stage')) return;
           if (
             this.monitor.learning &&
+            !sideButton &&
             (!(e.target instanceof Element) ||
               !e.target.closest('.dc-stage') ||
               e.target.closest('[data-dc-cancel]'))

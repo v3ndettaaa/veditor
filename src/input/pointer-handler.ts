@@ -5081,7 +5081,10 @@ export class PointerHandler {
     }
   }
 
+  public mappedEraserButton = false;
+
   public isStylusEraserEvent(e: PointerEvent): boolean {
+    if (this.mappedEraserButton) return false;
     return isStylusEraserPointerEvent(e, store.toolSettings.stylusInvertedEraserEnabled !== false);
   }
 

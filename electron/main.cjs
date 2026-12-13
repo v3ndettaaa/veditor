@@ -881,6 +881,7 @@ function createMainWindow() {
   });
 
   mainWindow = win;
+  require('./huion-pad.cjs').registerPad(win, ipcMain);
 
   // Electron has no built-in WebHID picker. Only the app's own main frame
   // can initiate a selection, and cancel is always the default response.
