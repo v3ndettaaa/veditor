@@ -1377,6 +1377,18 @@ body.theme-light .sg-stage-head {
   transition: opacity var(--transition-fast);
 }
 
+.sg-advanced-tools > summary {
+  cursor: pointer;
+  list-style: none;
+  align-items: center;
+  color: var(--text-secondary);
+}
+.sg-advanced-tools > summary::-webkit-details-marker { display: none; }
+.sg-advanced-tools .sg-section-head-left { flex-wrap: wrap; row-gap: 4px; }
+.sg-advanced-tools > summary > svg { transition: transform var(--transition-fast); }
+.sg-advanced-tools[open] > summary > svg { transform: rotate(180deg); }
+.sg-advanced-tools > div.sg-section-head { margin-block: 10px; align-items: center; }
+
 .sg-section.is-soft-disabled {
   opacity: 0.54;
 }
@@ -3310,10 +3322,10 @@ body.theme-light .gn-config-modal-footer {
 .gn-preview-stage.gn-link-preview-stage {
   height: 78px;
   padding: 4px 10px;
-  background-color: #f8fafc;
+  background-color: #3d4659;
   background-image:
     radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--link-preview-accent, var(--accent)) 8%, transparent) 0%, transparent 72%),
-    radial-gradient(circle, rgba(15, 23, 42, 0.1) 1px, transparent 1px);
+    radial-gradient(circle, rgba(180, 193, 218, 0.13) 1px, transparent 1px);
   background-size: 100% 100%, 14px 14px;
   background-position: 0 0, 7px 7px;
   border: 1px solid color-mix(in srgb, var(--border-medium) 90%, rgba(255, 255, 255, 0.14));
@@ -9574,10 +9586,10 @@ body:not(.theme-light) .saveas-tint-btn {
   height: auto;
   overflow: auto;
   padding: 14px 36px;
-  background-color: #f8fafc;
+  background-color: #3d4659;
   background-image:
     radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 7%, transparent) 0%, transparent 72%),
-    radial-gradient(circle, rgba(15, 23, 42, 0.1) 1px, transparent 1px);
+    radial-gradient(circle, rgba(180, 193, 218, 0.13) 1px, transparent 1px);
   background-size: 100% 100%, 14px 14px;
   background-position: 0 0, 7px 7px;
   border: 1px solid color-mix(in srgb, var(--border-medium) 90%, rgba(255, 255, 255, 0.14));
@@ -9602,21 +9614,11 @@ body:not(.theme-light) .saveas-tint-btn {
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  background: rgba(15, 23, 42, 0.06);
-  color: #475569;
-}
-
-.gn-latex-stage-toggle:hover {
-  background: rgba(15, 23, 42, 0.12);
-  color: #0f172a;
-}
-
-.gn-latex-preview-stage.is-dark-paper .gn-latex-stage-toggle {
   background: rgba(255, 255, 255, 0.08);
   color: #cbd5e1;
 }
 
-.gn-latex-preview-stage.is-dark-paper .gn-latex-stage-toggle:hover {
+.gn-latex-stage-toggle:hover {
   background: rgba(255, 255, 255, 0.15);
   color: #f8fafc;
 }

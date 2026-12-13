@@ -1111,16 +1111,18 @@ function renderToolbarTab(
       </section>
 
       <!-- Tools Visibility & Drag-and-Drop Ordering -->
-      <details class="sg-section" data-setting-key="toolbar-visible-order">
-        <summary style="cursor:pointer">${tr('Advanced tool management','مدیریت پیشرفتهٔ ابزارها')}</summary>
-        <div class="sg-section-head">
-          <div class="sg-section-head-left">
-            <h3 class="sg-heading">${tr('Visible Tools & Order', 'ابزارهای فعال و ترتیب چیدمان')}</h3>
+      <details class="sg-section sg-advanced-tools" data-setting-key="toolbar-visible-order">
+        <summary class="sg-section-head">
+          <span class="sg-section-head-left">
+            <span class="sg-heading">${tr('Advanced Tool Management', 'مدیریت پیشرفتهٔ ابزارها')}</span>
             <span class="sg-meta-mono">${visibleCount} / ${layout.length}${
               customCount > 0 ? ` · ${customCount} ${tr('custom', 'سفارشی')}` : ''
             }</span>
-            <span class="sg-meta-quiet">· ${tr('Drag rows to reorder', 'برای جابه‌جایی بکشید')}</span>
-          </div>
+          </span>
+          ${getIconSvg('chevronDown', 15)}
+        </summary>
+        <div class="sg-section-head">
+          <span class="sg-meta-quiet">${tr('Drag rows to reorder tools', 'برای تغییر ترتیب، ابزارها را بکشید')}</span>
           <button type="button" id="toolbar-layout-reset-btn" class="sg-inline-btn">
             ${getIconSvg('rotate', 12)}
             <span>${tr('Reset Defaults', 'بازنشانی پیش‌فرض')}</span>

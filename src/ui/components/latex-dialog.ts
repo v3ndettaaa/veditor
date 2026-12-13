@@ -162,7 +162,7 @@ export function openLatexDialog(options: LatexDialogOptions = {}): Promise<Latex
                 type="button"
                 class="icon-btn gn-latex-stage-toggle ${darkPreviewStage ? 'is-active' : ''}"
                 id="latex-stage-toggle"
-                title="${tr('Switch preview paper (light / dark)', 'تغییر پس‌زمینه پیش‌نمایش (روشن / تیره)')}"
+                title="${tr('Switch preview paper (slate / charcoal)', 'تغییر پس‌زمینه پیش‌نمایش (خاکستری تیره / زغالی)')}"
                 aria-label="${tr('Switch preview paper', 'تغییر پس‌زمینه پیش‌نمایش')}"
               >${getIconSvg(darkPreviewStage ? 'moon' : 'sun', 13)}</button>
               <div class="gn-latex-preview-card" id="latex-preview-card" dir="ltr"></div>

@@ -3570,10 +3570,10 @@ body.theme-light .gn-slot-name-input {
   width: 100%;
   height: 70px;
   border-radius: 13px;
-  background-color: color-mix(in srgb, var(--bg-surface-elevated) 82%, var(--bg-app));
+  background-color: #191c26;
   background-image:
     radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent) 0%, transparent 72%),
-    radial-gradient(circle, var(--border-medium) 1px, transparent 1px);
+    radial-gradient(circle, rgba(180, 193, 218, 0.13) 1px, transparent 1px);
   background-size: 100% 100%, 14px 14px;
   background-position: 0 0, 7px 7px;
   border: 1px solid var(--border-subtle);
@@ -3587,14 +3587,8 @@ body.theme-light .gn-slot-name-input {
   flex-shrink: 0;
 }
 
-body.theme-light .gn-preview-stage {
-  background-color: #f4f6fa;
-  background-image:
-    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 7%, transparent) 0%, transparent 75%),
-    radial-gradient(circle, rgba(15, 23, 42, 0.11) 1px, transparent 1px);
-  box-shadow:
-    inset 0 1px 4px rgba(15, 23, 42, 0.06),
-    0 1px 0 rgba(255, 255, 255, 0.9);
+.gn-preview-stage:has(.tl-dark-ink) {
+  background-color: #3d4659;
 }
 
 .gn-preview-svg {

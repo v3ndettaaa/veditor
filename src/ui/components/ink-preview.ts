@@ -42,7 +42,6 @@ export function syncInkPreview(root: HTMLElement, s: ToolSettings, tool: Ink) {
   const width = marker ? s.highlighterWidth : s.penWidth;
   const pressure = marker ? highlighterPressure(s) : tip === 'pressure';
   const straight = marker && s.highlighterStraightLine;
-  const light = root.ownerDocument.body.classList.contains('theme-light');
   const key = [
     tip,
     color,
@@ -54,20 +53,12 @@ export function syncInkPreview(root: HTMLElement, s: ToolSettings, tool: Ink) {
     s.pressureStrength,
     s.strokeSmoothing,
     s.highlighterBlendMode,
-    light,
   ].join('|');
   if (canvas.dataset.preview === key) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const luminance = getHexRelativeLuminance(color);
-  if (canvas.parentElement) {
-    canvas.parentElement.style.backgroundColor =
-      luminance !== null && light && luminance > 0.88
-        ? '#424a60'
-        : luminance !== null && !light && luminance < 0.08
-          ? '#c4cce0'
-          : '';
-  }
+  canvas.classList.toggle('tl-dark-ink', luminance !== null && luminance < 0.08);
   ctx.save();
   ctx.setTransform(3, 0, 0, 3, 0, 0);
   ctx.clearRect(0, 0, 260, 66);

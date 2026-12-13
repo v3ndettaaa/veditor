@@ -45,15 +45,15 @@
 .tl-profile svg:first-child {
   transition: transform 0.25s;
 }
-.tl-profile:is(:hover, :focus-visible) svg:first-child {
+.tl-profile:is(:hover, :focus-visible, [aria-expanded='true']) svg:first-child {
   transform: translateY(-1px) rotate(-8deg);
 }
-.tl-profile:is(:hover, :focus-visible) :is(span, svg:last-child) {
+.tl-profile:is(:hover, :focus-visible, [aria-expanded='true']) :is(span, svg:last-child) {
   max-width: 88px;
   opacity: 1;
   margin-inline-start: 6px;
 }
-.tl-trigger.tl-profile:is(:hover, :focus-visible) {
+.tl-trigger.tl-profile:is(:hover, :focus-visible, [aria-expanded='true']) {
   padding: 0 9px;
   background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
@@ -217,8 +217,10 @@
 .toolbar-scroll-area button[data-favorite] {
   touch-action: none;
 }
-.tl-sorting [data-favorite] {
-  transition: translate 0.12s ease;
+@media (prefers-reduced-motion: no-preference) {
+  .tl-sorting .tl-stack:not(.tl-lift) {
+    transition: translate 170ms cubic-bezier(.2,.8,.25,1), background 120ms, box-shadow 120ms;
+  }
 }
 .tl-sorting .tl-lift {
   transition: none;

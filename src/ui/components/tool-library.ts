@@ -34,6 +34,8 @@ function panel(anchor: HTMLElement, title: string, body: string) {
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
   });
   dialog.addEventListener('keydown', (e) => e.stopPropagation());
+  anchor.setAttribute('aria-expanded', 'true');
+  dialog.addEventListener('close', () => anchor.setAttribute('aria-expanded', 'false'), { once: true });
   dialog.showModal();
   const a = anchor.getBoundingClientRect();
   const below = innerHeight - a.bottom,
@@ -260,7 +262,34 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
     const list = items();
     let drop: { target: string; action: 'before' | 'after' | 'join' | 'end' } | undefined;
     let over = false;
-    const clear = () => list.forEach((n) => n.removeAttribute('data-drop'));
+    const rtl = !vertical && getComputedStyle(row).direction === 'rtl';
+    const source = single ? -1 : list.indexOf(el);
+    let slots: DOMRect[] = [];
+    let gap = 0;
+    let lastIndex = -1;
+    let marked: HTMLElement | undefined;
+    // Keep hit testing independent of the animated offsets.
+    const preview = (index: number) => {
+      if (lastIndex === index || source < 1) return;
+      lastIndex = index;
+      const size = (vertical ? slots[source].height : slots[source].width) + gap;
+      const sign = rtl ? -1 : 1;
+      list.forEach((node, i) => {
+        let shift = 0;
+        if (index >= 1) {
+          if (i > source && i <= index) shift = -size * sign;
+          if (i < source && i >= index) shift = size * sign;
+          if (i === source) {
+            const a = slots[source], b = slots[index];
+            const alignEnd = (index > source) !== rtl;
+            shift = vertical
+              ? (alignEnd ? b.bottom - a.bottom : b.top - a.top)
+              : (alignEnd ? b.right - a.right : b.left - a.left);
+          }
+        }
+        node.style.translate = shift ? (vertical ? '0 ' + shift + 'px' : shift + 'px 0') : '';
+      });
+    };
     const bin = document.createElement('div');
     const ghost = document.createElement('div');
     const begin = () => {
@@ -302,6 +331,9 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
       document.body.append(bin, ghost);
       el.classList.add('tl-lift');
       row.classList.add('tl-sorting');
+      slots = list.map(node => node.getBoundingClientRect());
+      const style = getComputedStyle(el.parentElement ?? row);
+      gap = parseFloat(vertical ? style.rowGap : style.columnGap) || 0;
     };
     const timer = setTimeout(begin, 325);
     window.addEventListener(
@@ -325,7 +357,8 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
           m.clientY > b.top - 8 &&
           m.clientY < b.bottom + 8;
         bin.classList.toggle('hot', over);
-        clear();
+        marked?.removeAttribute('data-drop');
+        marked = undefined;
         drop = undefined;
         const box = row.getBoundingClientRect();
         if (
@@ -335,23 +368,27 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
           m.clientY < box.top - 10 ||
           m.clientY > box.bottom + 10
         )
-          return;
+          return preview(-1);
         const axis = vertical ? m.clientY : m.clientX;
-        const rtl = !vertical && getComputedStyle(row).direction === 'rtl';
-        for (const node of list) {
-          const r = node.getBoundingClientRect();
+        for (const [i, node] of list.entries()) {
+          const r = slots[i];
           let fraction = vertical ? (axis - r.top) / r.height : (axis - r.left) / r.width;
           if (rtl) fraction = 1 - fraction;
           if (fraction < -0.12 || fraction > 1.12) continue;
           const target = node.dataset.stack!;
-          if (node === el && !single) return;
+          if (node === el && !single) return preview(-1);
           const action = fraction < 0.22 ? 'before' : fraction > 0.84 ? 'after' : 'join';
-          if (target === 'select' && action === 'before') return;
+          if (target === 'select' && action === 'before') return preview(-1);
           if (target === id && action === 'join') return;
           drop = { target, action };
+          const insertion = i + (action === 'after' ? 1 : 0);
+          const destination = insertion > source ? insertion - 1 : insertion;
+          preview(action === 'join' ? -1 : destination);
+          marked = node;
           node.dataset.drop = action;
           return;
         }
+        preview(list.length - 1);
         drop = { target: '', action: 'end' };
       },
       opts
@@ -366,7 +403,8 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
       ghost.remove();
       row.classList.remove('tl-sorting');
       el.classList.remove('tl-lift');
-      clear();
+      marked?.removeAttribute('data-drop');
+      preview(-1);
       event.stopImmediatePropagation();
       if (event.type !== 'pointerup' || !row.isConnected) return;
       const suppress = (ev: MouseEvent) => {
