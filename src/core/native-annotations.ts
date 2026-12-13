@@ -455,8 +455,8 @@ export function importNativeAnnotations(pdfDoc: PDFDocument): Array<{ pageIndex:
   return entries(pdfDoc).map(({ pageIndex, annotation }) => ({ pageIndex, annotation }));
 }
 
-export function stripImportedNativeAnnotations(pdfDoc: PDFDocument): boolean {
-  const imported = entries(pdfDoc);
+export function stripImportedNativeAnnotations(pdfDoc: PDFDocument, knownIds?: ReadonlySet<string>): boolean {
+  const imported = entries(pdfDoc).filter(e => !knownIds || knownIds.has(e.annotation.id));
   let anyChanged = imported.length > 0;
   pdfDoc.getPages().forEach((page, pageIndex) => {
     const removed = new Set(imported.filter(e => e.pageIndex === pageIndex).map(e => e.index));
@@ -956,7 +956,7 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
   return dict;
 }
 
-export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPage: Record<number, Annotation[]>, unicodeFontProvider?: () => Promise<Uint8Array>): Promise<void> {
+export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPage: Record<number, Annotation[]>, unicodeFontProvider?: () => Promise<Uint8Array>, knownIds?: ReadonlySet<string>): Promise<void> {
   let unicodeFont: PDFFont | undefined;
   const imported = entries(pdfDoc);
   const pages = pdfDoc.getPages();
@@ -967,7 +967,8 @@ export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPa
   }
   for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
     const page = pages[pageIndex];
-    const originals = imported.filter(e => e.pageIndex === pageIndex);
+    const originals = imported.filter(e => e.pageIndex === pageIndex &&
+      (!knownIds || knownIds.has(e.annotation.id)));
     const byId = new Map(originals.map(e => [e.annotation.id, e]));
     const originalIndices = new Set(originals.map(e => e.index));
     const annots = get(page.node, 'Annots');
@@ -990,7 +991,7 @@ export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPa
       ids.add(candidate.id);
       const ann = candidate;
       const original = byId.get(ann.id);
-      if (original && number(original.dict, 'VEditorNative', 0) === 1 && text(get(original.dict, 'VEditorData')) === JSON.stringify(ann)) {
+      if (original && original.raw instanceof PDFRef && original.dict.has(name('AP')) && JSON.stringify(original.annotation) === JSON.stringify(ann)) {
         replacements.push({ dict: original.dict, ref: original.raw instanceof PDFRef ? original.raw : undefined });
         continue;
       }

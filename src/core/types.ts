@@ -629,6 +629,8 @@ export interface DocumentSession {
   sourceDocId?: string;
   /** True once native/embedded annotations have been resolved or user-edited for this session. */
   annotationsInitialized?: boolean;
+  /** IDs actually loaded from the backing PDF. Absence alone is not proof of deletion. */
+  importedAnnotationIds?: string[];
 }
 
 /**

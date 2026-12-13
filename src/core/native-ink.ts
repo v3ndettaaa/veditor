@@ -9,7 +9,7 @@
  *  - HITBOX: calculates AABB bounds [minX, minY, maxX, maxY] padded with stroke width.
  */
 
-import { PDFDocument, PDFHexString, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
+import { PDFArray, PDFRef, PDFDocument, PDFHexString, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
 import type { PenAnnotation, HighlighterAnnotation, StrokePoint } from './types';
 
 export interface Point2D {
@@ -177,6 +177,43 @@ export function bytesMayContainInkAnnotations(bytes: Uint8Array): boolean {
   return false;
 }
 
+// PDF.js exposes the indirect reference as id, not the PDF /NM field.
+function refId(ref: PDFRef): string {
+  return `${ref.objectNumber}R${ref.generationNumber || ''}`;
+}
+
+function inkName(dict: PDFDict, raw: unknown): string {
+  return readPdfDictText(dict, 'NM') || (raw instanceof PDFRef ? refId(raw) : '');
+}
+
+// A single foreign /Ink dictionary may contain several paths. PDF.js imports
+// these as name#0, name#1, ... . Never discard a partially imported group.
+function importedGroup(dict: PDFDict, id: string, known: ReadonlySet<string>): boolean {
+  const paths = dict.lookupMaybe(PDFName.of('InkList'), PDFArray);
+  if (!id || !paths || paths.size() < 2) return false;
+  for (let i = 0; i < paths.size(); i++) {
+    if (!known.has(`${id}#${i}`)) return false;
+  }
+  return true;
+}
+
+export function inkNamesByReference(doc: PDFDocument): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots();
+    if (!annots) continue;
+    for (let i = 0; i < annots.size(); i++) {
+      const raw = annots.get(i);
+      if (!(raw instanceof PDFRef)) continue;
+      const dict = doc.context.lookup(raw);
+      if (dict instanceof PDFDict && dict.get(PDFName.of('Subtype')) === PDFName.of('Ink')) {
+        names.set(refId(raw), inkName(dict, raw));
+      }
+    }
+  }
+  return names;
+}
+
 const INK_NAME = PDFName.of('Ink').asString();
 
 /**
@@ -240,7 +277,8 @@ export function computeInkFingerprint(
  */
 export function syncNativeInkAnnotations(
   pdfDoc: PDFDocument,
-  annotationsByPage: Record<number, any[]>
+  annotationsByPage: Record<number, any[]>,
+  knownIds?: ReadonlySet<string>
 ): boolean {
   let changed = false;
   const pages = pdfDoc.getPages();
@@ -264,15 +302,18 @@ export function syncNativeInkAnnotations(
     const existingInkMap = new Map<string, { ref: any; dict: PDFDict }>();
     const inkIdSet = new Set(veditorInkAnns.map(a => a.id));
 
+    let pageChanged = false;
     if (annotsArray) {
       for (let i = 0; i < annotsArray.size(); i++) {
         const rawItem = annotsArray.get(i);
         const dict = annotsArray.lookupMaybe(i, PDFDict);
         const subtype = dict?.lookupMaybe(PDFName.of('Subtype'), PDFName);
         if (subtype?.asString() === INK_NAME && dict) {
-          const nmStr = readPdfDictText(dict, 'NM');
+          const nmStr = inkName(dict, rawItem);
           const managed = dict.lookupMaybe(PDFName.of('VEditorManaged'), PDFNumber)?.asNumber() === 1;
-          if (nmStr && (managed || inkIdSet.has(nmStr))) {
+          if (knownIds && importedGroup(dict, nmStr, knownIds)) {
+            pageChanged = changed = true;
+          } else if (nmStr && !existingInkMap.has(nmStr) && (knownIds ? knownIds.has(nmStr) : managed || inkIdSet.has(nmStr))) {
             existingInkMap.set(nmStr, { ref: rawItem, dict });
           } else {
             existingKeep.push(rawItem);
@@ -284,7 +325,6 @@ export function syncNativeInkAnnotations(
     }
 
     const updatedInkRefs: any[] = [];
-    let pageChanged = false;
 
     for (const ann of veditorInkAnns) {
       const annotId = ann.id;
@@ -292,7 +332,8 @@ export function syncNativeInkAnnotations(
       if (!rawPoints || rawPoints.length < 1) continue;
       const filteredPoints = rawPoints.length === 1 ? [rawPoints[0], rawPoints[0]] : rawPoints;
 
-      const fingerprint = computeInkFingerprint(ann, boxX, boxY, pageWidth, pageHeight, rotation);
+      const dot = rawPoints.every(p => p.x === rawPoints[0].x && p.y === rawPoints[0].y);
+      const fingerprint = (dot ? 'dot2_' : '') + computeInkFingerprint(ann, boxX, boxY, pageWidth, pageHeight, rotation);
       const existingEntry = existingInkMap.get(annotId);
 
       // Fast incremental path: if the stroke's fingerprint and /AP stream match, reuse its ref untouched!
@@ -378,11 +419,26 @@ export function syncNativeInkAnnotations(
 
       // EMIT_ISO: Generate /AP /N FormXObject appearance stream
       let streamContent = `${capJoin}\n/GS gs\n${strokeWidth} w\n${r} ${g} ${b} RG\n`;
-      streamContent += `${inkListCoords[0].toFixed(2)} ${inkListCoords[1].toFixed(2)} m\n`;
-      for (let i = 2; i + 1 < inkListCoords.length; i += 2) {
-        streamContent += `${inkListCoords[i].toFixed(2)} ${inkListCoords[i + 1].toFixed(2)} l\n`;
+      if (dot) {
+        // A zero-length subpath can disappear even with round caps. Paint a
+        // filled disc while keeping the exact original coordinates in /InkList.
+        const x = inkListCoords[0], y = inkListCoords[1];
+        const radius = strokeWidth / 2, k = radius * 0.55228475;
+        streamContent += `${r} ${g} ${b} rg
+${x + radius} ${y} m
+${x + radius} ${y+k} ${x+k} ${y+radius} ${x} ${y+radius} c
+${x-k} ${y+radius} ${x-radius} ${y+k} ${x-radius} ${y} c
+${x-radius} ${y-k} ${x-k} ${y-radius} ${x} ${y-radius} c
+${x+k} ${y-radius} ${x+radius} ${y-k} ${x+radius} ${y} c
+f
+`;
+      } else {
+        streamContent += `${inkListCoords[0].toFixed(2)} ${inkListCoords[1].toFixed(2)} m\n`;
+        for (let i = 2; i + 1 < inkListCoords.length; i += 2) {
+          streamContent += `${inkListCoords[i].toFixed(2)} ${inkListCoords[i + 1].toFixed(2)} l\n`;
+        }
+        streamContent += `S\n`;
       }
-      streamContent += `S\n`;
 
       const formDict = {
         Type: 'XObject',
@@ -421,7 +477,7 @@ export function syncNativeInkAnnotations(
 }
 
 /** Legacy cleanup for raw raster stripping. */
-export function stripNativeInkAnnotations(pdfDoc: PDFDocument): boolean {
+export function stripNativeInkAnnotations(pdfDoc: PDFDocument, knownIds?: ReadonlySet<string>): boolean {
   let changed = false;
   for (const page of pdfDoc.getPages()) {
     const annots = page.node.Annots();
@@ -431,9 +487,12 @@ export function stripNativeInkAnnotations(pdfDoc: PDFDocument): boolean {
     for (let i = 0; i < annots.size(); i++) {
       const dict = annots.lookupMaybe(i, PDFDict);
       const subtype = dict?.lookupMaybe(PDFName.of('Subtype'), PDFName);
-      if (subtype?.asString() === INK_NAME) {
-        pageChanged = true;
-        continue;
+      if (subtype?.asString() === INK_NAME && dict) {
+        const id = inkName(dict, annots.get(i));
+        if (!knownIds || knownIds.has(id) || importedGroup(dict, id, knownIds)) {
+          pageChanged = true;
+          continue;
+        }
       }
       kept.push(annots.get(i));
     }

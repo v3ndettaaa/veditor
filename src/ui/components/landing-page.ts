@@ -2730,6 +2730,7 @@ export class LandingPageComponent {
           bookmarks: existingSession?.bookmarks ?? [],
           annotations: existingSession?.annotations ?? {},
           annotationsInitialized: existingSession?.annotationsInitialized,
+          importedAnnotationIds: existingSession?.importedAnnotationIds,
           layers: existingSession?.layers ?? {},
           activePageIndex: existingSession?.activePageIndex ?? 0,
           savedScrollTop: existingSession?.savedScrollTop,

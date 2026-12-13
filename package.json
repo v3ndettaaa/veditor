@@ -48,7 +48,9 @@
     "idb": "^8.0.3",
     "katex": "^0.19.1",
     "lucide": "^1.39.0",
+    "mathjax-full": "^3.2.2",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^6.3.289"
+    "pdfjs-dist": "^6.3.289",
+    "svgpath": "^2.6.0"
   }
 }

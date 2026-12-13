@@ -351,7 +351,7 @@ function emitSmoothPolylinePath(pts: Point[], m: PageBoxMetrics, rotCx?: number,
     return screenPointToPdf(sp, m);
   };
 
-  if (pts.length === 1) {
+  if (pts.every(p => p.x === pts[0].x && p.y === pts[0].y)) {
     const [x, y] = transform(pts[0]);
     return `${fmt(x)} ${fmt(y)} m\n${fmt(x + 0.05)} ${fmt(y + 0.05)} l\n`;
   }
@@ -591,7 +591,7 @@ export function flattenVectorAnnotationsToPage(
           } as unknown as CanvasPath;
 
           if (hl.tipShape === 'chisel') {
-            if (pts.length === 1) {
+            if (pts.every(p => p.x === pts[0].x && p.y === pts[0].y)) {
               addChiselTapToPath(pdfPath, pts[0].x, pts[0].y, widths[0]);
             } else {
               for (let i = 0; i < pts.length - 1; i++) {

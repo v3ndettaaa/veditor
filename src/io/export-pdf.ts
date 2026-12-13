@@ -1,3 +1,4 @@
+import { drawFormula, formulaMatrix, removeFormulaStreams } from '../core/pdf-formula';
 /**
  * PDF Export Engine powered by pdf-lib
  * Supports high-resolution annotation flattening and native vector/composite embedding.
@@ -13,8 +14,6 @@ import {
   PDFNull,
   PDFNumber,
   PDFPage,
-  PDFRef,
-  PDFStream,
   PDFString,
   StandardFonts,
   degrees,
@@ -41,7 +40,6 @@ import {
   getPageBoxMetrics,
   isolatePageContentStream,
   resolveSafeRasterScale,
-  screenPointToPdf,
   screenRectToPdfRect,
   type PageBoxMetrics,
 } from '../core/pdf-flatten';
@@ -86,60 +84,13 @@ function sanitizeToAscii(text: string): string {
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
-/**
- * Strips any previously embedded `/VEditorLatexText` invisible-text streams from
- * a PDFPage's `/Contents` so repeated saves never duplicate selectable formula text.
- */
-function stripVEditorLatexTextStreams(pdfDoc: PDFDocument, pdfPage: PDFPage): void {
-  const contentsKey = PDFName.of('Contents');
-  const rawContents = pdfPage.node.get(contentsKey);
-  if (!rawContents) return;
-
-  const isLatexTextStream = (item: any): boolean => {
-    const resolved = pdfDoc.context.lookup(item);
-    if (resolved instanceof PDFStream) {
-      return resolved.dict.lookupMaybe(PDFName.of('VEditorLatexText'), PDFNumber)?.asNumber() === 1;
-    }
-    return false;
-  };
-
-  const resolved = pdfDoc.context.lookup(rawContents);
-  if (resolved instanceof PDFArray) {
-    const kept: any[] = [];
-    let removed = false;
-    for (let i = 0; i < resolved.size(); i++) {
-      const entry = resolved.get(i);
-      if (isLatexTextStream(entry)) {
-        removed = true;
-      } else {
-        kept.push(entry);
-      }
-    }
-    if (removed) {
-      if (kept.length === 0) {
-        pdfPage.node.delete(contentsKey);
-      } else {
-        pdfPage.node.set(contentsKey, pdfDoc.context.obj(kept));
-      }
-    }
-  } else if (isLatexTextStream(rawContents)) {
-    pdfPage.node.delete(contentsKey);
-  }
-}
-
-/**
- * Embeds a spec-standard PDF invisible selectable text layer (`3 Tr`) aligned
- * precisely to each LaTeX formula's bounding box on the page. Works in both
- * flattened and non-flattened PDFs across Chrome, Acrobat, Preview, Firefox,
- * and veditor — keeping crisp KaTeX visual rendering while making every formula
- * selectable, copyable, and Ctrl+F searchable.
- */
 async function embedSelectableLatexTextLayer(
   pdfDoc: PDFDocument,
   pdfPage: PDFPage,
   latexAnns: LatexAnnotation[],
   metrics: PageBoxMetrics,
-  fontCache: { standard?: PDFFont; unicode?: PDFFont | null }
+  fontCache: { standard?: PDFFont; unicode?: PDFFont | null },
+  flattened: boolean
 ): Promise<void> {
   if (latexAnns.length === 0) return;
 
@@ -210,7 +161,8 @@ async function embedSelectableLatexTextLayer(
       }
     }
 
-    if (!textToEncode) continue;
+    // Even when the bundled font lacks a glyph, ActualText carries the source.
+    if (!textToEncode) textToEncode = '?';
 
     let encodedHex: string;
     let naturalWidth: number;
@@ -223,50 +175,25 @@ async function embedSelectableLatexTextLayer(
     }
 
     const targetWidth = Math.max(4, b.width * 0.94);
-    const hScalePct = Math.max(5, Math.min(400, (targetWidth / naturalWidth) * 100));
-
-    // Position baseline near visual lower-third of the formula box in screen space
-    const screenOrigin = { x: b.x + b.width * 0.03, y: b.y + b.height * 0.74 };
-    const [tx, ty] = screenPointToPdf(screenOrigin, metrics);
-
-    // Orient text matrix to match page /Rotate so drag-selection aligns with reading direction
-    let a = 1;
-    let bMat = 0;
-    let c = 0;
-    let d = 1;
-    if (metrics.pageRot === 90) {
-      a = 0; bMat = 1; c = -1; d = 0;
-    } else if (metrics.pageRot === 180) {
-      a = -1; bMat = 0; c = 0; d = -1;
-    } else if (metrics.pageRot === 270) {
-      a = 0; bMat = -1; c = 1; d = 0;
-    }
-
-    ops.push(
-      `q\nBT\n3 Tr\n${chosenKey.toString()} ${fontSize.toFixed(2)} Tf\n${hScalePct.toFixed(2)} Tz\n${a} ${bMat} ${c} ${d} ${tx.toFixed(2)} ${ty.toFixed(2)} Tm\n${encodedHex} Tj\nET\nQ\n`
-    );
+    const hScalePct = targetWidth / naturalWidth * 100;
+    const actualText = PDFHexString.fromText(rawText);
+    ops.push([
+      'q', formulaMatrix(ann, metrics) + ' cm',
+      `/Span << /ActualText ${actualText} >> BDC`,
+      'BT', '3 Tr', `${chosenKey} ${fontSize.toFixed(2)} Tf`,
+      `${hScalePct.toFixed(5)} Tz`,
+      `1 0 0 1 ${(b.width * 0.03).toFixed(3)} ${(b.height * 0.26).toFixed(3)} Tm`,
+      `${encodedHex} Tj`, 'ET', 'EMC', 'Q', ''
+    ].join('\n'));
   }
 
   if (ops.length === 0) return;
 
   const stream = pdfDoc.context.flateStream(new TextEncoder().encode(ops.join('')), {
     VEditorLatexText: PDFNumber.of(1),
+    VEditorFlattened: PDFNumber.of(flattened ? 1 : 0),
   });
-  const streamRef = pdfDoc.context.register(stream);
-  const contentsKey = PDFName.of('Contents');
-  const rawContents = pdfPage.node.get(contentsKey);
-
-  if (!rawContents) {
-    pdfPage.node.set(contentsKey, streamRef);
-    return;
-  }
-
-  const resolved = pdfDoc.context.lookup(rawContents);
-  if (resolved instanceof PDFArray) {
-    resolved.push(streamRef);
-  } else if (resolved instanceof PDFStream || rawContents instanceof PDFRef) {
-    pdfPage.node.set(contentsKey, pdfDoc.context.obj([rawContents, streamRef]));
-  }
+  pdfPage.node.addContentStream(pdfDoc.context.register(stream));
 }
 
 /**
@@ -350,6 +277,23 @@ export class PDFExporter {
     const pdfDoc = await PDFDocument.load(doc.fileData, { ignoreEncryption: true, updateMetadata: false });
     const formsModified = applyFormValuesToPdfLibDoc(pdfDoc, doc.formValues, options.flatten);
     const fallbackBakedIds = new Set<string>();
+    // A cached session can contain only part of the original PDF. Only replace
+    // or delete annotations that the editor actually loaded or is writing.
+    const knownIds = new Set(doc.importedAnnotationIds);
+    for (const list of Object.values(doc.annotations)) {
+      for (const ann of list) knownIds.add(ann.id);
+    }
+
+    // Recover editable items from a partial session before replacing its
+    // composite stamp and formula streams. Never resurrect explicit deletions.
+    const annotations = { ...doc.annotations };
+    if (pdfDoc.catalog.has(PDFName.of('VEditorState'))) {
+      const previous = pdfEngine.parseVEditorStateFromDoc(pdfDoc);
+      for (const { pageIndex, annotation } of previous.compositeAnnotations) {
+        if (knownIds.has(annotation.id)) continue;
+        annotations[pageIndex] = [...(annotations[pageIndex] ?? []), annotation];
+      }
+    }
 
     // Bake user-applied page rotations into the PDF /Rotate dictionary when exporting to disk
     if (options.bakePageRotations !== false) {
@@ -366,7 +310,7 @@ export class PDFExporter {
     // Bidirectionally sync Veditor pen/highlighter vector ink into native PDF /Ink dicts
     if (!options.flatten) {
       const normalizedAnnotations: Record<number, any[]> = {};
-      for (const [pageKey, list] of Object.entries(doc.annotations)) {
+      for (const [pageKey, list] of Object.entries(annotations)) {
         const pageIdx = Number(pageKey);
         if (!Array.isArray(list)) continue;
         normalizedAnnotations[pageIdx] = list
@@ -410,10 +354,10 @@ export class PDFExporter {
       }
 
       try {
-        await syncNativeAnnotations(pdfDoc, normalizedAnnotations, loadUnicodeFont);
+        await syncNativeAnnotations(pdfDoc, normalizedAnnotations, loadUnicodeFont, knownIds);
       } catch (err) {
         console.warn('Native annotation sync encountered an unsupported item; falling back to composite bake for affected items:', err);
-        for (const list of Object.values(doc.annotations)) {
+        for (const list of Object.values(annotations)) {
           if (!Array.isArray(list)) continue;
           for (const a of list) {
             if (['text', 'sticky-note', 'rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'freeform-shape', 'stamp'].includes(a.type) || (a.type === 'highlighter' && 'quadPoints' in a)) {
@@ -422,10 +366,10 @@ export class PDFExporter {
           }
         }
       }
-      syncNativeInkAnnotations(pdfDoc, doc.annotations);
+      syncNativeInkAnnotations(pdfDoc, annotations, knownIds);
     } else {
-      stripImportedNativeAnnotations(pdfDoc);
-      stripNativeInkAnnotations(pdfDoc);
+      stripImportedNativeAnnotations(pdfDoc, knownIds);
+      stripNativeInkAnnotations(pdfDoc, knownIds);
     }
     const pages = pdfDoc.getPages();
 
@@ -441,7 +385,7 @@ export class PDFExporter {
     // Collect composite annotations per page for lossless round-trip restoration
     const compositeStateByPage: Record<number, any[]> = {};
     for (const i of selectedIndices) {
-      const pageAnns = doc.annotations[i] || [];
+      const pageAnns = annotations[i] || [];
       const comp = pageAnns.filter(
         (a) =>
           a.type === 'signature' ||
@@ -462,13 +406,13 @@ export class PDFExporter {
 
     for (const i of selectedIndices) {
       const pdfPage = pages[i];
-      const pageAnnotations = doc.annotations[i] || [];
+      const pageAnnotations = annotations[i] || [];
       const pageLatexAnns = pageAnnotations.filter((a): a is LatexAnnotation => a.type === 'latex');
       const metrics = getPageBoxMetrics(pdfPage);
       const { boxX, boxY, width, height, pageRot, screenWidth, screenHeight } = metrics;
 
       // Remove any prior veditor invisible LaTeX text stream before rewriting so re-saves never duplicate text
-      stripVEditorLatexTextStreams(pdfDoc, pdfPage);
+      removeFormulaStreams(pdfDoc, pdfPage);
 
       const exportTint: ReadingTintMode = options.readingTint
         ? normalizeReadingTint(options.readingTint)
@@ -479,42 +423,44 @@ export class PDFExporter {
         // canvas size through the shared Reading Tint pipeline, and draw onto the page.
         const desiredScale = (options.dpi || 150) / 72;
         const safeScale = resolveSafeRasterScale(screenWidth, screenHeight, desiredScale);
-        const totalRotation = store.pageRotations[i] || 0;
+        const totalRotation = userRotations[i] || 0;
         const isDarkTint = isDarkReadingTint(exportTint);
 
         const rawCanvas = document.createElement('canvas');
         const rendered = await pdfEngine.renderPageAtScale(i, rawCanvas, safeScale, totalRotation);
-        if (rendered && rawCanvas.width > 0 && rawCanvas.height > 0) {
-          const tintedCanvas = document.createElement('canvas');
-          tintedCanvas.width = rawCanvas.width;
-          tintedCanvas.height = rawCanvas.height;
-          const tintedCtx = tintedCanvas.getContext('2d');
-          if (tintedCtx) {
-            drawWithReadingTint(tintedCtx, rawCanvas, tintedCanvas.width, tintedCanvas.height, exportTint);
+        if (!rendered || !rawCanvas.width || !rawCanvas.height) throw new Error('Failed to render tinted PDF page');
+        const tintedCanvas = document.createElement('canvas');
+        tintedCanvas.width = rawCanvas.width;
+        tintedCanvas.height = rawCanvas.height;
+        const tintedCtx = tintedCanvas.getContext('2d');
+        if (!tintedCtx) throw new Error('Cannot create PDF tint canvas');
+        drawWithReadingTint(tintedCtx, rawCanvas, tintedCanvas.width, tintedCanvas.height, exportTint);
 
-            if (options.flatten && pageAnnotations.length > 0) {
-              annotationEngine.setDarkModeOverride(isDarkTint);
-              try {
-                annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, null, null, 'non-highlighter');
-                tintedCtx.save();
-                tintedCtx.globalCompositeOperation = isDarkTint ? 'screen' : 'multiply';
-                annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, null, null, 'highlighter-only');
-                tintedCtx.restore();
-              } finally {
-                annotationEngine.setDarkModeOverride(null);
-              }
-            }
-
-            const orientedCanvas = orientCanvasForPdfPage(tintedCanvas, pageRot);
-            const jpgBytes = await this.canvasToBytes(orientedCanvas, 'image/jpeg', 0.92);
-            const embeddedImg = await pdfDoc.embedJpg(jpgBytes);
-            isolatePageContentStream(pdfDoc, pdfPage);
-            pdfPage.drawImage(embeddedImg, { x: boxX, y: boxY, width, height, opacity: 1.0 });
+        if (options.flatten && pageAnnotations.length > 0) {
+          annotationEngine.setDarkModeOverride(isDarkTint);
+          try {
+            const formulaIds = new Set(pageLatexAnns.map(ann => ann.id));
+            annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, formulaIds, null, 'non-highlighter');
+            tintedCtx.save();
+            tintedCtx.globalCompositeOperation = isDarkTint ? 'screen' : 'multiply';
+            annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, null, null, 'highlighter-only');
+            tintedCtx.restore();
+          } finally {
+            annotationEngine.setDarkModeOverride(null);
           }
         }
+
+        const orientedCanvas = orientCanvasForPdfPage(tintedCanvas, pageRot);
+        const jpgBytes = await this.canvasToBytes(orientedCanvas, 'image/jpeg', 0.92);
+        const embeddedImg = await pdfDoc.embedJpg(jpgBytes);
+        isolatePageContentStream(pdfDoc, pdfPage);
+        pdfPage.drawImage(embeddedImg, { x: boxX, y: boxY, width, height, opacity: 1.0 });
         if (options.flatten) {
           if (pageLatexAnns.length > 0) {
-            await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache);
+            for (const ann of pageLatexAnns) {
+              await drawFormula(pdfDoc, pdfPage, ann, metrics, true);
+            }
+            await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten);
           }
           continue;
         }
@@ -529,10 +475,10 @@ export class PDFExporter {
 
         // Partition into contiguous Z-order runs of direct-vector vs tight-bbox raster items.
         // Typical ink/highlight/shape/signature pages execute 100% vector (<1ms, infinite DPI).
-        const runs: Array<{ kind: 'vector' | 'raster'; items: Annotation[] }> = [];
+        const runs: Array<{ kind: 'vector' | 'raster' | 'latex'; items: Annotation[] }> = [];
         for (const ann of pageAnnotations) {
           if (ann.type === 'link' && ann.style === 'invisible') continue;
-          const kind = canVectorFlattenAnnotation(ann) ? 'vector' : 'raster';
+          const kind = ann.type === 'latex' ? 'latex' : canVectorFlattenAnnotation(ann) ? 'vector' : 'raster';
           const prev = runs[runs.length - 1];
           if (prev && prev.kind === kind) {
             prev.items.push(ann);
@@ -543,7 +489,11 @@ export class PDFExporter {
 
         const desiredScale = (options.dpi || 150) / 72;
         for (const run of runs) {
-          if (run.kind === 'vector') {
+          if (run.kind === 'latex') {
+            for (const ann of run.items) {
+              if (ann.type === 'latex') await drawFormula(pdfDoc, pdfPage, ann, metrics, true);
+            }
+          } else if (run.kind === 'vector') {
             flattenVectorAnnotationsToPage(pdfDoc, pdfPage, run.items, metrics);
           } else if (typeof document !== 'undefined') {
             const cropRect = computeUnionScreenBounds(run.items, screenWidth, screenHeight);
@@ -553,7 +503,7 @@ export class PDFExporter {
             offCanvas.width = Math.max(1, Math.ceil(cropRect.width * safeScale));
             offCanvas.height = Math.max(1, Math.ceil(cropRect.height * safeScale));
             const ctx = offCanvas.getContext('2d');
-            if (!ctx) continue;
+            if (!ctx) throw new Error('Cannot render flattened annotations');
 
             ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
             ctx.save();
@@ -575,7 +525,7 @@ export class PDFExporter {
           }
         }
         if (pageLatexAnns.length > 0) {
-          await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache);
+          await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten);
         }
         continue;
       }
@@ -585,15 +535,18 @@ export class PDFExporter {
       // Ctrl+F search every formula in external PDF viewers while veditor keeps full editability.
       if (pageLatexAnns.length > 0) {
         isolatePageContentStream(pdfDoc, pdfPage);
-        await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache);
+        if (options.embedCompositeAnnotations !== false) {
+          for (const ann of pageLatexAnns) await drawFormula(pdfDoc, pdfPage, ann, metrics, false);
+        }
+        await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten);
       }
 
-      if (options.embedCompositeAnnotations !== false && typeof document !== 'undefined') {
-        // Embed composite annotations (signatures, LaTeX visuals, measurements, custom image stamps,
+      if (options.embedCompositeAnnotations !== false) {
+        // Embed composite annotations (signatures, measurements, custom image stamps,
         // and any fallback items) as a removable, ReadOnly tight-bbox /Stamp annotation
         // (`VEditorComposite = 1`) with hash caching so unchanged pages skip PNG encoding!
         const compositeAnns = (compositeStateByPage[i] || []).filter(
-          (a) => !(a.type === 'link' && a.style === 'invisible')
+          (a) => a.type !== 'latex' && !(a.type === 'link' && a.style === 'invisible')
         );
         const existingAnnots = pdfPage.node.Annots();
         let existingCompRef: any = null;
@@ -632,58 +585,51 @@ export class PDFExporter {
         if (!cropRect) continue;
 
         const safeScale = resolveSafeRasterScale(cropRect.width, cropRect.height, (options.dpi || 150) / 72);
+        if (typeof document === 'undefined') continue;
         const offCanvas = document.createElement('canvas');
         offCanvas.width = Math.max(1, Math.ceil(cropRect.width * safeScale));
         offCanvas.height = Math.max(1, Math.ceil(cropRect.height * safeScale));
         const ctx = offCanvas.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
-          ctx.save();
-          ctx.translate(-cropRect.x * safeScale, -cropRect.y * safeScale);
-          annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
-          ctx.restore();
+        if (!ctx) throw new Error('Cannot render composite annotations');
+        ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
+        ctx.save();
+        ctx.translate(-cropRect.x * safeScale, -cropRect.y * safeScale);
+        annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
+        ctx.restore();
 
-          const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
-          const pngBytes = await this.canvasToBytes(orientedCanvas, 'image/png');
-          const embeddedPng = await pdfDoc.embedPng(pngBytes);
-          const pdfRect = screenRectToPdfRect(cropRect, metrics);
+        const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
+        const pngBytes = await this.canvasToBytes(orientedCanvas, 'image/png');
+        const embeddedPng = await pdfDoc.embedPng(pngBytes);
+        const pdfRect = screenRectToPdfRect(cropRect, metrics);
 
-          const rect = [pdfRect.x, pdfRect.y, pdfRect.x + pdfRect.width, pdfRect.y + pdfRect.height];
-          const streamOps = `q\n${pdfRect.width.toFixed(4)} 0 0 ${pdfRect.height.toFixed(4)} ${pdfRect.x.toFixed(4)} ${pdfRect.y.toFixed(4)} cm\n/Im0 Do\nQ\n`;
-          const formStream = pdfDoc.context.flateStream(streamOps, {
-            Type: 'XObject',
-            Subtype: 'Form',
-            FormType: 1,
-            BBox: rect,
-            Matrix: [1, 0, 0, 1, 0, 0],
-            Resources: {
-              XObject: { Im0: embeddedPng.ref }
-            }
-          });
-          const formRef = pdfDoc.context.register(formStream);
-          const latexContents = pageLatexAnns
-            .map((l) => latexToSelectableText(l.latex))
-            .filter(Boolean)
-            .join('\n');
-          const compDictEntries: Record<string, any> = {
-            Type: 'Annot',
-            Subtype: 'Stamp',
-            NM: PDFHexString.fromText(`veditor-composite-${i}`),
-            VEditorComposite: PDFNumber.of(1),
-            VEditorCompositeHash: PDFString.of(compHash),
-            // Print (4) + ReadOnly (64) = 68 so external viewers do not hijack text drag-selection
-            F: PDFNumber.of(68),
-            Rect: rect,
-            AP: { N: formRef }
-          };
-          if (latexContents) {
-            compDictEntries.Contents = PDFHexString.fromText(latexContents);
+        const rect = [pdfRect.x, pdfRect.y, pdfRect.x + pdfRect.width, pdfRect.y + pdfRect.height];
+        const streamOps = `q\n${pdfRect.width.toFixed(4)} 0 0 ${pdfRect.height.toFixed(4)} ${pdfRect.x.toFixed(4)} ${pdfRect.y.toFixed(4)} cm\n/Im0 Do\nQ\n`;
+        const formStream = pdfDoc.context.flateStream(streamOps, {
+          Type: 'XObject',
+          Subtype: 'Form',
+          FormType: 1,
+          BBox: rect,
+          Matrix: [1, 0, 0, 1, 0, 0],
+          Resources: {
+            XObject: { Im0: embeddedPng.ref }
           }
-          const compDict = pdfDoc.context.obj(compDictEntries) as PDFDict;
-          const compRef = pdfDoc.context.register(compDict);
-          keptAnnots.push(compRef);
-          pdfPage.node.set(PDFName.of('Annots'), pdfDoc.context.obj(keptAnnots));
-        }
+        });
+        const formRef = pdfDoc.context.register(formStream);
+        const compDictEntries: Record<string, any> = {
+          Type: 'Annot',
+          Subtype: 'Stamp',
+          NM: PDFHexString.fromText(`veditor-composite-${i}`),
+          VEditorComposite: PDFNumber.of(1),
+          VEditorCompositeHash: PDFString.of(compHash),
+          // Print (4) + ReadOnly (64) = 68 so external viewers do not hijack text drag-selection
+          F: PDFNumber.of(68),
+          Rect: rect,
+          AP: { N: formRef }
+        };
+        const compDict = pdfDoc.context.obj(compDictEntries) as PDFDict;
+        const compRef = pdfDoc.context.register(compDict);
+        keptAnnots.push(compRef);
+        pdfPage.node.set(PDFName.of('Annots'), pdfDoc.context.obj(keptAnnots));
       }
     }
 
@@ -763,7 +709,7 @@ export class PDFExporter {
           }
         }
 
-        const linkAnns = (doc.annotations[origIdx] || []).filter(
+        const linkAnns = (annotations[origIdx] || []).filter(
           (a): a is LinkAnnotation => a.type === 'link'
         );
 
@@ -895,7 +841,8 @@ export class PDFExporter {
         await writable.close();
         return { handle, cancelled: false };
       } catch (err: any) {
-        if (err.name === 'AbortError') return { handle: null, cancelled: true }; // User cancelled
+        if (err.name === 'AbortError') return { handle: null, cancelled: true };
+        throw err;
       }
     }
 

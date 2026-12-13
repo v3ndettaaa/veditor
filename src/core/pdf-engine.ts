@@ -5,6 +5,7 @@
 
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import { removeFormulaStreams } from './pdf-formula';
 import { importNativeAnnotations, stripImportedNativeAnnotations } from './native-annotations';
 import { Annotation, PageInfo, PDFBookmarkItem, PDFLinkItem, PenAnnotation, HighlighterAnnotation, StrokePoint, UserBookmarkItem } from './types';
 import { extensionApi } from '../utils/browser-compat';
@@ -28,6 +29,7 @@ import {
 } from '../utils/dpi';
 import {
   stripNativeInkAnnotations,
+  inkNamesByReference,
   extractNativeInkToolMap,
   extractNativeInkMetaMap,
   bytesMayContainInkAnnotations
@@ -405,7 +407,11 @@ export class PDFEngine {
         if (!renderDocument.isEncrypted) {
           const inkStripped = stripNativeInkAnnotations(renderDocument);
           const nativeStripped = stripImportedNativeAnnotations(renderDocument);
-          if (inkStripped || nativeStripped) {
+          let formulasStripped = false;
+          for (const page of renderDocument.getPages()) {
+            if (removeFormulaStreams(renderDocument, page, true)) formulasStripped = true;
+          }
+          if (inkStripped || nativeStripped || formulasStripped) {
             dataCopy = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
             wasStrippedForRender = true;
           }
@@ -736,7 +742,7 @@ export class PDFEngine {
     return this._lastExtractedFormValues;
   }
 
-  private parseVEditorStateFromDoc(pdfDoc: PDFDocument): {
+  public parseVEditorStateFromDoc(pdfDoc: PDFDocument): {
     userBookmarks: UserBookmarkItem[];
     compositeAnnotations: Array<{ pageIndex: number; annotation: Annotation }>;
     formValues: Record<string, string | boolean>;
@@ -812,7 +818,7 @@ export class PDFEngine {
     const { userBookmarks, compositeAnnotations, formValues } = this.parseVEditorStateFromDoc(pdfDoc);
     this._lastExtractedBookmarks = userBookmarks;
     this._lastExtractedFormValues = formValues;
-    const inkStrokes = await this.extractNativeInkStrokes(bytes, toolMap, metaMap, password, reuseLoadedDoc);
+    const inkStrokes = await this.extractNativeInkStrokes(bytes, toolMap, metaMap, password, reuseLoadedDoc, inkNamesByReference(pdfDoc));
     return [...inkStrokes, ...importNativeAnnotations(pdfDoc), ...compositeAnnotations];
   }
 
@@ -821,7 +827,8 @@ export class PDFEngine {
     toolMap?: Map<string, 'pen' | 'highlighter'>,
     metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }>,
     password?: string,
-    reuseLoadedDoc: boolean = false
+    reuseLoadedDoc: boolean = false,
+    inkNames?: ReadonlyMap<string, string>
   ): Promise<Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }>> {
     if (!bytesMayContainInkAnnotations(bytes)) return [];
     const results: Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }> = [];
@@ -863,7 +870,7 @@ export class PDFEngine {
           const width = Number.isFinite(a.borderStyle?.width) && a.borderStyle.width > 0 ? a.borderStyle.width : 1.5;
           const annotationName = typeof a.annotationName === 'string' && a.annotationName
             ? a.annotationName
-            : (typeof a.id === 'string' && a.id ? a.id : '');
+            : (inkNames?.get(a.id) ?? a.id ?? '');
           const inkMeta = annotationName ? metaMap?.get(annotationName) : undefined;
           const opacity = typeof inkMeta?.opacity === 'number' && Number.isFinite(inkMeta.opacity)
             ? inkMeta.opacity

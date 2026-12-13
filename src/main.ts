@@ -866,6 +866,7 @@ class VeditorApp {
         savedScrollLeft: session?.savedScrollLeft,
         annotations: session?.annotations,
         annotationsInitialized: session?.annotationsInitialized,
+        importedAnnotationIds: session?.importedAnnotationIds,
         userBookmarks: session?.userBookmarks,
         formValues: session?.formValues,
         fromLibrary: true
@@ -1177,6 +1178,7 @@ class VeditorApp {
         savedScrollLeft: existing.savedScrollLeft,
         annotations: existing.annotations,
         annotationsInitialized: existing.annotationsInitialized,
+        importedAnnotationIds: existing.importedAnnotationIds,
         userBookmarks: existing.userBookmarks,
         formValues: existing.formValues,
         fromLibrary: true
@@ -1320,6 +1322,7 @@ class VeditorApp {
       savedScrollLeft?: number;
       annotations?: DocumentSession['annotations'];
       annotationsInitialized?: boolean;
+      importedAnnotationIds?: string[];
       userBookmarks?: DocumentSession['userBookmarks'];
       formValues?: DocumentSession['formValues'];
       readOnly?: boolean;
@@ -1439,12 +1442,15 @@ class VeditorApp {
       // session record is opened so persisted native /Ink and widgets are never dropped.
       let extractedUserBookmarks: DocumentSession['userBookmarks'] = [];
       let extractedFormValues: DocumentSession['formValues'] = {};
+      const importedIds = new Set(existingSession?.importedAnnotationIds ?? initialState?.importedAnnotationIds ??
+        Object.values(importedAnnotations).flat().map(a => a.id));
       if (!baseAnnotations || !isAnnotationsInitialized) {
         for (const { pageIndex, annotation } of await pdfEngine.extractNativeAnnotations(masterBytes, passwordAttempt, true)) {
           const existingList = importedAnnotations[pageIndex];
           const list = existingList ? [...existingList] : [];
           importedAnnotations[pageIndex] = list;
           if (!list.some(a => a.id === annotation.id)) {
+            importedIds.add(annotation.id);
             list.push(annotation);
           }
         }
@@ -1473,6 +1479,7 @@ class VeditorApp {
         formValues: existingOrInitialFormValues,
         annotations: importedAnnotations,
         annotationsInitialized: true,
+        importedAnnotationIds: [...importedIds],
         layers: existingSession?.layers ?? {},
         activePageIndex: initialState?.activePageIndex ?? existingSession?.activePageIndex ?? 0,
         savedScrollTop: initialState?.savedScrollTop ?? existingSession?.savedScrollTop,
@@ -7706,6 +7713,7 @@ class VeditorApp {
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
             annotationsInitialized: session.annotationsInitialized,
+            importedAnnotationIds: session.importedAnnotationIds,
             userBookmarks: session.userBookmarks,
             formValues: session.formValues,
             fromLibrary: true
@@ -7771,6 +7779,7 @@ class VeditorApp {
             savedScrollLeft: session.savedScrollLeft,
             annotations: session.annotations,
             annotationsInitialized: session.annotationsInitialized,
+            importedAnnotationIds: session.importedAnnotationIds,
             userBookmarks: session.userBookmarks,
             formValues: session.formValues,
             fromLibrary: true

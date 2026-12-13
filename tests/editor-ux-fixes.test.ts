@@ -423,6 +423,33 @@ describe('Library PDF save in place', () => {
     store.closeAllDocumentTabs();
   });
 
+  it.each([true, false])('keeps edits made during a file write dirty (write succeeded: %s)', async wrote => {
+    const original = new Uint8Array([1]);
+    const exported = new Uint8Array([2]);
+    const doc: DocumentSession = {
+      id: 'save-race', name: 'notes.pdf', nativeFilePath: '/notes.pdf', fromLibrary: true,
+      fileData: original, pageCount: 1, pages: [], bookmarks: [], annotations: {}, layers: {},
+      activePageIndex: 0, createdAt: 1, lastSavedAt: 1, lastModifiedAt: 2,
+    };
+    store.setActiveDocument(doc);
+    vi.stubGlobal('document', { getElementById: () => null });
+    vi.stubGlobal('window', { __VEDITOR_ELECTRON__: {
+      isElectron: true, platform: 'linux',
+      writeFile: async () => { doc.lastModifiedAt = 3; return wrote; },
+    } });
+    vi.spyOn(pdfExporter, 'exportPDF').mockResolvedValue(exported);
+    vi.spyOn(storage, 'saveDocumentSession').mockResolvedValue(undefined);
+    try {
+      expect(await saveActiveDocument()).toBe(wrote);
+      await flushPendingSessionSave();
+      expect(doc.lastModifiedAt).toBe(3);
+      expect(doc.lastSavedAt).toBe(wrote ? 2 : 1);
+      expect(doc.fileData).toBe(wrote ? exported : original);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('writes back to nativeFilePath without prompting Save As dialog', async () => {
     const doc: DocumentSession = {
       id: 'doc-library-native',

@@ -2,6 +2,7 @@
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require('electron');
 const crypto = require('node:crypto');
+const { writePdfAtomically } = require('./atomic-write.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
@@ -490,7 +491,7 @@ function registerIpcHandlers() {
         bytes instanceof Uint8Array
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           : Buffer.from(new Uint8Array(bytes));
-      await fsp.writeFile(filePath, buffer);
+      await writePdfAtomically(filePath, buffer);
       return true;
     } catch (err) {
       console.warn('fs:write-file failed:', err);

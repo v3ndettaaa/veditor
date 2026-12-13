@@ -29,6 +29,7 @@ import { nativeSaveAsDialog, nativeWriteFile } from './native-fs';
 import { tr } from '../ui/i18n';
 
 interface SavedDocumentSnapshot {
+  importedAnnotationIds?: string[];
   annotations: Record<number, Annotation[]>;
   userBookmarks: UserBookmarkItem[];
   formValues: Record<string, string | boolean>;
@@ -63,6 +64,7 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
   discardedDocIds.delete(doc.id);
   const cleanTimestamp = doc.lastSavedAt ?? doc.createdAt ?? Date.now();
   savedSnapshots.set(doc.id, {
+    importedAnnotationIds: doc.importedAnnotationIds,
     annotations: cloneSnapshotData(doc.annotations || {}),
     userBookmarks: cloneSnapshotData(doc.userBookmarks || []),
     formValues: cloneSnapshotData(doc.formValues || {}),
@@ -125,6 +127,7 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
   doc.notebook = revertedNotebook;
   doc.name = snapshot.name;
   doc.fileData = snapshot.fileData;
+  doc.importedAnnotationIds = snapshot.importedAnnotationIds;
   doc.lastSavedAt = snapshot.lastSavedAt;
   doc.lastModifiedAt = snapshot.lastSavedAt;
   doc.activePageIndex = Math.min(Math.max(0, doc.activePageIndex || 0), Math.max(0, snapshot.pageCount - 1));
@@ -281,6 +284,27 @@ async function refreshEngineFromSavedBytes(docId: string, bytes: Uint8Array): Pr
   (window as any)?.app?.invalidateAfterEngineReload?.(docId, meta.pageCount);
 }
 
+function snapshotForExport(doc: DocumentSession): DocumentSession {
+  return {
+    ...doc,
+    annotations: cloneSnapshotData(doc.annotations),
+    formValues: cloneSnapshotData(doc.formValues ?? {}),
+    userBookmarks: cloneSnapshotData(doc.userBookmarks ?? []),
+  };
+}
+
+function savedAnnotationIds(snapshot: DocumentSession): string[] {
+  return Object.values(snapshot.annotations).flatMap(list => list.map(ann => ann.id));
+}
+
+function acceptSavedBytes(doc: DocumentSession, snapshot: DocumentSession, bytes: Uint8Array): void {
+  doc.fileData = bytes;
+  doc.importedAnnotationIds = savedAnnotationIds(snapshot);
+  doc.lastSavedAt = snapshot.lastModifiedAt;
+  captureSavedSnapshot({ ...snapshot, name: doc.name, fileData: bytes,
+    importedAnnotationIds: doc.importedAnnotationIds, lastSavedAt: doc.lastSavedAt });
+}
+
 async function writeHandle(handle: any, bytes: Uint8Array): Promise<boolean> {
   try {
     const perm = await handle.queryPermission?.({ mode: 'readwrite' });
@@ -334,7 +358,7 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
   if (!isDirty) return false;
 
   // Snapshot rotations synchronously before any `await` (e.g. during tab close).
-  const rotations = store.getPageRotationsForDoc(doc.id);
+  const rotations = { ...store.getPageRotationsForDoc(doc.id) };
 
   let desktopPath = isDesktop() ? doc.nativeFilePath : undefined;
   if (isDesktop() && !desktopPath) {
@@ -364,11 +388,12 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
     }
   }
 
+  if (activeSavesByDocId.has(doc.id)) return false;
   activeSavesByDocId.add(doc.id);
-  const snapshotModifiedAt = doc.lastModifiedAt ?? Date.now();
   try {
+    const snapshot = snapshotForExport(doc);
     const sessionBytes = await buildSavedBytes({
-      document: doc,
+      document: snapshot,
       pageRotations: rotations,
       flatten: false,
       embedCompositeAnnotations: true,
@@ -395,13 +420,7 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
       return false;
     }
 
-    doc.fileData = sessionBytes;
-    // Advance lastSavedAt ONLY to the snapshot timestamp we exported. If the user
-    // drew another stroke mid-export, lastModifiedAt > lastSavedAt stays true!
-    doc.lastSavedAt = Math.max(doc.lastSavedAt ?? 0, snapshotModifiedAt);
-    if ((doc.lastModifiedAt ?? 0) <= doc.lastSavedAt) {
-      captureSavedSnapshot(doc);
-    }
+    acceptSavedBytes(doc, snapshot, sessionBytes);
     await saveDocumentSession(doc, { includeBytes: true });
     store.notify();
     return true;
@@ -433,6 +452,7 @@ export async function saveActiveDocument(): Promise<boolean> {
     return false;
   }
 
+  activeSavesByDocId.add(doc.id);
   try {
     // 1. Resolve target destination first so cancelling the dialog leaves state untouched
     let desktopPath = doc.nativeFilePath;
@@ -484,7 +504,6 @@ export async function saveActiveDocument(): Promise<boolean> {
       }
     }
 
-    activeSavesByDocId.add(doc.id);
     showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
     showSaveLoadingOverlay(
       doc.name,
@@ -496,9 +515,10 @@ export async function saveActiveDocument(): Promise<boolean> {
 
     // Build session bytes ONCE (un-flattened, un-rotated); if pages are rotated,
     // apply /Rotate metadata in a fast ~5ms pass instead of rebuilding everything twice.
-    const rotations = store.getPageRotationsForDoc(doc.id);
+    const rotations = { ...store.getPageRotationsForDoc(doc.id) };
+    const snapshot = snapshotForExport(doc);
     const sessionBytes = await buildSavedBytes({
-      document: doc,
+      document: snapshot,
       pageRotations: rotations,
       flatten: false,
       embedCompositeAnnotations: true,
@@ -507,8 +527,6 @@ export async function saveActiveDocument(): Promise<boolean> {
     const diskBytes = hasUserPageRotations(rotations)
       ? await bakeRotationsIntoBytes(sessionBytes, rotations)
       : sessionBytes;
-
-    doc.fileData = sessionBytes;
 
     showSaveLoadingOverlay(
       doc.name,
@@ -519,59 +537,29 @@ export async function saveActiveDocument(): Promise<boolean> {
     await yieldForPaint();
 
     if (isLibraryManagedOnly) {
-      const now = Date.now();
-      doc.lastModifiedAt = now;
-      doc.lastSavedAt = now;
-      captureSavedSnapshot(doc);
-      persistSessionInBackground(doc);
-      showToast(tr('Saved to Library', 'در کتابخانه ذخیره شد'), 'success');
-      store.notify();
-      return true;
-    }
-
-    if (isDesktop() && desktopPath) {
-      const wrote = await nativeWriteFile(desktopPath, diskBytes);
-      if (wrote) {
-        doc.nativeFilePath = desktopPath;
-        doc.name = desktopPath.split(/[\\/]/).pop() || doc.name;
-        const now = Date.now();
-        doc.lastModifiedAt = now;
-        doc.lastSavedAt = now;
-        captureSavedSnapshot(doc);
-        showToast(tr('Saved', 'ذخیره شد'), 'success');
-        persistSessionInBackground(doc);
-      } else {
-        persistSessionInBackground(doc);
-        showToast(
-          tr('Could not write to the original file (saved in session only)', 'امکان نوشتن در فایل اصلی نبود (فقط در نشست برنامه ذخیره شد)'),
-          'error'
-        );
+      cancelPendingAutoSave(doc.id);
+      await flushPendingSessionSave();
+      await saveDocumentSession({
+        ...snapshot, fileData: sessionBytes, lastSavedAt: snapshot.lastModifiedAt,
+        importedAnnotationIds: savedAnnotationIds(snapshot)
+      }, { includeBytes: true, rethrowOnError: true });
+    } else if (isDesktop() && desktopPath) {
+      if (!await nativeWriteFile(desktopPath, diskBytes)) {
+        throw new Error(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'));
       }
-      store.notify();
-      return wrote;
-    }
-
-    if (browserHandle) {
-      const wrote = await writeHandle(browserHandle, diskBytes);
-      const now = Date.now();
-      doc.lastModifiedAt = now;
-      if (wrote) {
-        doc.lastSavedAt = now;
-        captureSavedSnapshot(doc);
-        showToast(tr('Saved directly to original file', 'مستقیماً در فایل اصلی ذخیره شد'), 'success');
-      } else {
-        showToast(tr('Saved in session', 'در نشست برنامه ذخیره شد'), 'success');
+      doc.nativeFilePath = desktopPath;
+      doc.name = desktopPath.split(/[\/]/).pop() || doc.name;
+    } else if (browserHandle) {
+      if (!await writeHandle(browserHandle, diskBytes)) {
+        throw new Error(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'));
       }
-      persistSessionInBackground(doc);
     } else {
-      await pdfExporter.saveToFile(diskBytes, doc.name);
-      const now = Date.now();
-      doc.lastModifiedAt = now;
-      doc.lastSavedAt = now;
-      captureSavedSnapshot(doc);
-      showToast(tr('Saved', 'ذخیره شد'), 'success');
-      persistSessionInBackground(doc);
+      const result = await pdfExporter.saveToFileWithResult(diskBytes, doc.name);
+      if (result.cancelled) return false;
     }
+    acceptSavedBytes(doc, snapshot, sessionBytes);
+    if (!isLibraryManagedOnly || doc.lastModifiedAt !== snapshot.lastModifiedAt) persistSessionInBackground(doc);
+    showToast(isLibraryManagedOnly ? tr('Saved to Library', 'در کتابخانه ذخیره شد') : tr('Saved', 'ذخیره شد'), 'success');
     store.notify();
     return true;
   } catch (e: any) {
@@ -782,6 +770,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           );
           await yieldForPaint();
           const diskBytes = await buildSavedBytes({
+            document: snapshotForExport(doc),
             dpi: opts.dpi,
             flatten: opts.flatten,
             darkMode: opts.darkMode === true,

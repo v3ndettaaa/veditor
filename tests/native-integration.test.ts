@@ -53,7 +53,7 @@ it('imports editable objects, paints the overlay, and saves/reopens without dupl
 
   const imported = await engine.extractNativeAnnotations(bytes);
   expect(imported.map(e => e.annotation.type)).toEqual(['text', 'highlighter']);
-  const session: DocumentSession = { id: 'integration', name: 'test.pdf', fileData: bytes, pageCount: 1,
+  const session: DocumentSession = { id: 'integration', importedAnnotationIds: imported.map(e => e.annotation.id), name: 'test.pdf', fileData: bytes, pageCount: 1,
     pages: [], bookmarks: [], annotations: { 0: imported.map(e => e.annotation) }, layers: {}, activePageIndex: 0, createdAt: 0, lastModifiedAt: 0 };
   store.setActiveDocument(session);
   const ctx = { save: vi.fn(), restore: vi.fn(), scale: vi.fn(), beginPath: vi.fn(), closePath: vi.fn(),

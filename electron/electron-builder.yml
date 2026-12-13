@@ -10,6 +10,7 @@ directories:
 
 files:
   - main.cjs
+  - atomic-write.cjs
   - preload.cjs
   - desktop-integration.cjs
   - package.json
