@@ -2719,6 +2719,13 @@ export class LandingPageComponent {
         const existingMatch = nativePath ? await findExistingDocByPath(nativePath) : {};
         const existingSession = existingMatch.session;
         const existingRecent = existingMatch.recent;
+        // A folder drop must not replace the bytes or dirty state of a known file.
+        if (existingSession && existingRecent) {
+          await assignDocToFolder(existingSession.id, targetFolderId ?? existingRecent.folderId ?? null);
+          importedCount++;
+          if (!firstFileName) firstFileName = file.name.replace(/\.pdf$/i, '');
+          continue;
+        }
         const docId = existingSession?.id ?? existingRecent?.id ?? createDocumentId();
         const now = Date.now();
         const session: DocumentSession = {

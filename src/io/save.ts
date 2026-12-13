@@ -5,6 +5,7 @@
  */
 
 import { PDFDocument, degrees } from 'pdf-lib';
+import { canonicalizeFilePath } from '../utils/path';
 import { store } from '../core/store';
 import { pdfEngine } from '../core/pdf-engine';
 import { viewportManager } from '../core/viewport';
@@ -25,10 +26,12 @@ import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-d
 import { isDesktop } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
 import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
-import { nativeSaveAsDialog, nativeWriteFile } from './native-fs';
+import { pdfRevision, originalRevision, verifyOriginal, PdfConflict } from './pdf-revision';
+import { nativeSaveAsDialog, nativeWriteFile, nativeReadFile } from './native-fs';
 import { tr } from '../ui/i18n';
 
 interface SavedDocumentSnapshot {
+  diskRevision?: string;
   importedAnnotationIds?: string[];
   annotations: Record<number, Annotation[]>;
   userBookmarks: UserBookmarkItem[];
@@ -64,6 +67,7 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
   discardedDocIds.delete(doc.id);
   const cleanTimestamp = doc.lastSavedAt ?? doc.createdAt ?? Date.now();
   savedSnapshots.set(doc.id, {
+    diskRevision: doc.diskRevision,
     importedAnnotationIds: doc.importedAnnotationIds,
     annotations: cloneSnapshotData(doc.annotations || {}),
     userBookmarks: cloneSnapshotData(doc.userBookmarks || []),
@@ -127,6 +131,7 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
   doc.notebook = revertedNotebook;
   doc.name = snapshot.name;
   doc.fileData = snapshot.fileData;
+  doc.diskRevision = snapshot.diskRevision;
   doc.importedAnnotationIds = snapshot.importedAnnotationIds;
   doc.lastSavedAt = snapshot.lastSavedAt;
   doc.lastModifiedAt = snapshot.lastSavedAt;
@@ -297,50 +302,40 @@ function savedAnnotationIds(snapshot: DocumentSession): string[] {
   return Object.values(snapshot.annotations).flatMap(list => list.map(ann => ann.id));
 }
 
-function acceptSavedBytes(doc: DocumentSession, snapshot: DocumentSession, bytes: Uint8Array): void {
+function acceptSavedBytes(doc: DocumentSession, snapshot: DocumentSession, bytes: Uint8Array, revision?: string): void {
+  doc.diskRevision = revision;
   doc.fileData = bytes;
   doc.importedAnnotationIds = savedAnnotationIds(snapshot);
   doc.lastSavedAt = snapshot.lastModifiedAt;
-  captureSavedSnapshot({ ...snapshot, name: doc.name, fileData: bytes,
+  captureSavedSnapshot({ ...snapshot, diskRevision: revision, name: doc.name, fileData: bytes,
     importedAnnotationIds: doc.importedAnnotationIds, lastSavedAt: doc.lastSavedAt });
 }
 
-async function writeHandle(handle: any, bytes: Uint8Array): Promise<boolean> {
-  try {
-    const perm = await handle.queryPermission?.({ mode: 'readwrite' });
-    if (perm === 'denied') return false;
-    if (perm !== 'granted') {
-      const req = await handle.requestPermission?.({ mode: 'readwrite' });
-      if (req !== 'granted') return false;
-    }
-    const writable = await handle.createWritable();
-    await writable.write(bytes as any);
-    await writable.close();
-    return true;
-  } catch (e: any) {
-    if (e?.name === 'AbortError') return false;
-    console.warn('File handle write failed:', e);
-    return false;
-  }
+function reportConflict(): void {
+  showToast(tr(
+    'The PDF changed or is unavailable. Use Save As with another name to keep your edits.',
+    'فایل تغییر کرده یا در دسترس نیست. برای حفظ تغییرات، «ذخیره با نام دیگر» را انتخاب کنید.'
+  ), 'error');
 }
 
-/**
- * Silent handle write for background auto-save: ONLY writes if readwrite
- * permission is already granted so auto-save never interrupts with a prompt.
- */
-async function writeHandleSilent(handle: any, bytes: Uint8Array): Promise<boolean> {
+async function writeOriginal(path: string, snapshot: DocumentSession, bytes: Uint8Array): Promise<boolean> {
+  await verifyOriginal(snapshot, await nativeReadFile(path));
+  return nativeWriteFile(path, bytes, await originalRevision(snapshot));
+}
+
+async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array, original?: DocumentSession): Promise<void> {
+  const writable = await handle.createWritable();
   try {
-    if (typeof handle.queryPermission === 'function') {
-      const perm = await handle.queryPermission({ mode: 'readwrite' });
-      if (perm !== 'granted') return false;
+    await writable.write(bytes as Uint8Array<ArrayBuffer>);
+    // The browser stages data until close(). Recheck just before committing.
+    if (original) {
+      const current = await handle.getFile();
+      await verifyOriginal(original, new Uint8Array(await current.arrayBuffer()));
     }
-    const writable = await handle.createWritable();
-    await writable.write(bytes as any);
     await writable.close();
-    return true;
-  } catch (e) {
-    console.warn('Silent file handle auto-save failed:', e);
-    return false;
+  } catch (error) {
+    await writable.abort().catch(() => {});
+    throw error;
   }
 }
 
@@ -403,11 +398,13 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
       ? await bakeRotationsIntoBytes(sessionBytes, rotations)
       : sessionBytes;
 
+    const revision = await pdfRevision(diskBytes);
     let wrote = false;
     if (desktopPath) {
-      wrote = await nativeWriteFile(desktopPath, diskBytes);
+      wrote = await writeOriginal(desktopPath, snapshot, diskBytes);
     } else if (browserHandle) {
-      wrote = await writeHandleSilent(browserHandle, diskBytes);
+      await writeHandle(browserHandle, diskBytes, snapshot);
+      wrote = true;
     }
 
     if (!wrote) {
@@ -420,11 +417,12 @@ export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<bool
       return false;
     }
 
-    acceptSavedBytes(doc, snapshot, sessionBytes);
+    acceptSavedBytes(doc, snapshot, sessionBytes, revision);
     await saveDocumentSession(doc, { includeBytes: true });
     store.notify();
     return true;
   } catch (err) {
+    if (err instanceof PdfConflict) { reportConflict(); return false; }
     console.warn('Silent auto-save to disk failed:', err);
     if (desktopPath) {
       showToast(
@@ -471,6 +469,7 @@ export async function saveActiveDocument(): Promise<boolean> {
         browserHandle = persisted;
       }
     }
+    const existingDestination = Boolean(desktopPath || browserHandle);
     const isLibraryManagedOnly =
       !desktopPath && !browserHandle && Boolean(doc.notebook || doc.fromLibrary || storedSession);
 
@@ -493,9 +492,6 @@ export async function saveActiveDocument(): Promise<boolean> {
             accept: { 'application/pdf': ['.pdf'] }
           }]
         });
-        if (browserHandle) {
-          rememberFileHandle(doc.id, browserHandle);
-        }
       } catch (err: any) {
         if (err?.name === 'AbortError') {
           showToast(tr('Save cancelled', 'ذخیره‌سازی لغو شد'), 'info');
@@ -536,6 +532,7 @@ export async function saveActiveDocument(): Promise<boolean> {
     );
     await yieldForPaint();
 
+    const revision = isLibraryManagedOnly ? undefined : await pdfRevision(diskBytes);
     if (isLibraryManagedOnly) {
       cancelPendingAutoSave(doc.id);
       await flushPendingSessionSave();
@@ -544,25 +541,31 @@ export async function saveActiveDocument(): Promise<boolean> {
         importedAnnotationIds: savedAnnotationIds(snapshot)
       }, { includeBytes: true, rethrowOnError: true });
     } else if (isDesktop() && desktopPath) {
-      if (!await nativeWriteFile(desktopPath, diskBytes)) {
+      const wrote = existingDestination
+        ? await writeOriginal(desktopPath, snapshot, diskBytes)
+        : await nativeWriteFile(desktopPath, diskBytes);
+      if (!wrote) {
         throw new Error(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'));
       }
       doc.nativeFilePath = desktopPath;
-      doc.name = desktopPath.split(/[\/]/).pop() || doc.name;
+      doc.name = desktopPath.split(/[\\/]/).pop() || doc.name;
     } else if (browserHandle) {
-      if (!await writeHandle(browserHandle, diskBytes)) {
-        throw new Error(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'));
-      }
+      const mode = { mode: 'readwrite' };
+      if (await browserHandle.queryPermission(mode) !== 'granted' &&
+          await browserHandle.requestPermission(mode) !== 'granted') return false;
+      await writeHandle(browserHandle, diskBytes, existingDestination ? snapshot : undefined);
+      if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
     } else {
       const result = await pdfExporter.saveToFileWithResult(diskBytes, doc.name);
       if (result.cancelled) return false;
     }
-    acceptSavedBytes(doc, snapshot, sessionBytes);
+    acceptSavedBytes(doc, snapshot, sessionBytes, revision);
     if (!isLibraryManagedOnly || doc.lastModifiedAt !== snapshot.lastModifiedAt) persistSessionInBackground(doc);
     showToast(isLibraryManagedOnly ? tr('Saved to Library', 'در کتابخانه ذخیره شد') : tr('Saved', 'ذخیره شد'), 'success');
     store.notify();
     return true;
   } catch (e: any) {
+    if (e instanceof PdfConflict) { reportConflict(); return false; }
     console.error('Save failed:', e);
     showToast(tr(`Save failed: ${e.message}`, `خطا در ذخیره‌سازی: ${e.message}`), 'error');
     return false;
@@ -575,11 +578,15 @@ export async function saveActiveDocument(): Promise<boolean> {
 /** Writes exported bytes to disk, native path first, browser picker/download otherwise. */
 async function writeExportedBytes(
   bytes: Uint8Array,
-  suggestedFilename: string
+  suggestedFilename: string,
+  source: DocumentSession
 ): Promise<{ chosenName: string; nativeFilePath?: string; handle?: any; cancelled: boolean }> {
   if (isDesktop()) {
     const path = await nativeSaveAsDialog(suggestedFilename);
     if (!path) return { chosenName: suggestedFilename, cancelled: true };
+    if (canonicalizeFilePath(path) === canonicalizeFilePath(source.nativeFilePath)) {
+      throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
+    }
     showSaveLoadingOverlay(
       path.split(/[\\/]/).pop() || suggestedFilename,
       tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
@@ -594,7 +601,8 @@ async function writeExportedBytes(
     }
     return { chosenName: path.split(/[\\/]/).pop() || suggestedFilename, nativeFilePath: path, cancelled: false };
   }
-  const { handle, cancelled } = await pdfExporter.saveToFileWithResult(bytes, suggestedFilename);
+  const original = fileHandles.get(source.id) ?? await getPersistedFileHandle(source.id);
+  const { handle, cancelled } = await pdfExporter.saveToFileWithResult(bytes, suggestedFilename, original);
   if (cancelled) return { chosenName: suggestedFilename, cancelled: true };
   return { chosenName: (handle as any)?.name || suggestedFilename, handle, cancelled: false };
 }
@@ -782,7 +790,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             password: opts.password
           });
           hideSaveLoadingOverlay();
-          const result = await writeExportedBytes(diskBytes, opts.filename);
+          const result = await writeExportedBytes(diskBytes, opts.filename, doc);
           if (result.cancelled) {
             resolve(false);
             return;

@@ -108,6 +108,7 @@ describe('Real Auto-Save to Disk (Desktop & File System Access)', () => {
     (globalThis as any).window.__VEDITOR_ELECTRON__ = {
       isElectron: true,
       platform: 'linux',
+      readFile: async () => baseBytes,
       writeFile: vi.fn(async (filePath: string, bytes: Uint8Array) => {
         writtenFiles.push({ filePath, bytes: new Uint8Array(bytes) });
         return true;
@@ -149,6 +150,7 @@ describe('Real Auto-Save to Disk (Desktop & File System Access)', () => {
 
     const grantedHandle = {
       name: 'granted.pdf',
+      getFile: async () => new Blob([baseBytes as Uint8Array<ArrayBuffer>]),
       queryPermission: vi.fn(async () => 'granted'),
       requestPermission: requestPermissionSpy,
       createWritable: vi.fn(async () => ({
@@ -205,6 +207,7 @@ describe('Real Auto-Save to Disk (Desktop & File System Access)', () => {
     (globalThis as any).window.__VEDITOR_ELECTRON__ = {
       isElectron: true,
       platform: 'linux',
+      readFile: async () => baseBytes,
       writeFile: vi.fn(async () => {
         resolveWrite();
         return await writeDeferred;

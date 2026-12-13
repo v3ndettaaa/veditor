@@ -13,6 +13,8 @@ import {
   CustomNotebookCover
 } from '../core/types';
 import { store } from '../core/store';
+import { deduplicateRecentRecords } from './library-identity';
+import { needsRecovery } from './pdf-revision';
 import { canonicalizeFilePath } from '../utils/path';
 
 interface VeditorDB extends DBSchema {
@@ -225,17 +227,18 @@ export async function findExistingDocByPath(path: string): Promise<{
   if (!targetKey) return {};
   try {
     const db = await getDB();
+    await idbWriteQueue;
     const [allDocs, allRecent] = await Promise.all([
       db.getAll('documents'),
       db.getAll('recent')
     ]);
 
-    const matchingRecent = allRecent.find(
-      (r) => canonicalizeFilePath(r.filePath) === targetKey
-    );
-    const matchingDoc =
-      allDocs.find((d) => canonicalizeFilePath(d.nativeFilePath) === targetKey) ??
-      (matchingRecent ? allDocs.find((d) => d.id === matchingRecent.id) : undefined);
+    const byId = new Map(allDocs.map(doc => [doc.id, doc]));
+    const matchingRecent = deduplicateRecentRecords(allRecent, byId).keptByCanonicalPath.get(targetKey);
+    // Do not reopen an orphaned duplicate in preference to the shelf's winner.
+    const matchingDoc = matchingRecent
+      ? byId.get(matchingRecent.id)
+      : allDocs.find(d => canonicalizeFilePath(d.nativeFilePath) === targetKey);
 
     return {
       session: applyStoredPosition(matchingDoc),
@@ -243,7 +246,7 @@ export async function findExistingDocByPath(path: string): Promise<{
     };
   } catch (err) {
     console.warn('Could not look up document by path:', err);
-    return {};
+    throw err;
   }
 }
 
@@ -302,7 +305,8 @@ export async function saveDocumentSession(
       // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB;
       // openRecentById reloads bytes directly from `nativeFilePath`.
       const persistFileData =
-        resolvedNativeFilePath && fileData && fileData.byteLength > 40 * 1024 * 1024
+        resolvedNativeFilePath && session.diskRevision && session.lastModifiedAt <= (session.lastSavedAt ?? 0) &&
+        fileData && fileData.byteLength > 40 * 1024 * 1024
           ? new Uint8Array(0)
           : fileData;
 
@@ -324,7 +328,8 @@ export async function saveDocumentSession(
         fileData: persistFileData,
         nativeFilePath: resolvedNativeFilePath
       };
-      await db.put('documents', cleanSession);
+      const tx = db.transaction(['documents', 'recent'], 'readwrite');
+      await tx.objectStore('documents').put(cleanSession);
 
       const resolvedFolderId =
         opts?.folderId !== undefined
@@ -338,7 +343,7 @@ export async function saveDocumentSession(
         existingRecent?.fileSize ??
         (fileData && fileData.byteLength > 0 ? fileData.byteLength : undefined);
 
-      await db.put('recent', {
+      await tx.objectStore('recent').put({
         id: session.id,
         name: session.name,
         pageCount: session.pageCount,
@@ -352,6 +357,7 @@ export async function saveDocumentSession(
         ...(resolvedRecentFilePath ? { filePath: resolvedRecentFilePath } : {}),
         ...(typeof resolvedFileSize === 'number' && resolvedFileSize > 0 ? { fileSize: resolvedFileSize } : {})
       });
+      await tx.done;
     } catch (err) {
       reportPersistenceFailure('Could not auto-save document to IndexedDB', err);
       if (opts?.rethrowOnError) {
@@ -548,21 +554,35 @@ export async function deleteRecentDocument(docId: string): Promise<void> {
   }
 }
 
-/** Deletes redundant duplicate `recent` rows (and empty duplicate sessions) after merging metadata. */
+/** Remove redundant cards without discarding a separate draft or letting it
+ * compete with the canonical file on subsequent opens. */
 export async function deleteDuplicateRecentIds(docIds: string[]): Promise<void> {
-  if (docIds.length === 0) return;
-  try {
+  if (!docIds.length) return;
+  await enqueueIdbWrite(async () => {
     const db = await getDB();
-    for (const docId of docIds) {
-      await db.delete('recent', docId);
-      const docSession = await db.get('documents', docId).catch(() => undefined);
-      if (docSession && !hasAnyAnnotations(docSession.annotations)) {
-        await db.delete('documents', docId);
+    const tx = db.transaction(['recent', 'documents', 'fileHandles'], 'readwrite');
+    const recent = tx.objectStore('recent');
+    const documents = tx.objectStore('documents');
+    for (const id of docIds) {
+      if (store.openDocuments.has(id)) continue;
+      const session = await documents.get(id);
+      if (session && needsRecovery(session)) {
+        // If a large file has no stored base, keep its session intact.
+        if (!session.fileData?.length) {
+          await recent.delete(id);
+          continue;
+        }
+        const name = `Recovered - ${session.name}`;
+        await documents.put({ ...session, name, nativeFilePath: undefined, diskRevision: undefined, fromLibrary: true });
+        await recent.put({ id, name, pageCount: session.pageCount, lastOpenedAt: session.lastModifiedAt });
+      } else {
+        await recent.delete(id);
+        await documents.delete(id);
       }
+      await tx.objectStore('fileHandles').delete(id);
     }
-  } catch (err) {
-    console.warn('Could not clean up duplicate recent records:', err);
-  }
+    await tx.done;
+  });
 }
 
 /** Updates the stored nativeFilePath on an existing document session when a synced file is moved/renamed. */
@@ -826,6 +846,12 @@ export async function reorderRecentDocuments(orderedIds: string[]): Promise<void
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSaveIdleHandle: number | null = null;
 let autoSaveInFlight: Promise<void> = Promise.resolve();
+
+/** Reopening a just-closed tab must see the completed close-time snapshot. */
+export async function waitForPendingAutoSave(): Promise<void> {
+  await autoSaveInFlight;
+  await idbWriteQueue;
+}
 const pendingAutoSaveDocIds = new Set<string>();
 let shouldPauseAutoSave: () => boolean = () => false;
 let autoSaveDiskWriter: ((doc: DocumentSession) => Promise<boolean>) | null = null;

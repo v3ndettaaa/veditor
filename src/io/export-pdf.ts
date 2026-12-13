@@ -821,7 +821,7 @@ export class PDFExporter {
    * Full result distinguishing user-cancel from the Firefox/Safari fallback
    * download (both yield handle=null from the legacy method).
    */
-  public async saveToFileWithResult(bytes: Uint8Array, defaultName: string): Promise<{ handle: any | null; cancelled: boolean }> {
+  public async saveToFileWithResult(bytes: Uint8Array, defaultName: string, original?: FileSystemFileHandle): Promise<{ handle: any | null; cancelled: boolean }> {
     const filename = defaultName.endsWith('.pdf') ? defaultName : `${defaultName}.pdf`;
 
     // Try File System Access API (Modern Chrome/Edge)
@@ -836,6 +836,9 @@ export class PDFExporter {
             }
           ]
         });
+        if (original && await handle.isSameEntry(original)) {
+          throw new Error('Choose a different file for the exported copy.');
+        }
         const writable = await handle.createWritable();
         await writable.write(bytes as any);
         await writable.close();

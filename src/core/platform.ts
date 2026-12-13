@@ -42,7 +42,7 @@ export interface ElectronBridge {
   confirmDialog(message: string, title?: string): Promise<boolean>;
   pickDirectory(): Promise<string | null>;
   readFile(filePath: string): Promise<Uint8Array | null>;
-  writeFile(filePath: string, bytes: Uint8Array): Promise<boolean>;
+  writeFile(filePath: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean>;
   readDir(dirPath: string): Promise<ElectronDirEntry[]>;
   buildFileTree(rootPath: string): Promise<ElectronFileNode | null>;
   renameFile(oldPath: string, newPath: string): Promise<boolean>;

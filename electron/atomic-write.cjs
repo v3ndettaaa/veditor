@@ -2,39 +2,74 @@
 
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
-const { dirname, join } = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { basename, dirname, join } = require('node:path');
+const { createHash, randomUUID } = require('node:crypto');
 
-// Keep the old PDF intact until all bytes are on disk. A sibling temporary
-// file keeps rename on the same filesystem, including for symlink targets.
-async function writePdfAtomically(path, bytes) {
-  let target = path;
-  let mode = 0o600;
-  const existing = await fs.lstat(path).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (existing) {
-    target = await fs.realpath(path);
-    const stat = await fs.stat(target);
-    if (!stat.isFile()) throw new Error('Expected a regular PDF file');
-    await fs.access(target, constants.W_OK);
-    mode = stat.mode & 0o777;
-  }
+const writing = new Set();
 
-  const temporary = join(dirname(target), `.veditor-${randomUUID()}.tmp`);
-  const file = await fs.open(temporary, 'wx', 0o600);
+async function stage(target, bytes, mode) {
+  const temp = join(dirname(target), `.veditor-${randomUUID()}.tmp`);
+  const file = await fs.open(temp, 'wx', 0o600);
   try {
     try {
       await file.writeFile(bytes);
-      if (existing) await file.chmod(mode);
+      if (mode !== undefined) await file.chmod(mode);
       await file.sync();
     } finally {
       await file.close();
     }
+    return temp;
+  } catch (error) {
+    await fs.unlink(temp).catch(() => {});
+    throw error;
+  }
+}
+
+// Keep one previous version outside the PDF scanner's filename pattern.
+async function backupOriginal(target, expectedRevision) {
+  const before = await fs.stat(target, { bigint: true });
+  const original = await fs.readFile(target);
+  if (createHash('sha256').update(original).digest('hex') !== expectedRevision) {
+    throw new Error('PDF changed since opening');
+  }
+  const backup = join(dirname(target), `.${basename(target)}.veditor.bak`);
+  const temp = await stage(backup, original);
+  try {
+    await fs.rename(temp, backup);
+  } catch (error) {
+    await fs.unlink(temp).catch(() => {});
+    throw error;
+  }
+  const after = await fs.stat(target, { bigint: true });
+  if (after.ino !== before.ino || after.ctimeNs !== before.ctimeNs || after.size !== before.size) {
+    throw new Error('PDF changed during save');
+  }
+}
+
+async function writePdfAtomically(path, bytes, expectedRevision) {
+  const existing = await fs.lstat(path).catch(error => {
+    if (error.code !== 'ENOENT' || expectedRevision) throw error;
+  });
+  const target = existing ? await fs.realpath(path) : path;
+  if (writing.has(target)) throw new Error('Another save is in progress');
+  writing.add(target);
+  let temporary;
+  try {
+    let mode;
+    if (existing) {
+      const stat = await fs.stat(target);
+      if (!stat.isFile()) throw new Error('Expected a regular PDF file');
+      await fs.access(target, constants.W_OK);
+      mode = stat.mode & 0o777;
+    }
+    temporary = await stage(target, bytes, mode);
+    if (expectedRevision) await backupOriginal(target, expectedRevision);
     await fs.rename(temporary, target);
   } catch (error) {
-    await fs.unlink(temporary).catch(() => {});
+    if (temporary) await fs.unlink(temporary).catch(() => {});
     throw error;
+  } finally {
+    writing.delete(target);
   }
 }
 

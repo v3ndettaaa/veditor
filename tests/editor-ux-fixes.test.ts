@@ -435,6 +435,7 @@ describe('Library PDF save in place', () => {
     vi.stubGlobal('document', { getElementById: () => null });
     vi.stubGlobal('window', { __VEDITOR_ELECTRON__: {
       isElectron: true, platform: 'linux',
+      readFile: async () => original,
       writeFile: async () => { doc.lastModifiedAt = 3; return wrote; },
     } });
     vi.spyOn(pdfExporter, 'exportPDF').mockResolvedValue(exported);
@@ -475,6 +476,7 @@ describe('Library PDF save in place', () => {
       __VEDITOR_ELECTRON__: {
         isElectron: true,
         platform: 'linux',
+        readFile: async () => doc.fileData,
         writeFile: writeFileMock,
         savePdfDialog: vi.fn().mockResolvedValue('/should-not-be-called.pdf'),
       },
@@ -487,7 +489,7 @@ describe('Library PDF save in place', () => {
       const saved = await saveActiveDocument();
       expect(saved).toBe(true);
       expect(saveAsSpy).not.toHaveBeenCalled();
-      expect(writeFileMock).toHaveBeenCalledWith('/home/user/Books/sample.pdf', expect.any(Uint8Array));
+      expect(writeFileMock).toHaveBeenCalledWith('/home/user/Books/sample.pdf', expect.any(Uint8Array), expect.stringMatching(/^[a-f0-9]{64}$/));
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as any).window;

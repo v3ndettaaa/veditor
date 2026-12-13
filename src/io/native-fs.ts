@@ -123,11 +123,11 @@ export async function nativeReadFile(path: string): Promise<Uint8Array | null> {
   }
 }
 
-export async function nativeWriteFile(path: string, bytes: Uint8Array): Promise<boolean> {
+export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean> {
   const electron = getElectronBridge();
   if (electron) {
     try {
-      return await electron.writeFile(path, bytes);
+      return expectedRevision ? await electron.writeFile(path, bytes, expectedRevision) : await electron.writeFile(path, bytes);
     } catch (e) {
       console.warn('Electron write failed:', e);
       return false;

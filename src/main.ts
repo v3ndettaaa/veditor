@@ -41,7 +41,8 @@ import { AnnotationContextMenu } from './ui/components/context-menu';
 import { installCustomColorPickerInterceptor } from './ui/components/color-picker';
 import { showToast } from './ui/components/toast';
 import { updateNotificationController } from './ui/components/update-banner';
-import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, setPersistenceErrorHandler, getRecentDocuments } from './io/storage';
+import { resolveNativeOpen, reconcileAnnotations } from './io/pdf-revision';
+import { waitForPendingAutoSave, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, setPersistenceErrorHandler, getRecentDocuments } from './io/storage';
 import { stopBackgroundThumbnailQueue } from './io/library-sync';
 import { canonicalizeFilePath } from './utils/path';
 import {
@@ -820,34 +821,20 @@ class VeditorApp {
       return;
     }
 
+    await waitForPendingAutoSave();
+    await flushPendingSessionSave();
     const session = await getDocumentSession(docId);
-    let fileBytes: Uint8Array | null = session?.fileData && session.fileData.byteLength >= 8 ? session.fileData : null;
-    let diskPath = session?.nativeFilePath;
-    let recentDoc: RecentDocItem | undefined;
-
-    if (!fileBytes) {
-      const recentList = await getRecentDocuments();
-      recentDoc = recentList.find(d => d.id === docId);
-      diskPath = diskPath || recentDoc?.filePath;
-      if (diskPath) {
-        try {
-          fileBytes = await nativeReadFile(diskPath);
-        } catch (e) {
-          console.warn('Failed to read native file for docId:', docId, diskPath, e);
-        }
-      }
-    }
-
-    if (!fileBytes || fileBytes.byteLength < 8) {
-      const isFa = store.appSettings.language === 'fa';
-      showToast(isFa ? 'فایل PDF در دسترس نیست یا جابجا شده است' : 'PDF file is unavailable or has been moved', 'error');
-      void this._landingPage?.render();
+    const recentDoc = (await getRecentDocuments()).find(d => d.id === docId);
+    const diskPath = recentDoc?.filePath || session?.nativeFilePath;
+    if (diskPath && isDesktop()) {
+      await this.openNativeFile(diskPath);
       return;
     }
-
-    if (!recentDoc) {
-      const recentList = await getRecentDocuments();
-      recentDoc = recentList.find(d => d.id === docId);
+    const fileBytes = session?.fileData;
+    if (!fileBytes || fileBytes.byteLength < 8) {
+      showToast(tr('PDF is unavailable', 'فایل PDF در دسترس نیست'), 'error');
+      void this._landingPage?.render();
+      return;
     }
 
     const rawName = session?.name || recentDoc?.name || (diskPath ? diskPath.split(/[\\/]/).pop() : undefined) || 'Document.pdf';
@@ -861,6 +848,9 @@ class VeditorApp {
       docId,
       notebook,
       {
+        diskRevision: session?.diskRevision,
+        lastModifiedAt: session?.lastModifiedAt,
+        lastSavedAt: session?.lastSavedAt,
         activePageIndex: session?.activePageIndex || 0,
         savedScrollTop: session?.savedScrollTop,
         savedScrollLeft: session?.savedScrollLeft,
@@ -1139,6 +1129,8 @@ class VeditorApp {
     this._fileInput.click();
   }
 
+  private readonly nativeOpens = new Map<string, Promise<string | null>>();
+
   /**
    * Opens a PDF by its absolute disk path (desktop only): the native file
    * picker, a double-clicked file association, or a second app launch
@@ -1152,40 +1144,67 @@ class VeditorApp {
     targetFolderId?: string | null
   ): Promise<string | null> {
     const canonTarget = canonicalizeFilePath(path);
+    const pending = this.nativeOpens.get(canonTarget);
+    if (pending) return pending;
+    const opening = this.loadNativePath(path, canonTarget, preloadedBytes, targetFolderId).catch(error => {
+      console.error('Could not open native PDF safely', error);
+      showToast(tr('Could not open the PDF safely. Check the file and available storage.',
+        'باز کردن امن فایل ممکن نشد. فایل و فضای ذخیره‌سازی را بررسی کنید.'), 'error');
+      return null;
+    }).finally(() => this.nativeOpens.delete(canonTarget));
+    this.nativeOpens.set(canonTarget, opening);
+    return opening;
+  }
+
+  private async loadNativePath(
+    path: string, canonTarget: string, preloadedBytes?: Uint8Array, targetFolderId?: string | null
+  ): Promise<string | null> {
     for (const doc of store.openDocuments.values()) {
       if (!doc.readOnly && canonicalizeFilePath(doc.nativeFilePath) === canonTarget && canonTarget) {
         await this.handleAlreadyOpenDocument(doc.id);
         return doc.id;
       }
     }
-    const bytes = preloadedBytes ?? await nativeReadFile(path);
-    if (!bytes) {
-      showToast('Could not read that file', 'error');
-      return null;
+    await waitForPendingAutoSave();
+    await flushPendingSessionSave();
+    const { session: stored, recent: existingRecent } = await findExistingDocByPath(path);
+    // Picker bytes may predate a save that finished while this open was queued.
+    const disk = stored ? await nativeReadFile(path) : preloadedBytes ?? await nativeReadFile(path);
+    const { bytes, resume: existing, recovery, revision } = await resolveNativeOpen(disk, stored);
+    if (recovery) {
+      const label = tr('Recovered', 'بازیابی‌شده');
+      await saveDocumentSession({
+        ...recovery, id: createDocumentId(), name: `${label} - ${recovery.name}`,
+      }, { includeBytes: true, rethrowOnError: true });
     }
     const name = path.split(/[\\/]/).pop() || 'document.pdf';
-    const { session: existing, recent: existingRecent } = await findExistingDocByPath(path);
-    const resolvedDocId = existing?.id ?? existingRecent?.id;
+    const resolvedDocId = stored?.id ?? existingRecent?.id;
     const resolvedFolderId = targetFolderId !== undefined ? targetFolderId : (existingRecent?.folderId ?? null);
-    return await this.loadPDF(
-      name,
-      bytes,
-      resolvedDocId,
-      existing?.notebook ?? existingRecent?.notebook,
-      existing ? {
-        activePageIndex: existing.activePageIndex || 0,
-        savedScrollTop: existing.savedScrollTop,
-        savedScrollLeft: existing.savedScrollLeft,
-        annotations: existing.annotations,
-        annotationsInitialized: existing.annotationsInitialized,
-        importedAnnotationIds: existing.importedAnnotationIds,
-        userBookmarks: existing.userBookmarks,
-        formValues: existing.formValues,
-        fromLibrary: true
-      } : (existingRecent ? { fromLibrary: true } : undefined),
-      path,
-      resolvedFolderId
+    const loadedId = await this.loadPDF(
+      name, bytes, resolvedDocId, existing?.notebook ?? (!stored ? existingRecent?.notebook : undefined),
+      {
+        diskRevision: revision,
+        activePageIndex: existing?.activePageIndex,
+        savedScrollTop: existing?.savedScrollTop,
+        savedScrollLeft: existing?.savedScrollLeft,
+        annotations: existing?.annotations,
+        annotationsInitialized: existing?.annotationsInitialized,
+        importedAnnotationIds: existing?.importedAnnotationIds,
+        userBookmarks: existing?.userBookmarks,
+        formValues: existing?.formValues,
+        lastModifiedAt: existing?.lastModifiedAt,
+        lastSavedAt: existing?.lastSavedAt,
+        fromLibrary: Boolean(resolvedDocId)
+      }, path, resolvedFolderId
     );
+    if (recovery) {
+      showToast(tr('The PDF changed. Previous notes are in a separate Recovered library entry.',
+        'فایل تغییر کرده است. یادداشت‌های قبلی در کتابخانه با عنوان «بازیابی‌شده» نگه داشته شدند.'), 'info');
+    } else if (!disk) {
+      showToast(tr('Opened cached copy. Use Save As to save elsewhere.',
+        'نسخه محلی باز شد. برای ذخیره در مسیر دیگری از «ذخیره با نام دیگر» استفاده کنید.'), 'info');
+    }
+    return loadedId;
   }
 
   private setupFileHandling() {
@@ -1317,6 +1336,9 @@ class VeditorApp {
     existingDocId?: string,
     notebook?: NotebookSpec,
     initialState?: {
+      diskRevision?: string;
+      lastModifiedAt?: number;
+      lastSavedAt?: number;
       activePageIndex?: number;
       savedScrollTop?: number;
       savedScrollLeft?: number;
@@ -1375,7 +1397,7 @@ class VeditorApp {
       let passwordAttempt: string | undefined = undefined;
 
       try {
-        loadedMeta = await pdfEngine.loadFromBytes(masterBytes, docId, false, undefined);
+        loadedMeta = await pdfEngine.loadFromBytes(masterBytes, docId, Boolean(nativeFilePath), undefined);
       } catch (initialErr: any) {
         if (!isPdfPasswordError(initialErr)) throw initialErr;
 
@@ -1387,7 +1409,7 @@ class VeditorApp {
         const entered = await promptPdfPassword(name, {
           onVerify: async (candidate) => {
             try {
-              loadedMeta = await pdfEngine.loadFromBytes(masterBytes, docId, false, candidate);
+              loadedMeta = await pdfEngine.loadFromBytes(masterBytes, docId, Boolean(nativeFilePath), candidate);
               passwordAttempt = candidate;
               return true;
             } catch (verifyErr: any) {
@@ -1423,40 +1445,20 @@ class VeditorApp {
 
       const existingSession = resolvedExistingDocId ? (store.openDocuments.get(resolvedExistingDocId) ?? matchedSession) : null;
       const baseAnnotations = existingSession?.annotations || initialState?.annotations;
-      const importedAnnotations: DocumentSession['annotations'] = baseAnnotations
-        ? { ...baseAnnotations }
-        : {};
-      let baseAnnCount = 0;
-      if (baseAnnotations) {
-        for (const list of Object.values(baseAnnotations)) {
-          if (Array.isArray(list)) baseAnnCount += list.length;
-        }
-      }
-      const isAnnotationsInitialized = Boolean(
-        existingSession?.annotationsInitialized ??
-        initialState?.annotationsInitialized ??
-        (baseAnnCount > 0)
+      const initialized = existingSession?.annotationsInitialized ?? initialState?.annotationsInitialized ??
+        Object.values(baseAnnotations ?? {}).some(list => list.length > 0);
+      const shouldImport = Boolean(nativeFilePath) || !baseAnnotations || !initialized;
+      const native = shouldImport
+        ? await pdfEngine.extractNativeAnnotations(masterBytes, passwordAttempt, true)
+        : [];
+      const modified = existingSession?.lastModifiedAt ?? initialState?.lastModifiedAt ?? 0;
+      const saved = existingSession?.lastSavedAt ?? initialState?.lastSavedAt ?? modified;
+      const baseline = existingSession?.importedAnnotationIds ?? initialState?.importedAnnotationIds;
+      const { annotations: importedAnnotations, importedAnnotationIds } = reconcileAnnotations(
+        baseAnnotations ?? {}, native, !shouldImport || (initialized && modified > saved) ? baseline : undefined
       );
-
-      // Extract native PDF annotations on first import OR when an uninitialized/empty
-      // session record is opened so persisted native /Ink and widgets are never dropped.
-      let extractedUserBookmarks: DocumentSession['userBookmarks'] = [];
-      let extractedFormValues: DocumentSession['formValues'] = {};
-      const importedIds = new Set(existingSession?.importedAnnotationIds ?? initialState?.importedAnnotationIds ??
-        Object.values(importedAnnotations).flat().map(a => a.id));
-      if (!baseAnnotations || !isAnnotationsInitialized) {
-        for (const { pageIndex, annotation } of await pdfEngine.extractNativeAnnotations(masterBytes, passwordAttempt, true)) {
-          const existingList = importedAnnotations[pageIndex];
-          const list = existingList ? [...existingList] : [];
-          importedAnnotations[pageIndex] = list;
-          if (!list.some(a => a.id === annotation.id)) {
-            importedIds.add(annotation.id);
-            list.push(annotation);
-          }
-        }
-        extractedUserBookmarks = pdfEngine.getLastExtractedUserBookmarks();
-        extractedFormValues = pdfEngine.getLastExtractedFormValues();
-      }
+      const extractedUserBookmarks = shouldImport ? pdfEngine.getLastExtractedUserBookmarks() : [];
+      const extractedFormValues = shouldImport ? pdfEngine.getLastExtractedFormValues() : {};
       const existingOrInitialBookmarks = existingSession?.userBookmarks?.length
         ? existingSession.userBookmarks
         : initialState?.userBookmarks?.length
@@ -1479,14 +1481,15 @@ class VeditorApp {
         formValues: existingOrInitialFormValues,
         annotations: importedAnnotations,
         annotationsInitialized: true,
-        importedAnnotationIds: [...importedIds],
+        importedAnnotationIds,
         layers: existingSession?.layers ?? {},
         activePageIndex: initialState?.activePageIndex ?? existingSession?.activePageIndex ?? 0,
         savedScrollTop: initialState?.savedScrollTop ?? existingSession?.savedScrollTop,
         savedScrollLeft: initialState?.savedScrollLeft ?? existingSession?.savedScrollLeft,
         createdAt: existingSession?.createdAt ?? Date.now(),
-        lastModifiedAt: Date.now(),
-        lastSavedAt: Date.now(),
+        lastModifiedAt: initialState?.lastModifiedAt ?? Date.now(),
+        lastSavedAt: initialState?.lastSavedAt ?? initialState?.lastModifiedAt ?? Date.now(),
+        diskRevision: initialState?.diskRevision,
         notebook: notebook ?? matchedRecent?.notebook,
         nativeFilePath: isReadOnly ? undefined : (nativeFilePath ?? existingSession?.nativeFilePath ?? matchedRecent?.filePath),
         ...(initialState?.fromLibrary || existingSession?.fromLibrary || matchedRecent ? { fromLibrary: true } : {}),
@@ -7693,33 +7696,8 @@ class VeditorApp {
     // 1. Explicit docId in URL query takes top priority
     if (docId) {
       const session = await getDocumentSession(docId);
-      let sessionBytes: Uint8Array | null =
-        session?.fileData && this.hasValidPdfHeader(session.fileData) ? session.fileData : null;
-      if (!sessionBytes && session?.nativeFilePath) {
-        const diskBytes = await nativeReadFile(session.nativeFilePath);
-        if (diskBytes && this.hasValidPdfHeader(diskBytes)) {
-          sessionBytes = diskBytes;
-        }
-      }
-      if (session && sessionBytes) {
-        await this.loadPDF(
-          session.name,
-          sessionBytes,
-          docId,
-          session.notebook,
-          {
-            activePageIndex: session.activePageIndex || 0,
-            savedScrollTop: session.savedScrollTop,
-            savedScrollLeft: session.savedScrollLeft,
-            annotations: session.annotations,
-            annotationsInitialized: session.annotationsInitialized,
-            importedAnnotationIds: session.importedAnnotationIds,
-            userBookmarks: session.userBookmarks,
-            formValues: session.formValues,
-            fromLibrary: true
-          },
-          session.nativeFilePath
-        );
+      if (session?.nativeFilePath || (session?.fileData && this.hasValidPdfHeader(session.fileData))) {
+        await this.openRecentById(docId);
         return;
       }
     }
@@ -7759,33 +7737,8 @@ class VeditorApp {
 
     if (savedSessionId) {
       const session = await getDocumentSession(savedSessionId);
-      let sessionBytes: Uint8Array | null =
-        session?.fileData && this.hasValidPdfHeader(session.fileData) ? session.fileData : null;
-      if (!sessionBytes && session?.nativeFilePath) {
-        const diskBytes = await nativeReadFile(session.nativeFilePath);
-        if (diskBytes && this.hasValidPdfHeader(diskBytes)) {
-          sessionBytes = diskBytes;
-        }
-      }
-      if (session && sessionBytes) {
-        await this.loadPDF(
-          session.name,
-          sessionBytes,
-          savedSessionId,
-          session.notebook,
-          {
-            activePageIndex: session.activePageIndex || 0,
-            savedScrollTop: session.savedScrollTop,
-            savedScrollLeft: session.savedScrollLeft,
-            annotations: session.annotations,
-            annotationsInitialized: session.annotationsInitialized,
-            importedAnnotationIds: session.importedAnnotationIds,
-            userBookmarks: session.userBookmarks,
-            formValues: session.formValues,
-            fromLibrary: true
-          },
-          session.nativeFilePath
-        );
+      if (session?.nativeFilePath || (session?.fileData && this.hasValidPdfHeader(session.fileData))) {
+        await this.openRecentById(savedSessionId);
       } else {
         // Never delete a saved IndexedDB document/annotation session just because active-tab
         // byte reload couldn't run here — clear only the active-tab pointer.

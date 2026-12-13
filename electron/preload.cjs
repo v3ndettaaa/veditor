@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
 
   readFile: (filePath) => ipcRenderer.invoke('fs:read-file', filePath),
-  writeFile: (filePath, bytes) => ipcRenderer.invoke('fs:write-file', filePath, bytes),
+  writeFile: (filePath, bytes, expectedRevision) => ipcRenderer.invoke('fs:write-file', filePath, bytes, expectedRevision),
   readDir: (dirPath) => ipcRenderer.invoke('fs:read-dir', dirPath),
   buildFileTree: (rootPath) => ipcRenderer.invoke('fs:build-file-tree', rootPath),
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('fs:rename', oldPath, newPath),

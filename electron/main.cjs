@@ -484,14 +484,14 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:write-file', async (_event, filePath, bytes) => {
+  ipcMain.handle('fs:write-file', async (_event, filePath, bytes, expectedRevision) => {
     if (typeof filePath !== 'string' || !filePath || !bytes) return false;
     try {
       const buffer =
         bytes instanceof Uint8Array
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           : Buffer.from(new Uint8Array(bytes));
-      await writePdfAtomically(filePath, buffer);
+      await writePdfAtomically(filePath, buffer, expectedRevision);
       return true;
     } catch (err) {
       console.warn('fs:write-file failed:', err);

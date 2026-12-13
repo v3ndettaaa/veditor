@@ -631,6 +631,8 @@ export interface DocumentSession {
   annotationsInitialized?: boolean;
   /** IDs actually loaded from the backing PDF. Absence alone is not proof of deletion. */
   importedAnnotationIds?: string[];
+  /** SHA-256 of the last PDF opened from or successfully written to disk. */
+  diskRevision?: string;
 }
 
 /**
