@@ -320,7 +320,9 @@ describe('Wiring guards (source-level)', () => {
   it('toolbar: pointer activation blurs focus so no ring strands on switch', () => {
     const toolbar = read('../src/ui/components/toolbar.ts');
     // Pointer-clicked tool buttons drop focus (no lingering :focus-visible ring).
-    expect(toolbar).toContain('if (fromPointer && document.activeElement === btn) btn.blur();');
+    const pointerFocus = toolbar.slice(toolbar.indexOf('if (fromPointer) {'), toolbar.indexOf('const slotId =', toolbar.indexOf('if (fromPointer) {')));
+    expect(pointerFocus).toContain("document.getElementById('document-scroll-container')?.focus({ preventScroll: true });");
+    expect(pointerFocus).toContain('if (document.activeElement === btn) btn.blur();');
     expect(toolbar).toContain('activateToolBtn(e.detail > 0)');
     // Shortcut-driven tool switches also drop focus from inactive buttons.
     expect(toolbar).toContain("this._container.querySelector<HTMLElement>('.tool-btn:focus')");

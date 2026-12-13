@@ -40,6 +40,7 @@ export type SettingsTab =
   | 'appearance'
   | 'toolbar'
   | 'input'
+  | 'devices'
   | 'guides'
   | 'shortcuts'
   | 'viewer'
@@ -105,6 +106,11 @@ export function getTabHeaderMeta(tab: SettingsTab): TabHeaderMeta {
           'Choose where the tool dock rests and curate the tools within reach.',
           'محل قرارگیری نوار ابزار و نمایش یا ترتیب دکمه‌های کاربردی را تنظیم کنید.'
         ),
+      };
+    case 'devices':
+      return {
+        title: tr('Devices & controls', 'دستگاه‌ها و کنترل‌ها'),
+        subtitle: tr('Map pen, tablet and mouse buttons to your editing tools.', 'دکمه‌های قلم، صفحه و ماوس را به ابزارهای ویرایش وصل کنید.'),
       };
     case 'input':
       return {
@@ -190,6 +196,7 @@ export function renderSettingsNav(activeTab: SettingsTab): string {
       label: tr('Canvas & Reading', 'نگارش و مطالعه'),
       items: [
         { id: 'input', icon: 'pen', label: tr('Pen & Input', 'قلم و ورودی') },
+        { id: 'devices', icon: 'mouse', label: tr('Devices', 'دستگاه‌ها') },
         { id: 'guides', icon: 'magnet', label: tr('Guides & Snapping', 'خطوط راهنما و آهنربا') },
         { id: 'viewer', icon: 'eye', label: tr('Viewer & Reading', 'نمایش و مطالعه') },
         { id: 'shortcuts', icon: 'command', label: tr('Keyboard Shortcuts', 'کلیدهای میانبر') },
@@ -291,6 +298,8 @@ export function renderTabPane(
       return renderToolbarTab(app, toolbarLayout, toolbarComposer);
     case 'input':
       return renderInputTab(tools);
+    case 'devices':
+      return '<section id="device-controls" data-setting-key="device-controls" class="dc-panel"></section>';
     case 'guides':
       return renderGuidesTab(app);
     case 'shortcuts':

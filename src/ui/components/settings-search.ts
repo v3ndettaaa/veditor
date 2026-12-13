@@ -39,6 +39,7 @@ export interface SettingsSearchResult {
 const TAB_LABELS: Record<SettingsTab, { en: string; fa: string; icon: string }> = {
   appearance: { en: 'Appearance', fa: 'ظاهر و پوسته', icon: 'palette' },
   toolbar: { en: 'Toolbar', fa: 'نوار ابزار', icon: 'sliders' },
+  devices: { en: 'Devices', fa: 'دستگاه‌ها', icon: 'mouse' },
   input: { en: 'Pen & Input', fa: 'قلم و ورودی', icon: 'pen' },
   guides: { en: 'Guides & Snapping', fa: 'خطوط راهنما و آهنربا', icon: 'magnet' },
   shortcuts: { en: 'Keyboard Shortcuts', fa: 'کلیدهای میانبر', icon: 'command' },
@@ -228,6 +229,16 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
   },
 
   // --- Pen & Input ---
+  {
+    id: 'device-controls',
+    tab: 'devices',
+    icon: 'mouse',
+    titleEn: 'Device buttons and profiles',
+    titleFa: 'دکمه‌ها و پروفایل‌های دستگاه',
+    descEn: 'Detect a tablet, map pen buttons or learn mouse shortcuts',
+    descFa: 'شناسایی صفحه قلم نوری، تنظیم دکمه‌های قلم و میانبرهای ماوس',
+    keywords: ['hid', 'stylus', 'wacom', 'huion', 'xp-pen', 'mouse', 'موس', 'قلم نوری', 'تبلت'],
+  },
   {
     id: 'pressure-sensitivity',
     tab: 'input',

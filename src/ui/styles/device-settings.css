@@ -1,0 +1,310 @@
+.dc-panel {
+  container-type: inline-size;
+  display: grid;
+  gap: 14px;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.dc-panel :is(input, select, button) {
+  max-width: 100%;
+  min-width: 0;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-medium);
+  color: var(--text-primary);
+  border-radius: 9px;
+  padding: 7px 10px;
+  font: inherit;
+  font-weight: 550;
+}
+.dc-panel select {
+  flex: 1;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  color-scheme: dark;
+}
+.theme-light .dc-panel select {
+  color-scheme: light;
+}
+.dc-panel option,
+.dc-panel optgroup {
+  background: var(--bg-surface-elevated);
+}
+.dc-panel button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.dc-panel :is(button, select):hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+.dc-panel :is(button, select, input, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.dc-panel button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.dc-row,
+.dc-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dc-switch {
+  border-radius: 11px;
+  background: var(--bg-surface-elevated);
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+.dc-switch button {
+  background: transparent;
+  color: var(--text-secondary);
+  border-color: transparent;
+  padding: 5px 9px;
+}
+.dc-switch button[aria-pressed='true'],
+.dc-panel button[data-learn],
+.dc-panel button[aria-expanded='true'] {
+  color: var(--text-primary);
+  background: var(--accent-subtle);
+  border-color: var(--accent-border);
+}
+.dc-switch button[aria-pressed='true'] svg {
+  color: var(--accent);
+}
+.dc-panel button[data-detect]:enabled {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: transparent;
+  padding-inline: 16px;
+}
+.dc-panel button[data-detect]:hover:enabled {
+  background: var(--accent-hover);
+}
+.dc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.44fr) minmax(213px, 1fr);
+  gap: 13px;
+}
+.dc-stage {
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border-medium);
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background:
+    radial-gradient(ellipse at 50% 44%, var(--accent-glow), transparent 70%), var(--bg-surface-elevated);
+}
+.dc-stage::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: '';
+  background-image: radial-gradient(var(--border-medium) 0.75px, transparent 0.95px);
+  background-size: 14px 14px;
+  mask-image: linear-gradient(transparent, #000 25%, #000 80%, transparent);
+}
+.dc-stage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 15px 15px 6px;
+}
+.dc-stage-head span,
+.dc-foot {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.dc-stage-head strong {
+  font-weight: 650;
+  font-size: 13px;
+}
+.dc-foot {
+  text-align: center;
+  padding: 6px 10px 15px;
+}
+.dc-drawing {
+  width: 98%;
+  max-height: 265px;
+  margin: auto;
+  filter: drop-shadow(0 10px 9px #08091c33);
+}
+.dc-key {
+  cursor: pointer;
+  outline: none;
+}
+.dc-key > :is(rect, path) {
+  fill: #141826;
+  stroke: #70768d;
+  stroke-width: 1.3;
+  transition:
+    fill 0.14s,
+    stroke 0.14s;
+}
+.dc-key text {
+  fill: #e6eaff;
+  font: bold 12px var(--font-body, sans-serif);
+}
+.dc-key :is(circle, text) {
+  pointer-events: none;
+}
+.dc-key:hover > :is(rect, path),
+.dc-key:focus-visible > :is(rect, path) {
+  stroke: white;
+  stroke-width: 2;
+  fill: #444e6c;
+}
+.dc-key[aria-pressed='true'] > :is(rect, path) {
+  fill: var(--accent);
+  stroke: #fff;
+  stroke-width: 1.8;
+  filter: drop-shadow(0 0 6px var(--accent));
+}
+.dc-key.dc-hit > :is(rect, path) {
+  fill: #008767;
+  stroke: #8bffdf;
+  filter: drop-shadow(0 0 5px #00eaac);
+}
+.dc-listen {
+  position: absolute;
+  inset: 0;
+  background: #0d1126eb;
+  color: white;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  padding: 24px;
+  gap: 14px;
+  text-align: center;
+}
+.dc-listen strong {
+  font-size: 16px;
+}
+.dc-inspector,
+.dc-layout {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border-medium);
+  border-radius: 15px;
+}
+.dc-inspector {
+  grid-template-columns: minmax(0, 1fr);
+}
+.dc-inspector [data-picker] {
+  font-size: 14px;
+  font-weight: 700;
+}
+.dc-panel label {
+  min-width: 0;
+  display: grid;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  gap: 3px;
+}
+.dc-panel label select {
+  font-size: 12px;
+  padding: 6px 8px;
+  width: 100%;
+}
+.dc-source {
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dc-source bdi {
+  font: 11.5px var(--font-mono, monospace);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.dc-panel button[data-learn] {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.dc-panel button.dc-reset {
+  padding: 2px;
+  font-size: 11.5px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+}
+.dc-panel button.dc-reset:hover {
+  color: var(--text-primary);
+}
+.dc-panel input[type='color'] {
+  padding: 2px;
+  height: 32px;
+  width: 32px;
+  cursor: pointer;
+}
+.dc-panel input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+.dc-profiles {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.dc-profiles span,
+.dc-panel details,
+.dc-info {
+  color: var(--text-secondary);
+}
+.dc-layout .dc-row {
+  flex-wrap: wrap;
+  align-items: end;
+}
+.dc-layout label,
+.dc-layout input[data-name] {
+  flex: 1;
+  min-width: 85px;
+}
+.dc-layout label:has(input) {
+  display: flex;
+  align-items: center;
+  padding-block: 8px;
+}
+.dc-panel details,
+.dc-info {
+  margin: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.dc-panel summary {
+  cursor: pointer;
+}
+.dc-panel details p {
+  margin-top: 8px;
+}
+@container (max-width: 520px) {
+  .dc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dc-top,
+  .dc-profiles {
+    flex-wrap: wrap;
+  }
+  .dc-switch {
+    width: 100%;
+  }
+  .dc-switch button {
+    flex: 1;
+  }
+  .dc-profiles select {
+    flex-basis: 65%;
+  }
+  .dc-drawing {
+    max-height: 230px;
+  }
+}

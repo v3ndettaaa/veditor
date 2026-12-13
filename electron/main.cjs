@@ -882,6 +882,39 @@ function createMainWindow() {
 
   mainWindow = win;
 
+  // Electron has no built-in WebHID picker. Only the app's own main frame
+  // can initiate a selection, and cancel is always the default response.
+  const session = win.webContents.session;
+  const chooseHidDevice = async (event, { frame, deviceList }, callback) => {
+    event.preventDefault();
+    if (!frame || win.isDestroyed() || frame !== win.webContents.mainFrame ||
+        !frame.url.startsWith('app://veditor/')) return callback();
+    const fa = app.getLocale().startsWith('fa');
+    const devices = [...new Map(deviceList.map(d => [d.deviceId, d])).values()];
+    const labels = devices.map(d => {
+      const id = [d.vendorId, d.productId].map(n => n.toString(16).padStart(4, '0')).join(':');
+      return (d.name || 'HID').slice(0, 64).replace(/[\r\n]/g, ' ') + ' (' + id + ')';
+    });
+    let choice;
+    try {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: 'VEditor',
+        message: devices.length
+          ? (fa ? 'کدام دستگاه اجازهٔ ارسال ورودی به برنامه را دارد؟' : 'Which device can send input to VEditor?')
+          : (fa ? 'دستگاه سازگاری پیدا نشد.' : 'No compatible device found.'),
+        buttons: [fa ? 'لغو' : 'Cancel', ...labels],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      });
+      if (!win.isDestroyed() && frame === win.webContents.mainFrame) choice = devices[response - 1]?.deviceId;
+    } catch { /* Closing the window also cancels the request. */ }
+    callback(choice);
+  };
+  session.on('select-hid-device', chooseHidDevice);
+  win.once('closed', () => session.off('select-hid-device', chooseHidDevice));
+
   // Allow Chromium visual zoom limits > 1 (like Chrome) so Wayland/touchpad pinch
   // gestures are synthesized into ctrl+wheel events for veditor's PDF canvas.
   // Preload prevents non-PDF UI chrome from zooming on unhandled ctrl+wheel events.

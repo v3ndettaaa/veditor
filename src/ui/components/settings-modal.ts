@@ -4,6 +4,7 @@
  * controls, SVG pressure curve calibration, helpful switch notes, and Esc close.
  */
 
+import { mountDeviceSettings } from './device-settings';
 import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
@@ -62,6 +63,7 @@ const VALID_TABS: SettingsTab[] = [
   'appearance',
   'toolbar',
   'input',
+  'devices',
   'guides',
   'shortcuts',
   'viewer',
@@ -73,6 +75,7 @@ const VALID_TABS: SettingsTab[] = [
 
 export class SettingsModalComponent {
   private _container: HTMLElement;
+  private _disposeDevices?: () => void;
   private _activeTab: SettingsTab = 'appearance';
   private _lastRenderKey: string | null = null;
   private _renderedLanguage: string | null = null;
@@ -245,6 +248,8 @@ export class SettingsModalComponent {
     }
 
     if (content) {
+      this._disposeDevices?.();
+      this._disposeDevices = undefined;
       content.innerHTML = renderSettingsSearchResults(trimmed, this._searchResults, this._searchFocusedIndex);
       content.scrollTop = 0;
       this.bindSearchResultEvents(content);
@@ -404,6 +409,8 @@ export class SettingsModalComponent {
 
   public render(): void {
     if (!store.settingsModalOpen) {
+      this._disposeDevices?.();
+      this._disposeDevices = undefined;
       this._activeRebindCleanup?.();
       this._activeRebindCleanup = null;
       this._dragCleanup?.();
@@ -622,6 +629,9 @@ export class SettingsModalComponent {
 
   /** Controls inside the content pane — rebound after every content swap. */
   private bindContentEvents(): void {
+    this._disposeDevices?.();
+    const devices = this._container.querySelector<HTMLElement>('#device-controls');
+    this._disposeDevices = devices ? mountDeviceSettings(devices) : undefined;
     this._updaterUnsubscribe?.();
     this._updaterUnsubscribe = null;
 

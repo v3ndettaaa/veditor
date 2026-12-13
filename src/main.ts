@@ -23,6 +23,7 @@ import {
 } from './core/viewport';
 import { annotationEngine, isHighlighterLayerAnnotation } from './annotations/engine';
 import { getAnalyticalAA2DContext, getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
+import { deviceControls } from './input/device-controls';
 import { pointerHandler } from './input/pointer-handler';
 import { HeaderComponent } from './ui/components/header';
 import { ToolbarComponent } from './ui/components/toolbar';
@@ -524,6 +525,7 @@ class VeditorApp {
 
     new CommandPaletteComponent(commandPaletteEl);
     new ShortcutsModalComponent(shortcutsModalEl);
+    deviceControls.init();
     new SettingsModalComponent(settingsModalEl);
     new SignatureDialogComponent(signatureModalEl);
 
