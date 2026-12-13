@@ -1111,7 +1111,8 @@ function renderToolbarTab(
       </section>
 
       <!-- Tools Visibility & Drag-and-Drop Ordering -->
-      <section class="sg-section" data-setting-key="toolbar-visible-order">
+      <details class="sg-section" data-setting-key="toolbar-visible-order">
+        <summary style="cursor:pointer">${tr('Advanced tool management','مدیریت پیشرفتهٔ ابزارها')}</summary>
         <div class="sg-section-head">
           <div class="sg-section-head-left">
             <h3 class="sg-heading">${tr('Visible Tools & Order', 'ابزارهای فعال و ترتیب چیدمان')}</h3>
@@ -1231,7 +1232,7 @@ function renderToolbarTab(
                       >${getIconSvg('chevronDown', 13)}</button>
                     </div>
                     <label class="setting-switch" title="${tr('Show in toolbar', 'نمایش در نوار ابزار')}">
-                      <input type="checkbox" data-toolbar-visible="${item.id}" ${item.visible ? 'checked' : ''}>
+                      <input type="checkbox" data-toolbar-visible="${item.id}" ${['hand','select','lasso'].includes(item.id)?'disabled':''} ${item.visible ? 'checked' : ''}>
                       <span class="setting-slider"></span>
                     </label>
                     ${
@@ -1251,7 +1252,7 @@ function renderToolbarTab(
             })
             .join('')}
         </div>
-      </section>
+      </details>
     </div>
   `;
 }
@@ -1260,7 +1261,7 @@ function renderToolbarTab(
  * 3. PEN & INPUT
  * -------------------------------------------------------------------------- */
 function renderInputTab(tools: ToolSettings): string {
-  const pressureEnabled = tools.pressureSensitivityEnabled !== false;
+  const pressureEnabled = tools.highlighterPressureEnabled !== false;
   const currentCurve = tools.pressureCurve || 'linear';
   const currentStrength = tools.pressureStrength || 'balanced';
   const currentSmoothing = tools.strokeSmoothing || 'subtle';
@@ -1339,17 +1340,17 @@ function renderInputTab(tools: ToolSettings): string {
         </div>
         <div class="sg-group">
           ${renderSwitchRow({
-            id: 'pressure-master-toggle',
+            id: 'highlighter-pressure-toggle',
             settingKey: 'pressure-sensitivity',
             checked: pressureEnabled,
-            title: tr('Dynamic Pressure Sensitivity', 'حساسیت پویا به فشار قلم'),
+            title: tr('Highlighter Pressure Sensitivity', 'حساسیت هایلایتر به فشار'),
             desc: tr(
-              'Modulate stroke thickness organically from stylus force.',
-              'تغییر طبیعی ضخامت خط متناسب با میزان فشار دست روی قلم نوری.'
+              'Press harder for a wider highlight. Turn off for a fixed width.',
+              'با فشار بیشتر، رد هایلایتر پهن‌تر می‌شود. برای ضخامت ثابت این گزینه را خاموش کنید.'
             ),
             note: tr(
-              'Turn this off when sketching technical diagrams, equations, or charts where perfectly uniform stroke width is preferred.',
-              'هنگام رسم نمودارهای فنی، معادلات ریاضی یا اشکالی که ضخامت کاملاً یکنواخت می‌خواهید، این گزینه را خاموش کنید.'
+              'For handwriting, choose Pressure in the pen panel. The curve and strength below apply to both tools.',
+              'برای دست‌نویس، حالت فشاری را در پنل قلم انتخاب کنید. منحنی و شدت فشار برای هر دو ابزار مشترک‌اند.'
             ),
           })}
 
@@ -1371,7 +1372,7 @@ function renderInputTab(tools: ToolSettings): string {
       </section>
 
       <!-- Visual Pressure Curve Picker -->
-      <section class="sg-section ${pressureEnabled ? '' : 'is-soft-disabled'}" data-setting-key="pressure-curve">
+      <section class="sg-section" data-setting-key="pressure-curve">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Pressure Response Curve', 'منحنی پاسخ‌دهی فشار')}</h3>
           <span class="sg-meta-quiet">${tr('Force → stroke width mapping', 'تبدیل فشار به ضخامت')}</span>
@@ -1405,7 +1406,7 @@ function renderInputTab(tools: ToolSettings): string {
       </section>
 
       <!-- Dynamic Thickness Range -->
-      <section class="sg-section ${pressureEnabled ? '' : 'is-soft-disabled'}" data-setting-key="pressure-strength">
+      <section class="sg-section" data-setting-key="pressure-strength">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Pressure Thickness Range', 'دامنه تغییر ضخامت با فشار')}</h3>
         </div>

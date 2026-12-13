@@ -9,6 +9,7 @@
  *  - HITBOX: calculates AABB bounds [minX, minY, maxX, maxY] padded with stroke width.
  */
 
+import { pdfNib } from '../annotations/calligraphy';
 import { PDFArray, PDFRef, PDFDocument, PDFHexString, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
 import type { PenAnnotation, HighlighterAnnotation, StrokePoint } from './types';
 
@@ -250,6 +251,7 @@ export function computeInkFingerprint(
   mixStr(ann.type);
   mixStr(ann.color || '');
   mixStr(ann.type === 'highlighter' ? ((ann as HighlighterAnnotation).tipShape || '') : '');
+  if(ann.type==='pen'&&ann.penMode==='calligraphy')mix(35);
   mix(ann.strokeWidth || 1.5);
   mix(ann.opacity ?? -1);
   mix(boxX);
@@ -387,6 +389,7 @@ export function syncNativeInkAnnotations(
       // Update Dictionary attributes per ISO 32000-1
       annotDict.set(PDFName.of('VEditorManaged'), PDFNumber.of(1));
       annotDict.set(PDFName.of('VEditorInkHash'), PDFString.of(fingerprint));
+      annotDict.delete(PDFName.of('VEditorNib'));
       annotDict.set(PDFName.of('VEditorTool'), PDFString.of(ann.type));
       if (ann.type === 'highlighter' && (ann as HighlighterAnnotation).tipShape) {
         annotDict.set(PDFName.of('VEditorTipShape'), PDFString.of((ann as HighlighterAnnotation).tipShape!));
@@ -419,7 +422,13 @@ export function syncNativeInkAnnotations(
 
       // EMIT_ISO: Generate /AP /N FormXObject appearance stream
       let streamContent = `${capJoin}\n/GS gs\n${strokeWidth} w\n${r} ${g} ${b} RG\n`;
-      if (dot) {
+      if(ann.type==='pen' && ann.penMode==='calligraphy'){
+        annotDict.set(PDFName.of('VEditorNib'),PDFString.of('calligraphy'));
+        streamContent+=`${r} ${g} ${b} rg\n`+pdfNib(filteredPoints,strokeWidth,(x,y)=>{
+          const [px,py]=screenToPdfPoint(x,y,pageWidth,pageHeight,rotation);
+          return [px+boxX,py+boxY];
+        });
+      } else if (dot) {
         // A zero-length subpath can disappear even with round caps. Paint a
         // filled disc while keeping the exact original coordinates in /InkList.
         const x = inkListCoords[0], y = inkListCoords[1];
@@ -535,8 +544,8 @@ export function extractNativeInkToolMap(pdfDoc: PDFDocument): Map<string, 'pen' 
   return toolMap;
 }
 
-export function extractNativeInkMetaMap(pdfDoc: PDFDocument): Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }> {
-  const metaMap = new Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }>();
+export function extractNativeInkMetaMap(pdfDoc: PDFDocument): Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }> {
+  const metaMap = new Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }>();
   for (const page of pdfDoc.getPages()) {
     const annots = page.node.Annots();
     if (!annots) continue;
@@ -550,6 +559,7 @@ export function extractNativeInkMetaMap(pdfDoc: PDFDocument): Map<string, { tool
       const tipShape = readPdfDictText(dict, 'VEditorTipShape');
       const ca = dict.lookupMaybe(PDFName.of('CA'), PDFNumber)?.asNumber();
       metaMap.set(nm, {
+        calligraphy:readPdfDictText(dict,'VEditorNib')==='calligraphy',
         tool: tool === 'highlighter' || tool === 'pen' ? tool : undefined,
         tipShape: tipShape === 'chisel' || tipShape === 'round' ? tipShape : undefined,
         opacity: typeof ca === 'number' && Number.isFinite(ca) ? ca : undefined

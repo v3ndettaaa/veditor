@@ -4,6 +4,7 @@
  */
 
 import { Point, StrokePoint, ToolType, ShapeToolType, isShapeTool, ToolOptionKey, Annotation, BoundingBox, LinkAnnotation, ShapeAnnotation, TextAnnotation, StickyNoteAnnotation, StickyNoteStroke } from '../core/types';
+import { modeOf, highlighterPressure } from '../core/pen-modes';
 import { store } from '../core/store';
 import { history, AddAnnotationCommand, DeleteAnnotationsCommand, ReplaceAnnotationsCommand, BulkModifyCommand, ModifyAnnotationCommand } from '../core/history';
 import { mergeBoundingBoxes, computePointsBoundingBox, findNearestVertex, distance, distanceToSegment } from '../utils/geometry';
@@ -1090,7 +1091,7 @@ export class PointerHandler {
     const rawColor = stickyPen ? stickyPen.color : store.toolSettings.penColor;
     const rawWidth = stickyPen ? stickyPen.strokeWidth : this.lensWidth(store.toolSettings.penWidth);
     const rawCurve = store.toolSettings.pressureCurve;
-    const rawPressure = store.toolSettings.pressureSensitivityEnabled !== false;
+    const rawPressure = modeOf(store.toolSettings) === 'pressure';
     const rawStrength = store.toolSettings.pressureStrength;
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1664,7 +1665,7 @@ export class PointerHandler {
         color: strokeColor,
         strokeWidth: strokeW,
         opacity: strokeOpacity,
-        pressureEnabled: tSettings.pressureSensitivityEnabled !== false,
+        pressureEnabled: isHighlighter ? highlighterPressure(tSettings) : modeOf(tSettings) === 'pressure',
         pressureCurve: tSettings.pressureCurve || 'linear',
         pressureStrength: tSettings.pressureStrength || 'balanced',
         smoothing: tSettings.strokeSmoothing || 'subtle',
@@ -1812,9 +1813,11 @@ export class PointerHandler {
           tSettings.penColor,
           tSettings.penWidth,
           tSettings.pressureCurve,
-          tSettings.pressureSensitivityEnabled !== false,
+          modeOf(tSettings) === 'pressure',
           tSettings.pressureStrength || 'balanced',
-          tSettings.strokeSmoothing || 'subtle'
+          tSettings.strokeSmoothing || 'subtle',
+          tSettings.penMode,
+          tSettings.penOpacity
         );
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
@@ -1842,7 +1845,7 @@ export class PointerHandler {
           tSettings.highlighterTipShape,
           tSettings.highlighterOpacity ?? 0.45,
           tSettings.pressureCurve || 'linear',
-          tSettings.pressureSensitivityEnabled !== false,
+          highlighterPressure(tSettings),
           tSettings.pressureStrength || 'balanced',
           tSettings.strokeSmoothing || 'subtle',
           store.zoom
@@ -2199,6 +2202,16 @@ export class PointerHandler {
         if (!doc) break;
         const pageAnns = doc.annotations[pageIndex] || [];
 
+        if(store.textOnlySelection) {
+          const layout=pdfEngine.getCachedPageTextLayout(pageIndex);
+          if(!layout)void pdfEngine.getPageTextLayout(pageIndex);
+          const hit=layout && hitTestPageTextPoint(layout,pt.x,pt.y,6,false);
+          store.clearSelection();
+          store.setTextSelection(null);
+          if(hit)this._textSelectDrag={pageIndex,anchorOffset:hit.charOffset,currentOffset:hit.charOffset,previewSelection:null};
+          onNeedRepaint();
+          break;
+        }
         const hitBeforeDrag = selectionManager.findAnnotationAtPoint(pt, pageAnns);
         if (hitBeforeDrag && hitBeforeDrag.type === 'sticky-note' && hitBeforeDrag.collapsed && store.selectedAnnotationIds.has(hitBeforeDrag.id)) {
           this._wasCollapsedNoteSelectedOnDown = hitBeforeDrag.id;
@@ -6047,7 +6060,7 @@ export class PointerHandler {
     const mappedPressure = PressureEngine.mapPressure(
       clampedRaw,
       'linear',
-      tSettings.pressureSensitivityEnabled !== false,
+      store.activeTool === 'highlighter' ? highlighterPressure(tSettings) : modeOf(tSettings) === 'pressure',
       effectivePointerType,
       tSettings.mousePressureSimulation === true,
       this._simulatedVelocityPressure

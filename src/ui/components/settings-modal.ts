@@ -116,7 +116,7 @@ export class SettingsModalComponent {
       app,
       toolbar: store.toolbarLayout,
       toolbarComposer: this._activeTab === 'toolbar' ? this._toolbarComposer : null,
-      pressureSensitivityEnabled: tools.pressureSensitivityEnabled,
+      highlighterPressureEnabled: tools.highlighterPressureEnabled,
       mousePressureSimulation: tools.mousePressureSimulation,
       pressureCurve: tools.pressureCurve,
       pressureStrength: tools.pressureStrength,
@@ -952,9 +952,9 @@ export class SettingsModalComponent {
     });
 
     // Pen & Input switches
-    const pressureToggle = this._container.querySelector<HTMLInputElement>('#pressure-master-toggle');
+    const pressureToggle = this._container.querySelector<HTMLInputElement>('#highlighter-pressure-toggle');
     pressureToggle?.addEventListener('change', () => {
-      store.updateToolSettings({ pressureSensitivityEnabled: pressureToggle.checked });
+      store.updateToolSettings({ highlighterPressureEnabled: pressureToggle.checked });
     });
 
     const mousePressureToggle = this._container.querySelector<HTMLInputElement>('#mouse-pressure-toggle');

@@ -3,6 +3,9 @@
  * Ultra-fast event-driven store with zero framework overhead.
  */
 
+import { highlighterPressure } from './pen-modes';
+import { recordOpen } from './recent-opens';
+import { initialHidden, pinnedTools, profileName, readToolbarProfiles, importProfile, exportProfile, type ToolbarProfile } from './toolbar-profiles';
 import {
   ToolType,
   ShapeToolType,
@@ -52,7 +55,7 @@ import {
   insertSlotInOrder,
   isCustomToolbarSlotId,
   normalizeToolbarOrder,
-  parsePersistedToolbarState,
+
 } from './toolbar-slots';
 
 export interface ToolbarLayoutItem {
@@ -150,6 +153,9 @@ class StateStore {
   private _toolSettings: ToolSettings = {
     penColor: '#4f46e5',
     penWidth: 3,
+    penOpacity: 1,
+    penMode: 'pressure',
+    penPresets: {},
     highlighterColor: '#fef08a',
     highlighterWidth: 20,
     highlighterBlendMode: 'multiply',
@@ -179,7 +185,7 @@ class StateStore {
     measureMode: 'measure-distance',
     measureUnit: 'mm',
     measureScale: 1.0,
-    pressureSensitivityEnabled: true,
+    highlighterPressureEnabled: true,
     mousePressureSimulation: true,
     pressureCurve: 'linear',
     pressureStrength: 'balanced',
@@ -265,9 +271,9 @@ class StateStore {
   private _searchQuery: string = '';
   private _textSelection: PdfTextSelection | null = null;
 
-  // Toolbar customization (order, visibility, and unlimited custom tool slots persisted; arranged in Settings)
+  // Toolbar customization
   private _toolbarOrder: string[] = [...DEFAULT_TOOLBAR_ORDER];
-  private _toolbarHidden: string[] = [];
+  private _toolbarHidden: string[] = initialHidden();
   private _customToolbarSlots: CustomToolbarSlot[] = [];
   private _activeToolbarSlotId: string | null = null;
   private _builtinToolSnapshots: Record<
@@ -319,6 +325,9 @@ class StateStore {
           this._toolSettings = {
             ...this._toolSettings,
             ...parsedTools,
+            highlighterPressureEnabled: highlighterPressure(parsedTools),
+            penMode:
+              parsedTools.penMode ?? (parsedTools.pressureSensitivityEnabled === false ? 'basic' : 'pressure'),
             shapeToolSettings: normalizedShapes,
           };
           if (this._toolSettings.noteAuthor === 'Kia Gh') {
@@ -376,17 +385,16 @@ class StateStore {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         const savedLayout = localStorage.getItem(TOOLBAR_LAYOUT_KEY);
-        const parsed = parsePersistedToolbarState(savedLayout);
-        if (parsed) {
-          this._toolbarOrder = parsed.order;
-          this._toolbarHidden = parsed.hidden;
-          this._customToolbarSlots = parsed.customSlots;
-          this._builtinToolSnapshots = parsed.builtinSnapshots;
+        const profiles = readToolbarProfiles(savedLayout);
+        if (profiles) {
+          this.loadProfile(profiles[0]);
+          this._otherProfiles = profiles.slice(1);
         }
       }
     } catch (e) {
       console.warn('Failed to load toolbar layout from localStorage:', e);
     }
+    if (this._toolbarHidden.includes(this._activeTool)) this._activeTool = 'hand';
   }
 
   public subscribe(listener: StoreListener): () => void {
@@ -634,6 +642,7 @@ class StateStore {
 
     this._activeDocument = doc;
     if (doc) {
+      if (!doc.readOnly) recordOpen(doc.id);
       pruneUnsupportedAnnotations(doc);
       this._openDocuments.set(doc.id, doc);
       if (!this._documentTabs.some(t => t.id === doc.id)) {
@@ -753,6 +762,7 @@ class StateStore {
     const targetDoc = this._openDocuments.get(tabId);
     if (targetDoc) {
       this._activeDocument = targetDoc;
+      if (!targetDoc.readOnly) recordOpen(tabId);
       this._activePageIndex = targetDoc.activePageIndex || 0;
       if (typeof targetDoc.savedZoom === 'number' && Number.isFinite(targetDoc.savedZoom)) {
         this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetDoc.savedZoom));
@@ -955,11 +965,13 @@ class StateStore {
     }
   }
 
-  public setActiveTool(tool: ToolType) {
+  public setActiveTool(tool: ToolType, textOnly = false) {
     if (this._activeDocument?.readOnly && tool !== 'select' && tool !== 'hand') {
       return;
     }
-    let changed = false;
+    const textSelection = tool === 'select' && textOnly;
+    let changed = this.textOnlySelection !== textSelection;
+    this.textOnlySelection = textSelection;
     if (this._activeToolbarSlotId !== null) {
       const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
       this._activeToolbarSlotId = null;
@@ -1046,6 +1058,7 @@ class StateStore {
     }
 
     this._toolSettings = nextSettings;
+    this.textOnlySelection = false;
     this._activeToolbarSlotId = slot.id;
 
     const resolvedTool: ToolType =
@@ -1209,6 +1222,9 @@ class StateStore {
     this._toolSettings = {
       penColor: '#4f46e5',
       penWidth: 3,
+      penOpacity: 1,
+      penMode: 'pressure',
+      penPresets: {},
       highlighterColor: '#fef08a',
       highlighterWidth: 20,
       highlighterBlendMode: 'multiply',
@@ -1234,7 +1250,7 @@ class StateStore {
       measureMode: 'measure-distance',
       measureUnit: 'mm',
       measureScale: 1.0,
-      pressureSensitivityEnabled: true,
+      highlighterPressureEnabled: true,
       mousePressureSimulation: true,
       pressureCurve: 'linear',
       pressureStrength: 'balanced',
@@ -1432,6 +1448,84 @@ class StateStore {
   }
 
   // Toolbar customization
+  public textOnlySelection = false;
+  private _profileName = 'Default';
+  private _otherProfiles: ToolbarProfile[] = [];
+  get toolbarProfileName() {
+    return this._profileName;
+  }
+  get toolbarProfileNames() {
+    return [this._profileName, ...this._otherProfiles.map((p) => p.name)];
+  }
+  private currentProfile(): ToolbarProfile {
+    return {
+      name: this._profileName,
+      layout: {
+        order: this._toolbarOrder,
+        hidden: this._toolbarHidden,
+        customSlots: this._customToolbarSlots,
+        builtinSnapshots: this._builtinToolSnapshots,
+      },
+    };
+  }
+  private loadProfile({ name, layout }: ToolbarProfile) {
+    this._profileName = name;
+    this._toolbarOrder = layout.order;
+    this._toolbarHidden = layout.hidden.filter((id) => !pinnedTools.includes(id));
+    if (!this._toolbarHidden.includes('lasso')) this._toolbarHidden.push('lasso');
+    this._customToolbarSlots = layout.customSlots;
+    this._builtinToolSnapshots = layout.builtinSnapshots;
+  }
+  private uniqueProfileName(name: string) {
+    const next = profileName(name);
+    if (this.toolbarProfileNames.includes(next)) throw Error('Duplicate profile');
+    return next;
+  }
+  public renameToolbarProfile(name: string) {
+    if (name.trim() === this._profileName) return;
+    this._profileName = this.uniqueProfileName(name);
+    this.persistToolbarLayout();
+    this.notify();
+  }
+  public cloneToolbarProfile(name: string) {
+    const next = this.uniqueProfileName(name);
+    this._otherProfiles.push(structuredClone(this.currentProfile()));
+    this._profileName = next;
+    this.persistToolbarLayout();
+    this.notify();
+  }
+  public exportToolbarProfile() {
+    return exportProfile(this.currentProfile());
+  }
+  public importToolbarProfile(raw: string) {
+    const next = importProfile(raw);
+    const base = next.name.slice(0, 52);
+    for (let i = 2; this.toolbarProfileNames.includes(next.name); i++) next.name = base + ' (' + i + ')';
+    this._otherProfiles.push(next);
+    this.switchToolbarProfile(next.name);
+  }
+  public switchToolbarProfile(name: string, removeCurrent = false) {
+    const index = this._otherProfiles.findIndex((p) => p.name === name);
+    if (index < 0) return;
+    const [next] = this._otherProfiles.splice(index, 1);
+    if (!removeCurrent) this._otherProfiles.push(this.currentProfile());
+    this._toolSettings = this.getBuiltinToolSettings();
+    this._activeToolbarSlotId = null;
+    this._activeTool = 'hand';
+    this._selectedAnnotationIds.clear();
+    this._textSelection = null;
+    this.textOnlySelection = false;
+    this.loadProfile(next);
+    this.persistToolbarLayout();
+    this.notify();
+  }
+  public appendToolbarTool(id: string) {
+    if (!this._toolbarOrder.includes(id) || pinnedTools.includes(id)) return;
+    this._toolbarOrder = [...this._toolbarOrder.filter((t) => t !== id), id];
+    this._toolbarHidden = this._toolbarHidden.filter((t) => t !== id);
+    this.persistToolbarLayout();
+    this.notify();
+  }
 
   /** Ordered toolbar tools (built-in + unlimited custom slots) with visibility. */
   get toolbarLayout(): ToolbarLayoutItem[] {
@@ -1455,6 +1549,8 @@ class StateStore {
         localStorage.setItem(
           TOOLBAR_LAYOUT_KEY,
           JSON.stringify({
+            name: this._profileName,
+            others: this._otherProfiles,
             order: this._toolbarOrder,
             hidden: this._toolbarHidden,
             customSlots: this._customToolbarSlots,
@@ -1475,11 +1571,8 @@ class StateStore {
   }
 
   public setToolbarHidden(ids: string[]) {
-    const known = new Set<string>([
-      ...DEFAULT_TOOLBAR_ORDER,
-      ...this._customToolbarSlots.map((s) => s.id),
-    ]);
-    this._toolbarHidden = [...new Set(ids.filter((id) => known.has(id)))];
+    const known = new Set<string>([...DEFAULT_TOOLBAR_ORDER, ...this._customToolbarSlots.map((s) => s.id)]);
+    this._toolbarHidden = [...new Set(ids.filter((id) => known.has(id) && !pinnedTools.includes(id)))];
     this.persistToolbarLayout();
     this.notify();
   }
@@ -1576,7 +1669,9 @@ class StateStore {
     }
     this._customToolbarSlots = [];
     this._toolbarOrder = [...DEFAULT_TOOLBAR_ORDER];
-    this._toolbarHidden = [];
+    this._toolbarHidden = initialHidden();
+    this._activeTool = 'hand';
+    this.textOnlySelection = false;
     this._builtinToolSnapshots = {};
     this.persistToolbarLayout();
     this.notify();

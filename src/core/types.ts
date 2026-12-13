@@ -140,6 +140,7 @@ export interface StrokePoint extends Point {
 }
 
 export interface PenAnnotation extends BaseAnnotation {
+  penMode?: PenMode;
   type: 'pen';
   points: StrokePoint[];
   color: string;
@@ -697,7 +698,11 @@ export type SidebarTab = 'thumbnails' | 'outline' | 'annotations' | 'search' | '
 
 export type MeasureModeType = 'measure-distance' | 'measure-area' | 'measure-angle';
 
+export type PenMode='basic'|'pressure'|'calligraphy';
 export interface ToolSettings {
+  penMode?: PenMode;
+  penOpacity?: number;
+  penPresets?: Partial<Record<PenMode,{width:number;opacity:number}>>;
   penColor: string;
   penWidth: number;
   highlighterColor: string;
@@ -733,7 +738,9 @@ export interface ToolSettings {
   measureMode?: MeasureModeType;
   measureUnit: 'mm' | 'cm' | 'm' | 'in' | 'ft' | 'pt' | 'px';
   measureScale: number; // calibrated scale
-  pressureSensitivityEnabled: boolean; // toggle pressure sensitivity on/off
+  /** Legacy preference used when restoring layouts from before pen modes. */
+  pressureSensitivityEnabled?: boolean;
+  highlighterPressureEnabled?: boolean;
   mousePressureSimulation: boolean;    // simulate pressure with mouse velocity
   pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential';
   pressureStrength: 'light' | 'balanced' | 'strong';

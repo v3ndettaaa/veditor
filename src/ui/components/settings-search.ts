@@ -242,11 +242,11 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
   {
     id: 'pressure-sensitivity',
     tab: 'input',
-    icon: 'pen',
-    titleEn: 'Dynamic Pressure Sensitivity',
-    titleFa: 'حساسیت پویا به فشار قلم',
-    descEn: 'Modulate ink thickness organically from stylus force',
-    descFa: 'تغییر طبیعی ضخامت جوهر بر اساس فشار قلم نوری',
+    icon: 'highlighter',
+    titleEn: 'Highlighter Pressure Sensitivity',
+    titleFa: 'حساسیت هایلایتر به فشار',
+    descEn: 'Vary highlighter width with stylus pressure',
+    descFa: 'تغییر ضخامت هایلایتر با فشار قلم نوری',
     keywords: [
       'pressure', 'stylus', 'pen', 'force', 'sensitivity', 'thickness', 'ink',
       'فشار', 'قلم نوری', 'استایلوس', 'حساسیت', 'ضخامت', 'جوهر',

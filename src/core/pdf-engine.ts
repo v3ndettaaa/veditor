@@ -826,7 +826,7 @@ export class PDFEngine {
       return [];
     }
     let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
-    let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }> | undefined;
+    let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }> | undefined;
     const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
     if (bytesMayContainInkAnnotations(bytes)) {
       try {
@@ -844,7 +844,7 @@ export class PDFEngine {
   public async extractNativeInkStrokes(
     bytes: Uint8Array,
     toolMap?: Map<string, 'pen' | 'highlighter'>,
-    metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; opacity?: number }>,
+    metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }>,
     password?: string,
     reuseLoadedDoc: boolean = false,
     inkNames?: ReadonlyMap<string, string>
@@ -898,7 +898,7 @@ export class PDFEngine {
           const isHighlighter =
             inkMeta?.tool === 'highlighter' ||
             (annotationName && toolMap?.get(annotationName) === 'highlighter') ||
-            (opacity <= 0.5 && width >= 10);
+            (!inkMeta?.tool && opacity <= 0.5 && width >= 10);
 
           const lists = a.inkLists as number[][];
           for (let listIndex = 0; listIndex < lists.length; listIndex++) {
@@ -964,6 +964,7 @@ export class PDFEngine {
                   points,
                   color,
                   strokeWidth: width,
+                  ...(inkMeta?.calligraphy?{penMode:'calligraphy' as const}:{}),
                   pressureEnabled: false,
                   smoothing: false,
                   strokeSmoothing: 'none'

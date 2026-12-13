@@ -12,7 +12,7 @@ function sanitizeSvgColorAttr(raw: string | undefined, fallback: string): string
 }
 
 /** Computes WCAG relative luminance (0..1) for #rgb or #rrggbb hex colors, or null if non-hex. */
-function getHexRelativeLuminance(color: string): number | null {
+export function getHexRelativeLuminance(color: string): number | null {
   let h = color.trim();
   if (!h.startsWith('#')) return null;
   if (/^#[0-9a-fA-F]{3}$/.test(h)) {

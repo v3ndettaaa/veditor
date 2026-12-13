@@ -79,7 +79,7 @@ export function getToolSettingsGroup(tool: ToolType): string {
 export function getToolSettingKeys(tool: ToolType): Array<keyof ToolSettings> {
   switch (tool) {
     case 'pen':
-      return ['penColor', 'penWidth', 'drawingCursor'];
+      return ['penColor', 'penWidth', 'penOpacity','penMode','penPresets','drawingCursor'];
     case 'highlighter':
       return [
         'highlighterColor',

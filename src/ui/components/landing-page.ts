@@ -4,6 +4,8 @@
  * Goodnotes' tactile folder cards, cover starring, and clean inline menus.
  */
 
+import { fullscreenMenu } from './fullscreen-menu';
+import { recentOpens } from '../../core/recent-opens';
 import { PDFDocument } from 'pdf-lib';
 import {
   getRecentDocuments,
@@ -53,7 +55,7 @@ import { NotebookDialogComponent } from './notebook-dialog';
 import { store } from '../../core/store';
 import { t, tr } from '../i18n';
 import { resolveEffectiveTheme } from '../theme';
-import { isFullscreen, toggleFullscreen } from '../fullscreen';
+import { isFullscreen } from '../fullscreen';
 import { showToast } from './toast';
 import { isDesktop } from '../../core/platform';
 import { openContextMenu, type MenuEntry } from './context-menu';
@@ -1361,14 +1363,8 @@ export class LandingPageComponent {
       store.setCommandPaletteOpen(true);
     });
 
-    headerEl.querySelector('#shelf-fullscreen-btn')?.addEventListener('click', async (e) => {
-      (e.currentTarget as HTMLElement | null)?.blur?.();
-      try {
-        await toggleFullscreen();
-      } catch (err) {
-        console.error('Fullscreen unavailable:', err);
-        showToast(tr('Fullscreen is unavailable in this browser context', 'حالت تمام‌صفحه در این محیط در دسترس نیست'), 'error');
-      }
+    headerEl.querySelector('#shelf-fullscreen-btn')?.addEventListener('click', (e) => {
+      fullscreenMenu(e.currentTarget as HTMLElement);
     });
 
     headerEl.querySelector('#shelf-settings-btn')?.addEventListener('click', () => {
@@ -1913,11 +1909,30 @@ export class LandingPageComponent {
       `;
     }
 
+    const showRecent=this._activeView==='home'&&!this._searchQuery.trim();
+    const recent=showRecent?recentOpens(this._recentDocs):[];
+    const collapseKey='veditor_recents_collapsed';
+    let expanded=true;
+    try{expanded=localStorage.getItem(collapseKey)!=='1'}catch{}
+    const recentHtml=showRecent?`<details class="tl-recent" ${expanded?'open':''}>
+      <summary>${getIconSvg('clock',16)} ${tr('Recents','اخیرها')} ${getIconSvg('chevronDown',14)}</summary>
+      <div>${recent.length?recent.map(doc=>`<button data-open-recent="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">
+        ${getIconSvg(doc.notebook?'pen':'fileText',17)}<span dir="auto">${escapeHtml(doc.name)}</span>
+      </button>`).join(''):`<span>${tr('Opened documents will appear here.','سندهایی که باز می‌کنید اینجا نمایش داده می‌شوند.')}</span>`}</div>
+      </details>`:'';
     bodyEl.innerHTML = `
       ${topStripHtml}
+      ${recentHtml}
       ${contentHtml}
     `;
 
+    const recentSection=bodyEl.querySelector<HTMLDetailsElement>('.tl-recent');
+    recentSection?.addEventListener('toggle',()=>{
+      try{localStorage.setItem(collapseKey,recentSection.open?'0':'1')}catch{}
+    });
+    recentSection?.querySelectorAll<HTMLButtonElement>('[data-open-recent]').forEach(btn=>{
+      btn.onclick=()=>{stopBackgroundThumbnailQueue(); void this._callbacks.onOpenRecent(btn.dataset.openRecent!)};
+    });
     this._hasAnimatedShelf = true;
     this.bindStageBodyEvents(bodyEl);
     this.observeVisibleThumbnails(bodyEl);

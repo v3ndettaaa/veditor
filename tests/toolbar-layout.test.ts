@@ -10,11 +10,11 @@ import {
 } from '../src/ui/toolbar-dock';
 
 describe('Toolbar layout customization', () => {
-  it('defaults to every known tool visible in default order', () => {
+  it('keeps built-ins available with only Pan and Select visible after reset', () => {
     store.resetToolbarLayout();
     const layout = store.toolbarLayout;
     expect(layout.map(l => l.id)).toEqual(DEFAULT_TOOLBAR_ORDER);
-    expect(layout.every(l => l.visible)).toBe(true);
+    expect(layout.filter(l=>l.visible).map(l=>l.id).sort()).toEqual(['hand','select']);
   });
 
   it('drops unknown ids and appends missing tools on reorder', () => {

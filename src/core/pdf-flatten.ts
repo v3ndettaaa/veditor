@@ -13,6 +13,7 @@
  *    with safe canvas dimension caps so high-DPI export never overflows.
  */
 
+import { pdfNib } from '../annotations/calligraphy';
 import {
   PDFArray,
   PDFDict,
@@ -515,6 +516,12 @@ export function flattenVectorAnnotationsToPage(
       const w = Math.max(0.25, pen.strokeWidth || 1.5);
       const gs = getGsName(alpha, alpha, 'Normal');
       ops += `q\n/${gs} gs\n1 J\n1 j\n${fmt(w)} w\n${fmt(r)} ${fmt(g)} ${fmt(b)} RG\n`;
+      if(pen.penMode==='calligraphy'){
+        ops+=`${fmt(r)} ${fmt(g)} ${fmt(b)} rg\n`;
+        ops+=pdfNib(pen.points,w,(x,y)=>screenPointToPdf(rot?rotatePointScreen({x,y},cx,cy,rot):{x,y},m));
+        ops+='Q\n';
+        continue;
+      }
       ops += emitSmoothPolylinePath(pen.points, m, cx, cy, rot);
       ops += `S\nQ\n`;
       continue;

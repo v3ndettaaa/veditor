@@ -7,10 +7,21 @@
 
 import { getElectronBridge, isDesktop } from '../core/platform';
 
+let inWindow = false;
+export function enterWindowFullscreen() {
+  if (isFullscreen()) return;
+  inWindow = true;
+  document.body.classList.add('window-fullscreen');
+  setFullscreenBodyState(true);
+}
 let cachedDesktopFullscreen = false;
 let fullscreenSyncInitialized = false;
 
 function setFullscreenBodyState(active: boolean): void {
+  if (!active) {
+    inWindow = false;
+    document.body?.classList.remove('window-fullscreen');
+  }
   cachedDesktopFullscreen = active;
   if (typeof document !== 'undefined' && document.body) {
     document.body.classList.toggle('is-fullscreen', active);
@@ -39,6 +50,23 @@ export function isFullscreen(): boolean {
 export function initFullscreenSync(): void {
   if (fullscreenSyncInitialized || typeof window === 'undefined' || typeof document === 'undefined') return;
   fullscreenSyncInitialized = true;
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (
+        e.key !== 'Escape' ||
+        !isFullscreen() ||
+        document.querySelector('dialog[open],.modal-overlay,.annotation-context-menu:not(.is-closing)')
+      )
+        return;
+      if (inWindow || isDesktop()) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void toggleFullscreen();
+      }
+    },
+    true
+  );
 
   const syncDomFs = () => {
     const domFs = Boolean(
@@ -65,9 +93,7 @@ export function initFullscreenSync(): void {
   };
 
   const isHeaderAutoHideActive = () =>
-    (document.body.classList.contains('is-fullscreen') &&
-      document.body.classList.contains('fullscreen-autohide')) ||
-    document.body.classList.contains('focus-mode');
+    document.body.classList.contains('is-fullscreen') || document.body.classList.contains('focus-mode');
 
   const revealHeader = () => {
     clearHideTimer();
@@ -117,7 +143,7 @@ export function initFullscreenSync(): void {
       .catch(() => {});
     electron.onFullscreenChanged((fs) => {
       const domFs = Boolean(document.fullscreenElement);
-      setFullscreenBodyState(fs || domFs);
+      setFullscreenBodyState(fs || domFs || inWindow);
     });
   } else if (isDesktop()) {
     import('@tauri-apps/api/window')
@@ -128,7 +154,7 @@ export function initFullscreenSync(): void {
         await win.onResized(async () => {
           const fs = await win.isFullscreen().catch(() => false);
           const domFs = Boolean(document.fullscreenElement);
-          setFullscreenBodyState(fs || domFs);
+          setFullscreenBodyState(fs || domFs || inWindow);
         });
       })
       .catch(() => {});
@@ -136,6 +162,10 @@ export function initFullscreenSync(): void {
 }
 
 export async function toggleFullscreen(): Promise<void> {
+  if (inWindow) {
+    setFullscreenBodyState(false);
+    return;
+  }
   if (typeof document === 'undefined') return;
 
   const electron = getElectronBridge();

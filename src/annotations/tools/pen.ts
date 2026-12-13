@@ -4,12 +4,18 @@
  * causal One-Euro filtering and zero-blit append-only analytical ink streaming.
  */
 
+import { paintNib } from '../calligraphy';
+import type { PenMode } from '../../core/types';
 import { StrokePoint, PenAnnotation, BoundingBox } from '../../core/types';
 import { renderLiveStroke, IncrementalLivePen } from '../spline';
 import { OneEuroStrokeFilter } from '../ink-engine';
 import { computePointsBoundingBox } from '../../utils/geometry';
 
 export class PenTool {
+  private mode: PenMode = 'pressure';
+  private opacity = 1;
+  private liveCanvas?: HTMLCanvasElement;
+  private nibCount = 0;
   private _activePoints: StrokePoint[] = [];
   private _liveTip: StrokePoint | null = null;
   private _pageIndex: number = 0;
@@ -36,8 +42,13 @@ export class PenTool {
     curve: 'linear' | 'soft' | 'firm' | 'exponential',
     pressureEnabled: boolean = true,
     strength: 'light' | 'balanced' | 'strong' = 'balanced',
-    smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle'
+    smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle',
+    mode: PenMode = pressureEnabled ? 'pressure' : 'basic',
+    opacity = 1
   ) {
+    this.mode = mode;
+    this.opacity = opacity;
+    this.nibCount = 0;
     this._filter.reset(smoothing);
     const first = this._filter.filter(
       point.x,
@@ -54,7 +65,7 @@ export class PenTool {
     this._color = color;
     this._width = width;
     this._pressureCurve = curve;
-    this._pressureEnabled = pressureEnabled;
+    this._pressureEnabled = mode === 'pressure';
     this._strength = strength;
     this._smoothing = smoothing;
     this._minX = first.x;
@@ -120,30 +131,31 @@ export class PenTool {
     return {
       x: this._minX - pad,
       y: this._minY - pad,
-      width: (this._maxX - this._minX) + pad * 2,
-      height: (this._maxY - this._minY) + pad * 2
+      width: this._maxX - this._minX + pad * 2,
+      height: this._maxY - this._minY + pad * 2,
     };
   }
 
   public renderScratchpad(ctx: CanvasRenderingContext2D, scale: number): void {
     if (this._activePoints.length === 0) return;
 
-    const pts = this._liveTip
-      ? [...this._activePoints, this._liveTip]
-      : this._activePoints;
+    const pts = this._liveTip ? [...this._activePoints, this._liveTip] : this._activePoints;
 
     ctx.save();
     ctx.scale(scale, scale);
-    renderLiveStroke(
-      ctx,
-      pts,
-      this._color,
-      this._width,
-      this._pressureCurve,
-      this._pressureEnabled,
-      this._strength,
-      this._smoothing
-    );
+    ctx.globalAlpha *= this.opacity;
+    if (this.mode === 'calligraphy') paintNib(ctx, pts, this._width, this._color);
+    else
+      renderLiveStroke(
+        ctx,
+        pts,
+        this._color,
+        this._width,
+        this._pressureCurve,
+        this._pressureEnabled,
+        this._strength,
+        this._smoothing
+      );
     ctx.restore();
   }
 
@@ -161,6 +173,20 @@ export class PenTool {
     predictedPoints?: readonly StrokePoint[] | null
   ): void {
     if (this._activePoints.length === 0) return;
+    if (canvas !== this.liveCanvas) {
+      if (this.liveCanvas) this.liveCanvas.style.opacity = '';
+      this.liveCanvas = canvas;
+      if (this.opacity !== 1) canvas.style.opacity = String(this.opacity);
+      this.nibCount = 0;
+    }
+    if (this.mode === 'calligraphy') {
+      ctx.save();
+      ctx.setTransform(scale, 0, 0, scale, -offsetPxX, -offsetPxY);
+      paintNib(ctx, this._activePoints, this._width, this._color, this.nibCount);
+      ctx.restore();
+      this.nibCount = this._activePoints.length;
+      return;
+    }
     this._incrementalRenderer.render(
       ctx,
       canvas,
@@ -180,6 +206,9 @@ export class PenTool {
   }
 
   public clearLiveSurface(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement): void {
+    this.nibCount = 0;
+    if (this.liveCanvas) this.liveCanvas.style.opacity = '';
+    this.liveCanvas = undefined;
     this._incrementalRenderer.clearDirtyOnCanvas(ctx, canvas);
   }
 
@@ -209,9 +238,10 @@ export class PenTool {
       pressureStrength: this._strength,
       strokeSmoothing: this._smoothing,
       preSmoothed: true,
-      opacity: 1.0,
+      opacity: this.opacity,
+      penMode: this.mode,
       createdAt: Date.now(),
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
     };
 
     this.cancel();
@@ -219,6 +249,8 @@ export class PenTool {
   }
 
   public cancel(): void {
+    if (this.liveCanvas) this.liveCanvas.style.opacity = '';
+    this.liveCanvas = undefined;
     this._activePoints = [];
     this._liveTip = null;
     this._minX = Infinity;

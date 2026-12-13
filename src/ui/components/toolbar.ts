@@ -5,6 +5,9 @@
  * In-place DOM updates ensure clicking swatches, sliders, or tiles never closes the popup.
  */
 
+import { inkPreview, syncInkPreview } from './ink-preview';
+import { penModeMarkup, bindPenModes, syncPenModes } from './pen-modes';
+import { setupToolLibrary } from './tool-library';
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
 import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
@@ -273,7 +276,7 @@ export class ToolbarComponent {
   }
 
   private getStructuralLayoutKey(): string {
-    return JSON.stringify(
+    return store.toolbarProfileName + ':' + store.textOnlySelection + JSON.stringify(
       store.toolbarLayout.map(l => ({
         id: l.id,
         visible: l.visible,
@@ -355,9 +358,15 @@ export class ToolbarComponent {
         btn.classList.toggle('active', store.rulerOpen);
         return;
       }
+      if(rawTool==='select'){
+        const icon=activeTool==='lasso'?'lasso':store.textOnlySelection?'text':'select';
+        btn.innerHTML=getIconSvg(icon);
+        btn.title=store.textOnlySelection?tr('Text select','انتخاب متن'):getToolShortLabel(icon);
+        btn.setAttribute('aria-label',btn.title);
+      }
       const isMatch =
         !activeSlotId &&
-        (rawTool === activeTool || (rawTool === 'measure-distance' && isMeasureActive));
+        (rawTool === activeTool || (rawTool==='select' && activeTool==='lasso') || (rawTool === 'measure-distance' && isMeasureActive));
       btn.classList.toggle('active', isMatch);
     });
 
@@ -790,9 +799,6 @@ export class ToolbarComponent {
     const textSizes = [12, 14, 18, 24, 32, 48];
 
     const hlOpacityPct = Math.round((s.highlighterOpacity ?? 0.45) * 100);
-    const hlPreviewPath = s.highlighterStraightLine
-      ? 'M 32 35 L 228 35'
-      : 'M 30 46 C 92 78, 168 10, 230 38';
 
     this._container.innerHTML = `
       <div class="toolbar-main-row">
@@ -820,8 +826,8 @@ export class ToolbarComponent {
         <div class="toolbar-scroll-area">
         <!-- Selection Tool -->
         <div class="tool-btn-wrapper ${this._pinnedKey === 'select' ? 'is-pinned' : ''}" data-wrapper-key="select" data-wrapper-tool="select">
-          <button class="tool-btn ${!activeSlotId && activeTool === 'select' ? 'active' : ''}" data-tool="select" title="${t('tools.select')}">
-            ${getIconSvg('select')}
+          <button class="tool-btn ${!activeSlotId && (activeTool === 'select'||activeTool==='lasso') ? 'active' : ''}" data-tool="select" title="${store.textOnlySelection?tr('Text select','انتخاب متن'):activeTool==='lasso'?getToolShortLabel('lasso'):t('tools.select')}">
+            ${getIconSvg(store.textOnlySelection?'text':activeTool==='lasso'?'lasso':'select')}
           </button>
           ${selectedIds.length > 0 ? `
             <div class="tool-hover-card gn-popover gn-popover-compact" data-popover-for="select">
@@ -866,15 +872,8 @@ export class ToolbarComponent {
                 <span class="gn-card-meta pen-meta-badge">${s.penWidth}px</span>
               </div>
 
-              <!-- Live Goodnotes S-Curve Stroke Preview -->
-              <div class="gn-preview-stage">
-                <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-                  <path class="gn-pen-preview-path" d="M 28 46 C 90 80, 170 8, 232 38"
-                        stroke="${s.penColor}"
-                        stroke-width="${Math.min(28, Math.max(1.6, s.penWidth * 1.15))}"
-                        stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-              </div>
+              ${penModeMarkup(s)}
+              ${inkPreview('pen')}
 
               <!-- Cursor Mode Visual Icon Tiles (replaces plain text buttons) -->
               <div class="gn-section">
@@ -961,17 +960,7 @@ export class ToolbarComponent {
                 <span class="gn-card-meta hl-meta-badge">${s.highlighterWidth}px · ${hlOpacityPct}%</span>
               </div>
 
-              <!-- Live Highlighter Stroke Preview -->
-              <div class="gn-preview-stage">
-                <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-                  <path class="gn-hl-preview-path" d="${hlPreviewPath}"
-                        stroke="${s.highlighterColor}"
-                        stroke-opacity="${s.highlighterOpacity ?? 0.45}"
-                        stroke-width="${Math.min(34, Math.max(8, s.highlighterWidth * 0.6))}"
-                        stroke-linecap="${(s.highlighterTipShape || 'round') === 'chisel' ? 'butt' : 'round'}"
-                        stroke-linejoin="round" />
-                </svg>
-              </div>
+              ${inkPreview('highlighter')}
 
               <!-- Tip Shape Visual Cards -->
               <div class="gn-section">
@@ -1580,7 +1569,11 @@ export class ToolbarComponent {
     `;
 
     this.bindEvents(s);
+    bindPenModes(this._container);
+    syncInkPreview(this._container, s, 'highlighter');
     this.applyCustomLayout();
+    const row=this._container.querySelector<HTMLElement>('.toolbar-main-row');
+    if(row)setupToolLibrary(row,getToolShortLabel,TOOL_ICON_MAP);
 
     const nextScrollArea = this._container.querySelector<HTMLElement>('.toolbar-scroll-area');
     if (nextScrollArea && (prevScrollTop !== 0 || prevScrollLeft !== 0)) {
@@ -1640,7 +1633,7 @@ export class ToolbarComponent {
       if (id && !byId.has(id)) byId.set(id, el);
     }
 
-    const shown = layout.filter(l => l.visible);
+    const shown = layout.filter(l => l.visible && l.id !== 'lasso');
     const shownIds = new Set(shown.map(l => l.id));
 
     // Preserve canonical popover cards of hidden built-in tools inside .toolbar-popover-bank
@@ -1672,6 +1665,8 @@ export class ToolbarComponent {
     }
 
     if (fixedNav) {
+      const hand=fixedNav.querySelector<HTMLElement>('[data-tool="hand"]');
+      if(hand)fixedNav.prepend(hand);
       fixedNav.hidden = fixedCount === 0;
     }
 
@@ -1827,18 +1822,14 @@ export class ToolbarComponent {
       }
     });
 
-    // 1. Pen Indicators + Live SVG Preview
+    // 1. Pen Indicators + live stroke preview
     const penBtn = this._container.querySelector<HTMLElement>('.tool-btn-wrapper[data-wrapper-key="pen"] > .tool-btn');
     this.updateInkIconElement(penBtn, 'pen', builtinS.penColor);
 
     const penMeta = this._container.querySelector<HTMLElement>('.pen-meta-badge');
     if (penMeta) penMeta.textContent = `${s.penWidth}px`;
 
-    const penPath = this._container.querySelector<SVGPathElement>('.gn-pen-preview-path');
-    if (penPath) {
-      penPath.setAttribute('stroke', s.penColor);
-      penPath.setAttribute('stroke-width', String(Math.min(28, Math.max(1.6, s.penWidth * 1.15))));
-    }
+    syncPenModes(this._container, s);
 
     this._container.querySelectorAll('[data-pen-color]').forEach(el => {
       const c = el.getAttribute('data-pen-color');
@@ -1871,7 +1862,7 @@ export class ToolbarComponent {
       el.classList.toggle('active', cur === (s.drawingCursor || 'pen'));
     });
 
-    // 2. Highlighter Indicators + Live SVG Preview
+    // 2. Highlighter Indicators + live stroke preview
     const hlBtn = this._container.querySelector<HTMLElement>('.tool-btn-wrapper[data-wrapper-key="highlighter"] > .tool-btn');
     this.updateInkIconElement(hlBtn, 'highlighter', builtinS.highlighterColor);
 
@@ -1879,14 +1870,7 @@ export class ToolbarComponent {
     const hlMeta = this._container.querySelector<HTMLElement>('.hl-meta-badge');
     if (hlMeta) hlMeta.textContent = `${s.highlighterWidth}px · ${hlOpPct}%`;
 
-    const hlPath = this._container.querySelector<SVGPathElement>('.gn-hl-preview-path');
-    if (hlPath) {
-      hlPath.setAttribute('d', s.highlighterStraightLine ? 'M 32 35 L 228 35' : 'M 30 46 C 92 78, 168 10, 230 38');
-      hlPath.setAttribute('stroke', s.highlighterColor);
-      hlPath.setAttribute('stroke-opacity', String(s.highlighterOpacity ?? 0.45));
-      hlPath.setAttribute('stroke-width', String(Math.min(34, Math.max(8, s.highlighterWidth * 0.6))));
-      hlPath.setAttribute('stroke-linecap', (s.highlighterTipShape || 'round') === 'chisel' ? 'butt' : 'round');
-    }
+    syncInkPreview(this._container, s, 'highlighter');
 
     this._container.querySelectorAll('[data-hl-color]').forEach(el => {
       const c = el.getAttribute('data-hl-color');

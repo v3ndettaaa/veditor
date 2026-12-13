@@ -3,6 +3,7 @@
  * Multi-document dropdown menu, quick actions, export buttons, and system settings.
  */
 
+import { fullscreenMenu } from './fullscreen-menu';
 import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
@@ -15,7 +16,7 @@ import {
   discardDocumentChanges
 } from '../../io/save';
 import { openPrintDialog } from './print-dialog';
-import { isFullscreen, toggleFullscreen, initFullscreenSync } from '../fullscreen';
+import { isFullscreen, initFullscreenSync } from '../fullscreen';
 import { showToast } from './toast';
 import { t } from '../i18n';
 import { resolveEffectiveTheme } from '../theme';
@@ -339,7 +340,7 @@ export class HeaderComponent {
       typeof window !== 'undefined' && window.innerWidth >= 1360 ? 4 : 3;
     const useGarageMenu =
       tabs.length > 0 &&
-      (tabDisplayMode === 'dropdown' || tabs.length > maxInlineTabs);
+      (tabDisplayMode === 'dropdown' || tabs.length > maxInlineTabs || (window.innerWidth < 880 && tabs.length > 1));
 
     // NOTE: no annotation-count scan here — the header never renders counts,
     // and summing every annotation of every tab on every store notify was a
@@ -633,15 +634,8 @@ export class HeaderComponent {
       store.setCommandPaletteOpen(true);
     });
 
-    this._container.querySelector('#header-fullscreen-btn')?.addEventListener('click', async (e) => {
-      (e.currentTarget as HTMLElement | null)?.blur?.();
-      document.body.classList.remove('header-peek');
-      try {
-        await toggleFullscreen();
-      } catch (err) {
-        console.error('Fullscreen unavailable:', err);
-        showToast(fa ? 'حالت تمام‌صفحه در این محیط در دسترس نیست' : 'Fullscreen is unavailable in this browser context', 'error');
-      }
+    this._container.querySelector('#header-fullscreen-btn')?.addEventListener('click', (e) => {
+      fullscreenMenu(e.currentTarget as HTMLElement);
     });
 
     this._container.querySelector('#header-settings-btn')?.addEventListener('click', () => {

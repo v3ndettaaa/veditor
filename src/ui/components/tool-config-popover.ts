@@ -7,6 +7,8 @@
  * — plus a dedicated Tool Name input at the top of every tool modal.
  */
 
+import { inkPreview, syncInkPreview } from './ink-preview';
+import { penModeMarkup, bindPenModes, syncPenModes } from './pen-modes';
 import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { tr } from '../i18n';
@@ -323,20 +325,12 @@ export function openCustomToolConfigModal(
   };
 
   const renderToolSpecificBody = (): string => {
-    const penPreviewPath = 'M 26 42 C 74 14, 114 54, 158 26 C 188 8, 214 40, 236 28';
-    const hlPreviewPath = 'M 24 34 C 90 22, 170 44, 236 30';
 
     if (tool === 'pen') {
       const penWidths = [1, 2, 4, 8];
       return `
-        <div class="gn-preview-stage">
-          <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-            <path class="gn-pen-preview-path" d="${penPreviewPath}"
-                  stroke="${draft.penColor}"
-                  stroke-width="${Math.min(28, Math.max(1.6, draft.penWidth * 1.15))}"
-                  stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </div>
+        ${penModeMarkup(draft)}
+        ${inkPreview('pen')}
 
         <div class="gn-section">
           <div class="gn-tile-grid cols-4" role="group" aria-label="${tr('Drawing cursor', 'نشانگر قلم')}">
@@ -408,16 +402,7 @@ export function openCustomToolConfigModal(
       const opPct = Math.round((draft.highlighterOpacity ?? 0.45) * 100);
       const safeColor = parseHexColor(draft.highlighterColor) || '#fef08a';
       return `
-        <div class="gn-preview-stage">
-          <svg class="gn-preview-svg" viewBox="0 0 260 66" fill="none" aria-hidden="true">
-            <path class="gn-hl-preview-path" d="${hlPreviewPath}"
-                  stroke="${draft.highlighterColor}"
-                  stroke-opacity="${draft.highlighterOpacity ?? 0.45}"
-                  stroke-width="${Math.min(34, Math.max(8, draft.highlighterWidth * 0.6))}"
-                  stroke-linecap="${(draft.highlighterTipShape || 'round') === 'chisel' ? 'butt' : 'round'}"
-                  stroke-linejoin="round" />
-          </svg>
-        </div>
+        ${inkPreview('highlighter')}
 
         <div class="gn-section">
           <div class="gn-tile-grid cols-2">
@@ -1162,6 +1147,14 @@ export function openCustomToolConfigModal(
     if (nextScrollEl && prevScroll > 0) nextScrollEl.scrollTop = prevScroll;
 
     bindModalControls();
+    if (tool === 'pen') {
+      bindPenModes(overlay, () => draft, patch => {
+        Object.assign(draft, patch);
+        syncLivePreviewAndMeta();
+      });
+    } else if (tool === 'highlighter') {
+      syncInkPreview(overlay, draft, tool);
+    }
 
     if (focusName) {
       const nameInput = overlay.querySelector<HTMLInputElement>('#gn-custom-tool-name-input');
@@ -1174,11 +1167,7 @@ export function openCustomToolConfigModal(
     if (badge) badge.textContent = getMetaBadge();
 
     if (tool === 'pen') {
-      const p = overlay.querySelector<SVGPathElement>('.gn-pen-preview-path');
-      if (p) {
-        p.setAttribute('stroke', draft.penColor);
-        p.setAttribute('stroke-width', String(Math.min(28, Math.max(1.6, draft.penWidth * 1.15))));
-      }
+      syncPenModes(overlay, draft);
       const hex = overlay.querySelector<HTMLInputElement>('[data-m-pen-hex]');
       if (hex && document.activeElement !== hex) hex.value = draft.penColor;
       const picker = overlay.querySelector<HTMLInputElement>('[data-m-pen-picker]');
@@ -1197,13 +1186,7 @@ export function openCustomToolConfigModal(
         b.classList.toggle('active', (b.dataset.mPenColor || '').toLowerCase() === draft.penColor.toLowerCase());
       });
     } else if (tool === 'highlighter') {
-      const p = overlay.querySelector<SVGPathElement>('.gn-hl-preview-path');
-      if (p) {
-        p.setAttribute('stroke', draft.highlighterColor);
-        p.setAttribute('stroke-opacity', String(draft.highlighterOpacity ?? 0.45));
-        p.setAttribute('stroke-width', String(Math.min(34, Math.max(8, draft.highlighterWidth * 0.6))));
-        p.setAttribute('stroke-linecap', (draft.highlighterTipShape || 'round') === 'chisel' ? 'butt' : 'round');
-      }
+      syncInkPreview(overlay, draft, 'highlighter');
       const opPct = Math.round((draft.highlighterOpacity ?? 0.45) * 100);
       const wNum = overlay.querySelector<HTMLInputElement>('[data-m-hl-width-input]');
       if (wNum && document.activeElement !== wNum) wNum.value = String(draft.highlighterWidth);

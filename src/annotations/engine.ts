@@ -3,6 +3,7 @@
  * Coordinates multi-layer rendering, background paper patterns, and tool dispatching.
  */
 
+import { paintNib } from './calligraphy';
 import { Annotation, BackgroundPattern, BoundingBox, ShapeAnnotation, PenAnnotation, LatexAnnotation } from '../core/types';
 import { rasterizeLatexFormula } from '../core/latex-renderer';
 
@@ -327,7 +328,8 @@ export class AnnotationEngine {
         const penAnn = ann as PenAnnotation;
         ctx.save();
         ctx.scale(scale, scale);
-        renderSmoothStroke(
+        if(penAnn.penMode==='calligraphy')paintNib(ctx,penAnn.points,penAnn.strokeWidth,penAnn.color);
+        else renderSmoothStroke(
           ctx,
           penAnn.points,
           penAnn.color,
