@@ -35,6 +35,7 @@ import {
 } from './settings-search';
 
 import { normalizeGuidesSettings } from '../../core/guides-config';
+import { selectionIds } from '../../core/toolbar-groups';
 
 export type SettingsTab =
   | 'appearance'
@@ -58,6 +59,10 @@ export interface ToolbarLayoutEntry {
 
 export interface ToolbarComposerState {
   renamingSlotId: string | null;
+  groupingSourceId?: string | null;
+  profileAction?: 'clone' | 'rename' | 'delete' | null;
+  profileError?: string | null;
+  hiddenPresetsOpen?: boolean;
 }
 
 export const TOOLBAR_ICONS: Record<string, string> = {
@@ -977,12 +982,26 @@ function renderToolbarTab(
   layout: ToolbarLayoutEntry[],
   composer?: ToolbarComposerState
 ): string {
-  const visibleCount = layout.filter((l) => l.visible).length;
   const customSlots = layout.map((l) => l.customSlot).filter((s): s is CustomToolbarSlot => Boolean(s));
-  const customCount = customSlots.length;
+  const layoutById = new Map(layout.map((entry) => [entry.id, entry]));
+  const hiddenCustomSlots = layout.filter((l) => !l.visible && Boolean(l.customSlot));
   const lang = app.language === 'fa' ? 'fa' : 'en';
   const configurableSet = new Set<ToolType>(CONFIGURABLE_CUSTOM_TOOLS);
-  const comp: ToolbarComposerState = composer ?? { renamingSlotId: null };
+  const comp: ToolbarComposerState = {
+    renamingSlotId: composer?.renamingSlotId ?? null,
+    groupingSourceId: composer?.groupingSourceId ?? null,
+    profileAction: composer?.profileAction ?? null,
+    profileError: composer?.profileError ?? null,
+    hiddenPresetsOpen: Boolean(composer?.hiddenPresetsOpen),
+  };
+
+  const profileNames = store.toolbarProfileNames;
+  const activeProfileName = store.toolbarProfileName;
+  const [navGroup = ['select'], ...activeGroups] = store.toolbarGroups;
+  const activeToolCount = activeGroups.reduce((acc, g) => acc + g.length, 0);
+  const visibleCustomCount = activeGroups
+    .flat()
+    .filter((id) => Boolean(layoutById.get(id)?.customSlot)).length;
 
   const dockOptions: { edge: 'top' | 'bottom' | 'left' | 'right'; label: string }[] = [
     { edge: 'top', label: tr('Top', 'بالا') },
@@ -991,9 +1010,429 @@ function renderToolbarTab(
     { edge: 'right', label: tr('Right', 'راست') },
   ];
 
+  const getItemLabel = (id: string): string => {
+    if (id === 'text-select') return tr('Text Select', 'انتخاب متن');
+    const entry = layoutById.get(id);
+    if (entry?.customSlot) return getCustomSlotDisplayName(entry.customSlot, customSlots);
+    return getToolShortLabel((entry?.tool ?? id) as ToolType);
+  };
+
+  const renderItemIcon = (id: string, size = 15): string => {
+    if (id === 'text-select') return getIconSvg('text', size);
+    const entry = layoutById.get(id);
+    const tool = (entry?.tool ?? id) as ToolType;
+    const slot = entry?.customSlot;
+    const slotColor = slot ? getSlotPrimaryColor(slot) : null;
+    if (isShapeTool(tool)) {
+      return renderShapeToolIconSvg(
+        tool,
+        slot ? store.getEffectiveShapeSettings(tool, slot.id) : store.getShapeToolSettings(tool),
+        size
+      );
+    }
+    if (tool === 'pen' || tool === 'highlighter') {
+      return renderInkToolIconSvg(
+        tool,
+        slot
+          ? (slotColor ?? undefined)
+          : (tool === 'pen'
+              ? store.getBuiltinToolSettings().penColor
+              : store.getBuiltinToolSettings().highlighterColor),
+        size,
+        2,
+        app.toolIconStyle === 'legacy' ? 'legacy' : 'colored'
+      );
+    }
+    return `${getIconSvg(TOOLBAR_ICONS[tool] ?? 'pen', size)}${
+      slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''
+    }`;
+  };
+
+  const renderGroupPickerBar = (sourceLeadId: string): string => {
+    if (comp.groupingSourceId !== sourceLeadId || activeGroups.length < 2) return '';
+    const targets = activeGroups.filter((g) => g[0] !== sourceLeadId);
+    if (targets.length === 0) return '';
+    return `
+      <div class="sg-group-picker-bar" data-group-picker-for="${escapeHtml(sourceLeadId)}">
+        <span class="sg-group-picker-label">${tr('Stack with:', 'گروه‌بندی با:')}</span>
+        <div class="sg-group-picker-targets">
+          ${targets
+            .map((targetGroup) => {
+              const targetLead = targetGroup[0];
+              const targetName =
+                targetGroup.length > 1
+                  ? `${getItemLabel(targetLead)} (+${targetGroup.length - 1})`
+                  : getItemLabel(targetLead);
+              return `
+                <button
+                  type="button"
+                  class="sg-group-target-btn"
+                  data-toolbar-group-into="${escapeHtml(targetLead)}"
+                  data-toolbar-group-source="${escapeHtml(sourceLeadId)}"
+                >
+                  <span class="sg-group-target-icon">${renderItemIcon(targetLead, 13)}</span>
+                  <span>${escapeHtml(targetName)}</span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+        <button
+          type="button"
+          class="sg-order-btn sg-group-picker-close"
+          data-toolbar-group-close
+          title="${tr('Cancel', 'انصراف')}"
+          aria-label="${tr('Close grouping picker', 'بستن پنجره گروه‌بندی')}"
+        >${getIconSvg('close', 11)}</button>
+      </div>
+    `;
+  };
+
+  const renderActiveGroupRow = (group: string[], idx: number): string => {
+    const leadId = group[0];
+    const isStack = group.length > 1;
+    const canGroupWithOthers = activeGroups.length >= 2;
+    const isGroupingThis = comp.groupingSourceId === leadId;
+
+    if (isStack) {
+      const stackTitle = group.map((id) => getItemLabel(id)).join(' · ');
+      return `
+        <div class="sg-tool-row is-stack ${isGroupingThis ? 'is-grouping-source' : ''}" data-toolbar-row="${escapeHtml(leadId)}">
+          <span class="sg-drag-handle" title="${tr('Drag to reorder or drop onto another tool to group', 'برای تغییر ترتیب بکشید یا روی ابزار دیگر رها کنید تا گروه شوند')}" aria-hidden="true">
+            <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
+          </span>
+          <span class="sg-tool-icon is-stack-icon">
+            ${renderItemIcon(leadId, 15)}
+            <span class="sg-stack-count-badge">${group.length}</span>
+          </span>
+          <div class="sg-tool-info">
+            <div class="sg-tool-name-row">
+              <span class="sg-tool-name">${escapeHtml(stackTitle)}</span>
+              <span class="sg-stack-pill">${tr('Group', 'گروه')}</span>
+            </div>
+            <div class="sg-stack-members">
+              ${group
+                .map((memberId) => {
+                  const memberLabel = getItemLabel(memberId);
+                  return `
+                    <span class="sg-stack-chip">
+                      <span class="sg-stack-chip-icon">${renderItemIcon(memberId, 12)}</span>
+                      <span class="sg-stack-chip-name">${escapeHtml(memberLabel)}</span>
+                      <button
+                        type="button"
+                        class="sg-stack-chip-detach"
+                        data-toolbar-detach="${escapeHtml(memberId)}"
+                        title="${tr('Separate from group', 'جدا کردن از گروه')}"
+                        aria-label="${escapeHtml(tr(`Separate ${memberLabel}`, `جدا کردن ${memberLabel}`))}"
+                      >${getIconSvg('close', 10)}</button>
+                    </span>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+          <div class="sg-tool-actions">
+            ${
+              canGroupWithOthers
+                ? `<button
+                     type="button"
+                     class="sg-order-btn ${isGroupingThis ? 'is-active' : ''}"
+                     data-toolbar-group-toggle="${escapeHtml(leadId)}"
+                     title="${tr('Merge with another tool or group', 'ادغام با ابزار یا گروه دیگر')}"
+                     aria-label="${tr('Group', 'گروه‌بندی')}: ${escapeHtml(stackTitle)}"
+                     aria-expanded="${isGroupingThis}"
+                   >${getIconSvg('layers', 12)}</button>`
+                : ''
+            }
+            <button
+              type="button"
+              class="sg-inline-btn sg-ungroup-btn"
+              data-toolbar-ungroup="${escapeHtml(leadId)}"
+              title="${tr('Ungroup all tools in this stack', 'باز کردن همه ابزارهای این گروه')}"
+            >
+              <span>${tr('Ungroup', 'باز کردن')}</span>
+            </button>
+            <div class="sg-order-btns">
+              <button
+                type="button"
+                class="sg-order-btn"
+                data-toolbar-up="${escapeHtml(leadId)}"
+                title="${tr('Move earlier', 'انتقال به بالاتر')}"
+                aria-label="${tr('Move up', 'انتقال به بالا')}: ${escapeHtml(stackTitle)}"
+                ${idx === 0 ? 'disabled' : ''}
+              >${getIconSvg('chevronUp', 13)}</button>
+              <button
+                type="button"
+                class="sg-order-btn"
+                data-toolbar-down="${escapeHtml(leadId)}"
+                title="${tr('Move later', 'انتقال به پایین‌تر')}"
+                aria-label="${tr('Move down', 'انتقال به پایین')}: ${escapeHtml(stackTitle)}"
+                ${idx === activeGroups.length - 1 ? 'disabled' : ''}
+              >${getIconSvg('chevronDown', 13)}</button>
+            </div>
+            <button
+              type="button"
+              class="sg-order-btn sg-tool-delete-btn"
+              data-toolbar-remove-group="${escapeHtml(leadId)}"
+              title="${tr('Remove entire group from toolbar', 'حذف کامل این گروه از نوار ابزار')}"
+              aria-label="${tr('Remove group', 'حذف گروه')}: ${escapeHtml(stackTitle)}"
+            >${getIconSvg('trash', 12)}</button>
+          </div>
+        </div>
+        ${renderGroupPickerBar(leadId)}
+      `;
+    }
+
+    const entry = layoutById.get(leadId);
+    const isSelectionVariant = selectionIds.includes(leadId);
+    const slot = entry?.customSlot;
+    const isCustom = Boolean(slot);
+    const tool = (entry?.tool ?? leadId) as ToolType;
+    const displayName = getItemLabel(leadId);
+    const slotSummary = slot ? formatSlotSummary(slot, lang) : '';
+    const canDuplicate = !isSelectionVariant && configurableSet.has(tool);
+    const isRenaming = isCustom && comp.renamingSlotId === leadId;
+
+    return `
+      <div class="sg-tool-row ${isCustom ? 'is-custom' : ''} ${isGroupingThis ? 'is-grouping-source' : ''}" data-toolbar-row="${escapeHtml(leadId)}">
+        <span class="sg-drag-handle" title="${tr('Drag to reorder or drop onto another tool to group', 'برای تغییر ترتیب بکشید یا روی ابزار دیگر رها کنید تا گروه شوند')}" aria-hidden="true">
+          <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
+        </span>
+        <span class="sg-tool-icon">
+          ${renderItemIcon(leadId, 15)}
+        </span>
+
+        <div class="sg-tool-info">
+          ${
+            isRenaming
+              ? `<input
+                   type="text"
+                   class="sg-text-input sg-tool-rename-input"
+                   dir="auto"
+                   data-rename-input="${escapeHtml(leadId)}"
+                   maxlength="40"
+                   value="${escapeHtml(slot?.label || displayName)}"
+                   aria-label="${tr('Rename tool', 'تغییر نام ابزار')}"
+                 />`
+              : `<div class="sg-tool-name-row">
+                   <span class="sg-tool-name">${escapeHtml(displayName)}</span>
+                   ${isCustom ? `<span class="sg-custom-pill">${tr('Preset', 'سفارشی')}</span>` : ''}
+                 </div>`
+          }
+          ${
+            slotSummary && !isRenaming
+              ? `<span class="sg-tool-meta">${escapeHtml(slotSummary)}</span>`
+              : ''
+          }
+        </div>
+
+        <div class="sg-tool-actions">
+          ${
+            canGroupWithOthers
+              ? `<button
+                   type="button"
+                   class="sg-order-btn ${isGroupingThis ? 'is-active' : ''}"
+                   data-toolbar-group-toggle="${escapeHtml(leadId)}"
+                   title="${tr('Group with another tool', 'گروه‌بندی با ابزار دیگر')}"
+                   aria-label="${tr('Group', 'گروه‌بندی')}: ${escapeHtml(displayName)}"
+                   aria-expanded="${isGroupingThis}"
+                 >${getIconSvg('layers', 12)}</button>`
+              : ''
+          }
+          ${
+            isCustom
+              ? `<button
+                   type="button"
+                   class="sg-order-btn"
+                   data-toolbar-edit="${escapeHtml(leadId)}"
+                   title="${tr('Edit preset settings', 'ویرایش تنظیمات پیش‌تنظیم')}"
+                   aria-label="${tr('Edit preset', 'ویرایش پیش‌تنظیم')}: ${escapeHtml(displayName)}"
+                 >${getIconSvg('sliders', 12)}</button>`
+              : ''
+          }
+          ${
+            canDuplicate
+              ? `<button
+                   type="button"
+                   class="sg-order-btn sg-tool-dup-btn"
+                   data-toolbar-duplicate="${escapeHtml(leadId)}"
+                   title="${tr('Add another preset copy', 'افزودن یک نسخه سفارشی دیگر')}"
+                   aria-label="${tr('Duplicate', 'کپی و افزودن')}: ${escapeHtml(displayName)}"
+                 >${getIconSvg('plus', 13)}</button>`
+              : ''
+          }
+          ${
+            isCustom
+              ? `<button
+                   type="button"
+                   class="sg-order-btn"
+                   data-toolbar-rename="${escapeHtml(leadId)}"
+                   title="${tr('Rename preset', 'تغییر نام پیش‌تنظیم')}"
+                   aria-label="${tr('Rename', 'تغییر نام')}: ${escapeHtml(displayName)}"
+                 >${getIconSvg('edit', 12)}</button>`
+              : ''
+          }
+          <div class="sg-order-btns">
+            <button
+              type="button"
+              class="sg-order-btn"
+              data-toolbar-up="${escapeHtml(leadId)}"
+              title="${tr('Move earlier', 'انتقال به بالاتر')}"
+              aria-label="${tr('Move up', 'انتقال به بالا')}: ${escapeHtml(displayName)}"
+              ${idx === 0 ? 'disabled' : ''}
+            >${getIconSvg('chevronUp', 13)}</button>
+            <button
+              type="button"
+              class="sg-order-btn"
+              data-toolbar-down="${escapeHtml(leadId)}"
+              title="${tr('Move later', 'انتقال به پایین‌تر')}"
+              aria-label="${tr('Move down', 'انتقال به پایین')}: ${escapeHtml(displayName)}"
+              ${idx === activeGroups.length - 1 ? 'disabled' : ''}
+            >${getIconSvg('chevronDown', 13)}</button>
+          </div>
+          <button
+            type="button"
+            class="sg-order-btn sg-tool-delete-btn"
+            data-toolbar-remove="${escapeHtml(leadId)}"
+            title="${
+              isSelectionVariant
+                ? tr('Return to Select menu', 'بازگرداندن به منوی انتخاب')
+                : isCustom
+                  ? tr('Delete custom preset', 'حذف پیش‌تنظیم سفارشی')
+                  : tr('Remove from toolbar', 'حذف از نوار ابزار')
+            }"
+            aria-label="${tr('Remove', 'حذف')}: ${escapeHtml(displayName)}"
+          >${getIconSvg('trash', 12)}</button>
+        </div>
+      </div>
+      ${renderGroupPickerBar(leadId)}
+    `;
+  };
+
   return `
     <div class="sg-pane">
-      <!-- Dock Position Visual Diagrams -->
+      <!-- 1. Toolbar Profiles -->
+      <section class="sg-section" data-setting-key="toolbar-profiles">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('Toolbar Profiles', 'پروفایل‌های نوار ابزار')}</h3>
+          <span class="sg-meta-mono">${profileNames.length} ${
+            profileNames.length === 1
+              ? tr('profile', 'پروفایل')
+              : tr('profiles', 'پروفایل')
+          }</span>
+        </div>
+
+        <div class="sg-group sg-profiles-card">
+          <div class="sg-profile-list" role="group" aria-label="${tr('Switch toolbar profile', 'تغییر پروفایل نوار ابزار')}">
+            ${profileNames
+              .map((name, i) => {
+                const isActive = i === 0;
+                return `
+                  <button
+                    type="button"
+                    class="sg-profile-pill ${isActive ? 'is-active' : ''}"
+                    data-profile-switch="${escapeHtml(name)}"
+                    aria-pressed="${isActive}"
+                  >
+                    <span class="sg-profile-pill-icon">${getIconSvg('layers', 13)}</span>
+                    <span class="sg-profile-pill-name" dir="auto">${escapeHtml(name)}</span>
+                    ${isActive ? `<span class="sg-profile-pill-check">${getIconSvg('check', 12)}</span>` : ''}
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+
+          <div class="sg-profile-actions">
+            <button
+              type="button"
+              class="sg-inline-btn ${comp.profileAction === 'clone' ? 'is-active' : ''}"
+              data-profile-op="clone"
+            >
+              ${getIconSvg('plus', 12)}
+              <span>${tr('New Profile', 'پروفایل جدید')}</span>
+            </button>
+            <button
+              type="button"
+              class="sg-inline-btn ${comp.profileAction === 'rename' ? 'is-active' : ''}"
+              data-profile-op="rename"
+            >
+              ${getIconSvg('edit', 12)}
+              <span>${tr('Rename', 'تغییر نام')}</span>
+            </button>
+            <button type="button" class="sg-inline-btn" data-profile-op="import">
+              ${getIconSvg('upload', 12)}
+              <span>${tr('Import', 'وارد کردن')}</span>
+            </button>
+            <button type="button" class="sg-inline-btn" data-profile-op="export">
+              ${getIconSvg('download', 12)}
+              <span>${tr('Export', 'خروجی')}</span>
+            </button>
+            ${
+              profileNames.length > 1
+                ? `<button
+                     type="button"
+                     class="sg-inline-btn sg-inline-btn-danger ${comp.profileAction === 'delete' ? 'is-active' : ''}"
+                     data-profile-op="delete"
+                   >
+                     ${getIconSvg('trash', 12)}
+                     <span>${tr('Delete', 'حذف')}</span>
+                   </button>`
+                : ''
+            }
+          </div>
+
+          ${
+            comp.profileAction
+              ? `<form class="sg-profile-inline-form" id="sg-profile-form">
+                  ${
+                    comp.profileAction === 'delete'
+                      ? `<span class="sg-profile-confirm-text">${escapeHtml(
+                          tr(
+                            `Delete profile “${activeProfileName}”?`,
+                            `پروفایل «${activeProfileName}» حذف شود؟`
+                          )
+                        )}</span>`
+                      : `<input
+                           type="text"
+                           class="sg-text-input"
+                           id="sg-profile-name-input"
+                           dir="auto"
+                           maxlength="60"
+                           required
+                           value="${comp.profileAction === 'rename' ? escapeHtml(activeProfileName) : ''}"
+                           placeholder="${escapeHtml(
+                             comp.profileAction === 'rename'
+                               ? tr('New profile name', 'نام جدید پروفایل')
+                               : tr('Name for cloned profile', 'نام پروفایل جدید')
+                           )}"
+                         />`
+                  }
+                  <div class="sg-profile-form-btns">
+                    <button
+                      type="submit"
+                      class="${comp.profileAction === 'delete' ? 'sg-danger-btn' : 'sg-primary-btn'} sg-profile-submit-btn"
+                    >${
+                      comp.profileAction === 'delete'
+                        ? tr('Confirm Delete', 'تأیید حذف')
+                        : tr('Save', 'ذخیره')
+                    }</button>
+                    <button type="button" class="sg-inline-btn" data-profile-cancel>
+                      ${tr('Cancel', 'انصراف')}
+                    </button>
+                  </div>
+                </form>`
+              : ''
+          }
+          ${
+            comp.profileError
+              ? `<div class="sg-profile-error" role="alert">${escapeHtml(comp.profileError)}</div>`
+              : ''
+          }
+        </div>
+      </section>
+
+      <!-- 2. Dock Position Visual Diagrams -->
       <section class="sg-section" data-setting-key="toolbar-position">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Dock Position', 'محل قرارگیری نوار ابزار')}</h3>
@@ -1053,7 +1492,7 @@ function renderToolbarTab(
         }
       </section>
 
-      <!-- Tool Popover Opening Behavior -->
+      <!-- 3. Tool Popover Opening Behavior -->
       <section class="sg-section" data-setting-key="toolbar-popover-trigger">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('Tool Popover Behavior', 'باز شدن پنجره تنظیمات ابزار')}</h3>
@@ -1082,179 +1521,150 @@ function renderToolbarTab(
         </div>
       </section>
 
-      <!-- Unlimited Custom Tool Slots Picker (opens exact toolbar popover modal) -->
-      <section class="sg-section" data-setting-key="toolbar-custom-tool">
+      <!-- 4. Active Toolbar Tools & Groups (always open, synced with current profile) -->
+      <section class="sg-section" data-setting-key="toolbar-visible-order">
         <div class="sg-section-head">
-          <h3 class="sg-heading">${tr('Add Custom Tool', 'افزودن ابزار دلخواه به نوار ابزار')}</h3>
-          <span class="sg-meta-quiet">${tr('Click any tool to configure and add to toolbar', 'روی هر ابزار کلیک کنید تا تنظیمات آن باز شود و به نوار ابزار اضافه شود')}</span>
-        </div>
-
-        <div class="sg-group sg-add-tool-panel">
-          <div class="sg-tool-picker-grid" role="group" aria-label="${tr('Choose tool type to add', 'انتخاب نوع ابزار')}">
-            ${CONFIGURABLE_CUSTOM_TOOLS.map((tool) => {
-              const label = getToolShortLabel(tool);
-              return `
-                <button
-                  type="button"
-                  class="sg-tool-picker-btn"
-                  data-composer-tool="${tool}"
-                  title="${escapeHtml(tr(`Configure and add ${label}`, `تنظیم و افزودن ${label}`))}"
-                >
-                  <span class="sg-tool-picker-icon">${getIconSvg(TOOLBAR_ICONS[tool] ?? 'pen', 15)}</span>
-                  <span class="sg-tool-picker-label">${label}</span>
-                  <span class="sg-tool-picker-plus" aria-hidden="true">${getIconSvg('plus', 12)}</span>
-                </button>
-              `;
-            }).join('')}
-          </div>
-        </div>
-      </section>
-
-      <!-- Tools Visibility & Drag-and-Drop Ordering -->
-      <details class="sg-section sg-advanced-tools" data-setting-key="toolbar-visible-order">
-        <summary class="sg-section-head">
           <span class="sg-section-head-left">
-            <span class="sg-heading">${tr('Advanced Tool Management', 'مدیریت پیشرفتهٔ ابزارها')}</span>
-            <span class="sg-meta-mono">${visibleCount} / ${layout.length}${
-              customCount > 0 ? ` · ${customCount} ${tr('custom', 'سفارشی')}` : ''
+            <h3 class="sg-heading">${tr('Active Toolbar Tools', 'ابزارهای فعال نوار ابزار')}</h3>
+            <span class="sg-meta-mono">${activeToolCount} ${tr('active', 'فعال')}${
+              visibleCustomCount > 0 ? ` · ${visibleCustomCount} ${tr('preset', 'سفارشی')}` : ''
             }</span>
           </span>
-          ${getIconSvg('chevronDown', 15)}
-        </summary>
-        <div class="sg-section-head">
-          <span class="sg-meta-quiet">${tr('Drag rows to reorder tools', 'برای تغییر ترتیب، ابزارها را بکشید')}</span>
-          <button type="button" id="toolbar-layout-reset-btn" class="sg-inline-btn">
-            ${getIconSvg('rotate', 12)}
-            <span>${tr('Reset Defaults', 'بازنشانی پیش‌فرض')}</span>
-          </button>
+          <div class="sg-section-head-actions">
+            <button
+              type="button"
+              class="sg-toolbar-add-btn"
+              data-open-tool-library
+              data-setting-key="toolbar-custom-tool"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              title="${tr('Add tool or custom preset', 'افزودن ابزار یا پیش‌تنظیم سفارشی')}"
+              aria-label="${tr('Add tool', 'افزودن ابزار')}"
+            >
+              ${getIconSvg('plus', 15)}
+            </button>
+            <button type="button" id="toolbar-layout-reset-btn" class="sg-inline-btn">
+              ${getIconSvg('rotate', 12)}
+              <span>${tr('Reset Profile', 'بازنشانی پروفایل')}</span>
+            </button>
+          </div>
         </div>
 
-        <div class="sg-group sg-toolbar-group" id="toolbar-list">
-          ${layout
-            .map((item, idx) => {
-              const slot = item.customSlot;
-              const isCustom = Boolean(slot);
-              const displayName = slot
-                ? getCustomSlotDisplayName(slot, customSlots)
-                : getToolShortLabel(item.tool);
-              const slotColor = slot ? getSlotPrimaryColor(slot) : null;
-              const slotSummary = slot ? formatSlotSummary(slot, lang) : '';
-              const canDuplicate = configurableSet.has(item.tool);
-              const isRenaming = isCustom && comp.renamingSlotId === item.id;
-
-              return `
-                <div class="sg-tool-row ${item.visible ? '' : 'is-dimmed'} ${isCustom ? 'is-custom' : ''}" data-toolbar-row="${item.id}">
-                  <span class="sg-drag-handle" title="${tr('Drag to reorder', 'برای تغییر ترتیب بکشید')}" aria-hidden="true">
-                    <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
-                  </span>
-                  <span class="sg-tool-icon">
-                    ${
-                      isShapeTool(item.tool)
-                        ? renderShapeToolIconSvg(
-                            item.tool,
-                            slot
-                              ? store.getEffectiveShapeSettings(item.tool, slot.id)
-                              : store.getShapeToolSettings(item.tool),
-                            15
-                          )
-                        : (item.tool === 'pen' || item.tool === 'highlighter')
-                          ? renderInkToolIconSvg(
-                              item.tool,
-                              slot
-                                ? (slotColor ?? undefined)
-                                : (item.tool === 'pen' ? store.getBuiltinToolSettings().penColor : store.getBuiltinToolSettings().highlighterColor),
-                              15,
-                              2,
-                              app.toolIconStyle === 'legacy' ? 'legacy' : 'colored'
-                            )
-                          : `${getIconSvg(TOOLBAR_ICONS[item.tool] ?? 'pen', 15)}${slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''}`
-                    }
-                  </span>
-
-                  <div class="sg-tool-info">
-                    ${
-                      isRenaming
-                        ? `<input
-                             type="text"
-                             class="sg-text-input sg-tool-rename-input"
-                             dir="auto"
-                             data-rename-input="${item.id}"
-                             maxlength="40"
-                             value="${escapeHtml(slot?.label || displayName)}"
-                             aria-label="${tr('Rename tool', 'تغییر نام ابزار')}"
-                           />`
-                        : `<span class="sg-tool-name">${escapeHtml(displayName)}</span>`
-                    }
-                    ${
-                      slotSummary && !isRenaming
-                        ? `<span class="sg-tool-meta">${escapeHtml(slotSummary)}</span>`
-                        : ''
-                    }
-                  </div>
-
-                  <div class="sg-tool-actions">
-                    ${
-                      canDuplicate
-                        ? `<button
-                             type="button"
-                             class="sg-order-btn sg-tool-dup-btn"
-                             data-toolbar-duplicate="${item.id}"
-                             title="${tr('Add another copy to toolbar', 'افزودن یک نسخه دیگر به نوار ابزار')}"
-                             aria-label="${tr('Duplicate', 'کپی و افزودن')}: ${escapeHtml(displayName)}"
-                           >${getIconSvg('plus', 13)}</button>`
-                        : ''
-                    }
-                    ${
-                      isCustom
-                        ? `<button
-                             type="button"
-                             class="sg-order-btn"
-                             data-toolbar-rename="${item.id}"
-                             title="${tr('Rename tool', 'تغییر نام ابزار')}"
-                             aria-label="${tr('Rename', 'تغییر نام')}: ${escapeHtml(displayName)}"
-                           >${getIconSvg('edit', 12)}</button>`
-                        : ''
-                    }
-                    <div class="sg-order-btns">
+        <div class="sg-group sg-toolbar-group">
+          <div class="sg-pinned-nav-strip">
+            <span class="sg-pinned-label">
+              ${getIconSvg('pin', 12)}
+              <span>${tr('Always Pinned', 'همیشه ثابت')}</span>
+            </span>
+            <div class="sg-pinned-chips">
+              <span class="sg-pinned-chip">
+                ${getIconSvg('hand', 13)}
+                <span>${escapeHtml(getToolShortLabel('hand'))}</span>
+              </span>
+              <span class="sg-pinned-chip">
+                ${getIconSvg('select', 13)}
+                <span>${escapeHtml(getToolShortLabel('select'))}</span>
+              </span>
+              ${navGroup
+                .slice(1)
+                .map((id) => {
+                  const memberLabel = getItemLabel(id);
+                  return `
+                    <span class="sg-stack-chip">
+                      <span class="sg-stack-chip-icon">${renderItemIcon(id, 12)}</span>
+                      <span class="sg-stack-chip-name">${escapeHtml(memberLabel)}</span>
                       <button
                         type="button"
-                        class="sg-order-btn"
-                        data-toolbar-up="${item.id}"
-                        title="${tr('Move earlier', 'انتقال به بالاتر')}"
-                        aria-label="${tr('Move up', 'انتقال به بالا')}: ${escapeHtml(displayName)}"
-                        ${idx === 0 ? 'disabled' : ''}
-                      >${getIconSvg('chevronUp', 13)}</button>
-                      <button
-                        type="button"
-                        class="sg-order-btn"
-                        data-toolbar-down="${item.id}"
-                        title="${tr('Move later', 'انتقال به پایین‌تر')}"
-                        aria-label="${tr('Move down', 'انتقال به پایین')}: ${escapeHtml(displayName)}"
-                        ${idx === layout.length - 1 ? 'disabled' : ''}
-                      >${getIconSvg('chevronDown', 13)}</button>
-                    </div>
-                    <label class="setting-switch" title="${tr('Show in toolbar', 'نمایش در نوار ابزار')}">
-                      <input type="checkbox" data-toolbar-visible="${item.id}" ${['hand','select','lasso'].includes(item.id)?'disabled':''} ${item.visible ? 'checked' : ''}>
-                      <span class="setting-slider"></span>
-                    </label>
-                    ${
-                      isCustom
-                        ? `<button
-                             type="button"
-                             class="sg-order-btn sg-tool-delete-btn"
-                             data-toolbar-delete="${item.id}"
-                             title="${tr('Remove tool from toolbar', 'حذف ابزار از نوار ابزار')}"
-                             aria-label="${tr('Delete', 'حذف')} ${escapeHtml(displayName)}"
-                           >${getIconSvg('trash', 12)}</button>`
-                        : ''
-                    }
-                  </div>
-                </div>
-              `;
-            })
-            .join('')}
+                        class="sg-stack-chip-detach"
+                        data-toolbar-detach="${escapeHtml(id)}"
+                        title="${tr('Pull out onto toolbar', 'جداسازی و نمایش روی نوار ابزار')}"
+                        aria-label="${escapeHtml(tr(`Pull ${memberLabel} onto toolbar`, `جدا کردن ${memberLabel}`))}"
+                      >${getIconSvg('plus', 10)}</button>
+                    </span>
+                  `;
+                })
+                .join('')}
+            </div>
+            ${
+              activeGroups.length >= 2
+                ? `<span class="sg-pinned-hint">${tr('Drop a tool onto another to group', 'برای گروه‌بندی، ابزار را روی ابزار دیگر رها کنید')}</span>`
+                : ''
+            }
+          </div>
+
+          <div id="toolbar-list">
+            ${
+              activeGroups.length === 0
+                ? `<div class="sg-toolbar-empty">
+                     <p class="sg-toolbar-empty-title">${tr('Clean minimal toolbar', 'نوار ابزار خلوت و مینیمال')}</p>
+                     <p class="sg-toolbar-empty-desc">${tr(
+                       'Only Hand and Select are pinned on this profile. Click + to open the Tool Library and add your favorites.',
+                       'در این پروفایل فقط ابزارهای دست و انتخاب ثابت هستند. برای افزودن ابزارهای دلخواه روی دکمه + بزنید.'
+                     )}</p>
+                     <button type="button" class="sg-toolbar-empty-add" data-open-tool-library>
+                       ${getIconSvg('plus', 14)}
+                       <span>${tr('Add Tools', 'افزودن ابزارها')}</span>
+                     </button>
+                   </div>`
+                : activeGroups.map((group, idx) => renderActiveGroupRow(group, idx)).join('')
+            }
+          </div>
         </div>
-      </details>
+
+        ${
+          hiddenCustomSlots.length > 0
+            ? `<div class="sg-hidden-presets-wrap">
+                 <button
+                   type="button"
+                   class="sg-hidden-presets-toggle ${comp.hiddenPresetsOpen ? 'is-open' : ''}"
+                   data-toggle-hidden-presets
+                   aria-expanded="${comp.hiddenPresetsOpen}"
+                 >
+                   <span>${tr('Hidden Custom Presets', 'پیش‌تنظیم‌های سفارشی مخفی')} (${hiddenCustomSlots.length})</span>
+                   ${getIconSvg('chevronDown', 14)}
+                 </button>
+                 ${
+                   comp.hiddenPresetsOpen
+                     ? `<div class="sg-group sg-hidden-presets-list">
+                          ${hiddenCustomSlots
+                            .map((item) => {
+                              const slot = item.customSlot!;
+                              const displayName = getCustomSlotDisplayName(slot, customSlots);
+                              const summary = formatSlotSummary(slot, lang);
+                              return `
+                                <div class="sg-tool-row is-dimmed is-custom">
+                                  <span class="sg-tool-icon">${renderItemIcon(item.id, 15)}</span>
+                                  <div class="sg-tool-info">
+                                    <span class="sg-tool-name">${escapeHtml(displayName)}</span>
+                                    ${summary ? `<span class="sg-tool-meta">${escapeHtml(summary)}</span>` : ''}
+                                  </div>
+                                  <div class="sg-tool-actions">
+                                    <button
+                                      type="button"
+                                      class="sg-inline-btn"
+                                      data-toolbar-restore="${escapeHtml(item.id)}"
+                                    >
+                                      ${getIconSvg('plus', 12)}
+                                      <span>${tr('Restore', 'بازگردانی')}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="sg-order-btn sg-tool-delete-btn"
+                                      data-toolbar-delete="${escapeHtml(item.id)}"
+                                      title="${tr('Delete permanently', 'حذف دائمی')}"
+                                    >${getIconSvg('trash', 12)}</button>
+                                  </div>
+                                </div>
+                              `;
+                            })
+                            .join('')}
+                        </div>`
+                     : ''
+                 }
+               </div>`
+            : ''
+        }
+      </section>
     </div>
   `;
 }

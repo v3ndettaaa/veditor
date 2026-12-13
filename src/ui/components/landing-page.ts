@@ -342,11 +342,14 @@ export class LandingPageComponent {
     if (cardEl) {
       this._thumbObserver?.unobserve(cardEl);
     }
-    if (cardEl && doc) {
-      const coverFrame = cardEl.querySelector('.shelf-cover-frame, .shelf-list-thumb');
-      if (coverFrame) {
-        const docFolder = this._folders.find(f => f.id === doc.folderId);
-        const oldArt = coverFrame.querySelector('.shelf-cover-art');
+    if (doc) {
+      const docFolder = this._folders.find(f => f.id === doc.folderId);
+      const targets: Element[] = [];
+      if (cardEl) targets.push(cardEl);
+      this._container.querySelectorAll(`[data-open-recent="${docId}"]`).forEach((el) => targets.push(el));
+      for (const target of targets) {
+        const coverFrame = target.querySelector('.shelf-cover-frame, .shelf-list-thumb, .shelf-recent-thumb');
+        const oldArt = coverFrame?.querySelector('.shelf-cover-art');
         if (oldArt) {
           const tempDiv = document.createElement('div');
           tempDiv.innerHTML = this.renderDocumentCover(doc, docFolder);
@@ -1909,29 +1912,125 @@ export class LandingPageComponent {
       `;
     }
 
-    const showRecent=this._activeView==='home'&&!this._searchQuery.trim();
-    const recent=showRecent?recentOpens(this._recentDocs):[];
-    const collapseKey='veditor_recents_collapsed';
-    let expanded=true;
-    try{expanded=localStorage.getItem(collapseKey)!=='1'}catch{}
-    const recentHtml=showRecent?`<details class="tl-recent" ${expanded?'open':''}>
-      <summary>${getIconSvg('clock',16)} ${tr('Recents','اخیرها')} ${getIconSvg('chevronDown',14)}</summary>
-      <div>${recent.length?recent.map(doc=>`<button data-open-recent="${escapeHtml(doc.id)}" title="${escapeHtml(doc.name)}">
-        ${getIconSvg(doc.notebook?'pen':'fileText',17)}<span dir="auto">${escapeHtml(doc.name)}</span>
-      </button>`).join(''):`<span>${tr('Opened documents will appear here.','سندهایی که باز می‌کنید اینجا نمایش داده می‌شوند.')}</span>`}</div>
-      </details>`:'';
+    const showRecent = this._activeView === 'home' && !this._searchQuery.trim();
+    const recent = showRecent ? recentOpens(this._recentDocs) : [];
+    const collapseKey = 'veditor_recents_collapsed';
+    let expanded = true;
+    try {
+      expanded = localStorage.getItem(collapseKey) !== '1';
+    } catch {}
+    const recentHtml = showRecent
+      ? `
+        <section class="shelf-recents ${expanded ? 'is-open' : 'is-collapsed'}" aria-label="${tr('Recently opened documents', 'سندهای اخیر')}">
+          <div class="shelf-recents-head">
+            <button
+              type="button"
+              class="shelf-recents-toggle"
+              data-recents-toggle
+              aria-expanded="${expanded}"
+            >
+              <span class="shelf-recents-icon" aria-hidden="true">${getIconSvg('clock', 15, 1.9)}</span>
+              <span class="shelf-recents-title">${tr('Recents', 'اخیرها')}</span>
+              ${recent.length > 0 ? `<span class="shelf-recents-count tabular-nums">&middot; ${recent.length}</span>` : ''}
+              <span class="shelf-recents-chevron" aria-hidden="true">${getIconSvg('chevronDown', 13, 2.1)}</span>
+            </button>
+          </div>
+          <div class="shelf-recents-collapse">
+            <div class="shelf-recents-collapse-inner">
+              ${
+                recent.length > 0
+                  ? `<div class="shelf-recents-rail" role="list">
+                      ${recent
+                        .map((doc) => {
+                          const docFolder = this._folders.find((f) => f.id === doc.folderId);
+                          const cleanName = doc.name.replace(/\.pdf$/i, '');
+                          const metaParts: string[] = [this.formatShelfDate(doc.lastOpenedAt)];
+                          if (doc.pageCount && doc.pageCount > 0) {
+                            metaParts.push(
+                              tr(
+                                `${doc.pageCount} ${doc.pageCount === 1 ? 'pg' : 'pgs'}`,
+                                `${doc.pageCount} صفحه`
+                              )
+                            );
+                          } else if (docFolder) {
+                            metaParts.push(escapeHtml(docFolder.name));
+                          }
+                          return `
+                            <button
+                              type="button"
+                              class="shelf-recent-card"
+                              role="listitem"
+                              data-open-recent="${escapeHtml(doc.id)}"
+                              title="${escapeHtml(doc.name)}"
+                            >
+                              <span class="shelf-recent-thumb">
+                                <span class="shelf-book-spine" aria-hidden="true"></span>
+                                ${this.renderDocumentCover(doc, docFolder)}
+                              </span>
+                              <span class="shelf-recent-info">
+                                <span class="shelf-recent-title" dir="auto">${escapeHtml(cleanName)}</span>
+                                <span class="shelf-recent-meta tabular-nums">${metaParts.join(' &middot; ')}</span>
+                              </span>
+                            </button>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+                  : `<div class="shelf-recents-empty">${tr('Documents you open will appear here for quick access.', 'سندهایی که باز می‌کنید برای دسترسی سریع اینجا نمایش داده می‌شوند.')}</div>`
+              }
+            </div>
+          </div>
+        </section>
+      `
+      : '';
     bodyEl.innerHTML = `
       ${topStripHtml}
       ${recentHtml}
       ${contentHtml}
     `;
 
-    const recentSection=bodyEl.querySelector<HTMLDetailsElement>('.tl-recent');
-    recentSection?.addEventListener('toggle',()=>{
-      try{localStorage.setItem(collapseKey,recentSection.open?'0':'1')}catch{}
+    const recentSection = bodyEl.querySelector<HTMLElement>('.shelf-recents');
+    const recentToggle = recentSection?.querySelector<HTMLButtonElement>('[data-recents-toggle]');
+    recentToggle?.addEventListener('click', () => {
+      if (!recentSection) return;
+      const nextOpen = recentSection.classList.contains('is-collapsed');
+      recentSection.classList.toggle('is-open', nextOpen);
+      recentSection.classList.toggle('is-collapsed', !nextOpen);
+      recentToggle.setAttribute('aria-expanded', String(nextOpen));
+      try {
+        localStorage.setItem(collapseKey, nextOpen ? '0' : '1');
+      } catch {}
     });
-    recentSection?.querySelectorAll<HTMLButtonElement>('[data-open-recent]').forEach(btn=>{
-      btn.onclick=()=>{stopBackgroundThumbnailQueue(); void this._callbacks.onOpenRecent(btn.dataset.openRecent!)};
+    const recentRail = recentSection?.querySelector<HTMLElement>('.shelf-recents-rail');
+    recentRail?.addEventListener(
+      'wheel',
+      (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && recentRail.scrollWidth > recentRail.clientWidth + 2) {
+          e.preventDefault();
+          recentRail.scrollLeft += e.deltaY;
+        }
+      },
+      { passive: false }
+    );
+    recentSection?.querySelectorAll<HTMLButtonElement>('[data-open-recent]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopBackgroundThumbnailQueue();
+        void this._callbacks.onOpenRecent(btn.dataset.openRecent!);
+      });
+      btn.addEventListener('contextmenu', (e: MouseEvent) => {
+        const docId = btn.dataset.openRecent;
+        if (!docId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._popover = {
+          kind: 'doc',
+          docId,
+          x: e.clientX,
+          y: e.clientY,
+          fromContextMenu: true,
+        };
+        this.renderPopoverDOM();
+      });
     });
     this._hasAnimatedShelf = true;
     this.bindStageBodyEvents(bodyEl);
@@ -2169,22 +2268,24 @@ export class LandingPageComponent {
           ` : ''}
           <div class="shelf-pop-divider"></div>
           <div class="shelf-pop-section-label">${tr('Move to Category', 'انتقال به دسته‌بندی')}</div>
-          <button type="button" class="shelf-pop-item ${!doc.folderId ? 'is-selected' : ''}" data-pop-move-doc="${escapeHtml(doc.id)}" data-pop-folder-id="">
-            <span class="shelf-pop-dot" style="background:var(--text-muted);"></span>
-            <span>${tr('Unfiled', 'دسته‌بندی‌نشده')}</span>
-            <span class="shelf-pop-trailing">${!doc.folderId ? getIconSvg('check', 13, 2.2) : ''}</span>
-          </button>
-          ${buildSidebarFolderTree(this._folders).map(({ folder: f, depth }) => {
-            const assigned = doc.folderId === f.id;
-            const indent = Math.min(depth, 4) * 12;
-            return `
-              <button type="button" class="shelf-pop-item ${assigned ? 'is-selected' : ''}" style="${indent > 0 ? `padding-inline-start:${10 + indent}px;` : ''}" data-pop-move-doc="${escapeHtml(doc.id)}" data-pop-folder-id="${escapeHtml(f.id)}">
-                <span class="shelf-pop-dot" style="background:${escapeHtml(f.color)};"></span>
-                <span class="shelf-pop-truncate">${escapeHtml(f.name)}</span>
-                <span class="shelf-pop-trailing">${assigned ? getIconSvg('check', 13, 2.2) : ''}</span>
-              </button>
-            `;
-          }).join('')}
+          <div class="shelf-pop-scroll-list">
+            <button type="button" class="shelf-pop-item ${!doc.folderId ? 'is-selected' : ''}" data-pop-move-doc="${escapeHtml(doc.id)}" data-pop-folder-id="">
+              <span class="shelf-pop-dot" style="background:var(--text-muted);"></span>
+              <span>${tr('Unfiled', 'دسته‌بندی‌نشده')}</span>
+              <span class="shelf-pop-trailing">${!doc.folderId ? getIconSvg('check', 13, 2.2) : ''}</span>
+            </button>
+            ${buildSidebarFolderTree(this._folders).map(({ folder: f, depth }) => {
+              const assigned = doc.folderId === f.id;
+              const indent = Math.min(depth, 4) * 12;
+              return `
+                <button type="button" class="shelf-pop-item ${assigned ? 'is-selected' : ''}" style="${indent > 0 ? `padding-inline-start:${10 + indent}px;` : ''}" data-pop-move-doc="${escapeHtml(doc.id)}" data-pop-folder-id="${escapeHtml(f.id)}">
+                  <span class="shelf-pop-dot" style="background:${escapeHtml(f.color)};"></span>
+                  <span class="shelf-pop-truncate">${escapeHtml(f.name)}</span>
+                  <span class="shelf-pop-trailing">${assigned ? getIconSvg('check', 13, 2.2) : ''}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
           <div class="shelf-pop-divider"></div>
           <button type="button" class="shelf-pop-item is-danger" data-pop-trash-doc="${escapeHtml(doc.id)}">
             ${getIconSvg('trash', 15, 1.85)}
@@ -2223,9 +2324,14 @@ export class LandingPageComponent {
       if (left < pad) left = pad;
 
       let top = this._popover.y;
+      const maxTop = Math.max(pad, window.innerHeight - popRect.height - pad);
       if (top + popRect.height > window.innerHeight - pad) {
-        top = Math.max(pad, fromContextMenu ? this._popover.y - popRect.height : this._popover.y - popRect.height - 32);
+        const flippedTop = fromContextMenu
+          ? this._popover.y - popRect.height
+          : this._popover.y - popRect.height - 32;
+        top = Math.min(maxTop, Math.max(pad, flippedTop));
       }
+      if (top < pad) top = pad;
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
       this.bindPopoverEvents(pop);

@@ -9,7 +9,7 @@ import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, ToolType, isShapeTool } from '../../core/types';
+import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, isShapeTool } from '../../core/types';
 import { DEFAULT_GUIDES_SETTINGS, type GuidesSettings } from '../../core/guides-config';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
@@ -36,14 +36,19 @@ import { showToast } from './toast';
 import { nativeConfirm, nativeSetDefaultPdfOpener } from '../../io/native-fs';
 import {
   getSlotPrimaryColor,
-  reorderToolbarIds,
   suggestNextColorForTool,
 } from '../../core/toolbar-slots';
+import { moveGroup, selectionIds } from '../../core/toolbar-groups';
 import {
   closeCustomToolConfigModal,
   isCustomToolConfigModalOpen,
   openCustomToolConfigModal,
 } from './tool-config-popover';
+import {
+  closeToolLibraryModal,
+  isToolLibraryModalOpen,
+  openToolLibraryModal,
+} from './tool-library-modal';
 import {
   type SettingsTab,
   type ToolbarComposerState,
@@ -83,6 +88,10 @@ export class SettingsModalComponent {
   private _escHandler: ((e: KeyboardEvent) => void) | null = null;
   private _toolbarComposer: ToolbarComposerState = {
     renamingSlotId: null,
+    groupingSourceId: null,
+    profileAction: null,
+    profileError: null,
+    hiddenPresetsOpen: false,
   };
   private _dragCleanup: (() => void) | null = null;
   private _updaterUnsubscribe: (() => void) | null = null;
@@ -115,6 +124,10 @@ export class SettingsModalComponent {
       tab: this._activeTab,
       app,
       toolbar: store.toolbarLayout,
+      toolbarProfileName: store.toolbarProfileName,
+      toolbarProfileNames: store.toolbarProfileNames,
+      toolbarGroups: store.toolbarGroups,
+      toolbarGroupRevision: store.toolbarGroupRevision,
       toolbarComposer: this._activeTab === 'toolbar' ? this._toolbarComposer : null,
       highlighterPressureEnabled: tools.highlighterPressureEnabled,
       mousePressureSimulation: tools.mousePressureSimulation,
@@ -140,7 +153,7 @@ export class SettingsModalComponent {
     this.detachEscHandler();
     this._escHandler = (e: KeyboardEvent) => {
       if (!store.settingsModalOpen) return;
-      if (this._activeRebindCleanup || isCustomToolConfigModalOpen()) return;
+      if (this._activeRebindCleanup || isCustomToolConfigModalOpen() || isToolLibraryModalOpen()) return;
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -375,6 +388,12 @@ export class SettingsModalComponent {
       (document.activeElement as HTMLElement | null)?.blur?.();
     } catch (_) {}
     this._activeTab = tab;
+    if (tab !== 'toolbar') {
+      this._toolbarComposer.renamingSlotId = null;
+      this._toolbarComposer.groupingSourceId = null;
+      this._toolbarComposer.profileAction = null;
+      this._toolbarComposer.profileError = null;
+    }
     this._lastRenderKey = this.computeRenderKey();
 
     this._container.querySelectorAll<HTMLElement>('[data-tab]').forEach((btn) => {
@@ -424,7 +443,12 @@ export class SettingsModalComponent {
       this._searchQuery = '';
       this._searchResults = [];
       this._searchFocusedIndex = 0;
+      this._toolbarComposer.renamingSlotId = null;
+      this._toolbarComposer.groupingSourceId = null;
+      this._toolbarComposer.profileAction = null;
+      this._toolbarComposer.profileError = null;
       closeCustomToolConfigModal();
+      closeToolLibraryModal();
       this.detachEscHandler();
       const overlay = this._container.querySelector<HTMLElement>('#settings-overlay');
       if (overlay && !overlay.classList.contains('is-closing')) {
@@ -751,33 +775,167 @@ export class SettingsModalComponent {
       );
     });
 
-    // Custom Toolbar Tool Picker — opens the exact Goodnotes-style tool popover modal
-    this._container.querySelectorAll<HTMLElement>('[data-composer-tool]').forEach((btn) => {
+    // Toolbar Profiles (switch, clone/new, rename, import JSON, export JSON, delete)
+    this._container.querySelectorAll<HTMLElement>('[data-profile-switch]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tool = btn.getAttribute('data-composer-tool') as ToolType | null;
-        if (!tool) return;
-        openCustomToolConfigModal(tool, {
-          onConfirm: ({ label, settings, options }) => {
-            const created = store.addCustomToolbarSlot(tool, {
-              label,
-              settings,
-              options,
-            });
-            const shownName = getCustomSlotDisplayName(created);
-            showToast(
-              tr(`Added “${shownName}” to toolbar`, `ابزار «${shownName}» به نوار ابزار اضافه شد`),
-              'success'
-            );
-            this.refreshToolbarTabInPlace();
-          },
+        const name = btn.getAttribute('data-profile-switch');
+        if (!name || name === store.toolbarProfileName) return;
+        this._toolbarComposer.renamingSlotId = null;
+        this._toolbarComposer.groupingSourceId = null;
+        this._toolbarComposer.profileAction = null;
+        this._toolbarComposer.profileError = null;
+        store.switchToolbarProfile(name);
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-profile-op]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const op = btn.getAttribute('data-profile-op');
+        if (!op) return;
+        this._toolbarComposer.profileError = null;
+
+        if (op === 'export') {
+          this._toolbarComposer.profileAction = null;
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(
+            new Blob([store.exportToolbarProfile()], { type: 'application/json' })
+          );
+          link.download = store.toolbarProfileName.replace(/[^\p{L}\d_-]/gu, '_') + '.json';
+          link.click();
+          window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+          showToast(tr('Toolbar profile exported', 'خروجی پروفایل نوار ابزار ذخیره شد'), 'success');
+          this.refreshToolbarTabInPlace();
+          return;
+        }
+
+        if (op === 'import') {
+          this._toolbarComposer.profileAction = null;
+          const file = document.createElement('input');
+          file.type = 'file';
+          file.accept = '.json,application/json';
+          file.onchange = async () => {
+            const f = file.files?.[0];
+            if (!f) return;
+            try {
+              if (f.size > 1_000_000) throw new Error('File too large');
+              const raw = await f.text();
+              store.importToolbarProfile(raw);
+              this._toolbarComposer.profileError = null;
+              showToast(
+                tr(
+                  `Imported profile “${store.toolbarProfileName}”`,
+                  `پروفایل «${store.toolbarProfileName}» وارد شد`
+                ),
+                'success'
+              );
+            } catch {
+              this._toolbarComposer.profileError = tr(
+                'Invalid profile file or unsupported tools.',
+                'فایل پروفایل نامعتبر است یا ابزار ناشناخته دارد.'
+              );
+              this.refreshToolbarTabInPlace();
+            }
+          };
+          file.click();
+          return;
+        }
+
+        if (op === 'clone' || op === 'rename' || op === 'delete') {
+          this._toolbarComposer.profileAction =
+            this._toolbarComposer.profileAction === op ? null : op;
+          this.refreshToolbarTabInPlace();
+          const input = this._container.querySelector<HTMLInputElement>('#sg-profile-name-input');
+          if (input) {
+            input.focus();
+            if (op === 'rename') input.select();
+          }
+        }
+      });
+    });
+
+    const profileCancelBtn = this._container.querySelector<HTMLButtonElement>('[data-profile-cancel]');
+    profileCancelBtn?.addEventListener('click', () => {
+      this._toolbarComposer.profileAction = null;
+      this._toolbarComposer.profileError = null;
+      this.refreshToolbarTabInPlace();
+    });
+
+    const profileNameInput = this._container.querySelector<HTMLInputElement>('#sg-profile-name-input');
+    profileNameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._toolbarComposer.profileAction = null;
+        this._toolbarComposer.profileError = null;
+        this.refreshToolbarTabInPlace();
+      }
+    });
+
+    const profileForm = this._container.querySelector<HTMLFormElement>('#sg-profile-form');
+    profileForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const op = this._toolbarComposer.profileAction;
+      if (!op) return;
+      try {
+        if (op === 'delete') {
+          const names = store.toolbarProfileNames;
+          if (names.length <= 1) return;
+          const deletedName = names[0];
+          this._toolbarComposer.profileAction = null;
+          this._toolbarComposer.profileError = null;
+          this._toolbarComposer.renamingSlotId = null;
+          this._toolbarComposer.groupingSourceId = null;
+          store.switchToolbarProfile(names[1], true);
+          showToast(
+            tr(`Deleted profile “${deletedName}”`, `پروفایل «${deletedName}» حذف شد`),
+            'info'
+          );
+          return;
+        }
+
+        const value = profileNameInput?.value.trim() ?? '';
+        if (op === 'rename') {
+          store.renameToolbarProfile(value);
+          this._toolbarComposer.profileAction = null;
+          this._toolbarComposer.profileError = null;
+          showToast(
+            tr(`Renamed profile to “${store.toolbarProfileName}”`, `نام پروفایل به «${store.toolbarProfileName}» تغییر یافت`),
+            'success'
+          );
+        } else if (op === 'clone') {
+          store.cloneToolbarProfile(value);
+          this._toolbarComposer.profileAction = null;
+          this._toolbarComposer.profileError = null;
+          showToast(
+            tr(`Created profile “${store.toolbarProfileName}”`, `پروفایل «${store.toolbarProfileName}» ساخته شد`),
+            'success'
+          );
+        }
+      } catch {
+        this._toolbarComposer.profileError = tr(
+          'Please enter a unique non-empty profile name.',
+          'لطفاً نامی یکتا و غیرخالی وارد کنید.'
+        );
+        this.refreshToolbarTabInPlace();
+        this._container.querySelector<HTMLInputElement>('#sg-profile-name-input')?.focus();
+      }
+    });
+
+    // Open the shared studio Tool Library modal from Settings '+' button
+    this._container.querySelectorAll<HTMLElement>('[data-open-tool-library]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._toolbarComposer.groupingSourceId = null;
+        openToolLibraryModal({
+          anchor: btn,
+          onChanged: () => this.refreshToolbarTabInPlace(),
         });
       });
     });
 
-    // Drag-and-drop reordering in Visible Tools & Order
+    // Drag-and-drop reordering in Active Toolbar Tools
     this.bindToolbarListDragReorder();
 
-    // Quick-duplicate any configurable built-in or custom tool row
+    // Quick-duplicate any configurable active tool row
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-duplicate]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const sourceId = btn.getAttribute('data-toolbar-duplicate');
@@ -870,7 +1028,206 @@ export class SettingsModalComponent {
       input.addEventListener('blur', () => commit(true));
     });
 
-    // Delete custom toolbar slot
+    // Remove active tool from toolbar (with Undo for built-ins, tuck back for selection variants)
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toolbar-remove');
+        if (!id) return;
+        if (selectionIds.includes(id)) {
+          if (id !== 'select') {
+            store.setToolbarGroups(moveGroup(store.toolbarGroups, id, 'select', 'join', true));
+          }
+          return;
+        }
+        const slot = store.getCustomToolbarSlot(id);
+        if (slot) {
+          const name = getCustomSlotDisplayName(slot);
+          if (this._toolbarComposer.renamingSlotId === id) {
+            this._toolbarComposer.renamingSlotId = null;
+          }
+          store.removeCustomToolbarSlot(id);
+          showToast(tr(`Removed “${name}”`, `ابزار «${name}» حذف شد`), 'info');
+          return;
+        }
+        const profile = store.toolbarProfileName;
+        if (store.activeToolbarSlotId === id || (!store.activeToolbarSlotId && store.activeTool === id)) {
+          store.setActiveTool('hand');
+        }
+        const hidden = store.toolbarLayout.filter((l) => !l.visible).map((l) => l.id);
+        store.setToolbarHidden([...hidden, id]);
+        showToast(tr('Removed from toolbar', 'از نوار ابزار حذف شد'), 'info', 4500, {
+          label: tr('Undo', 'برگرداندن'),
+          onClick: () => {
+            if (store.toolbarProfileName === profile) {
+              store.setToolbarHidden(
+                store.toolbarLayout.filter((t) => !t.visible && t.id !== id).map((t) => t.id)
+              );
+            }
+          },
+        });
+      });
+    });
+
+    // Edit an existing custom preset's visual settings & label in the config modal
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toolbar-edit');
+        if (!id) return;
+        const slot = store.getCustomToolbarSlot(id);
+        if (!slot) return;
+        this._toolbarComposer.groupingSourceId = null;
+        openCustomToolConfigModal(
+          slot.tool,
+          {
+            onConfirm: ({ label, settings, options }) => {
+              store.updateCustomToolbarSlot(id, {
+                label,
+                settings,
+                ...(options ? { options } : {}),
+              });
+              const updated = store.getCustomToolbarSlot(id);
+              const shownName = updated ? getCustomSlotDisplayName(updated) : label;
+              showToast(
+                tr(`Updated “${shownName}”`, `تنظیمات «${shownName}» ذخیره شد`),
+                'success'
+              );
+              this.refreshToolbarTabInPlace();
+            },
+          },
+          {
+            label: slot.label,
+            settings: slot.settings,
+            options: slot.options,
+            confirmLabel: tr('Save Changes', 'ذخیره تغییرات'),
+          }
+        );
+      });
+    });
+
+    // Click-to-group inline picker for active toolbar rows
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-group-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sourceId = btn.getAttribute('data-toolbar-group-toggle');
+        if (!sourceId) return;
+        this._toolbarComposer.renamingSlotId = null;
+        this._toolbarComposer.groupingSourceId =
+          this._toolbarComposer.groupingSourceId === sourceId ? null : sourceId;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-group-close]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._toolbarComposer.groupingSourceId = null;
+        this.refreshToolbarTabInPlace();
+      });
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-group-into]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.getAttribute('data-toolbar-group-into');
+        const sourceId =
+          btn.getAttribute('data-toolbar-group-source') || this._toolbarComposer.groupingSourceId;
+        if (!sourceId || !targetId || sourceId === targetId) return;
+        this._toolbarComposer.groupingSourceId = null;
+        store.setToolbarGroups(moveGroup(store.toolbarGroups, sourceId, targetId, 'join'));
+        showToast(tr('Tools grouped together', 'ابزارها در یک گروه قرار گرفتند'), 'success');
+      });
+    });
+
+    // Remove an entire stacked group from the toolbar
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-remove-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const leadId = btn.getAttribute('data-toolbar-remove-group');
+        if (!leadId) return;
+        const [, ...rest] = store.toolbarGroups;
+        const group = rest.find((g) => g[0] === leadId);
+        if (!group || group.length === 0) return;
+
+        if (this._toolbarComposer.groupingSourceId === leadId) {
+          this._toolbarComposer.groupingSourceId = null;
+        }
+
+        const builtinsToHide: string[] = [];
+        for (const memberId of [...group]) {
+          if (selectionIds.includes(memberId)) {
+            if (memberId !== 'select') {
+              store.setToolbarGroups(moveGroup(store.toolbarGroups, memberId, 'select', 'join', true));
+            }
+            continue;
+          }
+          if (store.getCustomToolbarSlot(memberId)) {
+            if (this._toolbarComposer.renamingSlotId === memberId) {
+              this._toolbarComposer.renamingSlotId = null;
+            }
+            store.removeCustomToolbarSlot(memberId);
+          } else {
+            builtinsToHide.push(memberId);
+          }
+        }
+
+        if (builtinsToHide.length > 0) {
+          const activeSlot = store.activeToolbarSlotId || store.activeTool;
+          if (builtinsToHide.includes(activeSlot)) {
+            store.setActiveTool('hand');
+          }
+          const hidden = store.toolbarLayout.filter((l) => !l.visible).map((l) => l.id);
+          store.setToolbarHidden([...new Set([...hidden, ...builtinsToHide])]);
+        }
+
+        showToast(tr('Removed group from toolbar', 'گروه از نوار ابزار حذف شد'), 'info');
+      });
+    });
+
+    // Detach a single tool from a stacked group (or from Select stack)
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-detach]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const memberId = btn.getAttribute('data-toolbar-detach');
+        if (!memberId) return;
+        this._toolbarComposer.groupingSourceId = null;
+        const [nav, ...rest] = store.toolbarGroups;
+        if (nav.includes(memberId)) {
+          if (memberId === 'select') return;
+          store.setToolbarGroups([nav.filter((id) => id !== memberId), [memberId], ...rest]);
+          return;
+        }
+        const idx = rest.findIndex((g) => g.includes(memberId));
+        if (idx === -1 || rest[idx].length <= 1) return;
+        const nextRest = [...rest];
+        nextRest.splice(idx, 1, rest[idx].filter((id) => id !== memberId), [memberId]);
+        store.setToolbarGroups([nav, ...nextRest]);
+      });
+    });
+
+    // Ungroup an entire stack back into individual tools
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-ungroup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const leadId = btn.getAttribute('data-toolbar-ungroup');
+        if (!leadId) return;
+        this._toolbarComposer.groupingSourceId = null;
+        const [nav, ...rest] = store.toolbarGroups;
+        const idx = rest.findIndex((g) => g[0] === leadId);
+        if (idx === -1 || rest[idx].length <= 1) return;
+        const nextRest = [...rest];
+        nextRest.splice(idx, 1, ...rest[idx].map((id) => [id]));
+        store.setToolbarGroups([nav, ...nextRest]);
+      });
+    });
+
+    // Hidden Custom Presets drawer (state-preserved, never collapses on toggle)
+    this._container.querySelector<HTMLElement>('[data-toggle-hidden-presets]')?.addEventListener('click', () => {
+      this._toolbarComposer.hiddenPresetsOpen = !this._toolbarComposer.hiddenPresetsOpen;
+      this.refreshToolbarTabInPlace();
+    });
+
+    this._container.querySelectorAll<HTMLElement>('[data-toolbar-restore]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toolbar-restore');
+        if (!id) return;
+        store.appendToolbarTool(id);
+      });
+    });
+
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-delete]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-toolbar-delete');
@@ -887,41 +1244,33 @@ export class SettingsModalComponent {
       });
     });
 
-    // Toolbar visibility switches
-    this._container.querySelectorAll<HTMLInputElement>('[data-toolbar-visible]').forEach((box) => {
-      box.addEventListener('change', () => {
-        const id = box.getAttribute('data-toolbar-visible');
-        if (!id) return;
-        const hidden = store.toolbarLayout.filter((l) => !l.visible).map((l) => l.id);
-        store.setToolbarHidden(box.checked ? hidden.filter((h) => h !== id) : [...hidden, id]);
-      });
-    });
-
-    // Toolbar reorder up/down
-    const moveToolbarItem = (id: string, dir: -1 | 1) => {
-      const order = store.toolbarLayout.map((l) => l.id);
-      const idx = order.indexOf(id);
+    // Active toolbar groups reorder up/down
+    const moveToolbarGroup = (leadId: string, dir: -1 | 1) => {
+      const [nav, ...rest] = store.toolbarGroups;
+      const idx = rest.findIndex((g) => g[0] === leadId);
       const swapWith = idx + dir;
-      if (idx === -1 || swapWith < 0 || swapWith >= order.length) return;
-      [order[idx], order[swapWith]] = [order[swapWith], order[idx]];
-      store.setToolbarOrder(order);
+      if (idx === -1 || swapWith < 0 || swapWith >= rest.length) return;
+      const nextRest = [...rest];
+      [nextRest[idx], nextRest[swapWith]] = [nextRest[swapWith], nextRest[idx]];
+      store.setToolbarGroups([nav, ...nextRest]);
     };
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-up]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-toolbar-up');
-        if (id) moveToolbarItem(id, -1);
+        if (id) moveToolbarGroup(id, -1);
       });
     });
     this._container.querySelectorAll<HTMLElement>('[data-toolbar-down]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-toolbar-down');
-        if (id) moveToolbarItem(id, 1);
+        if (id) moveToolbarGroup(id, 1);
       });
     });
     this._container.querySelector('#toolbar-layout-reset-btn')?.addEventListener('click', () => {
       this._toolbarComposer.renamingSlotId = null;
+      this._toolbarComposer.groupingSourceId = null;
       store.resetToolbarLayout();
-      showToast(tr('Toolbar layout reset to defaults', 'چیدمان نوار ابزار بازنشانی شد'), 'success');
+      showToast(tr('Profile reset to Hand and Select', 'پروفایل به حالت پایه بازنشانی شد'), 'success');
     });
 
     // Toolbar dock edge diagrams
@@ -1572,6 +1921,7 @@ export class SettingsModalComponent {
       let ghost: HTMLElement | null = null;
       let indicator: HTMLElement | null = null;
       let targetIndex = -1;
+      let mergeTargetId: string | null = null;
       let lastClientY = startY;
       let autoScrollRaf = 0;
 
@@ -1579,8 +1929,39 @@ export class SettingsModalComponent {
         listEl.querySelectorAll<HTMLElement>('.sg-tool-row[data-toolbar-row]')
       ).filter((r) => r !== sourceRow);
 
+      const clearMergeHighlight = () => {
+        otherRows.forEach((r) => r.classList.remove('is-merge-target'));
+        ghost?.classList.remove('is-merging');
+      };
+
       const updateDropPosition = (clientY: number) => {
         if (!indicator || otherRows.length === 0) return;
+
+        // Check center band of any row first: dropping on the center merges into a stack
+        let foundMergeRow: HTMLElement | null = null;
+        for (const row of otherRows) {
+          const rect = row.getBoundingClientRect();
+          if (clientY >= rect.top && clientY <= rect.bottom) {
+            const ratio = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
+            if (ratio >= 0.26 && ratio <= 0.74) {
+              foundMergeRow = row;
+            }
+            break;
+          }
+        }
+
+        if (foundMergeRow) {
+          mergeTargetId = foundMergeRow.getAttribute('data-toolbar-row');
+          targetIndex = -1;
+          otherRows.forEach((r) => r.classList.toggle('is-merge-target', r === foundMergeRow));
+          ghost?.classList.add('is-merging');
+          indicator.style.opacity = '0';
+          return;
+        }
+
+        mergeTargetId = null;
+        clearMergeHighlight();
+        indicator.style.opacity = '1';
 
         let nextIdx = otherRows.length;
         let indicatorTop = 0;
@@ -1671,17 +2052,31 @@ export class SettingsModalComponent {
         document.body.classList.remove('is-toolbar-reordering');
         listEl.classList.remove('is-dragging');
         sourceRow.classList.remove('is-drag-source');
+        clearMergeHighlight();
         ghost?.remove();
         ghost = null;
         indicator?.remove();
         indicator = null;
 
+        if (commit && dragging && mergeTargetId) {
+          this._toolbarComposer.groupingSourceId = null;
+          store.setToolbarGroups(moveGroup(store.toolbarGroups, draggedId, mergeTargetId, 'join'));
+          showToast(tr('Tools grouped together', 'ابزارها در یک گروه قرار گرفتند'), 'success');
+          return;
+        }
+
         if (commit && dragging && targetIndex >= 0) {
-          const currentOrder = store.toolbarLayout.map((l) => l.id);
-          const nextOrder = reorderToolbarIds(currentOrder, draggedId, targetIndex);
-          const changed = nextOrder.some((id, idx) => id !== currentOrder[idx]);
-          if (changed) {
-            store.setToolbarOrder(nextOrder);
+          const [nav, ...rest] = store.toolbarGroups;
+          const fromIdx = rest.findIndex((g) => g[0] === draggedId);
+          if (fromIdx !== -1) {
+            const nextRest = [...rest];
+            const [moved] = nextRest.splice(fromIdx, 1);
+            const clampedTarget = Math.max(0, Math.min(nextRest.length, targetIndex));
+            nextRest.splice(clampedTarget, 0, moved);
+            const changed = nextRest.some((g, idx) => g[0] !== rest[idx]?.[0]);
+            if (changed) {
+              store.setToolbarGroups([nav, ...nextRest]);
+            }
           }
         }
       };

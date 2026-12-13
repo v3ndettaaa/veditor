@@ -42,6 +42,13 @@ export interface CustomToolModalCallbacks {
   onCancel?: () => void;
 }
 
+export interface CustomToolModalInitial {
+  label?: string;
+  settings?: Partial<ToolSettings>;
+  options?: Partial<Record<ToolOptionKey, boolean>>;
+  confirmLabel?: string;
+}
+
 const MODAL_OVERLAY_ID = 'gn-custom-tool-modal-overlay';
 
 const PEN_COLORS = ['#ef4444', '#3b82f6', '#10b981', '#000000', '#f59e0b', '#8b5cf6', '#ec4899'];
@@ -242,46 +249,64 @@ export function closeCustomToolConfigModal(): void {
  */
 export function openCustomToolConfigModal(
   tool: ToolType,
-  callbacks: CustomToolModalCallbacks
+  callbacks: CustomToolModalCallbacks,
+  initial?: CustomToolModalInitial
 ): void {
   closeCustomToolConfigModal();
 
   const base = store.getBuiltinToolSettings();
   const draft: ToolSettings = {
     ...base,
-    snapAngle15: { ...(base.snapAngle15 || {}) },
-    connectLines: { ...(base.connectLines || {}) },
+    ...(initial?.settings ?? {}),
+    snapAngle15: {
+      ...(base.snapAngle15 || {}),
+      ...(initial?.settings?.snapAngle15 || {}),
+    },
+    connectLines: {
+      ...(base.connectLines || {}),
+      ...(initial?.settings?.connectLines || {}),
+    },
   };
+  if (initial?.options?.snapAngle15 !== undefined) {
+    draft.snapAngle15 = { ...(draft.snapAngle15 || {}), [tool]: initial.options.snapAngle15 };
+  }
+  if (initial?.options?.connectLines !== undefined) {
+    draft.connectLines = { ...(draft.connectLines || {}), [tool]: initial.options.connectLines };
+  }
 
-  // Pre-seed a fresh color suggestion so adding multiple pens/highlighters/shapes feels effortless
-  const baseColor =
-    tool === 'pen'
-      ? base.penColor
-      : tool === 'highlighter'
-        ? base.highlighterColor
-        : tool === 'text'
-          ? base.textColor
-          : tool === 'sticky-note'
-            ? base.noteColor
-            : base.shapeColor;
-  const suggested = suggestNextColorForTool(tool, store.customToolbarSlots, baseColor);
-  if (suggested) {
-    if (tool === 'pen') draft.penColor = suggested;
-    else if (tool === 'highlighter') draft.highlighterColor = suggested;
-    else if (tool === 'text') draft.textColor = suggested;
-    else if (tool === 'sticky-note') draft.noteColor = suggested;
-    else if (
-      tool === 'rectangle' ||
-      tool === 'ellipse' ||
-      tool === 'line' ||
-      tool === 'arrow' ||
-      tool === 'polygon'
-    ) {
-      draft.shapeColor = suggested;
+  // Pre-seed a fresh color suggestion only when creating a brand-new custom preset
+  if (!initial) {
+    const baseColor =
+      tool === 'pen'
+        ? base.penColor
+        : tool === 'highlighter'
+          ? base.highlighterColor
+          : tool === 'text'
+            ? base.textColor
+            : tool === 'sticky-note'
+              ? base.noteColor
+              : base.shapeColor;
+    const suggested = suggestNextColorForTool(tool, store.customToolbarSlots, baseColor);
+    if (suggested) {
+      if (tool === 'pen') draft.penColor = suggested;
+      else if (tool === 'highlighter') draft.highlighterColor = suggested;
+      else if (tool === 'text') draft.textColor = suggested;
+      else if (tool === 'sticky-note') draft.noteColor = suggested;
+      else if (
+        tool === 'rectangle' ||
+        tool === 'ellipse' ||
+        tool === 'line' ||
+        tool === 'arrow' ||
+        tool === 'polygon'
+      ) {
+        draft.shapeColor = suggested;
+      }
     }
   }
 
-  let draftLabel = '';
+  let draftLabel = initial?.label ?? '';
+  const confirmButtonLabel = initial?.confirmLabel || tr('Add to Toolbar', 'افزودن به نوار ابزار');
+  const confirmButtonIcon = initial ? 'check' : 'plus';
   const toolLabel = getToolShortLabel(tool);
 
   const overlay = document.createElement('div');
@@ -1137,8 +1162,8 @@ export function openCustomToolConfigModal(
         <div class="gn-config-modal-footer">
           <button type="button" class="sg-secondary-btn" data-m-cancel>${tr('Cancel', 'انصراف')}</button>
           <button type="button" class="sg-primary-btn" id="gn-custom-tool-add-btn">
-            ${getIconSvg('plus', 14)}
-            <span>${tr('Add to Toolbar', 'افزودن به نوار ابزار')}</span>
+            ${getIconSvg(confirmButtonIcon, 14)}
+            <span>${escapeHtml(confirmButtonLabel)}</span>
           </button>
         </div>
       </div>

@@ -1,12 +1,11 @@
 import { moveGroup, selectionIds } from '../../core/toolbar-groups';
 import { store } from '../../core/store';
-import { CONFIGURABLE_CUSTOM_TOOLS } from '../../core/toolbar-slots';
-import type { ToolType } from '../../core/types';
 import { getIconSvg as icon } from '../../utils/icons';
 import { escapeHtml as esc } from '../../utils/html';
 import { tr } from '../i18n';
 import { openContextMenu } from './context-menu';
 import { showToast } from './toast';
+import { openToolLibraryModal } from './tool-library-modal';
 import '../styles/tool-library.css';
 
 function panel(anchor: HTMLElement, title: string, body: string) {
@@ -134,48 +133,6 @@ function profiles(anchor: HTMLElement) {
             error.textContent = tr('Enter a unique name.', 'نامی متفاوت وارد کنید.');
           }
         };
-      })
-  );
-}
-
-function library(anchor: HTMLElement, label: (id: string) => string, icons: Record<string, string>) {
-  const groups: [string, ToolType[]][] = [
-    [tr('Free-form', 'آزاد'), ['pen', 'highlighter', 'eraser']],
-    [tr('Shapes', 'شکل‌ها'), ['line', 'arrow', 'rectangle', 'ellipse', 'polygon']],
-    [tr('Review', 'بازبینی'), ['sticky-note', 'stamp', 'snapshot']],
-    [tr('Measure', 'اندازه‌گیری'), ['measure-distance', 'ruler']],
-    [tr('Insert', 'درج'), ['text', 'latex', 'link', 'signature', 'scratchpad']],
-  ];
-  const layout = store.toolbarLayout;
-  const d = panel(
-    anchor,
-    tr('Tool library', 'کتابخانهٔ ابزارها'),
-    `<div class="tl-groups">${groups
-      .map(
-        ([name, tools]) => `
-    <section><h4>${name}</h4><div>${tools
-      .map((tool) => {
-        const added = layout.some((t) => t.id === tool && t.visible);
-        const copy = added && CONFIGURABLE_CUSTOM_TOOLS.includes(tool);
-        return `<button data-add="${tool}" ${added && !copy ? 'disabled' : ''} title="${esc(copy ? tr('Add another preset', 'افزودن نسخهٔ دیگر') : label(tool))}">
-         ${icon(icons[tool], 21)}<span>${esc(label(tool))}</span>${added ? icon(copy ? 'plus' : 'check', 12) : ''}</button>`;
-      })
-      .join('')}</div></section>`
-      )
-      .join('')}</div>`
-  );
-  d.querySelectorAll<HTMLButtonElement>('[data-add]').forEach(
-    (btn) =>
-      (btn.onclick = () => {
-        const tool = btn.dataset.add as ToolType;
-        d.close();
-        const id = layout.some((t) => t.id === tool && t.visible) ? store.addCustomToolbarSlot(tool).id : tool;
-        store.appendToolbarTool(id);
-        requestAnimationFrame(() =>
-          document
-            .querySelector<HTMLElement>(`[data-favorite="${id}"]`)
-            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-        );
       })
   );
 }
@@ -325,9 +282,12 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
           )
         ) + 'px';
       ghost.className = 'tl-ghost';
-      ghost.innerHTML = btn.querySelector('svg')?.outerHTML ?? '';
-      ghost.style.left = e.clientX + 'px';
-      ghost.style.top = e.clientY + 'px';
+      ghost.innerHTML =
+        '<div class="tl-ghost-card">' +
+        (btn.querySelector('svg')?.outerHTML ?? '') +
+        '<span class="tl-ghost-badge" aria-hidden="true">+</span>' +
+        '</div>';
+      ghost.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`;
       document.body.append(bin, ghost);
       el.classList.add('tl-lift');
       row.classList.add('tl-sorting');
@@ -348,8 +308,7 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
         }
         if (!dragging) return;
         m.preventDefault();
-        ghost.style.left = m.clientX + 'px';
-        ghost.style.top = m.clientY + 'px';
+        ghost.style.transform = `translate3d(${m.clientX}px, ${m.clientY}px, 0)`;
         const b = bin.getBoundingClientRect();
         over =
           m.clientX > b.left - 8 &&
@@ -357,18 +316,21 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
           m.clientY > b.top - 8 &&
           m.clientY < b.bottom + 8;
         bin.classList.toggle('hot', over);
+        ghost.classList.toggle('is-bin-hot', over);
         marked?.removeAttribute('data-drop');
         marked = undefined;
         drop = undefined;
         const box = row.getBoundingClientRect();
         if (
           over ||
-          m.clientX < box.left - 8 ||
-          m.clientX > box.right + 8 ||
-          m.clientY < box.top - 10 ||
-          m.clientY > box.bottom + 10
-        )
+          m.clientX < box.left - 12 ||
+          m.clientX > box.right + 12 ||
+          m.clientY < box.top - 14 ||
+          m.clientY > box.bottom + 14
+        ) {
+          ghost.classList.remove('is-joining');
           return preview(-1);
+        }
         const axis = vertical ? m.clientY : m.clientX;
         for (const [i, node] of list.entries()) {
           const r = slots[i];
@@ -376,18 +338,29 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
           if (rtl) fraction = 1 - fraction;
           if (fraction < -0.12 || fraction > 1.12) continue;
           const target = node.dataset.stack!;
-          if (node === el && !single) return preview(-1);
-          const action = fraction < 0.22 ? 'before' : fraction > 0.84 ? 'after' : 'join';
-          if (target === 'select' && action === 'before') return preview(-1);
-          if (target === id && action === 'join') return;
+          if (node === el && !single) {
+            ghost.classList.remove('is-joining');
+            return preview(-1);
+          }
+          const action = fraction < 0.28 ? 'before' : fraction > 0.72 ? 'after' : 'join';
+          if (target === 'select' && action === 'before') {
+            ghost.classList.remove('is-joining');
+            return preview(-1);
+          }
+          if (target === id && action === 'join') {
+            ghost.classList.remove('is-joining');
+            return;
+          }
           drop = { target, action };
           const insertion = i + (action === 'after' ? 1 : 0);
           const destination = insertion > source ? insertion - 1 : insertion;
           preview(action === 'join' ? -1 : destination);
           marked = node;
           node.dataset.drop = action;
+          ghost.classList.toggle('is-joining', action === 'join');
           return;
         }
+        ghost.classList.remove('is-joining');
         preview(list.length - 1);
         drop = { target: '', action: 'end' };
       },
@@ -433,7 +406,7 @@ function favorite(btn: HTMLElement, id: string, row: HTMLElement, menu?: HTMLDia
 export function setupToolLibrary(
   row: HTMLElement,
   label: (id: string) => string,
-  icons: Record<string, string>
+  _icons?: Record<string, string>
 ) {
   row.setAttribute('role', 'toolbar');
   row.setAttribute(
@@ -466,7 +439,11 @@ export function setupToolLibrary(
     nav,
     'tl-profile',
     tr('Toolbar profiles', 'پروفایل‌ها') + ' · ' + name,
-    icon('layers', 16) + '<span>' + esc(name) + '</span>' + icon('chevronDown', 11),
+    `<span class="tl-profile-ico" aria-hidden="true">${icon('layers', 16)}</span>` +
+      `<span class="tl-profile-reveal"><span class="tl-profile-inner">` +
+      `<span class="tl-profile-name" dir="auto">${esc(name)}</span>` +
+      `<span class="tl-profile-chev" aria-hidden="true">${icon('chevronDown', 11)}</span>` +
+      `</span></span>`,
     profiles
   );
   nav.prepend(profile);
@@ -558,5 +535,7 @@ export function setupToolLibrary(
   }
   syncGroupFaces(row);
   row.classList.toggle('tl-empty', !area.children.length);
-  add(row, 'tl-add', tr('Add tool', 'افزودن ابزار'), icon('plus', 19), (b) => library(b, label, icons));
+  add(row, 'tl-add', tr('Add tool', 'افزودن ابزار'), icon('plus', 19), (b) =>
+    openToolLibraryModal({ anchor: b, scrollAddedIntoView: true })
+  );
 }

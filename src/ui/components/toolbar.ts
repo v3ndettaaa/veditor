@@ -1637,14 +1637,18 @@ export class ToolbarComponent {
     const shown = layout.filter(l => l.visible || l.id === 'lasso');
     const shownIds = new Set(shown.map(l => l.id));
 
-    // Preserve canonical popover cards of hidden built-in tools inside .toolbar-popover-bank
-    // so custom slots of hidden built-in tools still have a live, bound popover card.
+    // Always hoist canonical popover cards into .toolbar-popover-bank (which is hidden
+    // outside .toolbar-scroll-area) so:
+    // 1. Custom slots of hidden built-in tools keep a live, bound popover card.
+    // 2. Invisible 320px-wide .tool-hover-card elements inside .tl-stack wrappers never
+    //    inflate .toolbar-scroll-area scrollWidth/scrollHeight with trailing empty space.
     if (bank) {
-      for (const [id, el] of byId.entries()) {
-        if (!shownIds.has(id)) {
-          const card = el.querySelector<HTMLElement>('.tool-hover-card[data-popover-for]');
-          if (card) bank.appendChild(card);
-        }
+      for (const el of byId.values()) {
+        const card = el.querySelector<HTMLElement>('.tool-hover-card[data-popover-for]');
+        if (card) bank.appendChild(card);
+      }
+      if (this._hostedPopover && this._hostedPopover.homeParent !== bank) {
+        this._hostedPopover.homeParent = bank;
       }
     }
 

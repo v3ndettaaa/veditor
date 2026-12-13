@@ -1326,6 +1326,273 @@ body.theme-dark .shelf-action-badge.is-subfolder {
 }
 
 /* ==========================================================================
+   Recents Quick-Resume Shelf (Editorial Miniature Covers Strip)
+   ========================================================================== */
+
+.shelf-recents {
+  margin: 2px 0 24px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--shelf-border);
+  transition: padding-bottom 240ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.shelf-recents.is-collapsed {
+  padding-bottom: 8px;
+  margin-bottom: 18px;
+}
+
+.shelf-recents-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.shelf-recents.is-collapsed .shelf-recents-head {
+  margin-bottom: 0;
+}
+
+.shelf-recents-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px 4px 4px;
+  margin-inline-start: -4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.shelf-recents-toggle:hover {
+  background: var(--shelf-hover-wash);
+}
+
+.shelf-recents-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--shelf-ink-muted);
+  transition: color 140ms ease;
+}
+
+.shelf-recents-toggle:hover .shelf-recents-icon {
+  color: var(--shelf-ink);
+}
+
+.shelf-recents-title {
+  letter-spacing: -0.01em;
+}
+
+.shelf-recents-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--shelf-ink-faint);
+}
+
+.shelf-recents-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--shelf-ink-faint);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+}
+
+.shelf-recents.is-collapsed .shelf-recents-chevron {
+  transform: rotate(-90deg);
+}
+
+[dir='rtl'] .shelf-recents.is-collapsed .shelf-recents-chevron {
+  transform: rotate(90deg);
+}
+
+.shelf-recents-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.shelf-recents.is-collapsed .shelf-recents-collapse {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.shelf-recents-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.shelf-recents-rail {
+  display: flex;
+  align-items: stretch;
+  gap: 11px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 2px 8px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: var(--shelf-border-strong) transparent;
+}
+
+.shelf-recents-rail::-webkit-scrollbar {
+  height: 5px;
+}
+
+.shelf-recents-rail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.shelf-recents-rail::-webkit-scrollbar-thumb {
+  background: var(--shelf-border-strong);
+  border-radius: 999px;
+}
+
+.shelf-recent-card {
+  appearance: none;
+  flex: 0 0 232px;
+  scroll-snap-align: start;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px 9px 9px;
+  border-radius: 13px;
+  border: 1px solid var(--shelf-border);
+  background: var(--shelf-surface);
+  color: var(--shelf-ink);
+  text-align: start;
+  cursor: pointer;
+  position: relative;
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.shelf-recent-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--shelf-border-strong);
+  background: color-mix(in srgb, var(--shelf-surface) 84%, var(--shelf-hover-wash));
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+body.theme-light .shelf-recent-card:hover {
+  background: #ffffff;
+  box-shadow: 0 10px 22px -10px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+.shelf-recent-card:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.shelf-recent-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.shelf-recent-thumb {
+  position: relative;
+  width: 39px;
+  height: 52px;
+  border-radius: 5px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--shelf-hover-wash);
+  box-shadow:
+    0 3px 8px rgba(0, 0, 0, 0.22),
+    0 0 0 1px rgba(128, 128, 128, 0.16);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.theme-light .shelf-recent-thumb {
+  box-shadow:
+    0 3px 8px rgba(15, 23, 42, 0.12),
+    0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.shelf-recent-card:hover .shelf-recent-thumb {
+  transform: scale(1.04);
+}
+
+.shelf-recent-thumb .shelf-cover-art {
+  width: 100%;
+  height: 100%;
+}
+
+.shelf-recent-thumb .shelf-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.shelf-recent-thumb .shelf-pdf-lines {
+  padding: 7px 5px;
+  gap: 3px;
+}
+
+.shelf-recent-thumb .shelf-pdf-mark {
+  font-size: 7px;
+  bottom: 4px;
+  inset-inline-end: 4px;
+  padding: 1px 3px;
+}
+
+.shelf-recent-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shelf-recent-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--shelf-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shelf-recent-meta {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shelf-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shelf-recents-empty {
+  padding: 6px 4px 2px;
+  font-size: 12.5px;
+  color: var(--shelf-ink-faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shelf-recents,
+  .shelf-recents-collapse,
+  .shelf-recents-chevron,
+  .shelf-recent-card,
+  .shelf-recent-thumb {
+    transition: none !important;
+  }
+}
+
+/* ==========================================================================
    Unified Tactile Shelf Grid (Goodnotes Folders + Noteshelf Book Covers)
    ========================================================================== */
 
@@ -2039,6 +2306,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   z-index: 160;
   min-width: 212px;
   max-width: 260px;
+  max-height: calc(100vh - 24px);
   padding: 6px;
   border-radius: 13px;
   border: 1px solid var(--shelf-border-strong);
@@ -2047,6 +2315,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  overflow: hidden;
   transform-origin: top right;
   animation: shelfPopIn 150ms var(--ease-spring-pop);
 }
@@ -2067,6 +2336,33 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   font-size: 11px;
   font-weight: 600;
   color: var(--shelf-ink-faint);
+  flex-shrink: 0;
+}
+
+.shelf-pop-scroll-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  max-height: min(230px, 38vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--shelf-border-strong) transparent;
+}
+
+.shelf-pop-scroll-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.shelf-pop-scroll-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.shelf-pop-scroll-list::-webkit-scrollbar-thumb {
+  background: var(--shelf-border-strong);
+  border-radius: 999px;
 }
 
 .shelf-pop-item {
@@ -2085,6 +2381,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   font-weight: 500;
   text-align: start;
   cursor: pointer;
+  flex-shrink: 0;
   transition: background-color 120ms;
 }
 
@@ -2137,6 +2434,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   height: 1px;
   margin: 5px 6px;
   background: var(--shelf-border);
+  flex-shrink: 0;
 }
 
 /* ==========================================================================
