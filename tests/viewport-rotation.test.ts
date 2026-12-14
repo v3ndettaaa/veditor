@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { FIT_WIDTH_PADDING, normalizeWheelDeltaY, rotatedPageSize, ViewportManager } from '../src/core/viewport';
+import { classifyScrollFastMode, FIT_WIDTH_PADDING, layoutWindow, normalizeWheelDeltaY, rotatedPageSize, ViewportManager, type ViewportPageRect } from '../src/core/viewport';
 import { store } from '../src/core/store';
 import { MAX_ZOOM, MIN_ZOOM, type DocumentSession, type ViewMode } from '../src/core/types';
 import { persistDocPosition } from '../src/io/storage';
@@ -7,6 +7,35 @@ import { persistDocPosition } from '../src/io/storage';
 vi.mock('../src/io/storage', () => ({ persistDocPosition: vi.fn() }));
 
 const A4 = { originalWidth: 595, originalHeight: 842 };
+
+describe('Scroll layout lookup', () => {
+  it('keeps a fling fast across a stalled frame but lets reading-speed scrolling resume', () => {
+    const stalled = { distPx: 115, dtMs: 135, fastStreak: 2, isKineticCoast: false };
+    expect(classifyScrollFastMode(stalled).isFast).toBe(true);
+    expect(classifyScrollFastMode({ ...stalled, distPx: 15 }).isFast).toBe(false);
+    expect(classifyScrollFastMode({ ...stalled, fastStreak: 0 }).isFast).toBe(false);
+  });
+
+  it.each([1, 2])('matches a full scan for mixed-height rows of %i pages', columns => {
+    const layouts: ViewportPageRect[] = [];
+    let top = 20;
+    for (let row = 0; row < 1000; row++) {
+      let rowHeight = 0;
+      for (let col = 0; col < columns; col++) {
+        const height = 100 + (row * 173 + col * 751) % 1200;
+        layouts.push({ pageIndex: layouts.length, top, height, left: col * 500, width: 480 });
+        rowHeight = Math.max(rowHeight, height);
+      }
+      top += rowHeight + 16;
+    }
+    for (let y = -500; y < top + 500; y += 3261) {
+      const { start, end } = layoutWindow(layouts, y, y + 900);
+      const overlaps = (page: ViewportPageRect) => page.top <= y + 900 && page.top + page.height >= y;
+      expect(layouts.slice(start, end).filter(overlaps)).toEqual(layouts.filter(overlaps));
+      expect(end - start).toBeLessThan(30);
+    }
+  });
+});
 
 describe('Page-relative zoom', () => {
   let viewport: ViewportManager;
@@ -50,6 +79,21 @@ describe('Page-relative zoom', () => {
     store.setViewMode(previous.mode);
     store.setActivePageIndex(previous.page);
     vi.unstubAllGlobals();
+  });
+
+  it('cancels a pending page change when scrolling back before it settles', () => {
+    vi.useFakeTimers();
+    try {
+      scroll.scrollTop = viewport.getLayout(2)!.top;
+      viewport.handleScroll();
+      vi.advanceTimersByTime(35);
+      scroll.scrollTop = 0;
+      viewport.handleScroll();
+      vi.advanceTimersByTime(100);
+      expect(store.activePageIndex).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   function anchorAt(page: number, x: number, y: number, focal = { x: 173, y: 127 }) {

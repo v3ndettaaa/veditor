@@ -6326,7 +6326,9 @@ html.platform-linux .document-scroll-container {
   scrollbar-gutter: auto;
 }
 
-html.platform-linux .pdf-page-container {
+/* Keep layout and paint isolated per page in Linux browsers. Only the
+   desktop WebKitGTK renderer needs the less restrictive containment. */
+html.platform-linux.platform-desktop .pdf-page-container {
   contain: style;
 }
 

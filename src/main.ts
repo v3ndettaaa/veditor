@@ -169,6 +169,8 @@ class VeditorApp {
     hlBaseDirty?: boolean;
   }> = new Map();
   /** Lightweight zero-VRAM placeholder page shells kept mounted ahead of fast scrolls. */
+  private _shellLayout?: ReturnType<typeof viewportManager.getAllLayouts>;
+  private _shellCenter = -1;
   private _pageShells: Map<number, HTMLElement> = new Map();
   /**
    * Detached rendered-page DOM per inactive tab (LRU, max 4 docs). Switching
@@ -202,7 +204,7 @@ class VeditorApp {
 
   private _zoomCommitTimer: number | null = null;
   private _chunkUpdateTimer: number | null = null;
-  private _fastScrollTimer: number | null = null;
+  private _lastFastScrollTime = 0;
   private _isFastScrolling: boolean = false;
   private _fastScrollStreak: number = 0;
   private _isScrollingActive: boolean = false;
@@ -247,9 +249,9 @@ class VeditorApp {
   private _floatingCursorHotspotY: number = 0;
   private _floatingCursorLastClient: { x: number; y: number } | null = null;
   private _floatingCursorVisible: boolean = false;
-  /** Electron-only rAF coalescer for unpressed pointermove hover work (240–1000Hz Linux mice). */
-  private _electronHoverRafId: number | null = null;
-  private _electronPendingHover: {
+  /** Shared rAF coalescer for unpressed pointermove hover work (240–1000Hz Linux mice). */
+  private _hoverRafId: number | null = null;
+  private _pendingHover: {
     event: PointerEvent;
     pageIndex: number;
     canvas: HTMLCanvasElement;
@@ -444,10 +446,10 @@ class VeditorApp {
         const isStylusEraser = pointerHandler.isStylusEraserEvent(e);
         if (scratchTarget && !pointerHandler.isPointerDown) {
           const effTool: ToolType = isStylusEraser ? 'eraser' : store.activeTool;
-          if (
-            buildFloatingToolCursorSpec(effTool, store.toolSettings.drawingCursor || 'pen', store.zoom || 1) &&
-            scratchTarget.style.cursor !== 'none'
-          ) {
+          const floating = shouldUseFloatingToolCursor(effTool, store.toolSettings.drawingCursor || 'pen', isElectron(), store.zoom || 1);
+          // A native cursor follows the pointer without any DOM or SVG updates.
+          if (!floating && !this._floatingCursorVisible && !document.body.classList.contains('writing-cursor-locked')) return;
+          if (floating && scratchTarget.style.cursor !== 'none') {
             scratchTarget.style.cursor = 'none';
           }
         }
@@ -1634,6 +1636,15 @@ class VeditorApp {
     if (!doc || store.isDocSwitching || this._isZoomGestureActive) return;
     const docId = doc.id;
 
+    const layoutsNow = viewportManager.getAllLayouts();
+    // Slide the 100-page shell buffer in small batches. Layout replacement
+    // invalidates geometry even when the document and page are unchanged.
+    const sameLayout = this._shellLayout === layoutsNow;
+    if (sameLayout && this._pageShells.get(centerPage)?.dataset.docId === docId &&
+        (doc.pageCount <= 240 || Math.abs(centerPage - this._shellCenter) < 8)) return;
+    this._shellLayout = layoutsNow;
+    this._shellCenter = centerPage;
+
     let targetIndices: number[];
     let keepSet: Set<number> | null = null;
     if (store.viewMode === 'single') {
@@ -1671,6 +1682,7 @@ class VeditorApp {
       const layout = viewportManager.getLayout(pageIndex);
       if (!layout) continue;
       let shell = this._pageShells.get(pageIndex);
+      if (sameLayout && shell?.dataset.docId === docId) continue;
       if (shell && shell.dataset.docId !== docId && !this._renderedPages.has(pageIndex)) {
         if (shell.parentNode === this._pagesWrapper) {
           this._pagesWrapper.removeChild(shell);
@@ -1729,6 +1741,7 @@ class VeditorApp {
         this._pagesWrapper.removeChild(shell);
       }
     }
+    this._shellLayout = undefined;
     this._pageShells.clear();
     this._warmScratchPageIndex = -1;
   }
@@ -1816,6 +1829,7 @@ class VeditorApp {
       }
     }
     this._renderedPages.clear();
+    this._shellLayout = undefined;
     this._pageShells.clear();
     this._warmScratchPageIndex = -1;
     const prev = this._pageDomStash.get(docId);
@@ -2622,10 +2636,6 @@ class VeditorApp {
       window.clearTimeout(this._chunkUpdateTimer);
       this._chunkUpdateTimer = null;
     }
-    if (this._fastScrollTimer !== null) {
-      window.clearTimeout(this._fastScrollTimer);
-      this._fastScrollTimer = null;
-    }
     this._isFastScrolling = false;
     this._fastScrollStreak = 0;
     if (this._previewRafId !== null) {
@@ -2656,10 +2666,6 @@ class VeditorApp {
     }
     if (!this._isZoomGestureActive) {
       return;
-    }
-    if (this._fastScrollTimer !== null) {
-      window.clearTimeout(this._fastScrollTimer);
-      this._fastScrollTimer = null;
     }
     if (this._chunkUpdateTimer !== null) {
       window.clearTimeout(this._chunkUpdateTimer);
@@ -2814,12 +2820,32 @@ class VeditorApp {
     return { x: ix0, y: iy0, width: cw, height: ch };
   }
 
-  /**
-   * Strict mutual-exclusion toggle between the High-DPI viewport annotation chunk
-   * (`annotChunkCanvas`) and the full-page base annotation canvas (`annotCanvas`).
-   * Keeping only one layer visible at a time prevents translucent highlighters
-   * from ever double-compositing while allowing instant 0ms scroll fallback.
-   */
+  // The compositor may reveal more of a page before JS receives scroll.
+  // Show the warm full-page image outside the detail layer only. A hole
+  // avoids counting translucent strokes twice, including at high zoom.
+  private exposeChunkSurround(pageIndex: number, p: {
+    annotCanvas: HTMLCanvasElement; hlCanvas: HTMLCanvasElement;
+    annotChunkCanvas?: HTMLCanvasElement; annotBaseDirty?: boolean; hlBaseDirty?: boolean;
+  }): void {
+    const chunk = p.annotChunkCanvas;
+    if (!chunk || chunk.style.display !== 'block') return;
+    const { baseLeft, baseTop, baseWidth, baseHeight } = chunk.dataset;
+    const layout = viewportManager.getLayout(pageIndex);
+    if (!layout?.width || !layout.height) return;
+    const x = 100 * Number(baseLeft) / layout.width;
+    const y = 100 * Number(baseTop) / layout.height;
+    const right = x + 100 * Number(baseWidth) / layout.width;
+    const bottom = y + 100 * Number(baseHeight) / layout.height;
+    const mask = `polygon(evenodd, 0 0,100% 0,100% 100%,0 100%,0 0,${x}% ${y}%,${right}% ${y}%,${right}% ${bottom}%,${x}% ${bottom}%,${x}% ${y}%)`;
+    const reveal = (canvas: HTMLCanvasElement, dirty?: boolean) => {
+      if (dirty || canvas.width <= 1 || canvas.height <= 1) return;
+      canvas.style.clipPath = mask;
+      if (canvas.style.clipPath) canvas.style.opacity = '';
+    };
+    reveal(p.annotCanvas, p.annotBaseDirty);
+    reveal(p.hlCanvas, p.hlBaseDirty);
+  }
+
   private setAnnotationLayerVisibility(
     p: {
       hlCanvas: HTMLCanvasElement;
@@ -2829,6 +2855,10 @@ class VeditorApp {
     },
     mode: 'chunk' | 'base'
   ): void {
+    if (mode === 'base') {
+      if (p.annotCanvas.style.clipPath) p.annotCanvas.style.clipPath = '';
+      if (p.hlCanvas.style.clipPath) p.hlCanvas.style.clipPath = '';
+    }
     if (mode === 'chunk') {
       if (p.annotCanvas.style.opacity !== '0') {
         p.annotCanvas.style.opacity = '0';
@@ -2865,27 +2895,20 @@ class VeditorApp {
    */
   private scheduleBaseAnnotationSync(pageIndex: number, delayMs: number = 150): void {
     this._pendingBaseAnnotSyncPages.add(pageIndex);
-    if (this._annotBaseSyncTimer !== null) {
-      window.clearTimeout(this._annotBaseSyncTimer);
-    }
+    if (this._annotBaseSyncTimer !== null) return;
     this._annotBaseSyncTimer = window.setTimeout(() => {
       this._annotBaseSyncTimer = null;
+      if (!store.activeDocument || store.isDocSwitching) return;
       if (
-        !store.activeDocument ||
-        store.isDocSwitching ||
+        pointerHandler.isPointerDown ||
         this._isZoomGestureActive ||
         this._isFastScrolling ||
         this._scrollContainer?.dataset.kineticScrolling === '1'
       ) {
-        return;
-      }
-      if (pointerHandler.isPointerDown) {
-        if (this._pendingBaseAnnotSyncPages.size > 0) {
-          const nextIdx = this._pendingBaseAnnotSyncPages.values().next().value;
-          if (typeof nextIdx === 'number') {
-            this.scheduleBaseAnnotationSync(nextIdx, 180);
-          }
-        }
+        // The detail tile can still cover the viewport when motion ends.
+        // In that case geometry won't change to trigger another preview.
+        const nextIdx = this._pendingBaseAnnotSyncPages.values().next().value;
+        if (typeof nextIdx === 'number') this.scheduleBaseAnnotationSync(nextIdx, 180);
         return;
       }
       const pagesToSync = Array.from(this._pendingBaseAnnotSyncPages);
@@ -2896,27 +2919,25 @@ class VeditorApp {
         const rot = store.pageRotations[idx] || 0;
         const useChunk = pdfEngine.needsViewportChunk(idx, store.zoom, rot);
         this.paintBaseAnnotationCanvas(idx, p, useChunk, null);
+        if (useChunk) this.exposeChunkSurround(idx, p);
       }
     }, delayMs);
   }
 
-  /**
-   * 0ms scroll continuity guard during fast/kinetic scrolling: whenever the
-   * viewport moves past an active High-DPI `annotChunkCanvas` boundary,
-   * immediately reveals the pre-painted full-page `annotCanvas` underneath
-   * (and hides the out-of-bounds chunk to prevent double-compositing) so
-   * handwritten notes stay continuously visible with zero pop-in delay.
-   */
+  /** Switch to the full preview before a fast pan reaches the edge of a detail tile. */
   private syncAnnotationFallbackDuringFastScroll(): void {
     if (this._isZoomGestureActive || store.isDocSwitching || store.isZoomAdjusting) return;
     if (!store.activeDocument || !this._scrollContainer) return;
 
+    pdfEngine.deferDisplayRendering();
+    const top = this._scrollContainer.scrollTop;
+    const bottom = top + this._scrollContainer.clientHeight;
     for (const [pageIndex, p] of this._renderedPages) {
       if (pointerHandler.isPointerDown && pageIndex === pointerHandler.activePageIndex) {
         continue;
       }
       const layout = viewportManager.getLayout(pageIndex);
-      if (!layout) continue;
+      if (!layout || layout.top > bottom || layout.top + layout.height < top) continue;
 
       const chunkActive = Boolean(
         p.annotChunkCanvas &&
@@ -2924,7 +2945,7 @@ class VeditorApp {
         p.annotChunkCanvas.width > 1
       );
       if (chunkActive) {
-        if (!this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 0)) {
+        if (!this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 96)) {
           if (
             (this.pageNeedsAnnotationCanvas(pageIndex) && (p.annotBaseDirty || p.annotCanvas.width <= 1 || p.annotCanvas.height <= 1)) ||
             (this.pageNeedsHighlighterCanvas(pageIndex) && (p.hlBaseDirty || p.hlCanvas.width <= 1 || p.hlCanvas.height <= 1))
@@ -2973,6 +2994,9 @@ class VeditorApp {
       const layout = viewportManager.getLayout(pageIndex);
       const rot = store.pageRotations[pageIndex] || 0;
       if (!layout || !pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot)) {
+        // A scroll alone cannot invalidate a full-page backing store.
+        if (!renderPdfRaster && !forceUpdate && chunkCanvas.style.display === 'none' &&
+            !p.annotBaseDirty && !p.hlBaseDirty) continue;
         pdfEngine.cancelPageChunkRender(pageIndex);
         if (chunkCanvas.style.display !== 'none') {
           chunkCanvas.style.display = 'none';
@@ -3038,6 +3062,8 @@ class VeditorApp {
 
       const chunkRect = this.computePageViewportChunkRect(p.container, layout);
       if (!chunkRect) {
+        // Retain edge tiles during motion so reversing doesn't recreate them.
+        if (this._isScrollingActive && !forceUpdate) continue;
         pdfEngine.cancelPageChunkRender(pageIndex);
         if (chunkCanvas.style.display !== 'none') {
           chunkCanvas.style.display = 'none';
@@ -3092,7 +3118,7 @@ class VeditorApp {
         continue;
       }
 
-      const annotCovered = !forceUpdate && this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 32);
+      const annotCovered = !forceUpdate && this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 80);
       if (!annotCovered || annotMissing) {
         this.updateAnnotationChunkGeometry(pageIndex, p, chunkRect, false);
       }
@@ -3222,11 +3248,9 @@ class VeditorApp {
       }
     }
 
-    // Hide the full-page base annotation canvas underneath via strict mutual
-    // exclusion so translucent highlighters never double-composite, while keeping
-    // its lightweight preview warm for instant 0ms fallback when scrolling past
-    // the chunk edge. Blank pages release 100% of their backing store.
+    // Only expose clean previews outside the high-resolution rectangle.
     this.setAnnotationLayerVisibility(p, 'chunk');
+    this.exposeChunkSurround(pageIndex, p);
     if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
       if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
         p.annotCanvas.width = 0;
@@ -4033,27 +4057,25 @@ class VeditorApp {
         if (this._scrollIdleTimer !== null) {
           window.clearTimeout(this._scrollIdleTimer);
         }
-        this._scrollIdleTimer = window.setTimeout(() => {
-          this._scrollIdleTimer = null;
-          this._isScrollingActive = false;
-          this._fastScrollStreak = 0;
-          if (
-            store.activeDocument &&
-            !store.isDocSwitching &&
-            !this._isZoomGestureActive &&
-            !this._isFastScrolling &&
-            this._scrollContainer.dataset.kineticScrolling !== '1'
-          ) {
-            viewportManager.handleScroll(true);
-          }
+        // A slow frame can let the timeout expire before the next queued
+        // scroll event. Let the browser dispatch it before mounting canvases.
+        const idleTimer = window.setTimeout(() => {
+          window.requestAnimationFrame(() => {
+            if (this._scrollIdleTimer !== idleTimer) return;
+            this._scrollIdleTimer = null;
+            this._isScrollingActive = false;
+            this._fastScrollStreak = 0;
+            this._isFastScrolling = false;
+            if (this._scrollContainer.dataset.kineticScrolling === '1') return;
+            if (store.activeDocument && !store.isDocSwitching && !this._isZoomGestureActive) {
+              viewportManager.handleScroll(true);
+            }
+          });
         }, 85);
+        this._scrollIdleTimer = idleTimer;
 
         if (isElectron() && this._scrollContainer.dataset.kineticScrolling === '1') {
           this._isFastScrolling = true;
-          if (this._fastScrollTimer !== null) {
-            window.clearTimeout(this._fastScrollTimer);
-            this._fastScrollTimer = null;
-          }
           this.syncAnnotationFallbackDuringFastScroll();
           return;
         }
@@ -4086,43 +4108,25 @@ class VeditorApp {
           fastStreak: this._fastScrollStreak
         });
         this._fastScrollStreak = scrollClass.nextFastStreak;
-        if (scrollClass.isFast) {
+        if (scrollClass.isFast) this._lastFastScrollTime = now;
+        // A reversal often has one or two slow frames. Only resume mounting
+        // on a sustained slow tail, never from a timer between fast frames.
+        if (scrollClass.isFast || (this._isFastScrolling && now - this._lastFastScrollTime < 65)) {
           this._isFastScrolling = true;
           this.syncAnnotationFallbackDuringFastScroll();
-          if (this._fastScrollTimer !== null) {
-            window.clearTimeout(this._fastScrollTimer);
+        } else {
+          if (this._isFastScrolling) {
+            this._isFastScrolling = false;
+            viewportManager.invalidateVisiblePages();
           }
-          const scheduleSettle = () => {
-            this._fastScrollTimer = window.setTimeout(() => {
-              if (this._scrollContainer.dataset.kineticScrolling === '1') {
-                scheduleSettle();
-                return;
-              }
-              this._fastScrollTimer = null;
-              this._isFastScrolling = false;
-              this._fastScrollStreak = 0;
-              if (store.activeDocument && !store.isDocSwitching) {
-                viewportManager.handleScroll(true);
-                this.updateVisiblePageChunks(true, false);
-              }
-            }, 65);
-          };
-          scheduleSettle();
-        } else if (!this._isFastScrolling) {
           this.updateVisiblePageChunks(false, false);
           this.scheduleChunkUpdate(55);
-        } else {
-          this.syncAnnotationFallbackDuringFastScroll();
         }
       }
     }, { passive: true });
 
     if (isElectron()) {
       this._scrollContainer.addEventListener('veditor:kinetic-scroll-end', () => {
-        if (this._fastScrollTimer !== null) {
-          window.clearTimeout(this._fastScrollTimer);
-          this._fastScrollTimer = null;
-        }
         this._isFastScrolling = false;
         this._fastScrollStreak = 0;
         if (store.activeDocument && !store.isDocSwitching && !this._isZoomGestureActive) {
@@ -5187,6 +5191,7 @@ class VeditorApp {
         p.hlChunkCanvas.width = p.annotChunkCanvas.width;
         p.hlChunkCanvas.height = p.annotChunkCanvas.height;
       }
+      this.setAnnotationLayerVisibility(p, 'chunk');
       this.repaintAnnotationChunk(pageIndex, p, dirtyPageBox);
       if (!this.pageNeedsAnnotationCanvas(pageIndex)) {
         if (p.annotCanvas.width > 0 || p.annotCanvas.height > 0) {
@@ -5213,6 +5218,8 @@ class VeditorApp {
 
     const rot = store.pageRotations[pageIndex] || 0;
     const useChunk = pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot);
+    // Edits made while the detail layer is hidden invalidate its cached pixels.
+    if (p.annotChunkCanvas) delete p.annotChunkCanvas.dataset.annotKey;
     this.setAnnotationLayerVisibility(p, 'base');
     this.paintBaseAnnotationCanvas(pageIndex, p, useChunk, dirtyPageBox);
     if (!pointerHandler.isPointerDown) {
@@ -5430,9 +5437,7 @@ class VeditorApp {
         this.hideFloatingToolCursor();
         return;
       }
-      if (isElectron()) {
-        this.cancelPendingElectronHover();
-      }
+      this.cancelPendingHover();
       if (e.pointerType !== 'touch') {
         this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
       } else {
@@ -5473,8 +5478,6 @@ class VeditorApp {
           e.preventDefault();
           return;
         }
-      } else if (!this._handPan) {
-        this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
       }
       if (this._handPan && e.pointerId === this._handPan.pointerId) {
         e.preventDefault();
@@ -5482,7 +5485,7 @@ class VeditorApp {
         return;
       }
       if (!pointerHandler.isPointerDown) {
-        if (isElectron()) {
+        if (isElectron() || isWritingCursorTool(store.activeTool) || pointerHandler.isStylusEraserEvent(e)) {
           if (
             (store.activeTool === 'polygon' || store.activeTool === 'measure-area' || store.activeTool === 'measure-angle') &&
             pointerHandler.isPolygonActiveOnPage(pageIndex)
@@ -5511,12 +5514,12 @@ class VeditorApp {
           }
           // Coalesce unpressed hover hit-testing/cursor updates to 1x per frame
           // so high-polling Linux mice (240–1000Hz) never flood the main thread.
-          this._electronPendingHover = { event: e, pageIndex, canvas };
-          if (this._electronHoverRafId === null) {
-            this._electronHoverRafId = window.requestAnimationFrame(() => {
-              this._electronHoverRafId = null;
-              const pending = this._electronPendingHover;
-              this._electronPendingHover = null;
+          this._pendingHover = { event: e, pageIndex, canvas };
+          if (this._hoverRafId === null) {
+            this._hoverRafId = window.requestAnimationFrame(() => {
+              this._hoverRafId = null;
+              const pending = this._pendingHover;
+              this._pendingHover = null;
               if (!pending || pointerHandler.isPointerDown || !pending.canvas.isConnected) return;
               const hoverPt = pointerHandler.pagePointForEvent(pending.event, pending.canvas);
               this._lastCanvasPointer = {
@@ -5525,7 +5528,7 @@ class VeditorApp {
                 inside: true
               };
               pointerHandler.handleHover(pending.event, pending.pageIndex, pending.canvas, hoverPt);
-              this.syncFloatingCursorVisibilityForCanvas(pending.canvas);
+              if (!isWritingCursorTool(store.activeTool)) this.syncFloatingCursorVisibilityForCanvas(pending.canvas);
             });
           }
           return;
@@ -5555,9 +5558,7 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerleave', (e) => {
-      if (isElectron()) {
-        this.cancelPendingElectronHover();
-      }
+      this.cancelPendingHover();
       if (!this.isTargetInPdfWritingArea(e.relatedTarget, e.clientX, e.clientY)) {
         this.hideFloatingToolCursor();
       }
@@ -5648,9 +5649,7 @@ class VeditorApp {
           this._lastPrimaryPenAt = performance.now();
         }
       }
-      if (isElectron()) {
-        this.cancelPendingElectronHover();
-      }
+      this.cancelPendingHover();
       this.hideFloatingToolCursor();
       if (e.pointerType === 'touch' && gestureEngine.isGestureActive) {
         e.preventDefault();
@@ -6241,12 +6240,12 @@ class VeditorApp {
     this.syncFloatingToolCursorAppearance();
   }
 
-  private cancelPendingElectronHover(): void {
-    if (this._electronHoverRafId !== null) {
-      window.cancelAnimationFrame(this._electronHoverRafId);
-      this._electronHoverRafId = null;
+  private cancelPendingHover(): void {
+    if (this._hoverRafId !== null) {
+      window.cancelAnimationFrame(this._hoverRafId);
+      this._hoverRafId = null;
     }
-    this._electronPendingHover = null;
+    this._pendingHover = null;
   }
 
   private initFloatingToolCursor(): void {
@@ -6272,6 +6271,7 @@ class VeditorApp {
     clientY?: number
   ): boolean {
     if (!store.activeDocument || !(target instanceof Element)) return false;
+    if (target instanceof HTMLCanvasElement && target.classList.contains('scratchpad-canvas')) return true;
     // Never override normal cursors over toolbars, modals, menus, sidebars, or active text editors.
     if (
       target.closest(
@@ -6309,7 +6309,7 @@ class VeditorApp {
         )
       : null;
 
-    const hasOverrideCursor = Boolean(targetCanvas && targetCanvas.style.cursor !== 'none');
+    const hasOverrideCursor = Boolean(spec && targetCanvas && targetCanvas.style.cursor !== 'none');
     const lockWritingCursor = Boolean(spec && !this._handPan && !hasOverrideCursor);
     document.body.classList.toggle('writing-cursor-locked', lockWritingCursor);
 
@@ -6351,10 +6351,6 @@ class VeditorApp {
         this._floatingCursorVisible = false;
         el.style.display = 'none';
       }
-    } else if (this._floatingCursorVisible && this._floatingCursorLastClient) {
-      const tx = Math.round(this._floatingCursorLastClient.x - this._floatingCursorHotspotX);
-      const ty = Math.round(this._floatingCursorLastClient.y - this._floatingCursorHotspotY);
-      el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
     }
     return true;
   }

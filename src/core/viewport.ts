@@ -137,8 +137,9 @@ export function classifyScrollFastMode(params: {
   const safeDist = Math.max(0, Number.isFinite(distPx) ? distPx : 0);
   const velocity = safeDist / safeDt;
 
-  // Immediate massive jump (e.g. scrollbar drag, PgDn burst, rapid flick)
-  if (safeDist > 280) {
+  // A long frame inflates dt during a fling. Avoid treating the resulting
+  // large step as a stop and starting a full render in the middle of motion.
+  if (safeDist > 170 || (fastStreak >= 2 && safeDist >= 90)) {
     return { isFast: true, nextFastStreak: fastStreak + 1 };
   }
 
@@ -148,7 +149,7 @@ export function classifyScrollFastMode(params: {
   if (isRapidTick) {
     const nextStreak = fastStreak + 1;
     return {
-      isFast: nextStreak >= 2 || safeDist > 170,
+      isFast: nextStreak >= 2,
       nextFastStreak: nextStreak
     };
   }
@@ -466,6 +467,21 @@ export class SinglePageEdgeScroller {
   }
 }
 
+// Rows have monotonic tops, but facing pages can have different heights.
+// Include one complete row on each side for nearest-center tie breaking.
+export function layoutWindow(layouts: readonly ViewportPageRect[], top: number, bottom: number) {
+  function upperBound(y: number) {
+    let lo = 0, hi = layouts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (layouts[mid].top <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  return { start: Math.max(0, upperBound(top) - 4), end: Math.min(layouts.length, upperBound(bottom) + 2) };
+}
+
 export class ViewportManager {
   private _scrollContainer: HTMLElement | null = null;
   private _pagesWrapper: HTMLElement | null = null;
@@ -564,6 +580,11 @@ export class ViewportManager {
       }
       this.handleScroll();
     });
+  }
+
+  /** Request a mount pass on the next scroll frame without committing the active page. */
+  public invalidateVisiblePages(): void {
+    this._visiblePages.clear();
   }
 
   /** Drops visible-set tracking (tab switch / mode change needs a clean pass). */
@@ -802,7 +823,10 @@ export class ViewportManager {
     let minOnScreenIdx = Infinity;
     let maxOnScreenIdx = -Infinity;
 
-    for (const layout of this._pageLayouts) {
+    const extent = Math.max(preloadPx, onScreenMargin);
+    const range = layoutWindow(this._pageLayouts, scrollTop - extent, scrollTop + viewH + extent);
+    for (let i = range.start; i < range.end; i++) {
+      const layout = this._pageLayouts[i];
       const pageBottom = layout.top + layout.height;
       if (pageBottom >= scrollTop - onScreenMargin && layout.top <= scrollTop + viewH + onScreenMargin) {
         newOnScreen.add(layout.pageIndex);
@@ -837,10 +861,8 @@ export class ViewportManager {
       const maxIndexRadius = store.zoom > 2.4 ? Math.min(2, bufferPages) : bufferPages;
       const startPreload = Math.max(0, minOnScreenIdx - maxIndexRadius);
       const endPreload = Math.min(maxExistingPage, maxOnScreenIdx + maxIndexRadius);
-      for (const layout of this._pageLayouts) {
-        if (layout.pageIndex >= startPreload && layout.pageIndex <= endPreload) {
-          newVisible.add(layout.pageIndex);
-        }
+      for (let index = startPreload; index <= endPreload; index++) {
+        if (this.getLayout(index)) newVisible.add(index);
       }
     }
 
@@ -878,18 +900,19 @@ export class ViewportManager {
       }
     }
     const isPageLocked = this._programmaticPageLock !== null;
+    // A reversal can return to the current page before the old target commits.
+    if (this._activePageTimer !== null) {
+      clearTimeout(this._activePageTimer);
+      this._activePageTimer = null;
+    }
     if (!store.isDocSwitching && !isPageLocked && centerPage !== store.activePageIndex && store.viewMode !== 'single') {
-      if (this._activePageTimer !== null) {
-        clearTimeout(this._activePageTimer);
-        this._activePageTimer = null;
-      }
       if (force) {
         store.setActivePageIndex(centerPage);
       } else {
         const targetPage = centerPage;
         this._activePageTimer = setTimeout(() => {
           this._activePageTimer = null;
-          if (this._programmaticPageLock) return;
+          if (this._programmaticPageLock || this._scrollContainer?.scrollTop !== rawTop) return;
           if (!store.isDocSwitching && store.viewMode !== 'single' && targetPage !== store.activePageIndex) {
             store.setActivePageIndex(targetPage);
           }
@@ -1114,7 +1137,9 @@ export class ViewportManager {
   }
 
   public getLayout(pageIndex: number): ViewportPageRect | undefined {
-    return this._pageLayouts.find(p => p.pageIndex === pageIndex);
+    // Continuous and facing layouts use document order. Single mode stores one page.
+    const layout = this._pageLayouts[this._pageLayouts.length === 1 ? 0 : pageIndex];
+    return layout?.pageIndex === pageIndex ? layout : undefined;
   }
 
   public getAllLayouts(): readonly ViewportPageRect[] {

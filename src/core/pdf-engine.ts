@@ -288,6 +288,20 @@ function bitmapKey(pageIndex: number, scale: number, rotation: number): string {
 }
 
 export class PDFEngine {
+  private displayYieldUntil = 0;
+
+  /** Give a fling priority over in-flight PDF.js display work, one slice at a time. */
+  public deferDisplayRendering(): void {
+    this.displayYieldUntil = performance.now() + 55;
+  }
+
+  private readonly continueDisplayRender = (resume: () => void): void => {
+    const delay = this.displayYieldUntil - performance.now();
+    // Bound each pause so a sustained scroll cannot starve the renderer.
+    if (delay > 0) window.setTimeout(resume, Math.ceil(delay));
+    else resume();
+  };
+
   private _pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
   private _pageCache: Map<number, pdfjsLib.PDFPageProxy> = new Map();
   private _activeRenderTasks: Map<number, any> = new Map();
@@ -1248,6 +1262,7 @@ export class PDFEngine {
         intent: 'display',
         annotationMode: pdfjsLib.AnnotationMode.ENABLE
       });
+      task.onContinue = this.continueDisplayRender;
       this._activeRenderTasks.set(pageIndex, task);
       this._activeRenderKeys.set(pageIndex, renderKey);
       this._activeRenderTargets.set(pageIndex, targetCanvas);
@@ -1308,6 +1323,7 @@ export class PDFEngine {
           intent: 'display',
           annotationMode: pdfjsLib.AnnotationMode.ENABLE
         });
+        currentSubTask.onContinue = this.continueDisplayRender;
         await currentSubTask.promise;
         currentSubTask = null;
         if (tileCtx.isContextLost?.()) throw new Error('Lost PDF tile context');
@@ -1752,6 +1768,7 @@ export class PDFEngine {
       intent: 'display',
       annotationMode: pdfjsLib.AnnotationMode.ENABLE
     });
+    task.onContinue = this.continueDisplayRender;
     this._activeChunkTasks.set(pageIndex, task);
     this._activeChunkKeys.set(pageIndex, chunkKey);
 
