@@ -16,6 +16,8 @@ export function enterWindowFullscreen() {
 }
 let cachedDesktopFullscreen = false;
 let fullscreenSyncInitialized = false;
+let togglePending = false;
+let fullscreenSyncAbortController: AbortController | null = null;
 
 function setFullscreenBodyState(active: boolean): void {
   if (!active) {
@@ -50,9 +52,26 @@ export function isFullscreen(): boolean {
 export function initFullscreenSync(): void {
   if (fullscreenSyncInitialized || typeof window === 'undefined' || typeof document === 'undefined') return;
   fullscreenSyncInitialized = true;
+  fullscreenSyncAbortController = new AbortController();
+  const { signal } = fullscreenSyncAbortController;
+
   window.addEventListener(
     'keydown',
     (e) => {
+      if (
+        e.key === 'F11' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.repeat &&
+        !e.defaultPrevented
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void toggleFullscreen();
+        return;
+      }
       if (
         e.key !== 'Escape' ||
         !isFullscreen() ||
@@ -65,7 +84,7 @@ export function initFullscreenSync(): void {
         void toggleFullscreen();
       }
     },
-    true
+    { capture: true, signal }
   );
 
   const syncDomFs = () => {
@@ -80,8 +99,8 @@ export function initFullscreenSync(): void {
     }
   };
 
-  document.addEventListener('fullscreenchange', syncDomFs);
-  document.addEventListener('webkitfullscreenchange', syncDomFs);
+  document.addEventListener('fullscreenchange', syncDomFs, { signal });
+  document.addEventListener('webkitfullscreenchange', syncDomFs, { signal });
 
   // Setup top-edge hover reveal for auto-hidden header in fullscreen / focus mode
   let hideTimer: number | null = null;
@@ -130,8 +149,8 @@ export function initFullscreenSync(): void {
     }
   };
 
-  window.addEventListener('mousemove', onPointerOrMouseMove, { passive: true });
-  window.addEventListener('pointermove', onPointerOrMouseMove, { passive: true });
+  window.addEventListener('mousemove', onPointerOrMouseMove, { passive: true, signal });
+  window.addEventListener('pointermove', onPointerOrMouseMove, { passive: true, signal });
 
   const electron = getElectronBridge();
   if (electron) {
@@ -141,10 +160,13 @@ export function initFullscreenSync(): void {
         if (initial) setFullscreenBodyState(true);
       })
       .catch(() => {});
-    electron.onFullscreenChanged((fs) => {
+    const unsubElectron = electron.onFullscreenChanged((fs) => {
       const domFs = Boolean(document.fullscreenElement);
       setFullscreenBodyState(fs || domFs || inWindow);
     });
+    if (typeof unsubElectron === 'function') {
+      signal.addEventListener('abort', unsubElectron, { once: true });
+    }
   } else if (isDesktop()) {
     import('@tauri-apps/api/window')
       .then(async ({ getCurrentWindow }) => {
@@ -162,59 +184,74 @@ export function initFullscreenSync(): void {
 }
 
 export async function toggleFullscreen(): Promise<void> {
-  if (inWindow) {
-    setFullscreenBodyState(false);
-    return;
-  }
-  if (typeof document === 'undefined') return;
-
-  const electron = getElectronBridge();
-  if (electron) {
-    try {
-      const current = await electron.isFullscreen();
-      await electron.setFullscreen(!current);
-      setFullscreenBodyState(!current);
-      return;
-    } catch {
-      // Fall back to DOM fullscreen API below if Electron window API fails
-    }
-  } else if (isDesktop()) {
-    try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
-      const win = getCurrentWindow();
-      const current = await win.isFullscreen();
-      await win.setFullscreen(!current);
-      setFullscreenBodyState(!current);
-      return;
-    } catch {
-      // Fall back to DOM fullscreen API below if Tauri window API fails
-    }
-  }
-
-  const doc = document as Document & {
-    webkitExitFullscreen?: () => Promise<void> | void;
-  };
-  const root = document.documentElement as HTMLElement & {
-    webkitRequestFullscreen?: () => Promise<void> | void;
-  };
-
+  if (togglePending) return;
+  togglePending = true;
   try {
-    if (isFullscreen()) {
-      if (document.exitFullscreen) {
-        await document.exitFullscreen();
-      } else if (doc.webkitExitFullscreen) {
-        await doc.webkitExitFullscreen();
-      }
+    if (inWindow) {
       setFullscreenBodyState(false);
-    } else {
-      if (root.requestFullscreen) {
-        await root.requestFullscreen();
-      } else if (root.webkitRequestFullscreen) {
-        await root.webkitRequestFullscreen();
-      }
-      setFullscreenBodyState(true);
+      return;
     }
-  } catch (err) {
-    console.warn('Fullscreen toggle failed:', err);
+    if (typeof document === 'undefined') return;
+
+    const electron = getElectronBridge();
+    if (electron) {
+      try {
+        const current = await electron.isFullscreen();
+        await electron.setFullscreen(!current);
+        setFullscreenBodyState(!current);
+        return;
+      } catch {
+        // Fall back to DOM fullscreen API below if Electron window API fails
+      }
+    } else if (isDesktop()) {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const win = getCurrentWindow();
+        const current = await win.isFullscreen();
+        await win.setFullscreen(!current);
+        setFullscreenBodyState(!current);
+        return;
+      } catch {
+        // Fall back to DOM fullscreen API below if Tauri window API fails
+      }
+    }
+
+    const doc = document as Document & {
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    try {
+      if (isFullscreen()) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+        setFullscreenBodyState(false);
+      } else {
+        if (root.requestFullscreen) {
+          await root.requestFullscreen();
+        } else if (root.webkitRequestFullscreen) {
+          await root.webkitRequestFullscreen();
+        }
+        setFullscreenBodyState(true);
+      }
+    } catch (err) {
+      console.warn('Fullscreen toggle failed:', err);
+    }
+  } finally {
+    togglePending = false;
   }
+}
+
+export function __resetFullscreenForTests(): void {
+  fullscreenSyncAbortController?.abort();
+  fullscreenSyncAbortController = null;
+  inWindow = false;
+  cachedDesktopFullscreen = false;
+  fullscreenSyncInitialized = false;
+  togglePending = false;
 }

@@ -107,6 +107,7 @@ export class CommandPaletteComponent {
         id: 'view-fullscreen',
         title: tr('Toggle Fullscreen Mode', 'حالت تمام‌صفحه'),
         category: catView,
+        shortcut: 'F11',
         action: () => {
           toggleFullscreen().catch(() => showToast(tr('Fullscreen is unavailable in this browser context', 'حالت تمام‌صفحه در این مرورگر در دسترس نیست'), 'error'));
         }

@@ -11,7 +11,7 @@ export function fullscreenMenu(anchor: HTMLElement) {
   if (isFullscreen()) return toggle();
   const rect = anchor.getBoundingClientRect();
   openContextMenu(rect.left, rect.bottom + 6, [
-    { kind: 'action', id: 'full', label: tr('Full screen', 'تمام‌صفحه'), icon: 'expand', run: toggle },
+    { kind: 'action', id: 'full', label: tr('Full screen', 'تمام‌صفحه'), icon: 'expand', shortcut: 'F11', run: toggle },
     {
       kind: 'action',
       id: 'window',

@@ -85,7 +85,8 @@ export class ShortcutsModalComponent {
           { key: 'Double-click', desc: tr('Toggle 200% / fit width', 'تغییر بین بزرگ‌نمایی ۲۰۰٪ و عرض صفحه') },
           { key: '0', desc: tr('Fit to width', 'تنظیم به عرض صفحه') },
           { key: 'Alt + ←', desc: tr('Jump back to previous page', 'بازگشت به مکان قبلی پس از پرش صفحه') },
-          { key: 'F', desc: tr('Toggle focus mode', 'حالت تمرکز') }
+          { key: 'F', desc: tr('Toggle focus mode', 'حالت تمرکز') },
+          { key: 'F11', desc: tr('Toggle full screen', 'تغییر حالت تمام‌صفحه') }
         ]
       },
       {
