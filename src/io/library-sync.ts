@@ -9,6 +9,7 @@ import {
   saveFolders,
   getRecentDocuments,
   getAllDocumentSessions,
+  getDocumentSession,
   saveRecentDocumentsBatch,
   deleteDuplicateRecentIds,
   updateDocumentSessionPath,
@@ -222,7 +223,7 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
       const [existingFolders, existingDocs, allSessions] = await Promise.all([
         getFolders(),
         getRecentDocuments(),
-        getAllDocumentSessions()
+        getAllDocumentSessions({ metadataOnly: true })
       ]);
 
       const sessionsById = new Map<string, DocumentSession>();
@@ -412,7 +413,10 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 
           // A filename or byte count alone cannot identify an annotated PDF.
           if (candidateMatch && sessionsById.has(candidateMatch.doc.id)) {
-            const previous = await originalRevision(sessionsById.get(candidateMatch.doc.id)!);
+            const prior = sessionsById.get(candidateMatch.doc.id)!;
+            // Only hydrate a large PDF for a legacy move candidate without a saved hash.
+            const source = prior.diskRevision ? prior : await getDocumentSession(prior.id);
+            const previous = source && await originalRevision(source);
             const bytes = previous && await nativeReadFile(entry.node.path);
             if (!bytes || await pdfRevision(bytes) !== previous) candidateMatch = undefined;
           }

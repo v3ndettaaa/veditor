@@ -6,6 +6,16 @@ import fs from 'fs';
 const rootDir = import.meta.dirname ?? dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(resolve(rootDir, 'package.json'), 'utf-8'));
 
+// PDF.js dynamically imports the JS decoders when WebAssembly is blocked
+// by the host's content security policy. Ship both paths, without QuickJS.
+const pdfDecoders = [
+  'openjpeg.wasm', 'openjpeg_nowasm_fallback.js',
+  'jbig2.wasm', 'jbig2_nowasm_fallback.js', 'qcms_bg.wasm',
+  'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG',
+  'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2', 'LICENSE_QCMS'
+];
+const decoderDir = resolve(rootDir, 'node_modules/pdfjs-dist/wasm');
+
 process.env.CI = 'true';
 
 export default defineConfig(({ mode, command }) => {
@@ -84,6 +94,12 @@ export default defineConfig(({ mode, command }) => {
                 return;
               }
             }
+            if (url.startsWith('/wasm/') && pdfDecoders.includes(url.slice(6))) {
+              const name = url.slice(6);
+              res.setHeader('Content-Type', name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript');
+              res.end(fs.readFileSync(resolve(decoderDir, name)));
+              return;
+            }
             if (url.startsWith('/cmaps/') || url.startsWith('/standard_fonts/')) {
               const rel = url.slice(1);
               const filePath = resolve(rootDir, 'node_modules/pdfjs-dist', rel);
@@ -130,6 +146,12 @@ export default defineConfig(({ mode, command }) => {
           if (fs.existsSync(actualWorkerSrc)) {
             fs.copyFileSync(actualWorkerSrc, resolve(outDirPath, 'pdf.worker.min.mjs'));
             console.log(`Copied PDF.js worker to ${outDir}/pdf.worker.min.mjs`);
+          }
+
+          const decoderDest = resolve(outDirPath, 'wasm');
+          fs.mkdirSync(decoderDest, { recursive: true });
+          for (const name of pdfDecoders) {
+            fs.copyFileSync(resolve(decoderDir, name), resolve(decoderDest, name));
           }
 
           // Copy PDF.js cMaps + standard fonts for 100% offline rendering.

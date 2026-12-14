@@ -17,10 +17,29 @@ import { deduplicateRecentRecords } from './library-identity';
 import { needsRecovery } from './pdf-revision';
 import { canonicalizeFilePath } from '../utils/path';
 
+// Chromium rejects large inline IndexedDB records (~127 MiB). A Blob keeps
+// the payload outside the serialized metadata, in the same atomic record.
+type StoredSession = DocumentSession & { pdfBlob?: Blob };
+
+function storePdfBytes(session: DocumentSession, data: Uint8Array | Blob | undefined = session.fileData): StoredSession {
+  if (data instanceof Blob) return { ...session, fileData: undefined, pdfBlob: data };
+  if (data && data.byteLength > 64 * 1024 * 1024) {
+    const pdfBlob = new Blob([data as Uint8Array<ArrayBuffer>], { type: 'application/pdf' });
+    return { ...session, fileData: undefined, pdfBlob };
+  }
+  return { ...session, fileData: data };
+}
+
+async function restorePdfBytes(record: StoredSession): Promise<DocumentSession> {
+  if (!record.pdfBlob) return record;
+  const { pdfBlob, ...session } = record;
+  return { ...session, fileData: new Uint8Array(await pdfBlob.arrayBuffer()) };
+}
+
 interface VeditorDB extends DBSchema {
   documents: {
     key: string;
-    value: DocumentSession;
+    value: StoredSession;
   };
   recent: {
     key: string;
@@ -160,7 +179,7 @@ export async function openDocumentSession(name: string, fileData: Uint8Array, fo
         lastModifiedAt: Date.now()
       };
 
-      await db.put('documents', session);
+      await db.put('documents', storePdfBytes(session));
       await db.put('recent', {
         id,
         name,
@@ -241,7 +260,7 @@ export async function findExistingDocByPath(path: string): Promise<{
       : allDocs.find(d => canonicalizeFilePath(d.nativeFilePath) === targetKey);
 
     return {
-      session: applyStoredPosition(matchingDoc),
+      session: matchingDoc && applyStoredPosition(await restorePdfBytes(matchingDoc)),
       recent: matchingRecent
     };
   } catch (err) {
@@ -258,17 +277,20 @@ export async function getDocumentSessionByPath(path: string): Promise<DocumentSe
 export async function getDocumentSession(id: string): Promise<DocumentSession | undefined> {
   try {
     const db = await getDB();
-    return applyStoredPosition(await db.get('documents', id));
+    const record = await db.get('documents', id);
+    return record && applyStoredPosition(await restorePdfBytes(record));
   } catch (err) {
     console.warn('Could not get document from IndexedDB:', err);
     return undefined;
   }
 }
 
-export async function getAllDocumentSessions(): Promise<DocumentSession[]> {
+export async function getAllDocumentSessions(opts?: { metadataOnly?: boolean }): Promise<DocumentSession[]> {
   try {
     const db = await getDB();
-    return await db.getAll('documents');
+    const records = await db.getAll('documents');
+    if (opts?.metadataOnly) return records.map(({ pdfBlob, fileData, ...metadata }) => metadata);
+    return await Promise.all(records.map(restorePdfBytes));
   } catch (err) {
     console.warn('Could not list document sessions from IndexedDB:', err);
     return [];
@@ -292,21 +314,22 @@ export async function saveDocumentSession(
   return enqueueIdbWrite(async () => {
     try {
       const db = await getDB();
-      let fileData = session.fileData;
+      let fileData: Uint8Array | Blob | undefined = session.fileData;
       const existing = await db.get('documents', session.id).catch(() => undefined);
       const existingRecent = await db.get('recent', session.id).catch(() => undefined);
 
-      if (!opts?.includeBytes && existing?.fileData && existing.fileData.byteLength > 0) {
+      if (!opts?.includeBytes && (existing?.pdfBlob || existing?.fileData?.byteLength)) {
         // Autosave / metadata path: preserve already stored PDF bytes so annotation saves stay cheap.
-        fileData = existing.fileData;
+        fileData = existing.pdfBlob ?? existing.fileData;
       }
+      const byteLength = fileData instanceof Blob ? fileData.size : fileData?.byteLength;
       const resolvedNativeFilePath =
         session.nativeFilePath ?? existing?.nativeFilePath ?? existingRecent?.filePath;
       // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB;
       // openRecentById reloads bytes directly from `nativeFilePath`.
       const persistFileData =
         resolvedNativeFilePath && session.diskRevision && session.lastModifiedAt <= (session.lastSavedAt ?? 0) &&
-        fileData && fileData.byteLength > 40 * 1024 * 1024
+        byteLength && byteLength > 40 * 1024 * 1024
           ? new Uint8Array(0)
           : fileData;
 
@@ -321,15 +344,12 @@ export async function saveDocumentSession(
           ? existing.annotations
           : session.annotations;
 
-      const cleanSession: DocumentSession = {
+      const cleanSession = storePdfBytes({
         ...session,
         annotations: safeAnnotations,
         annotationsInitialized: initialized || Boolean(existing?.annotationsInitialized),
-        fileData: persistFileData,
         nativeFilePath: resolvedNativeFilePath
-      };
-      const tx = db.transaction(['documents', 'recent'], 'readwrite');
-      await tx.objectStore('documents').put(cleanSession);
+      }, persistFileData);
 
       const resolvedFolderId =
         opts?.folderId !== undefined
@@ -341,9 +361,9 @@ export async function saveDocumentSession(
       const resolvedFileSize =
         opts?.fileSize ??
         existingRecent?.fileSize ??
-        (fileData && fileData.byteLength > 0 ? fileData.byteLength : undefined);
+        (byteLength || undefined);
 
-      await tx.objectStore('recent').put({
+      const recent = {
         id: session.id,
         name: session.name,
         pageCount: session.pageCount,
@@ -356,8 +376,13 @@ export async function saveDocumentSession(
         order: existingRecent?.order,
         ...(resolvedRecentFilePath ? { filePath: resolvedRecentFilePath } : {}),
         ...(typeof resolvedFileSize === 'number' && resolvedFileSize > 0 ? { fileSize: resolvedFileSize } : {})
-      });
-      await tx.done;
+      };
+      const tx = db.transaction(['documents', 'recent'], 'readwrite');
+      await Promise.all([
+        tx.done,
+        tx.objectStore('documents').put(cleanSession),
+        tx.objectStore('recent').put(recent)
+      ]);
     } catch (err) {
       reportPersistenceFailure('Could not auto-save document to IndexedDB', err);
       if (opts?.rethrowOnError) {
@@ -568,7 +593,7 @@ export async function deleteDuplicateRecentIds(docIds: string[]): Promise<void> 
       const session = await documents.get(id);
       if (session && needsRecovery(session)) {
         // If a large file has no stored base, keep its session intact.
-        if (!session.fileData?.length) {
+        if (!session.fileData?.length && !session.pdfBlob?.size) {
           await recent.delete(id);
           continue;
         }

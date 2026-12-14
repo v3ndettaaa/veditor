@@ -7,6 +7,7 @@
  */
 
 import { PDFDocument } from 'pdf-lib';
+import { pdfResourceOptions } from '../core/pdf-assets';
 import type { CustomPdfTemplate } from '../core/types';
 
 export const MAX_PDF_TEMPLATE_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -120,6 +121,7 @@ export async function renderPdfTemplateThumbnail(
 
     loadingTask = pdfjsLib.getDocument({
       data: opts?.skipClone ? bytes : bytes.slice(0),
+      ...pdfResourceOptions(),
       useSystemFonts: true,
       verbosity: 0
     });

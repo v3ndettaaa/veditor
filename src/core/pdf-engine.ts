@@ -9,6 +9,7 @@ import { removeFormulaStreams } from './pdf-formula';
 import { importNativeAnnotations, stripImportedNativeAnnotations } from './native-annotations';
 import { Annotation, PageInfo, PDFBookmarkItem, PDFLinkItem, PenAnnotation, HighlighterAnnotation, StrokePoint, UserBookmarkItem } from './types';
 import { extensionApi } from '../utils/browser-compat';
+import { pdfResourceOptions, resolveAssetUrl } from './pdf-assets';
 import { isElectron } from './platform';
 import { store } from './store';
 import {
@@ -176,25 +177,6 @@ function blitPdfBitmap(
     }
   }
   return true;
-}
-
-function resolveAssetUrl(path: string): string {
-  try {
-    const extUrl = extensionApi.runtime.getURL(path);
-    if (extUrl && extUrl !== path) {
-      return extUrl;
-    }
-  } catch (_) {
-    // ignore
-  }
-  if (typeof window !== 'undefined' && window.location?.href) {
-    try {
-      return new URL(path || './', window.location.href).href;
-    } catch (_) {
-      // ignore
-    }
-  }
-  return path ? `./${path.replace(/^\.?\//, '')}` : './';
 }
 
 function resolveWorkerSrc(): string {
@@ -455,16 +437,11 @@ export class PDFEngine {
     }
 
     await ensurePdfWorkerReady();
-    const localBase = resolveAssetUrl('');
     const preHeavyByBytes = data.byteLength > 25 * 1024 * 1024;
     const loadingTask = pdfjsLib.getDocument({
       data: dataCopy,
       ...(password ? { password } : {}),
-      // Bundled locally (vite copies cmaps/ + standard_fonts/) so offline
-      // and extension CSP never hit the network on the critical path.
-      cMapUrl: `${localBase}cmaps/`,
-      cMapPacked: true,
-      standardFontDataUrl: `${localBase}standard_fonts/`,
+      ...pdfResourceOptions(),
       useSystemFonts: true,
       // Never set maxImageSize to a low finite limit (PDF.js deletes images exceeding maxImageSize,
       // causing blank pages). Instead use canvasMaxAreaInBytes so PDF.js ImageResizer safely
@@ -873,13 +850,10 @@ export class PDFEngine {
         doc = this._pdfDoc;
       } else {
         await ensurePdfWorkerReady();
-        const localBase = resolveAssetUrl('');
         loadingTask = pdfjsLib.getDocument({
           data: bytes.slice(0),
           ...(password ? { password } : {}),
-          cMapUrl: `${localBase}cmaps/`,
-          cMapPacked: true,
-          standardFontDataUrl: `${localBase}standard_fonts/`,
+          ...pdfResourceOptions(),
           verbosity: 0
         });
         doc = await loadingTask.promise;
