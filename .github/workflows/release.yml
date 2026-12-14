@@ -15,6 +15,11 @@ on:
         options:
           - all
           - electron-only
+          - macos-only
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: write
@@ -53,6 +58,7 @@ jobs:
 
   build-electron-linux:
     needs: prepare-release
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'electron-only' }}
     permissions:
       contents: write
     runs-on: ubuntu-22.04
@@ -131,23 +137,12 @@ jobs:
           printf '  - %s\n' "${ASSETS[@]}"
           gh release upload "$TAG" "${ASSETS[@]}" --clobber
 
-  build-tauri:
+  build-tauri-macos:
     needs: prepare-release
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'macos-only' }}
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
-          - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'
-          - platform: 'windows-latest'
-            args: ''
-
-    runs-on: ${{ matrix.platform }}
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -161,12 +156,12 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install frontend dependencies
         run: npm ci || npm install --legacy-peer-deps
 
-      - name: Build Tauri Desktop Application
+      - name: Build Tauri Desktop Application (Apple Silicon)
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -178,7 +173,57 @@ jobs:
           releaseBody: 'See the assets below to download and install veditor for Windows, macOS, Linux, Chrome & Firefox.'
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          args: '--target aarch64-apple-darwin'
+
+      - name: Build Tauri Desktop Application (Intel)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          NO_STRIP: "true"
+        with:
+          tagName: v__VERSION__
+          releaseName: 'veditor v__VERSION__'
+          releaseBody: 'See the assets below to download and install veditor for Windows, macOS, Linux, Chrome & Firefox.'
+          releaseDraft: false
+          prerelease: false
+          args: '--target x86_64-apple-darwin'
+
+  build-tauri-windows:
+    needs: prepare-release
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' }}
+    permissions:
+      contents: write
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: npm ci || npm install --legacy-peer-deps
+
+      - name: Build Tauri Desktop Application (Windows)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          NO_STRIP: "true"
+        with:
+          tagName: v__VERSION__
+          releaseName: 'veditor v__VERSION__'
+          releaseBody: 'See the assets below to download and install veditor for Windows, macOS, Linux, Chrome & Firefox.'
+          releaseDraft: false
+          prerelease: false
+          args: ''
 
   package-extensions:
     needs: prepare-release

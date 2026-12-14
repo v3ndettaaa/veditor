@@ -132,15 +132,35 @@ export class AnnotationEngine {
   private _darkModeOverride: boolean | null = null;
   private _latexImageCache: Map<string, HTMLImageElement> = new Map();
   private _latexRerasterizing: Set<string> = new Set();
+  private static readonly MAX_LATEX_IMAGE_CACHE = 96;
+
+  private setLatexCacheEntry(key: string, img: HTMLImageElement): void {
+    if (this._latexImageCache.has(key)) {
+      this._latexImageCache.delete(key);
+    }
+    this._latexImageCache.set(key, img);
+    while (this._latexImageCache.size > AnnotationEngine.MAX_LATEX_IMAGE_CACHE) {
+      const oldestKey = this._latexImageCache.keys().next().value;
+      if (!oldestKey) break;
+      const evicted = this._latexImageCache.get(oldestKey);
+      this._latexImageCache.delete(oldestKey);
+      if (evicted) evicted.src = '';
+    }
+  }
 
   public primeLatexImage(pngDataUrl: string): void {
-    if (!pngDataUrl || typeof Image === 'undefined' || this._latexImageCache.has(pngDataUrl)) return;
+    if (!pngDataUrl || typeof Image === 'undefined') return;
+    const existing = this._latexImageCache.get(pngDataUrl);
+    if (existing) {
+      this.setLatexCacheEntry(pngDataUrl, existing);
+      return;
+    }
     const img = new Image();
     img.onload = () => {
       window.app?.repaintAllRenderedAnnotations?.();
     };
     img.src = pngDataUrl;
-    this._latexImageCache.set(pngDataUrl, img);
+    this.setLatexCacheEntry(pngDataUrl, img);
   }
 
   public setEditingAnnotationId(id: string | null): void {
@@ -445,18 +465,15 @@ export class AnnotationEngine {
     const src = ann.pngDataUrl;
     if (src && typeof Image !== 'undefined') {
       let img = this._latexImageCache.get(src);
-      if (!img) {
+      if (img) {
+        this.setLatexCacheEntry(src, img);
+      } else {
         img = new Image();
         img.onload = () => {
           window.app?.repaintAllRenderedAnnotations?.();
         };
         img.src = src;
-        this._latexImageCache.set(src, img);
-        // Bound cache size cleanly
-        if (this._latexImageCache.size > 200) {
-          const firstKey = this._latexImageCache.keys().next().value;
-          if (firstKey) this._latexImageCache.delete(firstKey);
-        }
+        this.setLatexCacheEntry(src, img);
       }
 
       if (img.complete && img.naturalWidth > 0) {

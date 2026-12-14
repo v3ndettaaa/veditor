@@ -55,18 +55,36 @@ export const LINK_ICONS: readonly Exclude<LinkIconType, 'custom'>[] = [
   'bulb',
 ];
 
+const MAX_LINK_ICON_CACHE = 32;
 const customIconImageCache = new Map<string, HTMLImageElement>();
+
+function setCachedCustomIconImage(key: string, img: HTMLImageElement): void {
+  if (customIconImageCache.has(key)) {
+    customIconImageCache.delete(key);
+  }
+  customIconImageCache.set(key, img);
+  while (customIconImageCache.size > MAX_LINK_ICON_CACHE) {
+    const oldestKey = customIconImageCache.keys().next().value;
+    if (!oldestKey) break;
+    const evicted = customIconImageCache.get(oldestKey);
+    customIconImageCache.delete(oldestKey);
+    if (evicted) evicted.src = '';
+  }
+}
 
 function getCachedCustomIconImage(dataUrl: string): HTMLImageElement | null {
   if (!dataUrl || typeof Image === 'undefined') return null;
   const cached = customIconImageCache.get(dataUrl);
-  if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  if (cached) {
+    setCachedCustomIconImage(dataUrl, cached);
+    return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  }
   const img = new Image();
   img.onload = () => {
     window.app?.repaintAllRenderedAnnotations?.();
   };
   img.src = dataUrl;
-  customIconImageCache.set(dataUrl, img);
+  setCachedCustomIconImage(dataUrl, img);
   return img.complete && img.naturalWidth > 0 ? img : null;
 }
 

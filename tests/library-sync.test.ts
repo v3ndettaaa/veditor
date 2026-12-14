@@ -19,12 +19,17 @@ vi.mock('idb', () => ({
     async clear(storeName: string) {
       if (storeName === 'recent') mockRecentStore.clear();
     },
-    transaction(storeName: string) {
-      transactionCount++;
+    transaction(storeName: string, mode?: string) {
+      if (mode !== 'readonly') {
+        transactionCount++;
+      }
       return {
         store: {
           async put(val: any) {
             if (storeName === 'recent') mockRecentStore.set(val.id, val);
+          },
+          async openCursor() {
+            return null;
           }
         },
         done: Promise.resolve()

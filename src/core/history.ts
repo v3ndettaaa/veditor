@@ -6,6 +6,15 @@
 import { Annotation } from './types';
 import { store, type StoreChangeHint } from './store';
 import { PageSnapshot, applyPageSnapshot, notifyPageStructureChanged } from './page-ops';
+import {
+  clearAllUndoSpill,
+  createSpillId,
+  DEFAULT_UNDO_RAM_BUDGET_BYTES,
+  deleteUndoSpillForDoc,
+  deleteUndoSpillIds,
+  getUndoSpillBytes,
+  putUndoSpillBytes
+} from './undo-spill';
 
 export interface Command {
   id: string;
@@ -22,6 +31,185 @@ class HistoryManager {
   private _docHistories: Map<string, { undoStack: Command[]; redoStack: Command[] }> = new Map();
   private _currentDocId: string | null = null;
   private _changeListeners: Set<() => void> = new Set();
+  private _ramBudgetBytes: number = DEFAULT_UNDO_RAM_BUDGET_BYTES;
+  private _spillingRefs: WeakSet<Uint8Array> = new WeakSet();
+  private _prefetchingSpills: Set<string> = new Set();
+  private _enforcePromise: Promise<void> = Promise.resolve();
+
+  public setRamBudgetBytes(bytes: number): void {
+    this._ramBudgetBytes = Number.isFinite(bytes) ? Math.max(0, bytes) : DEFAULT_UNDO_RAM_BUDGET_BYTES;
+  }
+
+  public getRamBudgetBytes(): number {
+    return this._ramBudgetBytes;
+  }
+
+  private collectActiveBytesRefs(): Set<Uint8Array> {
+    const refs = new Set<Uint8Array>();
+    for (const doc of store.openDocuments.values()) {
+      if (doc.fileData) refs.add(doc.fileData);
+    }
+    if (store.activeDocument?.fileData) {
+      refs.add(store.activeDocument.fileData);
+    }
+    return refs;
+  }
+
+  private collectAllLiveSpillIds(): Set<string> {
+    const live = new Set<string>();
+    const addCmd = (cmd: Command) => {
+      if (cmd instanceof PageOpsCommand) {
+        for (const snap of cmd.getSnapshots()) {
+          if (snap.spillId) live.add(snap.spillId);
+        }
+      }
+    };
+    for (const cmd of this._undoStack) addCmd(cmd);
+    for (const cmd of this._redoStack) addCmd(cmd);
+    for (const [docId, entry] of this._docHistories) {
+      if (docId === this._currentDocId) continue;
+      for (const cmd of entry.undoStack) addCmd(cmd);
+      for (const cmd of entry.redoStack) addCmd(cmd);
+    }
+    return live;
+  }
+
+  private pruneUnusedSpills(droppedCommands: readonly Command[]): void {
+    if (droppedCommands.length === 0) return;
+    const droppedSpills = new Set<string>();
+    for (const cmd of droppedCommands) {
+      if (cmd instanceof PageOpsCommand) {
+        for (const snap of cmd.getSnapshots()) {
+          if (snap.spillId) droppedSpills.add(snap.spillId);
+        }
+      }
+    }
+    if (droppedSpills.size === 0) return;
+    const live = this.collectAllLiveSpillIds();
+    const orphans: string[] = [];
+    for (const id of droppedSpills) {
+      if (!live.has(id)) orphans.push(id);
+    }
+    if (orphans.length > 0) {
+      void deleteUndoSpillIds(orphans);
+    }
+  }
+
+  private prefetchNearTop(): void {
+    const candidates: PageSnapshot[] = [];
+    const topUndo = this._undoStack[this._undoStack.length - 1];
+    if (topUndo instanceof PageOpsCommand) {
+      candidates.push(topUndo.getSnapshots()[0]);
+    }
+    const topRedo = this._redoStack[this._redoStack.length - 1];
+    if (topRedo instanceof PageOpsCommand) {
+      candidates.push(topRedo.getSnapshots()[1]);
+    }
+    for (const snap of candidates) {
+      if (snap.bytes !== undefined || !snap.spillId) continue;
+      const spillId = snap.spillId;
+      if (this._prefetchingSpills.has(spillId)) continue;
+      this._prefetchingSpills.add(spillId);
+      void getUndoSpillBytes(spillId)
+        .then((restored) => {
+          if (restored && snap.bytes === undefined && snap.spillId === spillId) {
+            snap.bytes = restored;
+          }
+        })
+        .finally(() => {
+          this._prefetchingSpills.delete(spillId);
+        });
+    }
+  }
+
+  public scheduleMemoryEnforce(): void {
+    this._enforcePromise = this._enforcePromise
+      .catch(() => {})
+      .then(() => this.enforceMemoryBudget());
+  }
+
+  public async enforceMemoryBudget(): Promise<void> {
+    const activeRefs = this.collectActiveBytesRefs();
+    const byBuffer = new Map<Uint8Array, { bytes: Uint8Array; docId: string; snapshots: PageSnapshot[] }>();
+
+    const recordCommand = (cmd: Command, docId: string) => {
+      if (!(cmd instanceof PageOpsCommand)) return;
+      const [before, after] = cmd.getSnapshots();
+      for (const snap of [after, before]) {
+        const bytes = snap.bytes;
+        if (!bytes || activeRefs.has(bytes)) continue;
+        let entry = byBuffer.get(bytes);
+        if (!entry) {
+          entry = { bytes, docId, snapshots: [] };
+          byBuffer.set(bytes, entry);
+        }
+        entry.snapshots.push(snap);
+      }
+    };
+
+    const currentId = this._currentDocId || store.activeDocument?.id || 'doc';
+    for (let i = this._undoStack.length - 1; i >= 0; i--) {
+      recordCommand(this._undoStack[i], currentId);
+    }
+    for (let i = this._redoStack.length - 1; i >= 0; i--) {
+      recordCommand(this._redoStack[i], currentId);
+    }
+    for (const [docId, entry] of this._docHistories) {
+      if (docId === this._currentDocId) continue;
+      for (let i = entry.undoStack.length - 1; i >= 0; i--) {
+        recordCommand(entry.undoStack[i], docId);
+      }
+      for (let i = entry.redoStack.length - 1; i >= 0; i--) {
+        recordCommand(entry.redoStack[i], docId);
+      }
+    }
+
+    let runningBytes = 0;
+    const toSpill: Array<{ bytes: Uint8Array; docId: string; snapshots: PageSnapshot[] }> = [];
+    for (const entry of byBuffer.values()) {
+      runningBytes += entry.bytes.byteLength;
+      if (runningBytes > this._ramBudgetBytes) {
+        toSpill.push(entry);
+      }
+    }
+
+    // Spill oldest excess buffers first so newest ones stay warm in RAM.
+    for (let i = toSpill.length - 1; i >= 0; i--) {
+      const entry = toSpill[i];
+      if (this._spillingRefs.has(entry.bytes)) continue;
+      if (this.collectActiveBytesRefs().has(entry.bytes)) continue;
+
+      this._spillingRefs.add(entry.bytes);
+      try {
+        const existingSpillId = entry.snapshots.find((s) => typeof s.spillId === 'string' && s.spillId)?.spillId;
+        const spillId = existingSpillId || createSpillId(entry.docId);
+        const ok = existingSpillId ? true : await putUndoSpillBytes(spillId, entry.docId, entry.bytes);
+        if (!ok) continue;
+
+        if (this.collectActiveBytesRefs().has(entry.bytes)) {
+          continue;
+        }
+        const docStillTracked =
+          this._docHistories.has(entry.docId) ||
+          this._currentDocId === entry.docId ||
+          store.activeDocument?.id === entry.docId;
+        if (!docStillTracked) {
+          void deleteUndoSpillIds([spillId]);
+          continue;
+        }
+
+        for (const snap of entry.snapshots) {
+          if (snap.bytes === entry.bytes) {
+            snap.spillId = spillId;
+            snap.byteLength = entry.bytes.byteLength;
+            snap.bytes = undefined;
+          }
+        }
+      } finally {
+        this._spillingRefs.delete(entry.bytes);
+      }
+    }
+  }
 
   public onChange(listener: () => void): () => void {
     this._changeListeners.add(listener);
@@ -69,6 +257,7 @@ class HistoryManager {
       this._redoStack = [];
       this._currentDocId = null;
     }
+    void deleteUndoSpillForDoc(docId);
   }
 
   public execute(command: Command, hint?: StoreChangeHint) {
@@ -84,10 +273,12 @@ class HistoryManager {
    * frame, which piled up hundreds of entries and lagged the whole extension.
    */
   public pushCommitted(command: Command, hint?: StoreChangeHint) {
+    const dropped: Command[] = [...this._redoStack];
     this._undoStack.push(command);
     this._redoStack = []; // Clear redo stack on new action
     if (this._undoStack.length > this._maxStackSize) {
-      this._undoStack.shift();
+      const shifted = this._undoStack.shift();
+      if (shifted) dropped.push(shifted);
     }
     if (this._currentDocId) {
       this._docHistories.set(this._currentDocId, {
@@ -95,6 +286,8 @@ class HistoryManager {
         redoStack: [...this._redoStack]
       });
     }
+    this.pruneUnusedSpills(dropped);
+    this.scheduleMemoryEnforce();
     this.notifyChanged();
     store.notify(hint);
   }
@@ -110,6 +303,8 @@ class HistoryManager {
         redoStack: [...this._redoStack]
       });
     }
+    this.prefetchNearTop();
+    this.scheduleMemoryEnforce();
     this.notifyChanged();
     store.notify();
     return true;
@@ -126,6 +321,8 @@ class HistoryManager {
         redoStack: [...this._redoStack]
       });
     }
+    this.prefetchNearTop();
+    this.scheduleMemoryEnforce();
     this.notifyChanged();
     store.notify();
     return true;
@@ -153,6 +350,8 @@ class HistoryManager {
     this._redoStack = [];
     this._docHistories.clear();
     this._currentDocId = null;
+    this._prefetchingSpills.clear();
+    void clearAllUndoSpill();
   }
 }
 
@@ -401,6 +600,8 @@ export class ModifyAnnotationCommand implements Command {
  * and `applyPageSnapshot` is the single place that knows how to install one.
  */
 export class PageOpsCommand implements Command {
+  private static _restoreSeq = 0;
+
   id: string = Math.random().toString(36).substring(2, 9);
   description: string;
   timestamp: number = Date.now();
@@ -414,6 +615,10 @@ export class PageOpsCommand implements Command {
     this.description = description;
   }
 
+  public getSnapshots(): [PageSnapshot, PageSnapshot] {
+    return [this._before, this._after];
+  }
+
   execute(): void {
     this.apply(this._after);
   }
@@ -425,6 +630,7 @@ export class PageOpsCommand implements Command {
   private apply(snapshot: PageSnapshot): void {
     const doc = store.activeDocument;
     if (!doc) return;
+    const seq = ++PageOpsCommand._restoreSeq;
     applyPageSnapshot(doc, store.pageRotations, snapshot);
     store.setActivePageIndex(doc.activePageIndex);
     // Page indices are document-scoped: an index selected before the op may
@@ -432,6 +638,23 @@ export class PageOpsCommand implements Command {
     store.setSelectedPageIndices(
       [...store.selectedPageIndices].filter(i => i < doc.pageCount)
     );
-    notifyPageStructureChanged(doc);
+    if (snapshot.bytes !== undefined || !snapshot.spillId) {
+      notifyPageStructureChanged(doc);
+      return;
+    }
+
+    const targetDocId = doc.id;
+    const spillId = snapshot.spillId;
+    void getUndoSpillBytes(spillId).then((restoredBytes) => {
+      if (!restoredBytes) return;
+      snapshot.bytes = restoredBytes;
+      if (seq !== PageOpsCommand._restoreSeq) return;
+      const liveDoc = store.activeDocument;
+      if (!liveDoc || liveDoc.id !== targetDocId) return;
+      liveDoc.fileData = restoredBytes;
+      notifyPageStructureChanged(liveDoc);
+      store.notify();
+      history.scheduleMemoryEnforce();
+    });
   }
 }

@@ -154,6 +154,21 @@ export class StampTool {
   /** Cache decoded images so repeated paints don't re-trigger a network load. */
   private _imageCache: Map<string, HTMLImageElement> = new Map();
   private _onImageLoadCallbacks: Set<() => void> = new Set();
+  private static readonly MAX_STAMP_IMAGE_CACHE = 64;
+
+  private setCachedImage(src: string, img: HTMLImageElement): void {
+    if (this._imageCache.has(src)) {
+      this._imageCache.delete(src);
+    }
+    this._imageCache.set(src, img);
+    while (this._imageCache.size > StampTool.MAX_STAMP_IMAGE_CACHE) {
+      const oldestKey = this._imageCache.keys().next().value;
+      if (!oldestKey) break;
+      const evicted = this._imageCache.get(oldestKey);
+      this._imageCache.delete(oldestKey);
+      if (evicted) evicted.src = '';
+    }
+  }
 
   /** Subscribes to async image decode completions so canvases repaint promptly. */
   public onImageLoaded(cb: () => void): () => void {
@@ -167,17 +182,19 @@ export class StampTool {
    * waiting for a second decode of the same data URL.
    */
   public primeImage(src: string, img: HTMLImageElement): void {
-    if (img.complete && img.naturalWidth > 0) this._imageCache.set(src, img);
+    if (img.complete && img.naturalWidth > 0) this.setCachedImage(src, img);
   }
   private getImage(src: string): HTMLImageElement {
     let img = this._imageCache.get(src);
-    if (!img) {
+    if (img) {
+      this.setCachedImage(src, img);
+    } else {
       img = new Image();
       img.onload = () => {
         for (const cb of this._onImageLoadCallbacks) cb();
       };
       img.src = src;
-      this._imageCache.set(src, img);
+      this.setCachedImage(src, img);
     }
     return img;
   }

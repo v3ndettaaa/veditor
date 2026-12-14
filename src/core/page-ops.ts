@@ -30,6 +30,8 @@ export type PageIndexMap = Map<number, number>;
 /** Everything a page operation can change, in a form that can be restored. */
 export interface PageSnapshot {
   bytes: Uint8Array | undefined;
+  spillId?: string;
+  byteLength?: number;
   pages: PageInfo[];
   pageCount: number;
   annotations: Record<number, Annotation[]>;
@@ -549,6 +551,7 @@ export function capturePageSnapshot(
     // here would cost a full document-sized allocation per snapshot, twice per
     // page op, for up to 150 undo levels.
     bytes: !opts?.omitBytes ? doc.fileData : undefined,
+    byteLength: !opts?.omitBytes ? doc.fileData?.byteLength : undefined,
     pages: doc.pages.map(p => ({ ...p })),
     pageCount: doc.pageCount,
     annotations: clone(doc.annotations ?? {}),
@@ -567,7 +570,7 @@ export function applyPageSnapshot(
   rotations: Record<number, number>,
   snapshot: PageSnapshot
 ): void {
-  if (snapshot.bytes !== undefined) doc.fileData = new Uint8Array(snapshot.bytes);
+  if (snapshot.bytes !== undefined) doc.fileData = snapshot.bytes;
   doc.pages = snapshot.pages.map(p => ({ ...p }));
   doc.pageCount = snapshot.pageCount;
   doc.annotations = clone(snapshot.annotations);
@@ -616,7 +619,7 @@ export function applyPageBytesResult(
   result: PageBytesResult,
   map: PageIndexMap
 ): void {
-  doc.fileData = new Uint8Array(result.bytes);
+  doc.fileData = result.bytes;
   doc.pages = result.pages.map(p => ({ ...p }));
   doc.pageCount = result.pageCount;
   applyRecordMap(doc, rotations, map);

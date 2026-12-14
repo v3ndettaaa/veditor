@@ -82,6 +82,21 @@ export class SignatureTool {
 
   private _pngCache: Map<string, HTMLImageElement> = new Map();
   private _onImageLoadCallbacks: Set<() => void> = new Set();
+  private static readonly MAX_SIGNATURE_IMAGE_CACHE = 32;
+
+  private setCachedPng(src: string, img: HTMLImageElement): void {
+    if (this._pngCache.has(src)) {
+      this._pngCache.delete(src);
+    }
+    this._pngCache.set(src, img);
+    while (this._pngCache.size > SignatureTool.MAX_SIGNATURE_IMAGE_CACHE) {
+      const oldestKey = this._pngCache.keys().next().value;
+      if (!oldestKey) break;
+      const evicted = this._pngCache.get(oldestKey);
+      this._pngCache.delete(oldestKey);
+      if (evicted) evicted.src = '';
+    }
+  }
 
   public onImageLoaded(cb: () => void): () => void {
     this._onImageLoadCallbacks.add(cb);
@@ -90,13 +105,15 @@ export class SignatureTool {
 
   private getPngImage(src: string): HTMLImageElement {
     let img = this._pngCache.get(src);
-    if (!img) {
+    if (img) {
+      this.setCachedPng(src, img);
+    } else {
       img = new Image();
       img.onload = () => {
         for (const cb of this._onImageLoadCallbacks) cb();
       };
       img.src = src;
-      this._pngCache.set(src, img);
+      this.setCachedPng(src, img);
     }
     return img;
   }

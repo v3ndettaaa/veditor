@@ -104,6 +104,7 @@ import {
 } from './ui/cursor';
 import { showUnsavedCloseDialog } from './ui/components/app-dialog';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
+import { clearAllUndoSpill } from './core/undo-spill';
 import { stampTool } from './annotations/tools/stamp';
 import { signatureTool } from './annotations/tools/signature';
 import { textTool } from './annotations/tools/text';
@@ -361,6 +362,7 @@ class VeditorApp {
     //    preventDefault() themselves; this is just the fallback for every
     //    other surface (empty chrome, header, body) that doesn't.
     document.addEventListener('contextmenu', (e) => e.preventDefault());
+    void clearAllUndoSpill();
     installCustomColorPickerInterceptor();
     void preloadBundledPersianFonts().then(() => {
       this.repaintAllRenderedAnnotations();
