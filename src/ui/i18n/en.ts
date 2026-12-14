@@ -229,5 +229,14 @@ export const en = {
     custom: 'Custom',
     cancel: 'Cancel',
     save: 'Save'
+  },
+  starPrompt: {
+    badge: 'Open Source',
+    title: 'Enjoying VEditor?',
+    body: 'VEditor is built with care and shared for free. If it has improved your reading or note-taking workflow, a quick star on GitHub means a lot and helps others discover it.',
+    starCta: 'Star on GitHub',
+    later: 'Maybe later',
+    dismiss: 'Don’t ask again',
+    thanksToast: 'Thank you for supporting VEditor! ★'
   }
 };

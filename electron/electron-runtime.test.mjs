@@ -716,6 +716,16 @@ test('Electron main process avoids unpackaged chokidar, guards stdio EPIPE, and 
   assert.match(electronMain, /if\s*\(!folderPath\)\s*\{\s*return\s*\{\s*ok:\s*true\s*\};\s*\}/);
 });
 
+test('Electron main process recovers from renderer crashes and caps MSAA at 8x', () => {
+  const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
+  assert.match(electronMain, /canvas-msaa-sample-count',\s*'8'/);
+  assert.match(electronMain, /gpu-rasterization-msaa-sample-count',\s*'8'/);
+  assert.doesNotMatch(electronMain, /canvas-msaa-sample-count',\s*'16'/);
+  assert.match(electronMain, /on\('render-process-gone'/);
+  assert.match(electronMain, /on\('child-process-gone'/);
+  assert.match(electronMain, /loadURL\('app:\/\/veditor\/index\.html'\)/);
+});
+
 
 
 

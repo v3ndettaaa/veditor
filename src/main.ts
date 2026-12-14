@@ -42,9 +42,17 @@ import { SnapshotController } from './ui/components/snapshot-tool';
 import { AnnotationContextMenu } from './ui/components/context-menu';
 import { installCustomColorPickerInterceptor } from './ui/components/color-picker';
 import { showToast } from './ui/components/toast';
+import { showGitHubStarPrompt } from './ui/components/github-star-prompt';
+import {
+  loadStarPromptState,
+  recordStarPromptDocOpened,
+  recordStarPromptInteraction,
+  recordStarPromptUsage,
+  shouldShowStarPrompt
+} from './core/github-star-prompt';
 import { updateNotificationController } from './ui/components/update-banner';
 import { resolveNativeOpen, reconcileAnnotations } from './io/pdf-revision';
-import { waitForPendingAutoSave, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, setPersistenceErrorHandler, getRecentDocuments } from './io/storage';
+import { waitForPendingAutoSave, hasPendingAutoSave, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, setPersistenceErrorHandler, getRecentDocument, getRecentDocuments } from './io/storage';
 import { stopBackgroundThumbnailQueue } from './io/library-sync';
 import { canonicalizeFilePath } from './utils/path';
 import {
@@ -207,8 +215,13 @@ class VeditorApp {
   private _lastFastScrollTime = 0;
   private _isFastScrolling: boolean = false;
   private _fastScrollStreak: number = 0;
+  private _slowScrollStreak: number = 0;
   private _isScrollingActive: boolean = false;
   private _scrollIdleTimer: number | null = null;
+  private _scrollMountRafId: number | null = null;
+  private _suppressChunkUpdateInRender: boolean = false;
+  private _starPromptTimerId: number | null = null;
+  private _lastStarInteractionAt: number = 0;
   private _annotBaseSyncTimer: number | null = null;
   private _pendingBaseAnnotSyncPages: Set<number> = new Set();
   private _lastScrollTop: number = 0;
@@ -679,7 +692,15 @@ class VeditorApp {
     //    history-backed edit, and flush when the tab hides or unloads.
     setAutoSavePausePredicate(() => pointerHandler.isPointerDown);
     setAutoSaveDiskWriter((doc) => autoSaveDocumentToDisk(doc));
-    history.onChange(() => triggerAutoSave());
+    history.onChange(() => {
+      triggerAutoSave();
+      const now = Date.now();
+      if (now - this._lastStarInteractionAt >= 5000) {
+        this._lastStarInteractionAt = now;
+        recordStarPromptInteraction();
+      }
+    });
+    this.startStarPromptTracker();
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
         void flushAutoSave();
@@ -820,29 +841,90 @@ class VeditorApp {
     void this._landingPage.render();
   }
 
+  private waitForNextPaint(): Promise<void> {
+    return new Promise((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => window.setTimeout(resolve, 0));
+      } else {
+        window.setTimeout(resolve, 0);
+      }
+    });
+  }
+
+  private startStarPromptTracker(): void {
+    if (this._starPromptTimerId !== null) return;
+    this._starPromptTimerId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      recordStarPromptUsage(15_000);
+      this.maybeShowGitHubStarPrompt();
+    }, 15_000);
+  }
+
+  private maybeShowGitHubStarPrompt(): void {
+    if (!shouldShowStarPrompt(loadStarPromptState())) return;
+    if (
+      pointerHandler.isPointerDown ||
+      this._isZoomGestureActive ||
+      this._isScrollingActive ||
+      this._isFastScrolling ||
+      this._handPan
+    ) {
+      return;
+    }
+    const loadingOverlay = document.getElementById('pdf-loading-overlay');
+    if (loadingOverlay && !loadingOverlay.classList.contains('is-hidden')) {
+      return;
+    }
+    if (document.querySelector('.modal-overlay, .inline-text-editor, .sticky-note-editor')) {
+      return;
+    }
+    void showGitHubStarPrompt();
+  }
+
   private async openRecentById(docId: string): Promise<void> {
     if (store.openDocuments.has(docId)) {
       await this.handleAlreadyOpenDocument(docId);
       return;
     }
 
-    await waitForPendingAutoSave();
-    await flushPendingSessionSave();
-    const session = await getDocumentSession(docId);
-    const recentDoc = (await getRecentDocuments()).find(d => d.id === docId);
-    const diskPath = recentDoc?.filePath || session?.nativeFilePath;
-    if (diskPath && isDesktop()) {
-      await this.openNativeFile(diskPath);
+    const recentDoc = await getRecentDocument(docId);
+    if (recentDoc?.filePath && isDesktop()) {
+      await this.openNativeFile(recentDoc.filePath);
       return;
+    }
+
+    const isFa = store.appSettings.language === 'fa';
+    this.showPdfLoading(
+      recentDoc?.name || 'Document.pdf',
+      isFa ? 'در حال خواندن فایل از حافظه…' : 'Loading PDF from library…',
+      10,
+      '1 / 3'
+    );
+    await this.waitForNextPaint();
+
+    let session: DocumentSession | undefined;
+    try {
+      await waitForPendingAutoSave();
+      await flushPendingSessionSave();
+      session = await getDocumentSession(docId);
+      const diskPath = recentDoc?.filePath || session?.nativeFilePath;
+      if (diskPath && isDesktop()) {
+        await this.openNativeFile(diskPath);
+        return;
+      }
+    } catch (err) {
+      this.hidePdfLoading();
+      throw err;
     }
     const fileBytes = session?.fileData;
     if (!fileBytes || fileBytes.byteLength < 8) {
+      this.hidePdfLoading();
       showToast(tr('PDF is unavailable', 'فایل PDF در دسترس نیست'), 'error');
       void this._landingPage?.render();
       return;
     }
 
-    const rawName = session?.name || recentDoc?.name || (diskPath ? diskPath.split(/[\\/]/).pop() : undefined) || 'Document.pdf';
+    const rawName = session?.name || recentDoc?.name || 'Document.pdf';
     const docName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
     const notebook = session?.notebook || recentDoc?.notebook;
     const targetFolderId = recentDoc?.folderId || null;
@@ -866,7 +948,7 @@ class VeditorApp {
         formValues: session?.formValues,
         fromLibrary: true
       },
-      diskPath,
+      undefined,
       targetFolderId
     );
 
@@ -1109,8 +1191,22 @@ class VeditorApp {
         });
         if (handle) {
           const file = await handle.getFile();
-          const bytes = new Uint8Array(await file.arrayBuffer());
           (document.getElementById('close-add-tab-btn') as HTMLButtonElement | null)?.click();
+          const isFa = store.appSettings.language === 'fa';
+          this.showPdfLoading(
+            file.name,
+            isFa ? 'در حال خواندن فایل پی‌دی‌اف…' : 'Reading PDF file…',
+            12,
+            '1 / 3'
+          );
+          await this.waitForNextPaint();
+          let bytes: Uint8Array;
+          try {
+            bytes = new Uint8Array(await file.arrayBuffer());
+          } catch (readErr) {
+            this.hidePdfLoading();
+            throw readErr;
+          }
           const docId = await this.loadPDF(
             file.name,
             bytes,
@@ -1166,50 +1262,68 @@ class VeditorApp {
   ): Promise<string | null> {
     for (const doc of store.openDocuments.values()) {
       if (!doc.readOnly && canonicalizeFilePath(doc.nativeFilePath) === canonTarget && canonTarget) {
+        this.hidePdfLoading();
         await this.handleAlreadyOpenDocument(doc.id);
         return doc.id;
       }
     }
-    await waitForPendingAutoSave();
-    await flushPendingSessionSave();
-    const { session: stored, recent: existingRecent } = await findExistingDocByPath(path);
-    // Picker bytes may predate a save that finished while this open was queued.
-    const disk = stored ? await nativeReadFile(path) : preloadedBytes ?? await nativeReadFile(path);
-    const { bytes, resume: existing, recovery, revision } = await resolveNativeOpen(disk, stored);
-    if (recovery) {
-      const label = tr('Recovered', 'بازیابی‌شده');
-      await saveDocumentSession({
-        ...recovery, id: createDocumentId(), name: `${label} - ${recovery.name}`,
-      }, { includeBytes: true, rethrowOnError: true });
-    }
     const name = path.split(/[\\/]/).pop() || 'document.pdf';
-    const resolvedDocId = stored?.id ?? existingRecent?.id;
-    const resolvedFolderId = targetFolderId !== undefined ? targetFolderId : (existingRecent?.folderId ?? null);
-    const loadedId = await this.loadPDF(
-      name, bytes, resolvedDocId, existing?.notebook ?? (!stored ? existingRecent?.notebook : undefined),
-      {
-        diskRevision: revision,
-        activePageIndex: existing?.activePageIndex,
-        savedScrollTop: existing?.savedScrollTop,
-        savedScrollLeft: existing?.savedScrollLeft,
-        annotations: existing?.annotations,
-        annotationsInitialized: existing?.annotationsInitialized,
-        importedAnnotationIds: existing?.importedAnnotationIds,
-        userBookmarks: existing?.userBookmarks,
-        formValues: existing?.formValues,
-        lastModifiedAt: existing?.lastModifiedAt,
-        lastSavedAt: existing?.lastSavedAt,
-        fromLibrary: Boolean(resolvedDocId)
-      }, path, resolvedFolderId
+    const isFa = store.appSettings.language === 'fa';
+    this.showPdfLoading(
+      name,
+      isFa ? 'در حال خواندن فایل پی‌دی‌اف…' : 'Reading PDF file…',
+      12,
+      '1 / 3'
     );
-    if (recovery) {
-      showToast(tr('The PDF changed. Previous notes are in a separate Recovered library entry.',
-        'فایل تغییر کرده است. یادداشت‌های قبلی در کتابخانه با عنوان «بازیابی‌شده» نگه داشته شدند.'), 'info');
-    } else if (!disk) {
-      showToast(tr('Opened cached copy. Use Save As to save elsewhere.',
-        'نسخه محلی باز شد. برای ذخیره در مسیر دیگری از «ذخیره با نام دیگر» استفاده کنید.'), 'info');
+    await this.waitForNextPaint();
+    try {
+      const hadPendingSave = hasPendingAutoSave();
+      await waitForPendingAutoSave();
+      await flushPendingSessionSave();
+      const { session: stored, recent: existingRecent } = await findExistingDocByPath(path, { omitCleanPdfBytes: true });
+      const disk = preloadedBytes && !hadPendingSave ? preloadedBytes : await nativeReadFile(path);
+      let effectiveStored = stored;
+      if (!disk && stored && (!stored.fileData || stored.fileData.byteLength === 0)) {
+        effectiveStored = (await getDocumentSession(stored.id)) ?? stored;
+      }
+      const { bytes, resume: existing, recovery, revision } = await resolveNativeOpen(disk, effectiveStored);
+      if (recovery) {
+        const label = tr('Recovered', 'بازیابی‌شده');
+        await saveDocumentSession({
+          ...recovery, id: createDocumentId(), name: `${label} - ${recovery.name}`,
+        }, { includeBytes: true, rethrowOnError: true });
+      }
+      const resolvedDocId = effectiveStored?.id ?? existingRecent?.id;
+      const resolvedFolderId = targetFolderId !== undefined ? targetFolderId : (existingRecent?.folderId ?? null);
+      const loadedId = await this.loadPDF(
+        name, bytes, resolvedDocId, existing?.notebook ?? (!effectiveStored ? existingRecent?.notebook : undefined),
+        {
+          diskRevision: revision,
+          activePageIndex: existing?.activePageIndex,
+          savedScrollTop: existing?.savedScrollTop,
+          savedScrollLeft: existing?.savedScrollLeft,
+          annotations: existing?.annotations,
+          annotationsInitialized: existing?.annotationsInitialized,
+          importedAnnotationIds: existing?.importedAnnotationIds,
+          userBookmarks: existing?.userBookmarks,
+          formValues: existing?.formValues,
+          lastModifiedAt: existing?.lastModifiedAt,
+          lastSavedAt: existing?.lastSavedAt,
+          fromLibrary: Boolean(resolvedDocId)
+        }, path, resolvedFolderId
+      );
+      if (recovery) {
+        showToast(tr('The PDF changed. Previous notes are in a separate Recovered library entry.',
+          'فایل تغییر کرده است. یادداشت‌های قبلی در کتابخانه با عنوان «بازیابی‌شده» نگه داشته شدند.'), 'info');
+      } else if (!disk) {
+        showToast(tr('Opened cached copy. Use Save As to save elsewhere.',
+          'نسخه محلی باز شد. برای ذخیره در مسیر دیگری از «ذخیره با نام دیگر» استفاده کنید.'), 'info');
+      }
+      return loadedId;
+    } catch (err) {
+      this.hidePdfLoading();
+      throw err;
     }
-    return loadedId;
   }
 
   private setupFileHandling() {
@@ -1218,19 +1332,32 @@ class VeditorApp {
       this._pendingImportFolderId = null;
       if (this._fileInput.files && this._fileInput.files[0]) {
         const file = this._fileInput.files[0];
-        const bytes = new Uint8Array(await file.arrayBuffer());
         // A pick from the add-tab landing dismisses it via its own closer
         // (keeps the Escape listener cleanup intact).
         (document.getElementById('close-add-tab-btn') as HTMLButtonElement | null)?.click();
-        await this.loadPDF(
+        const isFa = store.appSettings.language === 'fa';
+        this.showPdfLoading(
           file.name,
-          bytes,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          targetFolderId
+          isFa ? 'در حال خواندن فایل پی‌دی‌اف…' : 'Reading PDF file…',
+          12,
+          '1 / 3'
         );
+        await this.waitForNextPaint();
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          await this.loadPDF(
+            file.name,
+            bytes,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            targetFolderId
+          );
+        } catch (err: any) {
+          this.hidePdfLoading();
+          showToast(`Error opening PDF: ${err?.message || err}`, 'error');
+        }
       }
       // Reset so picking the same file twice still fires change.
       this._fileInput.value = '';
@@ -1272,7 +1399,22 @@ class VeditorApp {
       if (e.dataTransfer?.files && e.dataTransfer.files[0]) {
         const file = e.dataTransfer.files[0];
         if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          const isFa = store.appSettings.language === 'fa';
+          this.showPdfLoading(
+            file.name,
+            isFa ? 'در حال خواندن فایل پی‌دی‌اف…' : 'Reading PDF file…',
+            12,
+            '1 / 3'
+          );
+          await this.waitForNextPaint();
+          let bytes: Uint8Array;
+          try {
+            bytes = new Uint8Array(await file.arrayBuffer());
+          } catch (readErr: any) {
+            this.hidePdfLoading();
+            showToast(`Error opening PDF: ${readErr?.message || readErr}`, 'error');
+            return;
+          }
           const droppedPath = getNativePathForDroppedFile(file);
           const docId = droppedPath
             ? await this.openNativeFile(droppedPath, bytes)
@@ -1384,6 +1526,7 @@ class VeditorApp {
           '1 / 3'
         );
         showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
+        await this.waitForNextPaint();
       }
 
       const isReadOnly = Boolean(initialState?.readOnly);
@@ -1578,6 +1721,7 @@ class VeditorApp {
           : `${bidiIsolate(name)} loaded (${pageCount} pages)`,
         'success'
       );
+      recordStarPromptDocOpened();
       return docId;
     } catch (err: any) {
       store.endDocSwitch();
@@ -1708,6 +1852,10 @@ class VeditorApp {
 
   private clearRenderedPages() {
     this._visibleRenderGen++;
+    if (this._scrollMountRafId !== null) {
+      window.cancelAnimationFrame(this._scrollMountRafId);
+      this._scrollMountRafId = null;
+    }
     if (this._annotBaseSyncTimer !== null) {
       window.clearTimeout(this._annotBaseSyncTimer);
       this._annotBaseSyncTimer = null;
@@ -2693,11 +2841,16 @@ class VeditorApp {
         gestureScrollLeft,
         gestureScrollTop
       );
-      viewportManager.commitZoomAtContentPoint(
-        target.finalZoom,
-        { x: target.baseContentX, y: target.baseContentY },
-        lastFocal
-      );
+      this._suppressChunkUpdateInRender = true;
+      try {
+        viewportManager.commitZoomAtContentPoint(
+          target.finalZoom,
+          { x: target.baseContentX, y: target.baseContentY },
+          lastFocal
+        );
+      } finally {
+        this._suppressChunkUpdateInRender = false;
+      }
     } else {
       viewportManager.handleScroll(true);
     }
@@ -2712,7 +2865,7 @@ class VeditorApp {
     this.updateCanvasCursors();
     this.updateVisiblePageChunks(true, true);
     if (isElectron() && store.activeDocument) {
-      this.scheduleScratchpadPrewarm(store.activePageIndex, 0);
+      this.scheduleScratchpadPrewarm(store.activePageIndex, 180);
     }
   }
 
@@ -2786,7 +2939,7 @@ class VeditorApp {
     layout: { top: number; left: number; width: number; height: number }
   ): { x: number; y: number; width: number; height: number } | null {
     if (!this._scrollContainer) return null;
-    const pad = 192;
+    const pad = 256;
     const pageW = Math.max(1, Math.ceil(layout.width));
     const pageH = Math.max(1, Math.ceil(layout.height));
 
@@ -3764,6 +3917,14 @@ class VeditorApp {
       if (this._isZoomGestureActive) {
         this.commitZoomPreview();
       }
+      pdfEngine.noteUserScrolling(140);
+      if (store.zoom > 2.2) {
+        pdfEngine.deferDisplayRendering();
+      }
+      if (this._scratchPrewarmTimer !== null) {
+        window.clearTimeout(this._scratchPrewarmTimer);
+        this._scratchPrewarmTimer = null;
+      }
       const doc = store.activeDocument;
       if (
         store.viewMode === 'single' &&
@@ -4065,6 +4226,7 @@ class VeditorApp {
             this._scrollIdleTimer = null;
             this._isScrollingActive = false;
             this._fastScrollStreak = 0;
+            this._slowScrollStreak = 0;
             this._isFastScrolling = false;
             if (this._scrollContainer.dataset.kineticScrolling === '1') return;
             if (store.activeDocument && !store.isDocSwitching && !this._isZoomGestureActive) {
@@ -4096,6 +4258,8 @@ class VeditorApp {
           return;
         }
 
+        pdfEngine.noteUserScrolling(140);
+
         // Fast/kinetic scroll detection: defer heavy canvas mounts, GPU teardowns,
         // and PDF.js renders only during genuine fast flings or kinetic coasting
         // (never on single mouse-wheel ticks or reading-speed scrolls), while
@@ -4108,19 +4272,29 @@ class VeditorApp {
           fastStreak: this._fastScrollStreak
         });
         this._fastScrollStreak = scrollClass.nextFastStreak;
-        if (scrollClass.isFast) this._lastFastScrollTime = now;
-        // A reversal often has one or two slow frames. Only resume mounting
-        // on a sustained slow tail, never from a timer between fast frames.
-        if (scrollClass.isFast || (this._isFastScrolling && now - this._lastFastScrollTime < 65)) {
+        const speed = dist / dt;
+        if (scrollClass.isFast) {
+          this._lastFastScrollTime = now;
+          this._slowScrollStreak = 0;
           this._isFastScrolling = true;
           this.syncAnnotationFallbackDuringFastScroll();
-        } else {
-          if (this._isFastScrolling) {
+        } else if (this._isFastScrolling) {
+          const canExitFast = now - this._lastFastScrollTime >= 65 && dist < 28 && speed < 0.35;
+          this._slowScrollStreak = canExitFast ? this._slowScrollStreak + 1 : 0;
+          if (this._slowScrollStreak >= 2) {
             this._isFastScrolling = false;
+            this._slowScrollStreak = 0;
             viewportManager.invalidateVisiblePages();
+            this.scheduleChunkUpdate(120);
+          } else {
+            this.syncAnnotationFallbackDuringFastScroll();
           }
-          this.updateVisiblePageChunks(false, false);
-          this.scheduleChunkUpdate(55);
+        } else {
+          this._slowScrollStreak = 0;
+          if (store.zoom > 1.35) {
+            this.syncAnnotationFallbackDuringFastScroll();
+          }
+          this.scheduleChunkUpdate(120);
         }
       }
     }, { passive: true });
@@ -4129,10 +4303,22 @@ class VeditorApp {
       this._scrollContainer.addEventListener('veditor:kinetic-scroll-end', () => {
         this._isFastScrolling = false;
         this._fastScrollStreak = 0;
+        this._slowScrollStreak = 0;
         if (store.activeDocument && !store.isDocSwitching && !this._isZoomGestureActive) {
-          viewportManager.handleScroll(true);
-          this.updateVisiblePageChunks(true, false);
-          this.scheduleScratchpadPrewarm(store.activePageIndex, 0);
+          window.requestAnimationFrame(() => {
+            if (
+              this._scrollContainer.dataset.kineticScrolling === '1' ||
+              this._isFastScrolling ||
+              !store.activeDocument ||
+              store.isDocSwitching ||
+              this._isZoomGestureActive
+            ) {
+              return;
+            }
+            viewportManager.handleScroll(true);
+            this.scheduleChunkUpdate(60);
+            this.scheduleScratchpadPrewarm(store.activePageIndex, 200);
+          });
         }
       });
     }
@@ -4188,6 +4374,10 @@ class VeditorApp {
    * reveals a blank white page.
    */
   private async renderVisiblePages(visibleIndices: number[]) {
+    if (this._scrollMountRafId !== null) {
+      window.cancelAnimationFrame(this._scrollMountRafId);
+      this._scrollMountRafId = null;
+    }
     // During a tab-switch rebuild the layout is torn down; mounting now would
     // place old-doc pages at new-doc tops. The post-switch updateLayout does
     // the one true mount pass. Same for focal-anchored zoom steps.
@@ -4251,48 +4441,54 @@ class VeditorApp {
     // PIPE_3: VRAM Pool Guard - Retain pages within the preload window + 1 warm margin.
     // Evicted pages downgrade cleanly back to their lightweight placeholder shell
     // (0 canvases, 0 VRAM) instead of removing the page container from the DOM.
+    // During active scrolling, defer canvas teardowns until scroll settles unless
+    // the rendered pool grows significantly beyond the target window.
     const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
     const maxKeepDistance = store.zoom > 2.4 ? 1 : Math.max(1, Math.min(3, Math.ceil(bufferPages / 2)));
-    for (const [pageIndex, p] of this._renderedPages) {
-      if (store.activeDocument?.id !== docId || store.isDocSwitching) return;
-      let minDistance = Infinity;
-      for (const v of visibleIndices) {
-        const d = Math.abs(pageIndex - v);
-        if (d < minDistance) minDistance = d;
-      }
-
-      if (minDistance > maxKeepDistance && p.scratchCanvas !== this._handPan?.canvas &&
-          !(pointerHandler.isPointerDown && pageIndex === store.activePageIndex)) {
-        pdfEngine.cancelPageRender(pageIndex);
-        // Explicitly collapse backing stores to 0x0 to release VRAM buffers immediately
-        p.pdfCanvas.width = 0; p.pdfCanvas.height = 0;
-        if (p.chunkCanvas) {
-          p.chunkCanvas.width = 0; p.chunkCanvas.height = 0;
-        }
-        p.hlCanvas.width = 0; p.hlCanvas.height = 0;
-        if (p.hlChunkCanvas) {
-          p.hlChunkCanvas.width = 0; p.hlChunkCanvas.height = 0;
-        }
-        p.annotCanvas.width = 0; p.annotCanvas.height = 0;
-        if (p.annotChunkCanvas) {
-          p.annotChunkCanvas.width = 0; p.annotChunkCanvas.height = 0;
-        }
-        p.scratchCanvas.width = 0; p.scratchCanvas.height = 0;
-        if (p.scratchChunkCanvas) {
-          p.scratchChunkCanvas.width = 0; p.scratchChunkCanvas.height = 0;
+    const shouldDeferEviction =
+      this._isScrollingActive && this._renderedPages.size <= bufferPages * 2 + 8;
+    if (!shouldDeferEviction) {
+      for (const [pageIndex, p] of this._renderedPages) {
+        if (store.activeDocument?.id !== docId || store.isDocSwitching) return;
+        let minDistance = Infinity;
+        for (const v of visibleIndices) {
+          const d = Math.abs(pageIndex - v);
+          if (d < minDistance) minDistance = d;
         }
 
-        // Strip canvas/link layers and revert container to its placeholder shell
-        p.container.classList.remove('is-page-rendered');
-        for (const el of [p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas, p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas, p.linkLayer]) {
-          if (el && el.parentNode === p.container) {
-            p.container.removeChild(el);
+        if (minDistance > maxKeepDistance && p.scratchCanvas !== this._handPan?.canvas &&
+            !(pointerHandler.isPointerDown && pageIndex === store.activePageIndex)) {
+          pdfEngine.cancelPageRender(pageIndex);
+          // Explicitly collapse backing stores to 0x0 to release VRAM buffers immediately
+          p.pdfCanvas.width = 0; p.pdfCanvas.height = 0;
+          if (p.chunkCanvas) {
+            p.chunkCanvas.width = 0; p.chunkCanvas.height = 0;
           }
+          p.hlCanvas.width = 0; p.hlCanvas.height = 0;
+          if (p.hlChunkCanvas) {
+            p.hlChunkCanvas.width = 0; p.hlChunkCanvas.height = 0;
+          }
+          p.annotCanvas.width = 0; p.annotCanvas.height = 0;
+          if (p.annotChunkCanvas) {
+            p.annotChunkCanvas.width = 0; p.annotChunkCanvas.height = 0;
+          }
+          p.scratchCanvas.width = 0; p.scratchCanvas.height = 0;
+          if (p.scratchChunkCanvas) {
+            p.scratchChunkCanvas.width = 0; p.scratchChunkCanvas.height = 0;
+          }
+
+          // Strip canvas/link layers and revert container to its placeholder shell
+          p.container.classList.remove('is-page-rendered');
+          for (const el of [p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas, p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas, p.linkLayer]) {
+            if (el && el.parentNode === p.container) {
+              p.container.removeChild(el);
+            }
+          }
+          if (!this._pageShells.has(pageIndex) && p.container.parentNode === this._pagesWrapper) {
+            this._pagesWrapper.removeChild(p.container);
+          }
+          this._renderedPages.delete(pageIndex);
         }
-        if (!this._pageShells.has(pageIndex) && p.container.parentNode === this._pagesWrapper) {
-          this._pagesWrapper.removeChild(p.container);
-        }
-        this._renderedPages.delete(pageIndex);
       }
     }
 
@@ -4307,7 +4503,11 @@ class VeditorApp {
     }
 
     // 2. Mount: upgrade placeholder shells for visible + preload pages with canvas stacks.
+    // While actively slow-scrolling, stagger to at most 1 brand-new page per frame so
+    // the main thread never stalls mid-scroll, continuing on the next rAF if more remain.
     let mountedAnyPage = false;
+    let mountedNewCount = 0;
+    let hasMoreOnScreenToMount = false;
     for (const pageIndex of visibleIndices) {
       if (!docStillCurrent()) return;
       if (!viewportManager.getLayout(pageIndex)) continue;
@@ -4343,6 +4543,12 @@ class VeditorApp {
           if (!canWarmCheaply) {
             continue;
           }
+        }
+        if (this._isScrollingActive && mountedNewCount >= 1) {
+          if (onScreenSet.has(pageIndex)) {
+            hasMoreOnScreenToMount = true;
+          }
+          continue;
         }
         let container = this._pageShells.get(pageIndex);
         if (container && container.dataset.docId !== docId) {
@@ -4429,7 +4635,23 @@ class VeditorApp {
         // Bind Pointer Events to scratchpad canvas
         this.bindPointerEvents(scratchCanvas, pageIndex);
         mountedAnyPage = true;
+        mountedNewCount++;
       }
+    }
+
+    if (hasMoreOnScreenToMount && this._isScrollingActive && !this._isFastScrolling) {
+      this._scrollMountRafId = window.requestAnimationFrame(() => {
+        this._scrollMountRafId = null;
+        if (
+          !this._isFastScrolling &&
+          !this._isZoomGestureActive &&
+          this._scrollContainer.dataset.kineticScrolling !== '1' &&
+          store.activeDocument?.id === docId &&
+          !store.isDocSwitching
+        ) {
+          viewportManager.handleScroll(true);
+        }
+      });
     }
 
     // 3. Geometry pass over EVERY mounted page.
@@ -4468,11 +4690,21 @@ class VeditorApp {
     }
 
     // Update High-DPI Viewport Chunks synchronously right in the layout/render pass
-    this.updateVisiblePageChunks(true, false);
+    // unless actively scrolling or inside commitZoomPreview's own single-pass guard.
+    if (!this._suppressChunkUpdateInRender) {
+      if (this._isScrollingActive) {
+        this.scheduleChunkUpdate(110);
+      } else {
+        this.updateVisiblePageChunks(true, false);
+      }
+    }
 
     // 4a. Tier 1 Priority Render: Pages currently on-screen get 100% PDF.js worker
-    // bandwidth before any off-screen preload pages start.
+    // bandwidth before any off-screen preload pages start. During active scrolling,
+    // limit concurrent uncached renders to 1 at a time and queue remaining on-screen
+    // pages sequentially so the compositor stays at full frame rate.
     const onScreenRenderPromises: Promise<void>[] = [];
+    const deferredOnScreen: number[] = [];
     const onScreenTextAndLinkPages: number[] = [];
     for (const pageIndex of visibleIndices) {
       if (!docStillCurrent()) return;
@@ -4482,7 +4714,6 @@ class VeditorApp {
 
       if (p.needsRaster) {
         const rot = store.pageRotations[pageIndex] || 0;
-        p.needsRaster = false;
         const useChunk = pdfEngine.needsViewportChunk(pageIndex, store.zoom, rot);
         // When zoomed into High-DPI chunk mode and a base bitmap is already cached,
         // skip the redundant low-res full-page raster so the PDF.js worker finishes
@@ -4498,7 +4729,12 @@ class VeditorApp {
           const blitted =
             pdfEngine.hasExactCachedBitmap(pageIndex, store.zoom, rot) &&
             pdfEngine.blitCachedPreview(pageIndex, p.pdfCanvas, store.zoom, rot);
-          if (!blitted) {
+          if (blitted) {
+            p.needsRaster = false;
+          } else if (this._isScrollingActive && onScreenRenderPromises.length >= 1) {
+            deferredOnScreen.push(pageIndex);
+          } else {
+            p.needsRaster = false;
             onScreenRenderPromises.push(
               pdfEngine
                 .renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot)
@@ -4515,6 +4751,8 @@ class VeditorApp {
                 })
             );
           }
+        } else {
+          p.needsRaster = false;
         }
       }
       onScreenTextAndLinkPages.push(pageIndex);
@@ -4605,17 +4843,45 @@ class VeditorApp {
       }
     };
 
+    const runDeferredOnScreenThenTier2 = async () => {
+      for (const pageIndex of deferredOnScreen) {
+        if (
+          renderGen !== this._visibleRenderGen ||
+          !docStillCurrent() ||
+          this._isFastScrolling ||
+          this._isZoomGestureActive
+        ) {
+          return;
+        }
+        const p = this._renderedPages.get(pageIndex);
+        if (!p || !p.needsRaster) continue;
+        p.needsRaster = false;
+        const rot = store.pageRotations[pageIndex] || 0;
+        await pdfEngine.renderPageToCanvas(pageIndex, p.pdfCanvas, store.zoom, rot);
+        if (
+          p.pdfCanvas.dataset.rendered !== '1' ||
+          p.pdfCanvas.width <= 1 ||
+          p.pdfCanvas.height <= 1
+        ) {
+          p.needsRaster = true;
+        }
+        if (renderGen !== this._visibleRenderGen || !docStillCurrent()) return;
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      }
+      await runTier2Sequential();
+    };
+
     if (onScreenRenderPromises.length === 0) {
       scheduleDeferredTextAndLinks();
-      if (deferredTier2.length > 0) {
-        void runTier2Sequential();
+      if (deferredOnScreen.length > 0 || deferredTier2.length > 0) {
+        void runDeferredOnScreenThenTier2();
       }
     } else {
       void Promise.allSettled(onScreenRenderPromises).then(() => {
         if (renderGen !== this._visibleRenderGen || !docStillCurrent()) return;
         scheduleDeferredTextAndLinks();
-        if (deferredTier2.length > 0) {
-          void runTier2Sequential();
+        if (deferredOnScreen.length > 0 || deferredTier2.length > 0) {
+          void runDeferredOnScreenThenTier2();
         }
       });
     }
@@ -4630,12 +4896,14 @@ class VeditorApp {
       }
     }
 
-    // Lazily pre-warm the active visible page's scratchpad so first pen stroke has 0ms stall
-    const prewarmTarget = onScreenSet.has(store.activePageIndex)
-      ? store.activePageIndex
-      : (visibleIndices.find(idx => onScreenSet.has(idx)) ?? -1);
-    if (prewarmTarget >= 0) {
-      this.scheduleScratchpadPrewarm(prewarmTarget, 260);
+    // Lazily pre-warm the active visible page's scratchpad on idle so first pen stroke has 0ms stall
+    if (!this._isScrollingActive) {
+      const prewarmTarget = onScreenSet.has(store.activePageIndex)
+        ? store.activePageIndex
+        : (visibleIndices.find(idx => onScreenSet.has(idx)) ?? -1);
+      if (prewarmTarget >= 0) {
+        this.scheduleScratchpadPrewarm(prewarmTarget, 260);
+      }
     }
   }
 
@@ -5376,6 +5644,15 @@ class VeditorApp {
       // primary button; alternate buttons are reserved for menus and pans.
       if (e.pointerType === 'mouse' && e.button === 1) {
         e.preventDefault();
+        if (this._scratchPrewarmTimer !== null) {
+          window.clearTimeout(this._scratchPrewarmTimer);
+          this._scratchPrewarmTimer = null;
+        }
+        if (this._chunkUpdateTimer !== null) {
+          window.clearTimeout(this._chunkUpdateTimer);
+          this._chunkUpdateTimer = null;
+        }
+        pdfEngine.noteUserScrolling(180);
         try {
           canvas.setPointerCapture(e.pointerId);
         } catch (_) {}
@@ -5417,6 +5694,15 @@ class VeditorApp {
           }
         }
         e.preventDefault();
+        if (this._scratchPrewarmTimer !== null) {
+          window.clearTimeout(this._scratchPrewarmTimer);
+          this._scratchPrewarmTimer = null;
+        }
+        if (this._chunkUpdateTimer !== null) {
+          window.clearTimeout(this._chunkUpdateTimer);
+          this._chunkUpdateTimer = null;
+        }
+        pdfEngine.noteUserScrolling(180);
         if (store.selectedAnnotationIds.size > 0 || store.textSelection) {
           store.clearSelection();
           store.setTextSelection(null);
@@ -5929,8 +6215,17 @@ class VeditorApp {
     if (this.maybeFlipSinglePageOnHandPan(dx, dy, pointerId)) {
       return;
     }
-    this._scrollContainer.scrollLeft = pan.scrollL - dx;
-    this._scrollContainer.scrollTop = pan.scrollT - dy;
+    this._touchPanPendingScroll = { left: pan.scrollL - dx, top: pan.scrollT - dy };
+    if (this._touchPanRafId === null) {
+      this._touchPanRafId = window.requestAnimationFrame(() => {
+        this._touchPanRafId = null;
+        const next = this._touchPanPendingScroll;
+        this._touchPanPendingScroll = null;
+        if (!next) return;
+        this._scrollContainer.scrollLeft = next.left;
+        this._scrollContainer.scrollTop = next.top;
+      });
+    }
   }
 
   private startTouchKineticScroll(vxPxPerMs: number, vyPxPerMs: number): void {
@@ -7408,6 +7703,7 @@ class VeditorApp {
           } else {
             void saveActiveDocument();
           }
+          recordStarPromptInteraction();
           return;
         } else if (key === 'p') {
           e.preventDefault();

@@ -10392,3 +10392,368 @@ body.theme-light .gn-latex-chip {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   GitHub Star Appreciation Prompt
+   ========================================================================== */
+.modal-overlay.star-prompt-overlay {
+  z-index: 10050;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  background: rgba(4, 4, 8, 0.64);
+  animation: starOverlayIn 0.2s var(--ease-spring) both;
+}
+
+.modal-overlay.star-prompt-overlay.is-closing {
+  animation: starOverlayOut 0.17s var(--ease-exit) both;
+}
+
+.star-prompt-card {
+  width: min(410px, calc(100vw - 28px));
+  padding: 0;
+  border-radius: var(--radius-xl);
+  background: linear-gradient(180deg, var(--bg-surface-elevated) 0%, var(--bg-surface) 100%);
+  border: 1px solid var(--border-medium);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+  overflow: hidden;
+  text-align: center;
+  animation: starCardIn 0.28s var(--ease-spring-pop) both;
+}
+
+.modal-overlay.star-prompt-overlay.is-closing .star-prompt-card {
+  animation: starCardOut 0.17s var(--ease-exit) both;
+}
+
+body.theme-light .modal-overlay.star-prompt-overlay {
+  background: rgba(15, 23, 42, 0.42);
+}
+
+body.theme-light .star-prompt-card {
+  box-shadow:
+    0 24px 56px rgba(15, 23, 42, 0.2),
+    0 0 0 1px rgba(255, 255, 255, 0.7) inset;
+}
+
+.star-prompt-hero {
+  position: relative;
+  height: 118px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(251, 191, 36, 0.22) 0%, transparent 62%),
+    radial-gradient(circle at 50% 100%, var(--accent-glow) 0%, transparent 74%);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.star-prompt-glow {
+  position: absolute;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(251, 191, 36, 0.28) 0%, rgba(245, 158, 11, 0) 70%);
+  filter: blur(8px);
+  pointer-events: none;
+}
+
+.star-prompt-emblem {
+  position: relative;
+  z-index: 1;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, rgba(251, 191, 36, 0.16), var(--accent-subtle));
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  box-shadow:
+    0 12px 28px rgba(245, 158, 11, 0.2),
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  animation: starEmblemFloat 3.6s ease-in-out infinite;
+}
+
+.star-prompt-star-svg {
+  filter: drop-shadow(0 4px 12px rgba(245, 158, 11, 0.45));
+}
+
+.star-prompt-sparkle {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fde68a;
+  opacity: 0.75;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.star-prompt-sparkle.is-s1 {
+  top: 28px;
+  left: 34%;
+  animation: starSparklePulse 2.4s ease-in-out infinite;
+}
+
+.star-prompt-sparkle.is-s2 {
+  top: 40px;
+  right: 32%;
+  width: 4px;
+  height: 4px;
+  background: var(--accent-hover);
+  box-shadow: 0 0 8px var(--accent-glow);
+  animation: starSparklePulse 2.9s ease-in-out 0.6s infinite;
+}
+
+.star-prompt-sparkle.is-s3 {
+  bottom: 22px;
+  left: 42%;
+  width: 5px;
+  height: 5px;
+  animation: starSparklePulse 2.7s ease-in-out 1.1s infinite;
+}
+
+.star-prompt-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.star-prompt-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+body.rtl .star-prompt-close {
+  right: auto;
+  left: 12px;
+}
+
+.star-prompt-content {
+  padding: 20px 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.star-prompt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin-bottom: 10px;
+}
+
+.star-prompt-title {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.star-prompt-body {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  max-width: 345px;
+}
+
+.star-prompt-repo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-bottom: 16px;
+}
+
+.star-prompt-cta {
+  position: relative;
+  width: 100%;
+  height: 42px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--accent-gradient);
+  color: var(--accent-contrast);
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow:
+    0 8px 22px var(--accent-glow),
+    0 1px 0 rgba(255, 255, 255, 0.24) inset;
+  transition: transform var(--transition-fast), filter var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.star-prompt-cta::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.2) 50%, transparent 75%);
+  transform: translateX(-110%);
+  transition: transform 0.55s ease;
+  pointer-events: none;
+}
+
+.star-prompt-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    0 12px 26px var(--accent-glow),
+    0 1px 0 rgba(255, 255, 255, 0.28) inset;
+}
+
+.star-prompt-cta:hover::before {
+  transform: translateX(110%);
+}
+
+.star-prompt-cta:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.star-prompt-cta:focus-visible,
+.star-prompt-ghost-btn:focus-visible,
+.star-prompt-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.star-prompt-cta-star {
+  color: #fde68a;
+  display: inline-flex;
+  align-items: center;
+}
+
+.star-prompt-arrow-icon {
+  opacity: 0.85;
+  transition: transform var(--transition-fast);
+}
+
+.star-prompt-cta:hover .star-prompt-arrow-icon {
+  transform: translate(1.5px, -1.5px);
+}
+
+body.rtl .star-prompt-cta:hover .star-prompt-arrow-icon {
+  transform: translate(-1.5px, -1.5px);
+}
+
+.star-prompt-secondary-row {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.star-prompt-ghost-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.star-prompt-ghost-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.star-prompt-ghost-btn.is-muted {
+  color: var(--text-muted);
+}
+
+.star-prompt-dot {
+  color: var(--text-muted);
+  font-size: 12px;
+  user-select: none;
+}
+
+@keyframes starOverlayIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes starOverlayOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes starCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes starCardOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+
+@keyframes starEmblemFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes starSparklePulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 0.95; transform: scale(1.2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay.star-prompt-overlay,
+  .star-prompt-card,
+  .star-prompt-emblem,
+  .star-prompt-sparkle,
+  .star-prompt-cta::before {
+    animation: none !important;
+    transition: none !important;
+  }
+}

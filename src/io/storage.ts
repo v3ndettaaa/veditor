@@ -238,7 +238,23 @@ function applyStoredPosition(session: DocumentSession | undefined): DocumentSess
   return session;
 }
 
-export async function findExistingDocByPath(path: string): Promise<{
+async function readDocumentMetadataCursor(db: IDBPDatabase<VeditorDB>): Promise<DocumentSession[]> {
+  const tx = db.transaction('documents', 'readonly');
+  const metas: DocumentSession[] = [];
+  let cursor = await tx.store.openCursor();
+  while (cursor) {
+    const { pdfBlob: _blob, fileData: _bytes, ...metadata } = cursor.value;
+    metas.push(metadata);
+    cursor = await cursor.continue();
+  }
+  await tx.done;
+  return metas;
+}
+
+export async function findExistingDocByPath(
+  path: string,
+  opts?: { omitCleanPdfBytes?: boolean }
+): Promise<{
   session?: DocumentSession;
   recent?: RecentDocItem;
 }> {
@@ -247,20 +263,36 @@ export async function findExistingDocByPath(path: string): Promise<{
   try {
     const db = await getDB();
     await idbWriteQueue;
-    const [allDocs, allRecent] = await Promise.all([
-      db.getAll('documents'),
+    const [allMetaDocs, allRecent] = await Promise.all([
+      readDocumentMetadataCursor(db),
       db.getAll('recent')
     ]);
 
-    const byId = new Map(allDocs.map(doc => [doc.id, doc]));
+    const byId = new Map(allMetaDocs.map(doc => [doc.id, doc]));
     const matchingRecent = deduplicateRecentRecords(allRecent, byId).keptByCanonicalPath.get(targetKey);
     // Do not reopen an orphaned duplicate in preference to the shelf's winner.
-    const matchingDoc = matchingRecent
-      ? byId.get(matchingRecent.id)
-      : allDocs.find(d => canonicalizeFilePath(d.nativeFilePath) === targetKey);
+    const matchingId = matchingRecent
+      ? (byId.has(matchingRecent.id) ? matchingRecent.id : undefined)
+      : allMetaDocs.find(d => canonicalizeFilePath(d.nativeFilePath) === targetKey)?.id;
+
+    const matchingDoc = matchingId ? await db.get('documents', matchingId) : undefined;
+    let session: DocumentSession | undefined;
+    if (matchingDoc) {
+      const isCleanWithDiskRevision = Boolean(
+        opts?.omitCleanPdfBytes &&
+        matchingDoc.diskRevision &&
+        (matchingDoc.lastModifiedAt ?? 0) <= (matchingDoc.lastSavedAt ?? matchingDoc.createdAt ?? 0)
+      );
+      if (isCleanWithDiskRevision) {
+        const { pdfBlob: _blob, fileData: _bytes, ...lightSession } = matchingDoc;
+        session = applyStoredPosition({ ...lightSession, fileData: undefined });
+      } else {
+        session = applyStoredPosition(await restorePdfBytes(matchingDoc));
+      }
+    }
 
     return {
-      session: matchingDoc && applyStoredPosition(await restorePdfBytes(matchingDoc)),
+      session,
       recent: matchingRecent
     };
   } catch (err) {
@@ -288,8 +320,8 @@ export async function getDocumentSession(id: string): Promise<DocumentSession | 
 export async function getAllDocumentSessions(opts?: { metadataOnly?: boolean }): Promise<DocumentSession[]> {
   try {
     const db = await getDB();
+    if (opts?.metadataOnly) return await readDocumentMetadataCursor(db);
     const records = await db.getAll('documents');
-    if (opts?.metadataOnly) return records.map(({ pdfBlob, fileData, ...metadata }) => metadata);
     return await Promise.all(records.map(restorePdfBytes));
   } catch (err) {
     console.warn('Could not list document sessions from IndexedDB:', err);
@@ -527,6 +559,15 @@ export async function renameRecentDocument(docId: string, newName: string): Prom
     }
   } catch (err) {
     console.warn('Could not rename document:', err);
+  }
+}
+
+export async function getRecentDocument(id: string): Promise<RecentDocItem | undefined> {
+  try {
+    const db = await getDB();
+    return await db.get('recent', id);
+  } catch (err) {
+    return undefined;
   }
 }
 

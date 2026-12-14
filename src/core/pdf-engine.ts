@@ -56,29 +56,44 @@ function bytesMatchAsciiAt(bytes: Uint8Array, offset: number, token: string): bo
 }
 
 /**
- * Fast zero-allocation linear scan to detect whether a PDF may contain
- * annotations (`/Annots`), forms (`/AcroForm`), `VEditor` catalog state,
- * or compressed object streams (`/ObjStm`) that could hide them.
+ * Fast zero-allocation linear scan to classify whether a PDF may contain
+ * annotations (`/Annots`), forms (`/AcroForm`), ink (`/Ink`), `VEditor` catalog state,
+ * or only compressed object streams (`/ObjStm`) that could hide them.
  */
-export function bytesMayContainAnnotationsOrVEditorState(bytes: Uint8Array): boolean {
+export function classifyPdfAnnotationScan(bytes: Uint8Array): 'direct' | 'objstm-only' | 'none' {
+  let sawObjStm = false;
   for (let i = 0; i < bytes.length; i++) {
     const b = bytes[i];
     if (b === 0x2f /* '/' */) {
       if (
         bytesMatchAsciiAt(bytes, i, '/Annots') ||
         bytesMatchAsciiAt(bytes, i, '/AcroForm') ||
-        bytesMatchAsciiAt(bytes, i, '/ObjStm')
+        bytesMatchAsciiAt(bytes, i, '/Ink')
       ) {
-        return true;
+        return 'direct';
+      }
+      if (!sawObjStm && bytesMatchAsciiAt(bytes, i, '/ObjStm')) {
+        sawObjStm = true;
       }
     } else if (b === 0x56 /* 'V' */) {
       if (bytesMatchAsciiAt(bytes, i, 'VEditor')) {
-        return true;
+        return 'direct';
       }
     }
   }
-  return false;
+  return sawObjStm ? 'objstm-only' : 'none';
 }
+
+/**
+ * Fast zero-allocation linear scan to detect whether a PDF may contain
+ * annotations (`/Annots`), forms (`/AcroForm`), `VEditor` catalog state,
+ * or compressed object streams (`/ObjStm`) that could hide them.
+ */
+export function bytesMayContainAnnotationsOrVEditorState(bytes: Uint8Array): boolean {
+  return classifyPdfAnnotationScan(bytes) !== 'none';
+}
+
+const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
 
 export const PDF_DARK_MODE_FILTER = 'invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(1.05)';
 
@@ -271,17 +286,46 @@ function bitmapKey(pageIndex: number, scale: number, rotation: number): string {
 
 export class PDFEngine {
   private displayYieldUntil = 0;
+  private scrollingActiveUntil = 0;
+  private renderSliceStart = 0;
 
   /** Give a fling priority over in-flight PDF.js display work, one slice at a time. */
   public deferDisplayRendering(): void {
-    this.displayYieldUntil = performance.now() + 55;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.displayYieldUntil = now + 55;
+  }
+
+  /** Record active scrolling so PDF.js display slices yield at ~5ms frame budgets. */
+  public noteUserScrolling(windowMs: number = 140): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.scrollingActiveUntil = Math.max(this.scrollingActiveUntil, now + windowMs);
   }
 
   private readonly continueDisplayRender = (resume: () => void): void => {
-    const delay = this.displayYieldUntil - performance.now();
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const delay = this.displayYieldUntil - now;
     // Bound each pause so a sustained scroll cannot starve the renderer.
-    if (delay > 0) window.setTimeout(resume, Math.ceil(delay));
-    else resume();
+    if (delay > 0) {
+      const schedule = typeof window !== 'undefined' ? window.setTimeout : setTimeout;
+      schedule(() => {
+        this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        resume();
+      }, Math.ceil(delay));
+      return;
+    }
+    if (
+      this.scrollingActiveUntil > now &&
+      now - this.renderSliceStart >= 5 &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      window.requestAnimationFrame(() => {
+        this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        resume();
+      });
+      return;
+    }
+    resume();
   };
 
   private _pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
@@ -297,6 +341,16 @@ export class PDFEngine {
   private _textLayoutInFlight = new Map<string, Promise<PageTextLayout | null>>();
   private _docSessions: Map<string, CachedDocSession> = new Map();
   private _strippedPdfDocs: WeakSet<pdfjsLib.PDFDocumentProxy> = new WeakSet();
+  private _prefetchedPdfLibExtraction: {
+    bytesRef: Uint8Array;
+    userBookmarks: UserBookmarkItem[];
+    compositeAnnotations: Array<{ pageIndex: number; annotation: Annotation }>;
+    formValues: Record<string, string | boolean>;
+    importedNative: Array<{ pageIndex: number; annotation: Annotation }>;
+    toolMap?: Map<string, 'pen' | 'highlighter'>;
+    metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }>;
+    inkNames: ReadonlyMap<string, string>;
+  } | null = null;
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
   /**
@@ -328,6 +382,26 @@ export class PDFEngine {
     return this._currentDocId;
   }
 
+  private trimInactiveSessionCaches(session: CachedDocSession): void {
+    for (const [, p] of session.pageCache) {
+      try { p.cleanup(); } catch (_) {}
+    }
+    session.pageCache.clear();
+    while (session.renderedBitmaps.size > 2) {
+      const oldestKey = session.renderedBitmaps.keys().next().value;
+      if (oldestKey === undefined) break;
+      const entry = session.renderedBitmaps.get(oldestKey);
+      if (entry) {
+        this.saveLightweightPreviewToMap(entry, session.previewBitmaps, Boolean(session.isHeavyDocument));
+        if (entry.canvas) {
+          entry.canvas.width = 0;
+          entry.canvas.height = 0;
+        }
+      }
+      session.renderedBitmaps.delete(oldestKey);
+    }
+  }
+
   /**
    * Synchronously activates an already-cached document session (tab switch
    * fast path): swaps the live PDF proxy/page-cache/bitmap references and
@@ -345,12 +419,13 @@ export class PDFEngine {
       return true;
     }
 
-    // Save previous active session state
+    // Save previous active session state and release excess VRAM/page proxies
     if (this._currentDocId && this._docSessions.has(this._currentDocId)) {
       const prev = this._docSessions.get(this._currentDocId)!;
       prev.pageCache = this._pageCache;
       prev.renderedBitmaps = this._renderedBitmaps;
       prev.previewBitmaps = this._previewBitmaps;
+      this.trimInactiveSessionCaches(prev);
     }
 
     // Cancel any ongoing rendering/chunk tasks from the previous document
@@ -407,19 +482,49 @@ export class PDFEngine {
       prev.pageCache = this._pageCache;
       prev.renderedBitmaps = this._renderedBitmaps;
       prev.previewBitmaps = this._previewBitmaps;
+      this.trimInactiveSessionCaches(prev);
     }
 
     // Clone bytes and strip native /Ink + VEditor annotations from the render copy
     // in a single pass so PDF.js does not bake them into the base raster underneath
     // our editable vector strokes (caller's original Uint8Array stays untouched).
-    // Skip pdf-lib completely on clean PDFs (such as multi-hundred-MB scanned
-    // image PDFs) so we never parse the whole file on the main thread.
+    // Skip pdf-lib completely on clean PDFs or massive >15MB /ObjStm-only scans so
+    // we never parse the whole file on the main thread. When pdf-lib does parse,
+    // cache extracted state in one pass so extractNativeAnnotations skips reloading.
+    this._prefetchedPdfLibExtraction = null;
     let dataCopy: Uint8Array = data.slice(0);
     let wasStrippedForRender = false;
-    if (bytesMayContainAnnotationsOrVEditorState(dataCopy)) {
+    const scanKind = classifyPdfAnnotationScan(dataCopy);
+    const shouldParsePdfLib =
+      scanKind === 'direct' ||
+      (scanKind === 'objstm-only' && dataCopy.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
+    if (shouldParsePdfLib) {
       try {
         const renderDocument = await PDFDocument.load(dataCopy, { ignoreEncryption: true, updateMetadata: false });
         if (!renderDocument.isEncrypted) {
+          const parsedState = this.parseVEditorStateFromDoc(renderDocument);
+          const importedNative = importNativeAnnotations(renderDocument);
+          let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
+          let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }> | undefined;
+          let inkNames: ReadonlyMap<string, string> = new Map();
+          if (bytesMayContainInkAnnotations(dataCopy)) {
+            try {
+              toolMap = extractNativeInkToolMap(renderDocument);
+              metaMap = extractNativeInkMetaMap(renderDocument);
+              inkNames = inkNamesByReference(renderDocument);
+            } catch (_) {}
+          }
+          this._prefetchedPdfLibExtraction = {
+            bytesRef: data,
+            userBookmarks: parsedState.userBookmarks,
+            compositeAnnotations: parsedState.compositeAnnotations,
+            formValues: parsedState.formValues,
+            importedNative,
+            toolMap,
+            metaMap,
+            inkNames
+          };
+
           const inkStripped = stripNativeInkAnnotations(renderDocument);
           const nativeStripped = stripImportedNativeAnnotations(renderDocument);
           let formulasStripped = false;
@@ -811,7 +916,23 @@ export class PDFEngine {
     password?: string,
     reuseLoadedDoc: boolean = false
   ) {
-    if (!bytesMayContainAnnotationsOrVEditorState(bytes)) {
+    if (this._prefetchedPdfLibExtraction && this._prefetchedPdfLibExtraction.bytesRef === bytes) {
+      const prefetched = this._prefetchedPdfLibExtraction;
+      this._prefetchedPdfLibExtraction = null;
+      this._lastExtractedBookmarks = prefetched.userBookmarks;
+      this._lastExtractedFormValues = prefetched.formValues;
+      const inkStrokes = await this.extractNativeInkStrokes(
+        bytes,
+        prefetched.toolMap,
+        prefetched.metaMap,
+        password,
+        reuseLoadedDoc,
+        prefetched.inkNames
+      );
+      return [...inkStrokes, ...prefetched.importedNative, ...prefetched.compositeAnnotations];
+    }
+    const scanKind = classifyPdfAnnotationScan(bytes);
+    if (scanKind === 'none' || (scanKind === 'objstm-only' && bytes.byteLength > HEAVY_OBJSTM_ONLY_SKIP_BYTES)) {
       this._lastExtractedBookmarks = [];
       this._lastExtractedFormValues = {};
       return [];
@@ -1083,8 +1204,16 @@ export class PDFEngine {
   }
 
   private saveLightweightPreview(entry: CachedBitmap): void {
+    this.saveLightweightPreviewToMap(entry, this._previewBitmaps, this._currentDocIsHeavy);
+  }
+
+  private saveLightweightPreviewToMap(
+    entry: CachedBitmap,
+    targetMap: Map<number, CachedBitmap>,
+    isHeavy: boolean
+  ): void {
     if (typeof document === 'undefined' || !entry.canvas || entry.width <= 0 || entry.height <= 0) return;
-    const existing = this._previewBitmaps.get(entry.pageIndex);
+    const existing = targetMap.get(entry.pageIndex);
     if (existing && existing.rotation === entry.rotation) return;
     const maxDim = 260;
     const ratio = Math.min(1, maxDim / Math.max(entry.width, entry.height));
@@ -1107,18 +1236,18 @@ export class PDFEngine {
       existing.canvas.width = 0;
       existing.canvas.height = 0;
     }
-    const maxPreviews = this._currentDocIsHeavy ? 32 : 64;
-    while (this._previewBitmaps.size >= maxPreviews) {
-      const oldestKey = this._previewBitmaps.keys().next().value;
+    const maxPreviews = isHeavy ? 32 : 64;
+    while (targetMap.size >= maxPreviews) {
+      const oldestKey = targetMap.keys().next().value;
       if (oldestKey === undefined) break;
-      const old = this._previewBitmaps.get(oldestKey);
+      const old = targetMap.get(oldestKey);
       if (old?.canvas) {
         old.canvas.width = 0;
         old.canvas.height = 0;
       }
-      this._previewBitmaps.delete(oldestKey);
+      targetMap.delete(oldestKey);
     }
-    this._previewBitmaps.set(entry.pageIndex, {
+    targetMap.set(entry.pageIndex, {
       pageIndex: entry.pageIndex,
       width: pw,
       height: ph,
@@ -1186,7 +1315,10 @@ export class PDFEngine {
       const entry = this._renderedBitmaps.get(oldestKey);
       if (entry) {
         totalCachedPixels = Math.max(0, totalCachedPixels - entry.width * entry.height);
-        this.saveLightweightPreview(entry);
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now >= this.scrollingActiveUntil) {
+          this.saveLightweightPreview(entry);
+        }
         if (entry.canvas) {
           entry.canvas.width = 0;
           entry.canvas.height = 0;
@@ -1229,6 +1361,7 @@ export class PDFEngine {
 
     if (tilePlan.length <= 1) {
       const viewport = page.getViewport({ scale: renderScale, rotation: totalRotation });
+      this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const task = page.render({
         canvas: offscreen,
         canvasContext: offCtx,
@@ -1290,6 +1423,7 @@ export class PDFEngine {
           offsetX: -tile.x,
           offsetY: -tile.y
         });
+        this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
         currentSubTask = page.render({
           canvas: tileCanvas,
           canvasContext: tileCtx,
@@ -1735,6 +1869,7 @@ export class PDFEngine {
     offCtx.fillStyle = '#ffffff';
     offCtx.fillRect(0, 0, chunkPixelW, chunkPixelH);
 
+    this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const task = page.render({
       canvas: offscreen,
       canvasContext: offCtx,

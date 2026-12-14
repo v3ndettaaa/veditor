@@ -26,9 +26,9 @@ for (const stream of [process.stdout, process.stderr]) {
 app.setName('veditor');
 
 // Raise GPU Canvas2D MSAA above Chromium's coarse 4x default so live scratchpad
-// curves and diagonals have smooth multi-level anti-aliasing on all desktop GPUs.
-app.commandLine.appendSwitch('canvas-msaa-sample-count', '16');
-app.commandLine.appendSwitch('gpu-rasterization-msaa-sample-count', '16');
+// curves and diagonals have smooth multi-level anti-aliasing while keeping VRAM bounded.
+app.commandLine.appendSwitch('canvas-msaa-sample-count', '8');
+app.commandLine.appendSwitch('gpu-rasterization-msaa-sample-count', '8');
 
 // Enable native Wayland (when active) and touchpad pinch / smooth scrolling on Linux.
 if (process.platform === 'linux') {
@@ -992,8 +992,59 @@ function createMainWindow() {
     }
   });
 
+  // Recover automatically if the Chromium renderer process crashes (e.g. OOM on a huge PDF)
+  // instead of leaving an empty black window shell on screen.
+  const recentRendererCrashes = [];
+  win.webContents.on('render-process-gone', async (_event, details) => {
+    if (win.isDestroyed() || details.reason === 'clean-exit') return;
+    console.error('Renderer process exited unexpectedly:', details.reason, 'exitCode=', details.exitCode);
+    rendererReady = false;
+
+    const now = Date.now();
+    while (recentRendererCrashes.length > 0 && now - recentRendererCrashes[0] > 30_000) {
+      recentRendererCrashes.shift();
+    }
+    recentRendererCrashes.push(now);
+
+    if (recentRendererCrashes.length <= 2) {
+      void win.loadURL('app://veditor/index.html');
+      return;
+    }
+
+    const fa = app.getLocale().startsWith('fa');
+    try {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'error',
+        title: 'veditor',
+        message: fa ? 'صفحه برنامه به‌طور غیرمنتظره بسته شد.' : 'The editor process stopped unexpectedly.',
+        detail: fa
+          ? 'احتمالاً به دلیل مصرف بالای حافظه (RAM/VRAM) رخ داده است. می‌توانید برنامه را دوباره بارگذاری کنید.'
+          : `Reason: ${details.reason || 'unknown'}. You can reload the editor to continue.`,
+        buttons: [fa ? 'بارگذاری مجدد' : 'Reload', fa ? 'بستن' : 'Close'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true
+      });
+      if (win.isDestroyed()) return;
+      if (response === 0) {
+        recentRendererCrashes.length = 0;
+        void win.loadURL('app://veditor/index.html');
+      } else {
+        forceClosing = true;
+        win.close();
+      }
+    } catch {
+      // Window may already be closing
+    }
+  });
+
   void win.loadURL('app://veditor/index.html');
 }
+
+app.on('child-process-gone', (_event, details) => {
+  if (details.reason === 'clean-exit') return;
+  console.warn('Child process exited unexpectedly:', details.type, details.reason, 'exitCode=', details.exitCode);
+});
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
