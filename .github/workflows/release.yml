@@ -142,7 +142,8 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'macos-only' }}
     permissions:
       contents: write
-    runs-on: macos-latest
+    # Avoid GitHub's congested ARM64 `macos-latest` queue while still building both Apple Silicon and Intel targets.
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
