@@ -436,7 +436,13 @@ function showPrintFallbackModal(docName: string, sheets: RenderedSheetAsset[], r
     closed = true;
     window.removeEventListener('keydown', onKey, true);
     releaseSheets();
-    host.remove();
+    const overlay = host.querySelector<HTMLElement>('.modal-overlay');
+    if (overlay) {
+      overlay.classList.add('is-closing');
+      window.setTimeout(() => host.remove(), 165);
+    } else {
+      host.remove();
+    }
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -572,7 +578,13 @@ export function openPrintDialog(): void {
     if (closed) return;
     closed = true;
     window.removeEventListener('keydown', onKey, true);
-    host.remove();
+    const overlay = host.querySelector<HTMLElement>('.modal-overlay');
+    if (overlay) {
+      overlay.classList.add('is-closing');
+      window.setTimeout(() => host.remove(), 165);
+    } else {
+      host.remove();
+    }
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -598,70 +610,90 @@ export function openPrintDialog(): void {
   host.innerHTML = `
     <div class="modal-overlay" id="print-theme-overlay">
       <div class="modal-dialog form-dialog print-theme-dialog" role="dialog" aria-modal="true" aria-label="${tr('Print Appearance', 'حالت چاپ صفحات')}">
-        <div class="panel-header">
-          <span>${getIconSvg('printer', 15)} ${tr('Print Appearance', 'حالت چاپ صفحات')}</span>
-          <button type="button" id="print-theme-close" class="icon-btn" title="${tr('Close', 'بستن')}" aria-label="${tr('Close', 'بستن')}">${getIconSvg('close', 14)}</button>
+        <div class="print-dialog-head">
+          <div class="print-dialog-icon" aria-hidden="true">${getIconSvg('printer', 20)}</div>
+          <div class="print-dialog-head-copy">
+            <h3 class="print-dialog-title">${tr('Print Appearance', 'حالت چاپ صفحات')}</h3>
+            <p class="print-theme-desc">${descText}</p>
+          </div>
+          <button type="button" id="print-theme-close" class="print-dialog-close" title="${tr('Close', 'بستن')}" aria-label="${tr('Close', 'بستن')}">${getIconSvg('close', 14)}</button>
         </div>
+
         <div class="form-dialog-body print-theme-body">
-          <p class="print-theme-desc">${descText}</p>
-
-          <label class="saveas-toggle-row print-tint-toggle-row" for="print-apply-tint-toggle">
-            <span class="saveas-toggle-copy">
-              <span class="saveas-toggle-title">${tr('Apply reading tint when printing', 'اعمال رنگ مطالعه هنگام چاپ')}</span>
-              <span class="saveas-toggle-desc">${tr('Optional: print with Sepia, Soft Cream, Soft Dark, or OLED Dark paper tone', 'اختیاری: چاپ صفحات با رنگ سپیا، کرم، دارک ملایم یا OLED معکوس')}</span>
-            </span>
-            <span class="saveas-switch">
-              <input id="print-apply-tint-toggle" type="checkbox" role="switch" />
-              <span class="saveas-switch-track" aria-hidden="true"></span>
-            </span>
-          </label>
-
-          <div class="saveas-tint-picker print-tint-picker" id="print-tint-rail" hidden>
-            <div class="saveas-tint-meta-row">
-              <span class="saveas-tint-meta-label">${tr('Paper tone', 'رنگ صفحه')}</span>
-              <span class="saveas-tint-active-name" id="print-tint-active-name">${tr(READING_TINT_PRESETS[selectedTint].labelEn, READING_TINT_PRESETS[selectedTint].labelFa)}</span>
+          <div class="print-preview-strip" id="print-preview-strip" aria-hidden="true">
+            <div class="print-preview-sheet" id="print-preview-sheet" style="--pv-bg:#ffffff;--pv-ink:#1e293b;">
+              <div class="print-preview-sheet-hero"></div>
+              <div class="print-preview-sheet-line is-w1"></div>
+              <div class="print-preview-sheet-line is-w2"></div>
+              <div class="print-preview-sheet-line is-w3"></div>
             </div>
-            <div class="saveas-tint-rail print-tint-rail" role="radiogroup" aria-label="${tr('Reading tint', 'رنگ مطالعه')}">
-              ${READING_TINT_MODES.map((mode) => {
-                const preset = READING_TINT_PRESETS[mode];
-                const isSelected = selectedTint === mode;
-                const fullLabel = tr(preset.labelEn, preset.labelFa);
-                return `
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked="${isSelected ? 'true' : 'false'}"
-                    aria-label="${fullLabel}"
-                    title="${fullLabel}"
-                    class="saveas-tint-btn ${isSelected ? 'active' : ''}"
-                    data-print-tint="${mode}"
-                    style="--swatch-bg:${preset.swatchBg};--swatch-fg:${preset.swatchFg};"
-                  >
-                    <span class="saveas-tint-check" aria-hidden="true">${getIconSvg('check', 12)}</span>
-                  </button>
-                `;
-              }).join('')}
+            <div class="print-preview-meta">
+              <span class="print-preview-label">${tr('Output preview', 'پیش‌نمایش خروجی')}</span>
+              <span class="print-preview-value" id="print-preview-summary">${tr('Original crisp white · Color', 'کاغذ سفید اصلی · رنگی')}</span>
             </div>
           </div>
 
-          <label class="saveas-toggle-row print-tint-toggle-row" for="print-grayscale-toggle">
-            <span class="saveas-toggle-copy">
-              <span class="saveas-toggle-title">${tr('Grayscale (Black & White)', 'چاپ سیاه‌وسفید (Grayscale)')}</span>
-              <span class="saveas-toggle-desc">${tr('Saves color ink while keeping crisp text and diagrams', 'صرفه‌جویی در جوهر رنگی با حفظ وضوح متن و نمودارها')}</span>
-            </span>
-            <span class="saveas-switch">
-              <input id="print-grayscale-toggle" type="checkbox" role="switch" />
-              <span class="saveas-switch-track" aria-hidden="true"></span>
-            </span>
-          </label>
+          <div class="print-options-stack">
+            <div class="print-option-group">
+              <label class="saveas-toggle-row print-tint-toggle-row" for="print-apply-tint-toggle">
+                <span class="saveas-toggle-copy">
+                  <span class="saveas-toggle-title">${tr('Apply reading tint when printing', 'اعمال رنگ مطالعه هنگام چاپ')}</span>
+                  <span class="saveas-toggle-desc">${tr('Optional: print with Sepia, Soft Cream, Soft Dark, or OLED Dark paper tone', 'اختیاری: چاپ صفحات با رنگ سپیا، کرم، دارک ملایم یا OLED معکوس')}</span>
+                </span>
+                <span class="saveas-switch">
+                  <input id="print-apply-tint-toggle" type="checkbox" role="switch" />
+                  <span class="saveas-switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
 
-          <div class="form-actions">
-            <button type="button" id="print-theme-cancel" class="header-btn">${tr('Cancel', 'انصراف')}</button>
-            <button type="button" id="print-choice-submit" class="header-btn primary">
-              ${getIconSvg('printer', 14)}
-              <span>${tr('Print Document', 'چاپ سند')}</span>
-            </button>
+              <div class="saveas-tint-picker print-tint-picker" id="print-tint-rail" hidden>
+                <div class="saveas-tint-meta-row">
+                  <span class="saveas-tint-meta-label">${tr('Paper tone', 'رنگ صفحه')}</span>
+                  <span class="saveas-tint-active-name" id="print-tint-active-name">${tr(READING_TINT_PRESETS[selectedTint].labelEn, READING_TINT_PRESETS[selectedTint].labelFa)}</span>
+                </div>
+                <div class="saveas-tint-rail print-tint-rail" role="radiogroup" aria-label="${tr('Reading tint', 'رنگ مطالعه')}">
+                  ${READING_TINT_MODES.map((mode) => {
+                    const preset = READING_TINT_PRESETS[mode];
+                    const isSelected = selectedTint === mode;
+                    const fullLabel = tr(preset.labelEn, preset.labelFa);
+                    return `
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked="${isSelected ? 'true' : 'false'}"
+                        aria-label="${fullLabel}"
+                        title="${fullLabel}"
+                        class="saveas-tint-btn ${isSelected ? 'active' : ''}"
+                        data-print-tint="${mode}"
+                        style="--swatch-bg:${preset.swatchBg};--swatch-fg:${preset.swatchFg};"
+                      >
+                        <span class="saveas-tint-check" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+
+            <label class="saveas-toggle-row print-tint-toggle-row" for="print-grayscale-toggle">
+              <span class="saveas-toggle-copy">
+                <span class="saveas-toggle-title">${tr('Grayscale (Black & White)', 'چاپ سیاه‌وسفید (Grayscale)')}</span>
+                <span class="saveas-toggle-desc">${tr('Saves color ink while keeping crisp text and diagrams', 'صرفه‌جویی در جوهر رنگی با حفظ وضوح متن و نمودارها')}</span>
+              </span>
+              <span class="saveas-switch">
+                <input id="print-grayscale-toggle" type="checkbox" role="switch" />
+                <span class="saveas-switch-track" aria-hidden="true"></span>
+              </span>
+            </label>
           </div>
+        </div>
+
+        <div class="print-dialog-footer">
+          <button type="button" id="print-theme-cancel" class="app-dialog-btn is-secondary">${tr('Cancel', 'انصراف')}</button>
+          <button type="button" id="print-choice-submit" class="app-dialog-btn is-primary">
+            ${getIconSvg('printer', 15)}
+            <span>${tr('Print Document', 'چاپ سند')}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -671,6 +703,26 @@ export function openPrintDialog(): void {
   const tintRail = host.querySelector<HTMLElement>('#print-tint-rail');
   const tintActiveName = host.querySelector<HTMLElement>('#print-tint-active-name');
   const grayToggle = host.querySelector<HTMLInputElement>('#print-grayscale-toggle');
+  const previewSheet = host.querySelector<HTMLElement>('#print-preview-sheet');
+  const previewSummary = host.querySelector<HTMLElement>('#print-preview-summary');
+
+  const syncPrintPreview = (modeOverride?: ReadingTintMode) => {
+    const effectiveMode: ReadingTintMode = applyTint ? (modeOverride ?? selectedTint) : 'normal';
+    const preset = READING_TINT_PRESETS[effectiveMode];
+    if (previewSheet) {
+      previewSheet.style.setProperty('--pv-bg', effectiveMode === 'normal' ? '#ffffff' : preset.swatchBg);
+      previewSheet.style.setProperty('--pv-ink', effectiveMode === 'normal' ? '#1e293b' : preset.swatchFg);
+      previewSheet.classList.toggle('is-grayscale', grayscale);
+    }
+    if (previewSummary) {
+      const toneLabel =
+        effectiveMode === 'normal'
+          ? tr('Original crisp white', 'کاغذ سفید اصلی')
+          : tr(preset.labelEn, preset.labelFa);
+      const colorLabel = grayscale ? tr('Grayscale', 'سیاه‌وسفید') : tr('Color', 'رنگی');
+      previewSummary.textContent = `${toneLabel} · ${colorLabel}`;
+    }
+  };
 
   const updatePrintTintLabel = (mode: ReadingTintMode) => {
     if (!tintActiveName) return;
@@ -678,17 +730,26 @@ export function openPrintDialog(): void {
     tintActiveName.textContent = tr(preset.labelEn, preset.labelFa);
   };
 
+  syncPrintPreview();
+
   tintToggle?.addEventListener('change', () => {
     applyTint = tintToggle.checked;
     if (tintRail) tintRail.hidden = !applyTint;
+    syncPrintPreview();
   });
 
   host.querySelectorAll<HTMLButtonElement>('[data-print-tint]').forEach((btn) => {
     btn.addEventListener('mouseenter', () => {
       const mode = btn.getAttribute('data-print-tint') as ReadingTintMode | null;
-      if (mode) updatePrintTintLabel(mode);
+      if (mode) {
+        updatePrintTintLabel(mode);
+        syncPrintPreview(mode);
+      }
     });
-    btn.addEventListener('mouseleave', () => updatePrintTintLabel(selectedTint));
+    btn.addEventListener('mouseleave', () => {
+      updatePrintTintLabel(selectedTint);
+      syncPrintPreview();
+    });
     btn.addEventListener('click', () => {
       const mode = btn.getAttribute('data-print-tint') as ReadingTintMode | null;
       if (!mode) return;
@@ -701,11 +762,13 @@ export function openPrintDialog(): void {
         el.setAttribute('aria-checked', isSel ? 'true' : 'false');
       });
       updatePrintTintLabel(mode);
+      syncPrintPreview();
     });
   });
 
   grayToggle?.addEventListener('change', () => {
     grayscale = grayToggle.checked;
+    syncPrintPreview();
   });
 
   host.querySelector('#print-theme-close')?.addEventListener('click', cleanup);

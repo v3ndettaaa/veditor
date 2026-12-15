@@ -60,41 +60,86 @@
         <div id="app-scratchpad"></div>
 
         <div id="pdf-loading-overlay" class="pdf-loading-overlay is-hidden" role="status" aria-live="polite">
-          <div class="pdf-loading-card">
-            <svg class="pdf-loading-art" viewBox="0 0 320 180" aria-hidden="true">
+          <div class="pdf-loading-aura" aria-hidden="true"></div>
+          <div class="pdf-loading-stage">
+            <svg class="pdf-loading-art" viewBox="0 0 240 190" aria-hidden="true">
               <defs>
-                <linearGradient id="pdf-dawn" x2="0" y2="1">
-                  <stop stop-color="#8082ff"/><stop offset="1" stop-color="#f8c5c6"/>
+                <linearGradient id="pdf-dawn" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#818cf8"/>
+                  <stop offset="55%" stop-color="#6366f1"/>
+                  <stop offset="100%" stop-color="#14b8a6"/>
                 </linearGradient>
-                <linearGradient id="pdf-ink">
-                  <stop stop-color="#8265ff"/><stop offset=".55" stop-color="#4846dc"/><stop offset="1" stop-color="#0ac4ac"/>
+                <linearGradient id="pdf-ink" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#8b5cf6"/>
+                  <stop offset="50%" stop-color="#6366f1"/>
+                  <stop offset="100%" stop-color="#14b8a6"/>
+                </linearGradient>
+                <linearGradient id="pdf-sheet-paper" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#ffffff"/>
+                  <stop offset="100%" stop-color="#f3f5fc"/>
+                </linearGradient>
+                <linearGradient id="pdf-pen-body" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#a5b4fc"/>
+                  <stop offset="50%" stop-color="#6366f1"/>
+                  <stop offset="100%" stop-color="#312e81"/>
                 </linearGradient>
               </defs>
-              <ellipse cx="160" cy="94" rx="137" ry="56" fill="none" stroke="currentColor" stroke-opacity=".27" stroke-dasharray="2 5" transform="rotate(-12 160 94)"/>
-              <g class="pdf-loading-folio">
-                <rect x="105" y="23" width="100" height="130" rx="9" fill="#9b91ff" transform="rotate(-15 155 140)"/>
-                <rect x="115" y="23" width="100" height="130" rx="9" fill="#65d9cb" transform="rotate(15 165 140)"/>
-                <rect x="108" y="13" width="104" height="142" rx="9" fill="#fff"/>
-                <rect x="118" y="24" width="84" height="57" rx="5" fill="url(#pdf-dawn)"/>
-                <circle cx="178" cy="44" r="10" fill="#fff1cd"/>
-                <path d="M118 70L142 43L167 69L188 55L202 68V77Q202 81 197 81H123Q118 81 118 76Z" fill="#6554b7"/>
-                <path d="M118 57L146 69L163 57L202 76Q202 81 197 81H123Q118 81 118 76Z" fill="#383488"/>
-                <path d="M120 94H168" stroke="#48457b" stroke-width="5" stroke-linecap="round"/>
-                <path d="M120 105H199M120 113H185M120 121H193" stroke="#dedff2" stroke-width="3" stroke-linecap="round"/>
-                <path class="pdf-loading-signature" pathLength="1" d="M71 141C118 151 166 108 147 118S118 166 156 133S147 154 170 137S159 147 192 134Q226 120 249 127" fill="none" stroke="url(#pdf-ink)" stroke-width="3.5" stroke-linecap="round"/>
+
+              <!-- Subtle rotating dashed orbit -->
+              <g class="pdf-loading-orbit-wrap">
+                <ellipse class="pdf-loading-orbit" cx="120" cy="96" rx="98" ry="44" fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.2" stroke-dasharray="3 6" transform="rotate(-14 120 96)"/>
               </g>
-              <path fill="currentColor" d="M65 36q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12M259 82q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9"/>
-              <circle cx="268" cy="51" r="4" fill="#36c8bb"/><circle cx="47" cy="110" r="3" fill="#ffb479"/>
+
+              <!-- Twinkling ink motes -->
+              <circle class="pdf-loading-spark is-s1" cx="38" cy="54" r="3" fill="#14b8a6"/>
+              <circle class="pdf-loading-spark is-s2" cx="204" cy="48" r="2.6" fill="#a78bfa"/>
+              <circle class="pdf-loading-spark is-s3" cx="208" cy="128" r="2.2" fill="#f59e0b"/>
+              <path class="pdf-loading-spark is-s4" fill="currentColor" d="M44 134q1 6 6 6.5-5 .5-6 6.5-1-6-6-6.5 5-.5 6-6.5"/>
+
+              <!-- Fanned 3-page folio stack -->
+              <g class="pdf-loading-folio">
+                <g class="pdf-loading-sheet-back-l">
+                  <rect x="68" y="24" width="96" height="128" rx="10" fill="#8b8cf8" fill-opacity="0.34" stroke="#a5b4fc" stroke-opacity="0.35" stroke-width="1"/>
+                </g>
+                <g class="pdf-loading-sheet-back-r">
+                  <rect x="76" y="24" width="96" height="128" rx="10" fill="#2dd4bf" fill-opacity="0.26" stroke="#5eead4" stroke-opacity="0.35" stroke-width="1"/>
+                </g>
+                <g class="pdf-loading-sheet-front">
+                  <rect x="68" y="16" width="104" height="138" rx="11" fill="url(#pdf-sheet-paper)"/>
+                  <!-- Mini illustration header inside page -->
+                  <rect x="78" y="26" width="84" height="44" rx="6" fill="url(#pdf-dawn)" fill-opacity="0.9"/>
+                  <circle cx="144" cy="40" r="7" fill="#fef3c7" fill-opacity="0.95"/>
+                  <path d="M78 62L98 44L118 61L136 49L162 64V65Q162 70 156 70H84Q78 70 78 65Z" fill="#312e81" fill-opacity="0.48"/>
+
+                  <!-- Shimmering text skeleton lines -->
+                  <rect class="pdf-loading-skel is-l1" x="78" y="80" width="52" height="5" rx="2.5" fill="#cbd5e1"/>
+                  <rect class="pdf-loading-skel is-l2" x="78" y="91" width="82" height="4" rx="2" fill="#dbe3f0"/>
+                  <rect class="pdf-loading-skel is-l3" x="78" y="100" width="68" height="4" rx="2" fill="#dbe3f0"/>
+                  <rect class="pdf-loading-skel is-l4" x="78" y="109" width="76" height="4" rx="2" fill="#dbe3f0"/>
+                </g>
+
+                <!-- Handwritten ink stroke drawn live across the page -->
+                <path class="pdf-loading-signature" pathLength="1" d="M 58 134 C 74 118 92 146 114 128 C 134 112 146 142 168 122 C 178 113 188 124 196 118" fill="none" stroke="url(#pdf-ink)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+                <!-- Gliding fountain pen nib aligned with the stroke tip at (0,0) -->
+                <g class="pdf-loading-pen">
+                  <path d="M0 0 L5 -15 L14 -10 Z" fill="#fef3c7" stroke="#b45309" stroke-width="0.9" stroke-linejoin="round"/>
+                  <line x1="0" y1="0" x2="9" y2="-12" stroke="#92400e" stroke-width="0.9" stroke-linecap="round"/>
+                  <path d="M5 -15 L14 -10 L30 -36 C32 -39 29 -43 25 -41 L18 -39 Z" fill="url(#pdf-pen-body)"/>
+                  <circle cx="9.5" cy="-12.5" r="1.2" fill="#78350f"/>
+                </g>
+              </g>
             </svg>
+
             <div class="pdf-loading-info">
-              <div class="pdf-loading-top-row">
-                <span class="pdf-loading-step-badge" id="pdf-loading-step-badge">1 / 3</span>
-                <span class="pdf-loading-pct" id="pdf-loading-pct">25%</span>
-              </div>
               <div class="pdf-loading-title" id="pdf-loading-filename" dir="auto">Opening PDF…</div>
               <div class="pdf-loading-subtitle" id="pdf-loading-status" dir="auto">Parsing document structure…</div>
               <div class="pdf-loading-progress-track">
                 <div class="pdf-loading-progress-bar" id="pdf-loading-progress-bar" style="width: 25%"></div>
+              </div>
+              <div class="pdf-loading-top-row">
+                <span class="pdf-loading-step-badge" id="pdf-loading-step-badge">1 / 3</span>
+                <span class="pdf-loading-pct" id="pdf-loading-pct">25%</span>
               </div>
             </div>
           </div>

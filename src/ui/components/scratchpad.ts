@@ -67,6 +67,9 @@ export class ScratchpadComponent {
   private _padColor = '#f8fafc';
   private _spacePressed = false;
   private _lastLang: 'en' | 'fa' = store.appSettings.language;
+  private _wasOpen = false;
+  private _closeTimer: number | null = null;
+  private _enterTimer: number | null = null;
 
   constructor(container: HTMLElement) {
     this._container = container;
@@ -179,7 +182,39 @@ export class ScratchpadComponent {
     // Minimized keeps the panel docked: only the header strip stays visible, so
     // the pad is one click away instead of gone until the toolbar reopens it.
     const minimized = open && store.scratchpadMinimized;
-    panel.style.display = open ? 'flex' : 'none';
+
+    if (open) {
+      if (this._closeTimer !== null) {
+        window.clearTimeout(this._closeTimer);
+        this._closeTimer = null;
+      }
+      panel.classList.remove('is-closing');
+      panel.style.display = 'flex';
+      if (!this._wasOpen) {
+        panel.classList.remove('is-entering');
+        void panel.offsetWidth;
+        panel.classList.add('is-entering');
+        if (this._enterTimer !== null) window.clearTimeout(this._enterTimer);
+        this._enterTimer = window.setTimeout(() => {
+          this._enterTimer = null;
+          panel.classList.remove('is-entering');
+        }, 320);
+      }
+    } else if (this._wasOpen) {
+      panel.classList.remove('is-entering');
+      panel.classList.add('is-closing');
+      if (this._closeTimer !== null) window.clearTimeout(this._closeTimer);
+      this._closeTimer = window.setTimeout(() => {
+        this._closeTimer = null;
+        if (!store.scratchpadOpen || !store.activeDocument) {
+          panel.style.display = 'none';
+          panel.classList.remove('is-closing');
+        }
+      }, 165);
+    } else {
+      panel.style.display = 'none';
+    }
+    this._wasOpen = open;
     panel.classList.toggle('is-minimized', minimized);
 
     const minBtn = this._container.querySelector<HTMLElement>('#scratchpad-min-btn');

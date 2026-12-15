@@ -764,74 +764,55 @@ input[type="range"] {
 
 /* ---------------------------------------------------------- Command palette */
 
-.palette-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
-  cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.palette-item:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
-
-.palette-item.is-selected {
-  background: var(--accent-subtle);
-  border-color: var(--accent-border);
-  color: var(--text-primary);
-}
-
-.palette-item-label {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.palette-item-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-
-.palette-item-category {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.palette-item.is-selected .palette-item-category {
-  color: var(--accent);
-}
-
 .modal-dialog.palette-dialog {
-  max-width: 580px;
+  max-width: 604px;
+  border-radius: 20px;
+  background:
+    radial-gradient(360px 140px at 50% 0%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-surface-elevated) 55%, var(--bg-surface)) 0%, var(--bg-surface) 100%);
+  border: 1px solid color-mix(in srgb, var(--border-medium) 85%, rgba(255, 255, 255, 0.08));
+  box-shadow:
+    0 36px 90px -18px rgba(0, 0, 0, 0.8),
+    0 12px 30px -10px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+body.theme-light .modal-dialog.palette-dialog {
+  background:
+    radial-gradient(360px 140px at 50% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%),
+    linear-gradient(180deg, #ffffff 0%, #f8fafd 100%);
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow:
+    0 30px 76px -16px rgba(15, 23, 42, 0.24),
+    0 10px 24px -8px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
 .palette-search {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 16px 18px;
   border-bottom: 1px solid var(--border-subtle);
+  transition: border-color 160ms ease;
+}
+
+.palette-search:focus-within {
+  border-bottom-color: color-mix(in srgb, var(--accent) 34%, var(--border-subtle));
 }
 
 .palette-search-icon {
-  display: flex;
-  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  transition: color 160ms ease, transform 180ms var(--ease-spring);
+}
+
+.palette-search:focus-within .palette-search-icon {
+  color: var(--accent);
+  transform: scale(1.06);
 }
 
 .palette-input {
@@ -842,32 +823,158 @@ input[type="range"] {
   outline: none;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 14.5px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 .palette-input::placeholder {
   color: var(--text-muted);
+  font-weight: 400;
 }
 
 .palette-list {
-  max-height: 380px;
+  max-height: 392px;
   overflow-y: auto;
-  padding: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.palette-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 13px;
+  border-radius: 11px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 120ms var(--ease-spring);
+}
+
+.palette-item:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-primary);
+}
+
+.palette-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-surface-elevated));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.palette-item.is-selected::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+body.theme-light .palette-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 10%, #ffffff);
+  box-shadow: 0 2px 8px -4px var(--accent-glow);
+}
+
+.palette-item-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding-inline-start: 4px;
+}
+
+.palette-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+.palette-item-category {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.palette-item.is-selected .palette-item-category {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+}
+
+.palette-dialog .kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-medium);
+  box-shadow: 0 1px 0 var(--border-medium);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+body.theme-light .palette-dialog .kbd {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
 }
 
 .palette-footer {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-  padding: 8px 16px;
+  gap: 18px;
+  padding: 10px 18px;
   border-top: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-app) 45%, var(--bg-surface));
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+body.theme-light .palette-footer {
   background: var(--bg-surface-elevated);
-  color: var(--text-muted);
-  font-size: 11px;
+}
+
+.palette-footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .palette-footer .kbd {
-  margin-inline-end: 3px;
+  height: 19px;
+  min-width: 19px;
+  padding: 0 5px;
+  font-size: 10px;
 }
 
 /* ------------------------------------------------------- Shortcuts reference */
@@ -925,12 +1032,130 @@ input[type="range"] {
     0 28px 72px -14px rgba(0, 0, 0, 0.65),
     0 0 0 1px rgba(255, 255, 255, 0.04);
   overflow: hidden;
+  animation: none;
 }
 
 body.theme-light .modal-dialog.settings-dialog {
   box-shadow:
     0 24px 60px -16px rgba(15, 23, 42, 0.22),
     0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+#settings-overlay.is-entering {
+  animation: fadeIn 220ms var(--ease-spring);
+}
+
+#settings-overlay.is-entering .modal-dialog.settings-dialog {
+  transform-origin: 50% 40%;
+  animation: settingsDialogIn 420ms var(--ease-spring-pop);
+}
+
+#settings-overlay.is-entering .settings-nav {
+  animation: settingsNavSlideIn 360ms var(--ease-spring) 90ms backwards;
+}
+
+[dir="rtl"] #settings-overlay.is-entering .settings-nav {
+  animation: settingsNavSlideInRtl 360ms var(--ease-spring) 90ms backwards;
+}
+
+#settings-overlay.is-entering .settings-tab-btn {
+  animation: settingsNavItemIn 260ms var(--ease-spring) calc(var(--i, 0) * 22ms + 140ms) backwards;
+}
+
+#settings-overlay.is-entering .sg-stage-head {
+  animation: settingsStageFadeIn 280ms var(--ease-spring) 160ms backwards;
+}
+
+#settings-overlay.is-entering .settings-content {
+  animation: settingsStageFadeIn 300ms var(--ease-spring) 200ms backwards;
+}
+
+#settings-overlay.is-closing {
+  animation: fadeOutModal 160ms var(--ease-exit) forwards;
+  pointer-events: none;
+}
+
+#settings-overlay.is-closing .modal-dialog.settings-dialog {
+  animation: settingsDialogOut 160ms var(--ease-exit) forwards;
+}
+
+@keyframes settingsDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes settingsDialogOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@keyframes settingsNavSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes settingsNavSlideInRtl {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes settingsNavItemIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes settingsStageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #settings-overlay.is-entering,
+  #settings-overlay.is-entering .modal-dialog.settings-dialog,
+  #settings-overlay.is-entering .settings-nav,
+  #settings-overlay.is-entering .settings-tab-btn,
+  #settings-overlay.is-entering .sg-stage-head,
+  #settings-overlay.is-entering .settings-content,
+  #settings-overlay.is-closing,
+  #settings-overlay.is-closing .modal-dialog.settings-dialog {
+    animation: none !important;
+  }
 }
 
 /* Panel/dialog header title that pairs an icon with a label. */
@@ -1391,6 +1616,13 @@ body.theme-light .sg-stage-head {
 
 .sg-section.is-soft-disabled {
   opacity: 0.54;
+}
+
+.sg-row.is-soft-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+  filter: saturate(0.6);
+  transition: opacity 200ms ease, filter 200ms ease;
 }
 
 .sg-section-head {
@@ -3816,7 +4048,7 @@ body.theme-light .gn-config-modal-overlay {
     0 10px 26px -8px rgba(0, 0, 0, 0.42),
     0 0 0 0.5px rgba(255, 255, 255, 0.05);
   overflow: hidden;
-  animation: gnConfigCardBloom 160ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: gnConfigCardBloom 260ms var(--ease-spring-pop) backwards;
   -webkit-font-smoothing: subpixel-antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -4911,6 +5143,58 @@ body.theme-light .gn-link-switch-row {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-tertiary);
+}
+
+.sg-ar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-elevated);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sg-ar-status.is-on {
+  border-color: color-mix(in srgb, var(--success) 34%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, var(--bg-surface-elevated));
+  color: var(--success);
+}
+
+.sg-ar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.sg-ar-status.is-on .sg-ar-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 24%, transparent);
+  animation: sgArDotBreathe 2.4s ease-in-out infinite;
+}
+
+@keyframes sgArDotBreathe {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sg-ar-status.is-on .sg-ar-dot {
+    animation: none !important;
+  }
 }
 
 .sg-buffer-grid {
@@ -7479,24 +7763,30 @@ body.theme-light .about-emblem {
   cursor: not-allowed;
 }
 
-/* Themed annotation context menu shown on right-click. */
+/* Themed annotation context menu shown on right-click (garage-door unroll). */
 .annotation-context-menu {
   position: fixed;
   z-index: 1600;
-  min-width: 220px;
+  min-width: 224px;
   max-width: 300px;
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  background: var(--bg-glass);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: var(--bg-surface);
   border: 1px solid var(--border-medium);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  transform-origin: top left;
-  animation: scaleUp 160ms var(--ease-spring-pop);
+  border-radius: 12px;
+  box-shadow:
+    0 22px 48px -12px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  transform-origin: top center;
+  animation: garageMenuOpen 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.theme-light .annotation-context-menu {
+  box-shadow:
+    0 20px 44px -12px rgba(15, 23, 42, 0.2),
+    0 4px 12px -4px rgba(15, 23, 42, 0.08);
 }
 
 .annotation-context-item {
@@ -7990,7 +8280,7 @@ body.theme-light .about-emblem {
 
 /* Context Menu & Modal Backdrop Exit Animations */
 .annotation-context-menu.is-closing {
-  animation: contextMenuOut 120ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: garageMenuClose 135ms var(--ease-exit) forwards;
   pointer-events: none;
 }
 
@@ -8048,7 +8338,7 @@ html.platform-desktop .crop-modal-backdrop {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: scaleUp 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: notebookStudioIn 380ms var(--ease-spring-pop);
 }
 
 .crop-modal-header {
@@ -9420,14 +9710,302 @@ body.theme-dark .saveas-seg-btn.active {
 }
 
 .modal-dialog.form-dialog.print-theme-dialog {
-  max-width: 420px;
+  max-width: 492px;
+  border-radius: 22px;
+  background:
+    radial-gradient(280px 160px at 14% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-surface-elevated) 55%, var(--bg-surface)) 0%, var(--bg-surface) 100%);
+  border: 1px solid color-mix(in srgb, var(--border-medium) 85%, rgba(255, 255, 255, 0.08));
+  box-shadow:
+    0 34px 86px -16px rgba(0, 0, 0, 0.78),
+    0 12px 28px -12px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  padding: 24px 24px 20px;
+  gap: 18px;
+  overflow: hidden;
+}
+
+[dir="rtl"] .modal-dialog.form-dialog.print-theme-dialog {
+  background:
+    radial-gradient(280px 160px at 86% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-surface-elevated) 55%, var(--bg-surface)) 0%, var(--bg-surface) 100%);
+}
+
+body.theme-light .modal-dialog.form-dialog.print-theme-dialog {
+  background:
+    radial-gradient(280px 160px at 14% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%),
+    linear-gradient(180deg, #ffffff 0%, #f9fafd 100%);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow:
+    0 30px 76px -16px rgba(15, 23, 42, 0.24),
+    0 10px 24px -10px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+[dir="rtl"] body.theme-light .modal-dialog.form-dialog.print-theme-dialog {
+  background:
+    radial-gradient(280px 160px at 86% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%),
+    linear-gradient(180deg, #ffffff 0%, #f9fafd 100%);
+}
+
+.print-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.print-dialog-icon {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 22%, transparent),
+    color-mix(in srgb, var(--accent) 8%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--accent);
+  box-shadow:
+    0 8px 22px -6px var(--accent-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+body.theme-light .print-dialog-icon {
+  box-shadow:
+    0 8px 20px -8px var(--accent-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.print-dialog-head-copy {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.print-dialog-title {
+  margin: 0 0 4px;
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.print-dialog-close {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-inline-end: -6px;
+  margin-top: -4px;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.print-dialog-close:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.print-theme-body {
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .print-theme-desc {
   margin: 0;
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-secondary);
+}
+
+.print-preview-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-app) 55%, var(--bg-surface));
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+body.theme-light .print-preview-strip {
+  background: var(--bg-surface-elevated);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.print-preview-sheet {
+  flex-shrink: 0;
+  width: 44px;
+  height: 56px;
+  padding: 6px;
+  border-radius: 7px;
+  background: var(--pv-bg, #ffffff);
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  box-shadow: 0 6px 14px -4px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: background-color 200ms ease, filter 200ms ease;
+}
+
+.print-preview-sheet.is-grayscale {
+  filter: grayscale(1);
+}
+
+.print-preview-sheet-hero {
+  height: 14px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, var(--accent), #14b8a6);
+  opacity: 0.85;
+}
+
+.print-preview-sheet-line {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--pv-ink, #1e293b);
+  opacity: 0.28;
+}
+
+.print-preview-sheet-line.is-w1 { width: 85%; opacity: 0.45; }
+.print-preview-sheet-line.is-w2 { width: 100%; }
+.print-preview-sheet-line.is-w3 { width: 65%; }
+
+.print-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.print-preview-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.print-preview-value {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.print-options-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.print-option-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-elevated);
+  overflow: hidden;
+}
+
+body.theme-light .print-option-group {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+.print-option-group > .print-tint-toggle-row {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.print-tint-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-elevated);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+body.theme-light .print-tint-toggle-row {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+.print-tint-toggle-row:hover {
+  background: var(--bg-surface-hover);
+}
+
+.print-tint-toggle-row .saveas-toggle-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.print-tint-toggle-row .saveas-toggle-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.print-tint-toggle-row .saveas-toggle-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.print-tint-toggle-row .saveas-switch {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.print-tint-picker {
+  padding: 12px 15px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-app) 35%, var(--bg-surface-elevated));
+  animation: garageMenuOpen 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.theme-light .print-tint-picker {
+  background: var(--bg-surface-elevated);
+}
+
+.print-tint-picker[hidden] {
+  display: none;
+}
+
+.print-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 16px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .print-theme-choices {
@@ -10842,4 +11420,298 @@ body.rtl .star-prompt-cta:hover .star-prompt-arrow-icon {
   border-color: color-mix(in srgb, var(--danger, #ef4444) 28%, transparent);
   color: var(--danger, #ef4444);
   outline: none;
+}
+
+/* ==========================================================================
+   Cohesive Studio Modal, Palette, Dialog & Menu Motion Choreography
+   ========================================================================== */
+
+@keyframes paletteDropIn {
+  from {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes paletteDropOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.975);
+  }
+}
+
+@keyframes studioModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.955);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studioModalOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(9px) scale(0.975);
+  }
+}
+
+@keyframes notebookStudioIn {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.945);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes studioChildReveal {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes studioPreviewGlide {
+  from {
+    opacity: 0;
+    transform: translateX(-14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes studioPreviewGlideRtl {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+/* Garage-door top-to-bottom unroll / roll-up keyframes (for stacked lists & menus) */
+@keyframes garageOpenIn {
+  from {
+    opacity: 0.35;
+    transform: translateY(-10px) scaleY(0.92);
+    clip-path: inset(0 0 100% 0 round 20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round 20px);
+  }
+}
+
+@keyframes garageCloseOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round 20px);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scaleY(0.94);
+    clip-path: inset(0 0 100% 0 round 20px);
+  }
+}
+
+@keyframes garageMenuOpen {
+  from {
+    opacity: 0.4;
+    transform: translateY(-8px) scaleY(0.9);
+    clip-path: inset(0 0 100% 0 round 12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round 12px);
+  }
+}
+
+@keyframes garageMenuClose {
+  from {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round 12px);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scaleY(0.92);
+    clip-path: inset(0 0 100% 0 round 12px);
+  }
+}
+
+/* Command Palette (Garage-door unroll from top) */
+#palette-overlay {
+  animation: fadeIn 180ms var(--ease-spring);
+}
+
+#palette-overlay .modal-dialog.palette-dialog {
+  transform-origin: top center;
+  animation: garageOpenIn 270ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#palette-overlay .palette-list {
+  animation: none;
+}
+
+#palette-overlay.is-closing {
+  animation: fadeOutModal 160ms var(--ease-exit) forwards;
+}
+
+#palette-overlay.is-closing .modal-dialog.palette-dialog {
+  animation: garageCloseOut 160ms var(--ease-exit) forwards;
+}
+
+/* Keyboard Shortcuts Modal */
+#shortcuts-overlay {
+  animation: fadeIn 200ms var(--ease-spring);
+}
+
+#shortcuts-overlay .modal-dialog.shortcuts-dialog {
+  animation: studioModalIn 340ms var(--ease-spring-pop);
+}
+
+#shortcuts-overlay .shortcuts-body {
+  animation: studioChildReveal 260ms var(--ease-spring) 80ms backwards;
+}
+
+#shortcuts-overlay.is-closing .modal-dialog.shortcuts-dialog {
+  animation: studioModalOut 160ms var(--ease-exit) forwards;
+}
+
+/* Save As / Export Dialog */
+.saveas-overlay {
+  animation: fadeIn 200ms var(--ease-spring);
+}
+
+.saveas-overlay .modal-dialog.saveas-dialog {
+  animation: studioModalIn 340ms var(--ease-spring-pop);
+}
+
+.saveas-overlay .saveas-body {
+  animation: studioChildReveal 260ms var(--ease-spring) 70ms backwards;
+}
+
+.saveas-overlay .saveas-footer {
+  animation: studioChildReveal 260ms var(--ease-spring) 110ms backwards;
+}
+
+.saveas-overlay.is-closing .modal-dialog.saveas-dialog {
+  animation: studioModalOut 160ms var(--ease-exit) forwards;
+}
+
+/* New Notebook Studio */
+#notebook-overlay {
+  animation: fadeIn 220ms var(--ease-spring);
+}
+
+#notebook-overlay .modal-dialog.notebook-dialog {
+  transform-origin: 50% 42%;
+  animation: notebookStudioIn 400ms var(--ease-spring-pop);
+}
+
+#notebook-overlay .nb-preview-pane,
+#notebook-overlay .nb-studio-preview {
+  animation: studioPreviewGlide 340ms var(--ease-spring) 90ms backwards;
+}
+
+[dir="rtl"] #notebook-overlay .nb-preview-pane,
+[dir="rtl"] #notebook-overlay .nb-studio-preview {
+  animation: studioPreviewGlideRtl 340ms var(--ease-spring) 90ms backwards;
+}
+
+#notebook-overlay .nb-config-pane,
+#notebook-overlay .nb-studio-controls {
+  animation: studioChildReveal 320ms var(--ease-spring) 130ms backwards;
+}
+
+#notebook-overlay.is-closing .modal-dialog.notebook-dialog {
+  animation: studioModalOut 160ms var(--ease-exit) forwards;
+}
+
+/* Print Dialogs */
+#print-theme-overlay .modal-dialog.print-theme-dialog,
+#print-fallback-overlay .modal-dialog.print-theme-dialog {
+  animation: studioModalIn 340ms var(--ease-spring-pop);
+}
+
+#print-theme-overlay .print-theme-body,
+#print-fallback-overlay .print-theme-body {
+  animation: studioChildReveal 260ms var(--ease-spring) 70ms backwards;
+}
+
+#print-theme-overlay.is-closing .modal-dialog.print-theme-dialog,
+#print-fallback-overlay.is-closing .modal-dialog.print-theme-dialog {
+  animation: studioModalOut 160ms var(--ease-exit) forwards;
+}
+
+/* Crop Dialog exit polish */
+.crop-modal-backdrop.is-closing .crop-modal-dialog {
+  animation: studioModalOut 160ms var(--ease-exit) forwards;
+}
+
+/* File Explorer Context Menu (Garage-door unroll from top) */
+.context-menu.fs-context-menu {
+  transform-origin: top center;
+  border-radius: 12px;
+  animation: garageMenuOpen 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.context-menu.fs-context-menu.is-closing {
+  animation: garageMenuClose 135ms var(--ease-exit) forwards;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #palette-overlay,
+  #palette-overlay .modal-dialog.palette-dialog,
+  #palette-overlay .palette-list,
+  #shortcuts-overlay,
+  #shortcuts-overlay .modal-dialog.shortcuts-dialog,
+  #shortcuts-overlay .shortcuts-body,
+  .saveas-overlay,
+  .saveas-overlay .modal-dialog.saveas-dialog,
+  .saveas-overlay .saveas-body,
+  .saveas-overlay .saveas-footer,
+  #notebook-overlay,
+  #notebook-overlay .modal-dialog.notebook-dialog,
+  #notebook-overlay .nb-preview-pane,
+  #notebook-overlay .nb-studio-preview,
+  #notebook-overlay .nb-config-pane,
+  #notebook-overlay .nb-studio-controls,
+  #print-theme-overlay .modal-dialog.print-theme-dialog,
+  #print-fallback-overlay .modal-dialog.print-theme-dialog,
+  .crop-modal-dialog,
+  .context-menu.fs-context-menu,
+  .scratchpad-panel,
+  .doc-tab.header-tab-pill {
+    animation: none !important;
+  }
 }

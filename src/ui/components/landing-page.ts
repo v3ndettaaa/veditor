@@ -163,6 +163,7 @@ export class LandingPageComponent {
   private _renderChunkObserver: IntersectionObserver | null = null;
   private _thumbDocById: Map<string, RecentDocItem> = new Map();
   private _thumbScrollTimer: number | null = null;
+  private _popoverCloseTimer: number | null = null;
 
   constructor(container: HTMLElement, callbacks: LandingPageCallbacks) {
     this._container = container;
@@ -258,6 +259,10 @@ export class LandingPageComponent {
     if (this._thumbScrollTimer !== null) {
       window.clearTimeout(this._thumbScrollTimer);
       this._thumbScrollTimer = null;
+    }
+    if (this._popoverCloseTimer !== null) {
+      window.clearTimeout(this._popoverCloseTimer);
+      this._popoverCloseTimer = null;
     }
     setThumbnailScrollPaused(false);
     stopBackgroundThumbnailQueue();
@@ -2156,8 +2161,35 @@ export class LandingPageComponent {
     if (!slot) return;
 
     if (!this._popover) {
+      const existing = slot.querySelector<HTMLElement>('#shelf-active-popover');
+      const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (existing && !reducedMotion) {
+        if (!existing.classList.contains('is-closing')) {
+          existing.classList.add('is-closing');
+          existing.style.pointerEvents = 'none';
+          if (this._popoverCloseTimer !== null) {
+            window.clearTimeout(this._popoverCloseTimer);
+          }
+          this._popoverCloseTimer = window.setTimeout(() => {
+            this._popoverCloseTimer = null;
+            if (!this._popover) {
+              slot.innerHTML = '';
+            }
+          }, 135);
+        }
+        return;
+      }
+      if (this._popoverCloseTimer !== null) {
+        window.clearTimeout(this._popoverCloseTimer);
+        this._popoverCloseTimer = null;
+      }
       slot.innerHTML = '';
       return;
+    }
+
+    if (this._popoverCloseTimer !== null) {
+      window.clearTimeout(this._popoverCloseTimer);
+      this._popoverCloseTimer = null;
     }
 
     let menuHtml = '';

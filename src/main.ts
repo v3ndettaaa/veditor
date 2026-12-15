@@ -1643,7 +1643,12 @@ class VeditorApp {
     const stepEl = document.getElementById('pdf-loading-step-badge');
     const clamped = Math.max(5, Math.min(100, Math.round(progressPct)));
     if (titleEl) titleEl.textContent = filename;
-    if (statusEl) statusEl.textContent = statusText;
+    if (statusEl && statusEl.textContent !== statusText) {
+      statusEl.textContent = statusText;
+      statusEl.classList.remove('is-swapping');
+      void statusEl.offsetWidth;
+      statusEl.classList.add('is-swapping');
+    }
     if (barEl) barEl.style.width = `${clamped}%`;
     if (pctEl) pctEl.textContent = `${clamped}%`;
     if (stepEl) stepEl.textContent = stepLabel;
@@ -2025,8 +2030,16 @@ class VeditorApp {
         shell = undefined;
       }
       if (!shell) {
-        shell = this.createPlaceholderShell(pageIndex, docId);
-        this._pagesWrapper.appendChild(shell);
+        const rendered = this._renderedPages.get(pageIndex);
+        if (rendered && rendered.container.dataset.docId === docId) {
+          shell = rendered.container;
+          if (shell.parentNode !== this._pagesWrapper) {
+            this._pagesWrapper.appendChild(shell);
+          }
+        } else {
+          shell = this.createPlaceholderShell(pageIndex, docId);
+          this._pagesWrapper.appendChild(shell);
+        }
         this._pageShells.set(pageIndex, shell);
       }
       const topPx = `${layout.top}px`;
@@ -2247,6 +2260,7 @@ class VeditorApp {
         delete p.chunkCanvas.dataset.chunkKey;
       }
       this._renderedPages.set(pageIndex, p);
+      this._pageShells.set(pageIndex, p.container);
       this._pagesWrapper.appendChild(p.container);
     }
     for (const [pageIndex, shell] of entry.shells) {

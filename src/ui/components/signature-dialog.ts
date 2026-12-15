@@ -30,7 +30,17 @@ export class SignatureDialogComponent {
     if (!store.signatureModalOpen) {
       if (this._wasOpen) {
         this._wasOpen = false;
-        this._container.innerHTML = '';
+        const overlay = this._container.querySelector<HTMLElement>('#sig-overlay');
+        if (overlay && !overlay.classList.contains('is-closing')) {
+          overlay.classList.add('is-closing');
+          window.setTimeout(() => {
+            if (!store.signatureModalOpen) {
+              this._container.innerHTML = '';
+            }
+          }, 165);
+        } else if (!overlay) {
+          this._container.innerHTML = '';
+        }
       }
       return;
     }

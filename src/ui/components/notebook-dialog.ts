@@ -536,7 +536,18 @@ export class NotebookDialogComponent {
       window.removeEventListener('resize', this._onResize);
       this._onResize = null;
     }
-    this._container.innerHTML = '';
+    const overlay = this._container.querySelector<HTMLElement>('#notebook-overlay');
+    if (overlay && !overlay.classList.contains('is-closing')) {
+      overlay.classList.add('is-closing');
+      const container = this._container;
+      window.setTimeout(() => {
+        if (container.contains(overlay)) {
+          container.innerHTML = '';
+        }
+      }, 165);
+    } else if (!overlay) {
+      this._container.innerHTML = '';
+    }
   }
 
   private resolveCoverSpec(id: string): NotebookCoverSpec {

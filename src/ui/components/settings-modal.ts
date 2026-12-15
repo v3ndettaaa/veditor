@@ -452,12 +452,13 @@ export class SettingsModalComponent {
       this.detachEscHandler();
       const overlay = this._container.querySelector<HTMLElement>('#settings-overlay');
       if (overlay && !overlay.classList.contains('is-closing')) {
+        overlay.classList.remove('is-entering');
         overlay.classList.add('is-closing');
         window.setTimeout(() => {
           if (!store.settingsModalOpen) {
             this._container.innerHTML = '';
           }
-        }, 150);
+        }, 170);
       } else if (!overlay) {
         this._container.innerHTML = '';
       }
@@ -513,11 +514,12 @@ export class SettingsModalComponent {
 
     this._lastRenderKey = renderKey;
     this._renderedLanguage = app.language;
+    const isFreshOpen = !existingOverlay;
     const prevScroll = this._container.querySelector<HTMLElement>('.settings-content')?.scrollTop ?? 0;
     const headerMeta = getTabHeaderMeta(this._activeTab);
 
     this._container.innerHTML = `
-      <div class="modal-overlay" id="settings-overlay">
+      <div class="modal-overlay${isFreshOpen ? ' is-entering' : ''}" id="settings-overlay">
         <div class="modal-dialog settings-dialog" role="dialog" aria-modal="true" aria-label="${t('settings.title')}">
           <div class="settings-body">
             <!-- Left Navigation Rail -->
@@ -591,6 +593,16 @@ export class SettingsModalComponent {
 
     this.bindEvents();
     this.attachEscHandler();
+    if (isFreshOpen) {
+      const mountedOverlay = this._container.querySelector<HTMLElement>('#settings-overlay');
+      if (mountedOverlay) {
+        window.setTimeout(() => {
+          if (mountedOverlay.isConnected) {
+            mountedOverlay.classList.remove('is-entering');
+          }
+        }, 700);
+      }
+    }
     const content = this._container.querySelector<HTMLElement>('.settings-content');
     if (content && prevScroll > 0) content.scrollTop = prevScroll;
   }

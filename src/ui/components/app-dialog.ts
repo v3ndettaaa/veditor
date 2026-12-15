@@ -101,7 +101,7 @@ function mountDialog<T>(
             // Ignore focus restore failure
           }
         }
-      }, 135);
+      }, 160);
       resolve(value);
     };
 
@@ -174,7 +174,7 @@ export function showAppConfirm(options: AppConfirmOptions): Promise<boolean> {
   return mountDialog<boolean>(
     false,
     () => `
-      <div class="modal-dialog app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+      <div class="modal-dialog app-dialog is-tone-${tone}" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
         <div class="app-dialog-header">
           <div class="app-dialog-icon is-${tone}">${renderToneIcon(tone)}</div>
           <div class="app-dialog-copy">
@@ -219,7 +219,7 @@ export function showAppAlert(options: AppAlertOptions): Promise<void> {
   return mountDialog<void>(
     undefined,
     () => `
-      <div class="modal-dialog app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+      <div class="modal-dialog app-dialog is-tone-${tone}" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
         <div class="app-dialog-header">
           <div class="app-dialog-icon is-${tone}">${renderToneIcon(tone)}</div>
           <div class="app-dialog-copy">
@@ -260,7 +260,7 @@ export function showAppPrompt(options: AppPromptOptions): Promise<string | null>
   return mountDialog<string | null>(
     null,
     () => `
-      <div class="modal-dialog app-dialog" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title">
+      <div class="modal-dialog app-dialog is-tone-info" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title">
         <div class="app-dialog-header">
           <div class="app-dialog-icon is-info">${getIconSvg('edit', 18)}</div>
           <div class="app-dialog-copy">
@@ -337,7 +337,7 @@ export function showUnsavedCloseDialog(docNames: string[]): Promise<UnsavedClose
   return mountDialog<UnsavedCloseChoice>(
     'cancel',
     () => `
-      <div class="modal-dialog app-dialog is-unsaved" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+      <div class="modal-dialog app-dialog is-unsaved is-tone-warning" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
         <div class="app-dialog-header">
           <div class="app-dialog-icon is-warning">${renderToneIcon('warning')}</div>
           <div class="app-dialog-copy">
@@ -353,8 +353,8 @@ export function showUnsavedCloseDialog(docNames: string[]): Promise<UnsavedClose
           <div class="app-dialog-files">
             ${visibleNames
               .map(
-                (name) => `
-                  <div class="app-dialog-file-item">
+                (name, idx) => `
+                  <div class="app-dialog-file-item" style="--i:${idx}">
                     <span class="app-dialog-file-icon" aria-hidden="true">${getIconSvg('fileText', 13)}</span>
                     <span class="app-dialog-file-name" dir="auto" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
                     <span class="app-dialog-file-dot" aria-hidden="true"></span>
@@ -446,9 +446,9 @@ export function showAutoRecoverDialog(
   return mountDialog<AutoRecoverDialogResult>(
     { action: 'later', selectedDocIds: [] },
     () => `
-      <div class="modal-dialog app-dialog is-unsaved" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+      <div class="modal-dialog app-dialog is-unsaved is-autorecover is-tone-info" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
         <div class="app-dialog-header">
-          <div class="app-dialog-icon is-warning">${renderToneIcon('warning')}</div>
+          <div class="app-dialog-icon is-info">${getIconSvg('rotate', 20)}</div>
           <div class="app-dialog-copy">
             <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
             <p id="app-dialog-desc" class="app-dialog-message">${escapeHtml(message)}</p>
@@ -460,14 +460,14 @@ export function showAutoRecoverDialog(
 
         <div class="app-dialog-files">
           ${snapshots
-            .map((snap) => {
+            .map((snap, idx) => {
               const timeStr = formatAutoRecoverTimestamp(snap.savedAt);
               const annLabel = tr(
                 `${snap.annotationCount} annotation${snap.annotationCount === 1 ? '' : 's'}`,
                 `${snap.annotationCount} یادداشت`
               );
               return `
-                <label class="app-dialog-file-item">
+                <label class="app-dialog-file-item" style="--i:${idx}">
                   ${
                     multiple
                       ? `<input type="checkbox" class="app-dialog-file-check" data-ar-doc-check="${escapeHtml(snap.docId)}" checked />`

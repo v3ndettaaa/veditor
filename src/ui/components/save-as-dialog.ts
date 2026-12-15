@@ -335,7 +335,18 @@ export class SaveAsDialogComponent {
       window.removeEventListener('keydown', this._keyHandler, true);
       this._keyHandler = undefined;
     }
-    this._container.innerHTML = '';
+    const overlay = this._container.querySelector<HTMLElement>('#saveas-overlay');
+    if (overlay && !overlay.classList.contains('is-closing')) {
+      overlay.classList.add('is-closing');
+      const container = this._container;
+      window.setTimeout(() => {
+        if (container.contains(overlay)) {
+          container.innerHTML = '';
+        }
+      }, 165);
+    } else if (!overlay) {
+      this._container.innerHTML = '';
+    }
   }
 
   private close(): void {
@@ -734,7 +745,15 @@ export class SaveAsDialogComponent {
 export function openSaveAsDialog(opts: Omit<SaveAsDialogOpts, 'onClose'> & { onClose?: () => void }): void {
   const host = document.createElement('div');
   document.body.appendChild(host);
-  const cleanup = () => host.remove();
+  const cleanup = () => {
+    const overlay = host.querySelector<HTMLElement>('#saveas-overlay');
+    if (overlay) {
+      overlay.classList.add('is-closing');
+      window.setTimeout(() => host.remove(), 165);
+    } else {
+      host.remove();
+    }
+  };
   const dialog = new SaveAsDialogComponent(host, {
     ...opts,
     onSubmit: async (result) => {

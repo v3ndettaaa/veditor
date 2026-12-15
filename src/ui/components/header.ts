@@ -50,6 +50,7 @@ export class HeaderComponent {
   private _unsubMaximized: (() => void) | null = null;
   private _resizeTimer: number | null = null;
   private _onWindowResizeBound: (() => void) | null = null;
+  private _knownTabIds = new Set<string>();
 
   constructor(
     container: HTMLElement,
@@ -386,6 +387,7 @@ export class HeaderComponent {
             <div class="header-visible-tabs">
               ${tabs.map(tab => {
                 const isActive = activeDoc?.id === tab.id;
+                const isNewTab = !this._knownTabIds.has(tab.id);
                 const dirty = isDocumentDirty(tab.id);
                 const docSession = store.openDocuments.get(tab.id);
                 const tabIsNotebook = notebookController.isNotebook(docSession ?? null);
@@ -396,7 +398,7 @@ export class HeaderComponent {
                   ? ` style="--nb-bg:${coverBg};--nb-ink:${coverInk};"`
                   : '';
                 return `
-                  <div class="doc-tab header-tab-pill ${isActive ? 'active' : ''}"
+                  <div class="doc-tab header-tab-pill ${isActive ? 'active' : ''}${isNewTab ? ' is-entering' : ''}"
                        data-tab-id="${escapeHtml(tab.id)}"
                        data-tab-name="${escapeHtml(tab.name)}"
                        role="tab"
@@ -578,6 +580,8 @@ export class HeaderComponent {
         ` : ''}
       </div>
     `;
+
+    this._knownTabIds = new Set(tabs.map(t => t.id));
 
     // Events
     this._container.querySelector('#header-sidebar-btn')?.addEventListener('click', () => {

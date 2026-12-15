@@ -31,7 +31,13 @@ export function promptPdfPassword(
       if (settled) return;
       settled = true;
       window.removeEventListener('keydown', onKey, true);
-      host.remove();
+      const overlay = host.querySelector<HTMLElement>('#pdf-pwd-overlay');
+      if (overlay) {
+        overlay.classList.add('is-closing');
+        window.setTimeout(() => host.remove(), 165);
+      } else {
+        host.remove();
+      }
       resolve(val);
     };
 

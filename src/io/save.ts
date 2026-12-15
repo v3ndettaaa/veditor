@@ -163,7 +163,12 @@ function showSaveLoadingOverlay(
   const stepEl = document.getElementById('pdf-loading-step-badge');
   const clamped = Math.max(5, Math.min(100, Math.round(progressPct)));
   if (titleEl) titleEl.textContent = filename;
-  if (statusEl) statusEl.textContent = statusText;
+  if (statusEl && statusEl.textContent !== statusText) {
+    statusEl.textContent = statusText;
+    statusEl.classList.remove('is-swapping');
+    void statusEl.offsetWidth;
+    statusEl.classList.add('is-swapping');
+  }
   if (barEl) barEl.style.width = `${clamped}%`;
   if (pctEl) pctEl.textContent = `${clamped}%`;
   if (stepEl) stepEl.textContent = stepLabel;

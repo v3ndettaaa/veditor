@@ -161,9 +161,13 @@ export class FSContextMenu {
       window.removeEventListener('keydown', this.activeKeydownListener, { capture: true });
       this.activeKeydownListener = null;
     }
-    if (this.element && this.element.parentNode) {
-      this.element.parentNode.removeChild(this.element);
+    if (this.element) {
+      const closingEl = this.element;
       this.element = null;
+      closingEl.classList.add('is-closing');
+      window.setTimeout(() => {
+        closingEl.remove();
+      }, 125);
     }
   }
 }

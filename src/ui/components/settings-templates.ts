@@ -218,6 +218,7 @@ export function renderSettingsNav(activeTab: SettingsTab): string {
     },
   ];
 
+  let navIdx = 0;
   return groups
     .map(
       (g) => `
@@ -231,6 +232,7 @@ export function renderSettingsNav(activeTab: SettingsTab): string {
               type="button"
               class="settings-tab-btn ${activeTab === item.id ? 'active' : ''}"
               data-tab="${item.id}"
+              style="--i:${navIdx++}"
               aria-current="${activeTab === item.id ? 'page' : 'false'}"
             >
               <span class="sg-nav-icon">${getIconSvg(item.icon, 15)}</span>
@@ -2495,11 +2497,14 @@ function renderStorageTab(app: AppSettings): string {
       <section class="sg-section">
         <div class="sg-section-head">
           <h3 class="sg-heading">${tr('AutoRecover', 'بازیابی خودکار (AutoRecover)')}</h3>
-          <span class="sg-meta-mono">${
-            autoRecoverOn
-              ? tr(`Every ${autoRecoverMins} min`, `هر ${autoRecoverMins} دقیقه`)
-              : tr('Off', 'خاموش')
-          }</span>
+          <span class="sg-ar-status ${autoRecoverOn ? 'is-on' : 'is-off'}">
+            <span class="sg-ar-dot" aria-hidden="true"></span>
+            <span>${
+              autoRecoverOn
+                ? tr(`Every ${autoRecoverMins} min`, `هر ${autoRecoverMins} دقیقه`)
+                : tr('Off', 'خاموش')
+            }</span>
+          </span>
         </div>
         <div class="sg-group">
           ${renderSwitchRow({

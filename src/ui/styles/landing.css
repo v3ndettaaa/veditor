@@ -2316,18 +2316,38 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   flex-direction: column;
   gap: 1px;
   overflow: hidden;
-  transform-origin: top right;
-  animation: shelfPopIn 150ms var(--ease-spring-pop);
+  transform-origin: top center;
+  animation: shelfGarageOpen 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes shelfPopIn {
+.shelf-popover.is-closing {
+  animation: shelfGarageClose 135ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  pointer-events: none;
+}
+
+@keyframes shelfGarageOpen {
   from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.96);
+    opacity: 0.4;
+    transform: translateY(-8px) scaleY(0.9);
+    clip-path: inset(0 0 100% 0 round 13px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round 13px);
+  }
+}
+
+@keyframes shelfGarageClose {
+  from {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round 13px);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scaleY(0.92);
+    clip-path: inset(0 0 100% 0 round 13px);
   }
 }
 
@@ -3787,6 +3807,8 @@ body.theme-light .cat-icon-tile.is-selected {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .shelf-popover,
+  .shelf-popover.is-closing,
   .cat-studio-dialog,
   .cat-preview-emblem.is-popping,
   .cat-name-input.is-invalid {

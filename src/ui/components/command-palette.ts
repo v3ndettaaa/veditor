@@ -234,7 +234,7 @@ export class CommandPaletteComponent {
           overlay.classList.add('is-closing');
           window.setTimeout(() => {
             if (!store.commandPaletteOpen) this._container.innerHTML = '';
-          }, 150);
+          }, 165);
         } else {
           this._container.innerHTML = '';
         }
