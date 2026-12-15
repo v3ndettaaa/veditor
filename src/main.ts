@@ -52,13 +52,12 @@ import {
 } from './core/github-star-prompt';
 import { updateNotificationController } from './ui/components/update-banner';
 import { resolveNativeOpen, reconcileAnnotations } from './io/pdf-revision';
-import { waitForPendingAutoSave, hasPendingAutoSave, getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, triggerAutoSave, flushAutoSave, setAutoSavePausePredicate, setAutoSaveDiskWriter, setPersistenceErrorHandler, getRecentDocument, getRecentDocuments } from './io/storage';
+import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, setPersistenceErrorHandler, getRecentDocument, getRecentDocuments } from './io/storage';
 import { stopBackgroundThumbnailQueue } from './io/library-sync';
 import { canonicalizeFilePath } from './utils/path';
 import {
   saveActiveDocument,
   saveActiveDocumentAs,
-  autoSaveDocumentToDisk,
   forgetFileHandle,
   rememberFileHandle,
   isDocumentDirty,
@@ -684,19 +683,9 @@ class VeditorApp {
       }
       if (closedDoc) {
         void flushDocPosition(closedDoc);
-        if (!wasDiscarded) {
-          void flushAutoSave(closedDoc.id, closedDoc).finally(() => {
-            forgetFileHandle(tabId);
-            forgetSavedSnapshot(tabId);
-          });
-        } else {
-          forgetFileHandle(tabId);
-          forgetSavedSnapshot(tabId);
-        }
-      } else {
-        forgetFileHandle(tabId);
-        forgetSavedSnapshot(tabId);
       }
+      forgetFileHandle(tabId);
+      forgetSavedSnapshot(tabId);
       // Nothing left open: the landing page is about to show. Reset the
       // scroll container so it doesn't inherit a bottom-scrolled offset
       // from whatever document was just closed.
@@ -706,14 +695,9 @@ class VeditorApp {
       }
     });
 
-    // 9. Pause background auto-saves while a stroke is in progress, wire silent
-    //    disk auto-save for opened desktop / granted-handle PDFs, auto-save every
-    //    history-backed edit, and flush when the tab hides or unloads.
-    setAutoSavePausePredicate(() => pointerHandler.isPointerDown || this._isZoomGestureActive ||
-      this._isScrollingActive || performance.now() - this._lastPrimaryPenAt < 650);
-    setAutoSaveDiskWriter((doc) => autoSaveDocumentToDisk(doc));
+    // 9. Track document interactions for prompts and flush lightweight scroll
+    //    position when the tab hides or unloads (auto-save is disabled).
     history.onChange(() => {
-      triggerAutoSave();
       const now = Date.now();
       if (now - this._lastStarInteractionAt >= 5000) {
         this._lastStarInteractionAt = now;
@@ -723,12 +707,10 @@ class VeditorApp {
     this.startStarPromptTracker();
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
-        void flushAutoSave();
         if (store.activeDocument) void flushDocPosition(store.activeDocument);
       }
     });
     const flushAllOnUnload = () => {
-      void flushAutoSave();
       for (const doc of store.openDocuments.values()) {
         void flushDocPosition(doc);
       }
@@ -924,7 +906,6 @@ class VeditorApp {
 
     let session: DocumentSession | undefined;
     try {
-      await waitForPendingAutoSave();
       await flushPendingSessionSave();
       session = await getDocumentSession(docId);
       const diskPath = recentDoc?.filePath || session?.nativeFilePath;
@@ -1297,11 +1278,9 @@ class VeditorApp {
     );
     await this.waitForNextPaint();
     try {
-      const hadPendingSave = hasPendingAutoSave();
-      await waitForPendingAutoSave();
       await flushPendingSessionSave();
       const { session: stored, recent: existingRecent } = await findExistingDocByPath(path, { omitCleanPdfBytes: true });
-      const disk = preloadedBytes && !hadPendingSave ? preloadedBytes : await nativeReadFile(path);
+      const disk = preloadedBytes ?? await nativeReadFile(path);
       let effectiveStored = stored;
       if (!disk && stored && (!stored.fileData || stored.fileData.byteLength === 0)) {
         effectiveStored = (await getDocumentSession(stored.id)) ?? stored;
@@ -2211,7 +2190,6 @@ class VeditorApp {
             previousDoc.savedScrollTop = this._scrollContainer.scrollTop;
             previousDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
           }
-          void flushAutoSave(previousDoc.id);
         }
         this._docSwitchSeq++;
         this._switchingToDocId = null;
@@ -2274,8 +2252,6 @@ class VeditorApp {
           prevDoc.savedScrollTop = this._scrollContainer.scrollTop;
           prevDoc.savedScrollLeft = this._scrollContainer.scrollLeft;
         }
-        const outgoingId = prevDoc.id;
-        window.setTimeout(() => void flushAutoSave(outgoingId), 0);
       }
       const targetPage = store.activePageIndex;
       const targetScrollTop = targetDoc.savedScrollTop;
@@ -6454,9 +6430,7 @@ class VeditorApp {
     }
 
     if (formFields.length > 0) {
-      mountPageFormFields(layer, pageIndex, formFields, () => {
-        triggerAutoSave();
-      });
+      mountPageFormFields(layer, pageIndex, formFields, () => {});
     }
 
     this.updateCoveredLinksOnPage(pageIndex, p);
@@ -6856,7 +6830,6 @@ class VeditorApp {
     history.execute(new DeleteAnnotationsCommand(found.pageIndex, found.items.map(cloneAnnotation)));
     store.clearSelection();
     this.repaintAllRenderedAnnotations();
-    triggerAutoSave();
     if (showFeedback) {
       showToast(
         found.items.length > 1
@@ -6884,7 +6857,6 @@ class VeditorApp {
       );
       if (insertedItems.length > 0) {
         history.execute(new ModifyAnnotationCommand(stickyTarget.pageIndex, stickyTarget.note, updatedNote));
-        triggerAutoSave();
         const editingSameNote = pointerHandler.editingStickyNote?.noteId === stickyTarget.note.id;
         if (!editingSameNote) {
           store.setActiveTool('select');
@@ -6949,7 +6921,6 @@ class VeditorApp {
     });
 
     history.execute(new BulkAddAnnotationsCommand(pageIndex, clones));
-    triggerAutoSave();
     store.setActiveTool('select');
     store.setSelectedAnnotationIds(clones.map(a => a.id));
     this.repaintAllRenderedAnnotations();
@@ -6973,7 +6944,6 @@ class VeditorApp {
       const updated = appendTextToStickyNote(stickyTarget.note, cleaned);
       if (updated) {
         history.execute(new ModifyAnnotationCommand(stickyTarget.pageIndex, stickyTarget.note, updated));
-        triggerAutoSave();
         const editingSameNote = pointerHandler.editingStickyNote?.noteId === stickyTarget.note.id;
         if (!editingSameNote) {
           store.setActiveTool('select');
@@ -7036,7 +7006,6 @@ class VeditorApp {
       tSettings.textAlign || 'left'
     );
     history.execute(new AddAnnotationCommand(pageIndex, textAnn));
-    triggerAutoSave();
     store.setActiveTool('select');
     store.selectAnnotation(textAnn.id);
     this.repaintAllRenderedAnnotations();
@@ -7255,7 +7224,6 @@ class VeditorApp {
       );
       if (insertedItems.length > 0) {
         history.execute(new ModifyAnnotationCommand(stickyTarget.pageIndex, stickyTarget.note, updatedNote));
-        triggerAutoSave();
         const editingSameNote = pointerHandler.editingStickyNote?.noteId === stickyTarget.note.id;
         if (!editingSameNote) {
           store.setActiveTool('select');
@@ -7321,7 +7289,6 @@ class VeditorApp {
       annotation.presetKey = label.replace(/\.[^.]+$/, '');
     }
     history.execute(new AddAnnotationCommand(pageIndex, annotation));
-    triggerAutoSave();
     store.setActiveTool('select');
     store.selectAnnotation(annotation.id);
     this.repaintAllRenderedAnnotations();
@@ -7426,7 +7393,6 @@ class VeditorApp {
       updatedAt: Date.now()
     };
     history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
-    triggerAutoSave();
     this.repaintAllRenderedAnnotations();
   }
 
@@ -7470,7 +7436,6 @@ class VeditorApp {
     history.execute(new AddAnnotationCommand(pageIndex, ann));
     store.setActiveTool('select');
     store.selectAnnotation(ann.id);
-    triggerAutoSave();
     this.repaintAllRenderedAnnotations();
   }
 
@@ -7513,7 +7478,6 @@ class VeditorApp {
 
     annotationEngine.primeLatexImage(res.pngDataUrl);
     history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
-    triggerAutoSave();
     this.repaintAllRenderedAnnotations();
   }
 
@@ -7881,7 +7845,6 @@ class VeditorApp {
       }
       const dirty = [...store.openDocuments.values()].filter(doc => isDocumentDirty(doc.id));
       if (dirty.length === 0) {
-        await flushAutoSave();
         await flushPendingSessionSave();
         return true;
       }
@@ -7892,7 +7855,6 @@ class VeditorApp {
         for (const doc of dirty) {
           await discardDocumentChanges(doc.id);
         }
-        await flushAutoSave();
         await flushPendingSessionSave();
         return true;
       }
@@ -7911,7 +7873,6 @@ class VeditorApp {
           return false;
         }
       }
-      await flushAutoSave();
       await flushPendingSessionSave();
       return true;
     } finally {

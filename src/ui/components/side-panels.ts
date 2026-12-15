@@ -17,7 +17,6 @@ import { openContextMenu, MenuEntry } from './context-menu';
 import { cropDialog } from './crop-dialog';
 import { showToast } from './toast';
 import { findMatchesInPageLayout, PdfSearchMatch } from '../../core/pdf-text-layout';
-import { triggerAutoSave } from '../../io/storage';
 import {
   AnnotationFilterCategory,
   describeAnnotationItem,
@@ -837,7 +836,6 @@ export class SidePanelsComponent {
         const customTitle = bookmarkInput?.value.trim() || `${lang === 'fa' ? 'صفحه' : 'Page'} ${pageIdx + 1}`;
         const customNote = bookmarkNoteInput?.value.trim() || undefined;
         store.addUserBookmark(pageIdx, customTitle, customNote);
-        triggerAutoSave();
         showToast(lang === 'fa' ? `صفحه ${pageIdx + 1} نشانه‌گذاری شد` : `Bookmarked Page ${pageIdx + 1}`, 'success');
       };
 
@@ -891,7 +889,6 @@ export class SidePanelsComponent {
             title: titleField?.value.trim() || undefined,
             note: noteField?.value.trim() ?? ''
           });
-          triggerAutoSave();
           showToast(lang === 'fa' ? 'نشانک بروزرسانی شد' : 'Bookmark updated', 'success');
         });
       });
@@ -902,7 +899,6 @@ export class SidePanelsComponent {
           const bmId = delBtn.getAttribute('data-remove-bookmark');
           if (bmId) {
             store.removeUserBookmark(bmId);
-            triggerAutoSave();
           }
         });
       });
@@ -1165,7 +1161,6 @@ export class SidePanelsComponent {
           const target = pageAnns.find((a) => a.id === annId);
           if (target) {
             history.execute(new DeleteAnnotationsCommand(pageIdx, [target]));
-            triggerAutoSave();
             window.app?.repaintAllRenderedAnnotations();
           }
         });
@@ -1316,12 +1311,10 @@ export class SidePanelsComponent {
           for (const bm of existing) {
             store.removeUserBookmark(bm.id);
           }
-          triggerAutoSave();
           showToast(lang === 'fa' ? `نشانک صفحه ${idx + 1} حذف شد` : `Bookmark removed from Page ${idx + 1}`, 'info');
         } else {
           const title = lang === 'fa' ? `صفحه ${idx + 1}` : `Page ${idx + 1}`;
           store.addUserBookmark(idx, title);
-          triggerAutoSave();
           showToast(lang === 'fa' ? `صفحه ${idx + 1} نشانه‌گذاری شد` : `Bookmarked Page ${idx + 1}`, 'success');
         }
       });

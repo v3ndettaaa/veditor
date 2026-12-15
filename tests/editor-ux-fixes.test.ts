@@ -884,8 +884,6 @@ describe('Discard unsaved changes snapshot rollback', () => {
       updatedAt: 2000,
     });
     doc.lastModifiedAt = 2000;
-    storage.triggerAutoSave(doc.id);
-    expect(storage.hasPendingAutoSave(doc.id)).toBe(true);
     expect(isDocumentDirty(doc.id)).toBe(true);
 
     const savedArgs: DocumentSession[] = [];
@@ -895,7 +893,6 @@ describe('Discard unsaved changes snapshot rollback', () => {
 
     const reverted = await discardDocumentChanges(doc.id);
     expect(reverted).toBe(true);
-    expect(storage.hasPendingAutoSave(doc.id)).toBe(false);
     expect(wasDocumentDiscarded(doc.id)).toBe(true);
     expect(isDocumentDirty(doc.id)).toBe(false);
     expect(doc.annotations[0]).toHaveLength(1);

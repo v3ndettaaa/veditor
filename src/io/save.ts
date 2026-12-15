@@ -16,7 +16,6 @@ import { dataExporter } from './export-data';
 import { buildZipBlob } from './zip';
 import {
   saveDocumentSession,
-  cancelPendingAutoSave,
   getDocumentSession,
   savePersistedFileHandle,
   getPersistedFileHandle
@@ -46,7 +45,6 @@ interface SavedDocumentSnapshot {
 
 const fileHandles = new Map<string, any>();
 const activeSavesByDocId = new Set<string>();
-const backgroundWrites = new Map<string, Promise<boolean>>();
 const manualWrites = new Map<string, Promise<boolean>>();
 const savedSnapshots = new Map<string, SavedDocumentSnapshot>();
 const discardedDocIds = new Set<string>();
@@ -102,8 +100,7 @@ export function clearDiscardedFlag(docId: string): void {
  */
 export async function discardDocumentChanges(docId: string): Promise<boolean> {
   discardedDocIds.add(docId);
-  cancelPendingAutoSave(docId);
-  // Wait for any in-flight save/autosave of this doc to finish so we don't
+  // Wait for any in-flight save of this doc to finish so we don't
   // mutate annotations mid-export or leave a stale write overriding the revert.
   while (activeSavesByDocId.has(docId)) {
     await new Promise((r) => setTimeout(r, 25));
@@ -204,7 +201,6 @@ export function flushPendingSessionSave(): Promise<void> {
 }
 
 function persistSessionInBackground(doc: any): void {
-  if (doc?.id) cancelPendingAutoSave(doc.id);
   pendingSessionPersist = pendingSessionPersist
     .catch(() => {})
     .then(() => saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true }))
@@ -353,113 +349,6 @@ async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array, orig
 }
 
 /**
- * Silent background auto-save to disk for documents with an already-authorized
- * destination (desktop `nativeFilePath` or pre-granted browser File System Access
- * handle). Never opens dialogs, never clobbers newer edits made mid-export, and
- * clears the dirty state once disk bytes match `doc.lastModifiedAt`.
- */
-export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<boolean> {
-  if (!doc?.fileData || manualWrites.has(doc.id) || backgroundWrites.has(doc.id)) return false;
-  const write = writeBackgroundSnapshot(doc);
-  backgroundWrites.set(doc.id, write);
-  try {
-    return await write;
-  } finally {
-    backgroundWrites.delete(doc.id);
-  }
-}
-
-async function writeBackgroundSnapshot(doc: DocumentSession): Promise<boolean> {
-  if (activeSavesByDocId.has(doc.id)) return false;
-
-  const isDirty = (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
-  if (!isDirty) return false;
-
-  // Snapshot rotations synchronously before any `await` (e.g. during tab close).
-  const rotations = { ...store.getPageRotationsForDoc(doc.id) };
-
-  let desktopPath = isDesktop() ? doc.nativeFilePath : undefined;
-  if (isDesktop() && !desktopPath) {
-    const stored = await getDocumentSession(doc.id);
-    if (stored?.nativeFilePath) {
-      desktopPath = stored.nativeFilePath;
-      doc.nativeFilePath = desktopPath;
-    }
-  }
-  let browserHandle = !desktopPath ? fileHandles.get(doc.id) : undefined;
-  if (!desktopPath && !browserHandle) {
-    const persisted = await getPersistedFileHandle(doc.id);
-    if (persisted) {
-      fileHandles.set(doc.id, persisted);
-      browserHandle = persisted;
-    }
-  }
-  if (!desktopPath && !browserHandle) return false;
-
-  // On browser handles, verify permission up front before doing PDF export work.
-  if (browserHandle && typeof browserHandle.queryPermission === 'function') {
-    try {
-      const perm = await browserHandle.queryPermission({ mode: 'readwrite' });
-      if (perm !== 'granted') return false;
-    } catch {
-      return false;
-    }
-  }
-
-  if (activeSavesByDocId.has(doc.id)) return false;
-  activeSavesByDocId.add(doc.id);
-  try {
-    const snapshot = snapshotForExport(doc);
-    const sessionBytes = await buildSavedBytes({
-      document: snapshot,
-      pageRotations: rotations,
-      flatten: false,
-      embedCompositeAnnotations: true,
-      bakePageRotations: false
-    });
-    const diskBytes = hasUserPageRotations(rotations)
-      ? await bakeRotationsIntoBytes(sessionBytes, rotations)
-      : sessionBytes;
-
-    const revision = await pdfRevision(diskBytes);
-    let wrote = false;
-    if (desktopPath) {
-      wrote = await writeOriginal(desktopPath, snapshot, diskBytes);
-    } else if (browserHandle) {
-      await writeHandle(browserHandle, diskBytes, snapshot);
-      wrote = true;
-    }
-
-    if (!wrote) {
-      if (desktopPath) {
-        showToast(
-          tr('Auto-save could not write to disk; annotations are preserved in your local session.', 'ذخیره خودکار روی دیسک انجام نشد؛ یادداشت‌ها در نشست محلی حفظ شده‌اند.'),
-          'error'
-        );
-      }
-      return false;
-    }
-
-    acceptSavedBytes(doc, snapshot, sessionBytes, revision);
-    await saveDocumentSession(doc, { includeBytes: true });
-    store.notify();
-    return true;
-  } catch (err) {
-    if (err instanceof PdfConflict) { reportConflict(); return false; }
-    console.warn('Silent auto-save to disk failed:', err);
-    if (desktopPath) {
-      showToast(
-        tr('Auto-save failed; previous saved file was kept intact.', 'ذخیره خودکار ناموفق بود؛ فایل قبلی دست‌نخورده باقی ماند.'),
-        'error'
-      );
-    }
-    return false;
-  } finally {
-    activeSavesByDocId.delete(doc.id);
-  }
-}
-
-/**
  * Save: writes writings directly into the same PDF that was opened.
  * Retains and writes through the disk file handle without creating copies.
  */
@@ -481,24 +370,9 @@ export async function saveActiveDocument(): Promise<boolean> {
 }
 
 async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
-  const background = backgroundWrites.get(doc.id);
   showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
-  if (background || doc.nativeFilePath) {
-    showSaveLoadingOverlay(doc.name, background
-      ? tr('Finishing automatic save…', 'در حال تکمیل ذخیرهٔ خودکار…')
-      : tr('Preparing document…', 'در حال آماده‌سازی سند…'), 8, '1 / 2');
-  }
-  if (background) {
-    const saved = await background.catch(() => false);
-    if (discardedDocIds.has(doc.id) || store.activeDocument !== doc) {
-      hideSaveLoadingOverlay();
-      return false;
-    }
-    if (saved && doc.lastSavedAt === doc.lastModifiedAt) {
-      hideSaveLoadingOverlay();
-      showToast(tr('Saved', 'ذخیره شد'), 'success');
-      return true;
-    }
+  if (doc.nativeFilePath) {
+    showSaveLoadingOverlay(doc.name, tr('Preparing document…', 'در حال آماده‌سازی سند…'), 8, '1 / 2');
   }
   activeSavesByDocId.add(doc.id);
   try {
@@ -583,7 +457,6 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
 
     const revision = isLibraryManagedOnly ? undefined : await pdfRevision(diskBytes);
     if (isLibraryManagedOnly) {
-      cancelPendingAutoSave(doc.id);
       await flushPendingSessionSave();
       await saveDocumentSession({
         ...snapshot, fileData: sessionBytes, lastSavedAt: snapshot.lastModifiedAt,

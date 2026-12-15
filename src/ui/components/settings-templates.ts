@@ -2470,55 +2470,9 @@ function renderPerformanceTab(app: AppSettings): string {
 /* --------------------------------------------------------------------------
  * 7. STORAGE & BACKUP
  * -------------------------------------------------------------------------- */
-function renderStorageTab(app: AppSettings): string {
-  const interval = app.autoSaveIntervalMs || 15000;
-  const intervals = [
-    { val: 5000, label: tr('5 sec', '۵ ثانیه') },
-    { val: 15000, label: tr('15 sec', '۱۵ ثانیه') },
-    { val: 30000, label: tr('30 sec', '۳۰ ثانیه') },
-    { val: 60000, label: tr('1 min', '۱ دقیقه') },
-  ];
-
+function renderStorageTab(_app: AppSettings): string {
   return `
     <div class="sg-pane">
-      <!-- Auto-Save Cadence -->
-      <section class="sg-section" data-setting-key="autosave-interval">
-        <div class="sg-section-head">
-          <h3 class="sg-heading">${tr('Local Auto-Save Cadence', 'ذخیره‌سازی خودکار محلی')}</h3>
-          <span class="sg-meta-mono">${intervals.find((i) => i.val === interval)?.label || '15 sec'}</span>
-        </div>
-        <div class="sg-group">
-          <div class="sg-row sg-row-stacked">
-            <div class="sg-row-top-split">
-              <div class="sg-row-body">
-                <div class="sg-row-title">${tr('Annotation Save Interval', 'فاصله زمانی ذخیره خودکار یادداشت‌ها')}</div>
-                <div class="sg-row-desc">${tr('How frequently ink strokes and edits auto-save to local storage and opened PDF files.', 'هر چند ثانیه تغییرات و یادداشت‌های شما در حافظه محلی و فایل PDF بازشده ذخیره شوند.')}</div>
-              </div>
-              <div class="sg-segmented" role="group" aria-label="${tr('Auto-Save Frequency', 'فاصله زمانی ذخیره خودکار')}">
-                ${intervals
-                  .map(
-                    (opt) => `
-                  <button
-                    type="button"
-                    class="sg-seg-btn sg-seg-mono ${interval === opt.val ? 'is-active' : ''}"
-                    data-set-autosave="${opt.val}"
-                    aria-pressed="${interval === opt.val}"
-                  >${opt.label}</button>
-                `
-                  )
-                  .join('')}
-              </div>
-            </div>
-            ${renderNote(
-              tr(
-                '15 seconds is ideal for most workflows. Opened desktop PDFs and permitted files also auto-save directly to disk on this cadence.',
-                '۱۵ ثانیه برای اکثر کارها بهترین تعادل است. فایل‌های PDF بازشده در دسکتاپ نیز در همین بازه به‌صورت خودکار روی دیسک ذخیره می‌شوند.'
-              )
-            )}
-          </div>
-        </div>
-      </section>
-
       <!-- Privacy Guarantee -->
       <div class="sg-callout-strip is-calm">
         <span class="sg-callout-icon" aria-hidden="true">${getIconSvg('shieldCheck', 15)}</span>

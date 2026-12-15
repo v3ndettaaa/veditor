@@ -13,7 +13,7 @@ import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, 
 import { DEFAULT_GUIDES_SETTINGS, type GuidesSettings } from '../../core/guides-config';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
-import { clearAllStorage, reschedulePendingAutoSave } from '../../io/storage';
+import { clearAllStorage } from '../../io/storage';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import {
   shortcutManager,
@@ -1524,17 +1524,6 @@ export class SettingsModalComponent {
       pdfEngine.destroy();
       viewportManager.updateLayout(true);
       showToast(tr('Render caches flushed and memory reclaimed!', 'کش رندر پاک‌سازی و حافظه آزاد شد!'), 'success');
-    });
-
-    // Storage auto-save cadence
-    this._container.querySelectorAll<HTMLElement>('[data-set-autosave]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const ms = parseInt(btn.getAttribute('data-set-autosave') || '', 10);
-        if (Number.isFinite(ms)) {
-          store.updateAppSettings({ autoSaveIntervalMs: ms });
-          reschedulePendingAutoSave();
-        }
-      });
     });
 
     // Reset preferences

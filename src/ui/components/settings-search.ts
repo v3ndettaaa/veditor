@@ -627,19 +627,6 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
 
   // --- Storage & Backup ---
   {
-    id: 'autosave-interval',
-    tab: 'storage',
-    icon: 'database',
-    titleEn: 'Annotation Auto-Save Interval',
-    titleFa: 'فاصله زمانی ذخیره خودکار یادداشت‌ها',
-    descEn: 'Choose how frequently local backups run (or manual save only)',
-    descFa: 'تعیین بازه زمانی ذخیره خودکار محلی (از ۵ ثانیه تا دستی)',
-    keywords: [
-      'autosave', 'auto-save', 'save', 'interval', 'backup', 'local', 'frequency',
-      'ذخیره خودکار', 'اتوسیو', 'بکاپ', 'پشتیبان', 'حافظه',
-    ],
-  },
-  {
     id: 'reset-preferences',
     tab: 'storage',
     icon: 'database',

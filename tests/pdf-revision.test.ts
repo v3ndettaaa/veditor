@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { store } from '../src/core/store';
 import type { DocumentSession, PenAnnotation } from '../src/core/types';
-import { autoSaveDocumentToDisk, forgetFileHandle, rememberFileHandle, saveActiveDocument } from '../src/io/save';
+import { flushPendingSessionSave, forgetFileHandle, saveActiveDocument } from '../src/io/save';
 import { pdfRevision, resolveNativeOpen, reconcileAnnotations } from '../src/io/pdf-revision';
 import {
   findExistingDocByPath, getDocumentSession, getRecentDocuments, saveDocumentSession,
@@ -62,35 +62,17 @@ it('does not mix an old overlay or deletion list into a changed disk file', asyn
   expect((await resolveNativeOpen(cached.fileData!, cached)).resume).toBe(cached);
 });
 
-it.each(['manual', 'automatic'])('refuses a stale %s save without clearing dirty state', async mode => {
-  const doc = await makeSession(mode);
+it('refuses a stale manual save without clearing dirty state', async () => {
+  const doc = await makeSession('manual');
   const external = doc.fileData!.slice();
   external[7] ^= 1;
   const writeFile = vi.fn();
   desktop({ readFile: async () => external, writeFile });
   store.setActiveDocument(doc);
-  expect(await (mode === 'manual' ? saveActiveDocument() : autoSaveDocumentToDisk(doc))).toBe(false);
+  expect(await saveActiveDocument()).toBe(false);
   expect(writeFile).not.toHaveBeenCalled();
   expect(doc.lastSavedAt).toBe(1);
   expect(doc.annotations[0]).toHaveLength(1);
-});
-
-it('aborts a staged browser write if the source changed', async () => {
-  const doc = await makeSession('browser-conflict');
-  delete doc.nativeFilePath;
-  desktop({});
-  const close = vi.fn(), abort = vi.fn(async () => {});
-  rememberFileHandle(doc.id, {
-    queryPermission: async () => 'granted', getFile: async () => new Blob(['modified']),
-    createWritable: async () => ({ write: async () => {}, close, abort }),
-  });
-  try {
-    expect(await autoSaveDocumentToDisk(doc)).toBe(false);
-    expect(abort).toHaveBeenCalledOnce();
-    expect(close).not.toHaveBeenCalled();
-  } finally {
-    forgetFileHandle(doc.id);
-  }
 });
 
 it('retains the same path identity across scans and detaches other annotated sessions', async () => {
@@ -147,7 +129,9 @@ it('round-trips 500 dots and an external comment through ten save and reopen cyc
       doc.annotations[0].push(pen);
     }
     doc.lastModifiedAt++;
-    expect(await autoSaveDocumentToDisk(doc)).toBe(true);
+    store.setActiveDocument(doc);
+    expect(await saveActiveDocument()).toBe(true);
+    await flushPendingSessionSave();
     const parsed = await PDFDocument.load(disk);
     const annots = parsed.getPage(0).node.Annots()!;
     expect(annots.size()).toBe((cycle + 1) * 50 + 1);
@@ -171,14 +155,13 @@ it('restores a 90% incomplete clean cache and respects deletions in a dirty draf
   expect(draft.importedAnnotationIds).toHaveLength(100);
 });
 
-it('joins a pending autosave on repeated manual saves without a second file transfer', async () => {
+it('deduplicates repeated manual saves without a second file transfer', async () => {
   const doc = await makeSession('overlap');
   const readFile = vi.fn();
   const writeFile = vi.fn(async () => true);
   desktop({ verifiesPdfRevision: true, readFile, writeFile });
   store.setActiveDocument(doc);
-  const automatic = autoSaveDocumentToDisk(doc);
-  expect(await Promise.all([automatic, saveActiveDocument(), saveActiveDocument()])).toEqual([true, true, true]);
+  expect(await Promise.all([saveActiveDocument(), saveActiveDocument()])).toEqual([true, true]);
   expect(writeFile).toHaveBeenCalledOnce();
   expect(writeFile.mock.calls[0]).toHaveLength(3);
   expect(readFile).not.toHaveBeenCalled();

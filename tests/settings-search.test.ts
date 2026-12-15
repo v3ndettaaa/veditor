@@ -21,7 +21,7 @@ describe('Settings Search Engine', () => {
     expect(searchSettings('فشار قلم', 'fa').some((r) => r.item.id === 'pressure-sensitivity')).toBe(true);
     expect(searchSettings('palm', 'en').some((r) => r.item.id === 'palm-rejection')).toBe(true);
     expect(searchSettings('پاک‌کن', 'fa').some((r) => r.item.id === 'inverted-eraser')).toBe(true);
-    expect(searchSettings('auto save', 'en').some((r) => r.item.id === 'autosave-interval')).toBe(true);
+    expect(searchSettings('reset preferences', 'en').some((r) => r.item.id === 'reset-preferences')).toBe(true);
   });
 
   it('normalizes Arabic/Persian characters and ZWNJ transparently', () => {

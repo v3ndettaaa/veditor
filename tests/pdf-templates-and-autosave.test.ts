@@ -3,7 +3,7 @@
  * PDF embedding in buildNotebookPdf) and Auto-Save scheduler correctness.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PDFDocument, rgb, degrees } from 'pdf-lib';
 import {
   sanitizePdfTemplateName,
@@ -13,17 +13,7 @@ import {
 } from '../src/io/pdf-templates';
 import { buildNotebookPdf, DEFAULT_PAPER } from '../src/io/notebook';
 import { NO_COVER_SPEC, getDefaultNotebookCover } from '../src/io/notebook-covers';
-import {
-  stripHeavyNotebookSpec,
-  resolveAutoSaveDelayMs,
-  triggerAutoSave,
-  cancelPendingAutoSave,
-  hasPendingAutoSave,
-  flushAutoSave,
-  MIN_AUTO_SAVE_DELAY_MS,
-  MAX_AUTO_SAVE_DELAY_MS,
-  DEFAULT_AUTO_SAVE_DELAY_MS
-} from '../src/io/storage';
+import { stripHeavyNotebookSpec } from '../src/io/storage';
 import { history, AddAnnotationCommand } from '../src/core/history';
 import { store } from '../src/core/store';
 import type { DocumentSession, PenAnnotation } from '../src/core/types';
@@ -158,31 +148,18 @@ describe('Custom PDF Templates', () => {
   });
 });
 
-describe('Auto-save reliability & history integration', () => {
+describe('History integration', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
-    cancelPendingAutoSave();
     history.clear();
   });
 
   afterEach(() => {
-    cancelPendingAutoSave();
     history.clear();
-    vi.useRealTimers();
-  });
-
-  it('clamps configured auto-save intervals safely', () => {
-    expect(resolveAutoSaveDelayMs(undefined)).toBe(DEFAULT_AUTO_SAVE_DELAY_MS);
-    expect(resolveAutoSaveDelayMs(0)).toBe(DEFAULT_AUTO_SAVE_DELAY_MS);
-    expect(resolveAutoSaveDelayMs(200)).toBe(MIN_AUTO_SAVE_DELAY_MS);
-    expect(resolveAutoSaveDelayMs(5000)).toBe(5000);
-    expect(resolveAutoSaveDelayMs(15000)).toBe(15000);
-    expect(resolveAutoSaveDelayMs(120000)).toBe(MAX_AUTO_SAVE_DELAY_MS);
   });
 
   it('notifies history.onChange on execute, undo, and redo', () => {
     const doc: DocumentSession = {
-      id: 'doc-autosave-1',
+      id: 'doc-history-1',
       name: 'Notes.pdf',
       pageCount: 1,
       pages: [{ pageIndex: 0, pageNumber: 1, width: 612, height: 792, originalWidth: 612, originalHeight: 792, rotation: 0 }],
@@ -200,7 +177,6 @@ describe('Auto-save reliability & history integration', () => {
     let changes = 0;
     const unsub = history.onChange(() => {
       changes++;
-      triggerAutoSave();
     });
 
     const ann: PenAnnotation = {
@@ -219,68 +195,14 @@ describe('Auto-save reliability & history integration', () => {
 
     history.execute(new AddAnnotationCommand(0, ann));
     expect(changes).toBe(1);
-    expect(hasPendingAutoSave('doc-autosave-1')).toBe(true);
-
-    cancelPendingAutoSave('doc-autosave-1');
-    expect(hasPendingAutoSave('doc-autosave-1')).toBe(false);
 
     history.undo();
     expect(changes).toBe(2);
-    expect(hasPendingAutoSave('doc-autosave-1')).toBe(true);
 
-    cancelPendingAutoSave('doc-autosave-1');
     history.redo();
     expect(changes).toBe(3);
-    expect(hasPendingAutoSave('doc-autosave-1')).toBe(true);
 
     unsub();
     store.closeDocumentTab(doc.id);
-  });
-
-  it('tracks the exact modified document ID across tab switches and never clobbers lastModifiedAt on flush', async () => {
-    const docA: DocumentSession = {
-      id: 'doc-A-autosave',
-      name: 'A.pdf',
-      pageCount: 1,
-      pages: [{ pageIndex: 0, pageNumber: 1, width: 612, height: 792, originalWidth: 612, originalHeight: 792, rotation: 0 }],
-      bookmarks: [],
-      annotations: {},
-      layers: {},
-      activePageIndex: 0,
-      createdAt: 1000,
-      lastModifiedAt: 1050,
-      lastSavedAt: 1050
-    };
-    const docB: DocumentSession = {
-      id: 'doc-B-autosave',
-      name: 'B.pdf',
-      pageCount: 1,
-      pages: [{ pageIndex: 0, pageNumber: 1, width: 612, height: 792, originalWidth: 612, originalHeight: 792, rotation: 0 }],
-      bookmarks: [],
-      annotations: {},
-      layers: {},
-      activePageIndex: 0,
-      createdAt: 2000,
-      lastModifiedAt: 2000,
-      lastSavedAt: 2000
-    };
-
-    store.setActiveDocument(docA);
-    triggerAutoSave();
-    expect(hasPendingAutoSave('doc-A-autosave')).toBe(true);
-
-    // Switch to docB before timer fires
-    store.setActiveDocument(docB);
-    expect(hasPendingAutoSave('doc-A-autosave')).toBe(true);
-    expect(hasPendingAutoSave('doc-B-autosave')).toBe(false);
-
-    // Flushing docA clears its pending flag and never touches docA or docB timestamps
-    await flushAutoSave('doc-A-autosave');
-    expect(hasPendingAutoSave('doc-A-autosave')).toBe(false);
-    expect(docA.lastModifiedAt).toBe(1050);
-    expect(docB.lastModifiedAt).toBe(2000);
-
-    store.closeDocumentTab(docA.id);
-    store.closeDocumentTab(docB.id);
   });
 });
