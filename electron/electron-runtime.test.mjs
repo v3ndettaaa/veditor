@@ -726,6 +726,49 @@ test('Electron main process recovers from renderer crashes and caps MSAA at 8x',
   assert.match(electronMain, /loadURL\('app:\/\/veditor\/index\.html'\)/);
 });
 
+test('electron-builder.yml packages every local Electron runtime module required by main.cjs and preload.cjs', () => {
+  const electronDir = path.resolve(process.cwd(), 'electron');
+  const builderYml = fs.readFileSync(path.join(electronDir, 'electron-builder.yml'), 'utf8');
+  const filesSection = builderYml.match(/^files:\s*\n((?:\s+-\s+.+\n?)+)/m);
+  assert.ok(filesSection, 'electron-builder.yml must declare a files: list');
+
+  const packagedFiles = new Set(
+    filesSection[1]
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*-\s*/, '').trim())
+      .filter(Boolean)
+  );
+
+  const visited = new Set();
+  const queue = ['main.cjs', 'preload.cjs'];
+  while (queue.length > 0) {
+    const relFile = queue.shift();
+    if (!relFile || visited.has(relFile)) continue;
+    visited.add(relFile);
+
+    const absFile = path.join(electronDir, relFile);
+    assert.equal(fs.existsSync(absFile), true, `Missing Electron runtime file: ${relFile}`);
+    assert.equal(
+      packagedFiles.has(relFile),
+      true,
+      `${relFile} is required at runtime in Electron but missing from electron-builder.yml files:`
+    );
+
+    const source = fs.readFileSync(absFile, 'utf8');
+    const localRequireRe = /\brequire\(\s*['"](\.\/[^'"]+)['"]\s*\)/g;
+    let match;
+    while ((match = localRequireRe.exec(source)) !== null) {
+      let target = match[1].replace(/^\.\//, '');
+      if (!path.extname(target)) {
+        if (fs.existsSync(path.join(electronDir, `${target}.cjs`))) target = `${target}.cjs`;
+        else if (fs.existsSync(path.join(electronDir, `${target}.js`))) target = `${target}.js`;
+      }
+      if (!visited.has(target)) queue.push(target);
+    }
+  }
+});
+
+
 
 
 

@@ -12,6 +12,7 @@ files:
   - main.cjs
   - huion-pad.cjs
   - atomic-write.cjs
+  - autorecover-store.cjs
   - preload.cjs
   - desktop-integration.cjs
   - package.json

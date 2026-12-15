@@ -1,7 +1,7 @@
 # Chrome Web Store & Firefox Add-on Listing Documentation
 
 **Extension Name**: veditor – World-Class PDF Editor & Annotator  
-**Version**: 9.7.0<br>
+**Version**: 9.7.1<br>
 **Category**: Productivity / Tools  
 **Default Language**: English  
 **Supported Languages**: English, Persian (فارسی)  
