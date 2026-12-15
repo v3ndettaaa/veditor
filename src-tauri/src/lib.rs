@@ -1,12 +1,12 @@
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::io::Read;
+use std::io::{Read, Write};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "windows")]
@@ -750,6 +750,168 @@ async fn native_write_pdf_fast(path: String, bytes: Vec<u8>) -> Result<bool, Str
     Ok(true)
 }
 
+const AUTORECOVER_SUFFIX: &str = ".snapshot.json";
+const AUTORECOVER_TEMP_PREFIX: &str = ".veditor-ar-";
+
+fn autorecover_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    Ok(base.join("autorecover"))
+}
+
+fn autorecover_key(doc_id: &str) -> String {
+    // Two independent 64-bit FNV-1a hashes form a 32-hex-char safe filename key without extra deps.
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0xaf63_bd4c_8601_b7df;
+    for &b in doc_id.as_bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= (b as u64).wrapping_add(0x9e);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
+#[tauri::command]
+async fn autorecover_write_snapshot(
+    app: tauri::AppHandle,
+    doc_id: String,
+    json_text: String,
+) -> Result<bool, String> {
+    if doc_id.is_empty() || json_text.is_empty() {
+        return Err("Invalid AutoRecover snapshot arguments".to_string());
+    }
+    let dir = autorecover_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let key = autorecover_key(&doc_id);
+        let final_path = dir.join(format!("{key}{AUTORECOVER_SUFFIX}"));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_path = dir.join(format!(
+            "{AUTORECOVER_TEMP_PREFIX}{key}-{}-{nanos}.tmp",
+            std::process::id()
+        ));
+
+        let write_res = (|| -> Result<(), String> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+                .map_err(|e| e.to_string())?;
+            file.write_all(json_text.as_bytes())
+                .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+
+            #[cfg(target_os = "windows")]
+            if final_path.exists() {
+                let _ = std::fs::remove_file(&final_path);
+            }
+            std::fs::rename(&temp_path, &final_path).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            if let Ok(d) = std::fs::File::open(&dir) {
+                let _ = d.sync_all();
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err);
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn autorecover_list_snapshots(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let dir = autorecover_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.to_string()),
+        };
+
+        let mut payloads = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(AUTORECOVER_TEMP_PREFIX) && name.ends_with(".tmp") {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            if !name.ends_with(AUTORECOVER_SUFFIX) {
+                continue;
+            }
+            match std::fs::read_to_string(&path) {
+                Ok(text) => payloads.push(text),
+                Err(_) => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        Ok(payloads)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn autorecover_delete_snapshot(app: tauri::AppHandle, doc_id: String) -> Result<bool, String> {
+    if doc_id.is_empty() {
+        return Ok(false);
+    }
+    let dir = autorecover_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = autorecover_key(&doc_id);
+        let final_path = dir.join(format!("{key}{AUTORECOVER_SUFFIX}"));
+        match std::fs::remove_file(&final_path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(err.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn autorecover_clear_all(app: tauri::AppHandle) -> Result<bool, String> {
+    let dir = autorecover_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(err) => return Err(err.to_string()),
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(AUTORECOVER_SUFFIX)
+                || (name.starts_with(AUTORECOVER_TEMP_PREFIX) && name.ends_with(".tmp"))
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn crawl_pdf_dir(dir: &Path, depth: usize) -> Vec<RustFileNode> {
     if depth > 16 {
         return Vec::new();
@@ -899,7 +1061,11 @@ pub fn run() {
             native_read_pdf_fast,
             native_write_pdf_fast,
             native_build_file_tree,
-            set_default_pdf_opener
+            set_default_pdf_opener,
+            autorecover_write_snapshot,
+            autorecover_list_snapshots,
+            autorecover_delete_snapshot,
+            autorecover_clear_all
         ]);
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]

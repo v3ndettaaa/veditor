@@ -3,6 +3,7 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require('electron');
 const crypto = require('node:crypto');
 const { writePdfAtomically } = require('./atomic-write.cjs');
+const { createAutoRecoverStore } = require('./autorecover-store.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
@@ -291,6 +292,44 @@ function stopLibraryWatcher() {
 }
 
 function registerIpcHandlers() {
+  const autoRecoverStore = createAutoRecoverStore(path.join(app.getPath('userData'), 'autorecover'));
+
+  ipcMain.handle('autorecover:write', async (_event, docId, jsonText) => {
+    try {
+      await autoRecoverStore.writeSnapshot(docId, jsonText);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('autorecover:list', async () => {
+    try {
+      return await autoRecoverStore.listSnapshots();
+    } catch (err) {
+      console.warn('autorecover:list failed:', err);
+      return [];
+    }
+  });
+
+  ipcMain.handle('autorecover:delete', async (_event, docId) => {
+    try {
+      return await autoRecoverStore.deleteSnapshot(docId);
+    } catch (err) {
+      console.warn('autorecover:delete failed:', err);
+      return false;
+    }
+  });
+
+  ipcMain.handle('autorecover:clear-all', async () => {
+    try {
+      return await autoRecoverStore.clearAll();
+    } catch (err) {
+      console.warn('autorecover:clear-all failed:', err);
+      return false;
+    }
+  });
+
   ipcMain.handle('library:set-path', async (_event, folderPath) => {
     stopLibraryWatcher();
     currentLibraryPath = folderPath || null;

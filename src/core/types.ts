@@ -791,7 +791,9 @@ export interface AppSettings {
   accentColor: string;
   language: LanguageMode;
   backgroundPattern: BackgroundPattern;
-  autoSaveIntervalMs: number;
+  autoSaveIntervalMs?: number;
+  autoRecoverEnabled: boolean;
+  autoRecoverIntervalMinutes: number;
   hardwareAcceleration: boolean;
   maxRenderBufferPages: number;
   showPageShadows: boolean;

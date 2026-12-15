@@ -627,6 +627,32 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
 
   // --- Storage & Backup ---
   {
+    id: 'autorecover-enabled',
+    tab: 'storage',
+    icon: 'database',
+    titleEn: 'Enable AutoRecover Snapshots',
+    titleFa: 'فعال‌سازی ذخیره خودکار بازیابی (AutoRecover)',
+    descEn: 'Periodically save lightweight annotation backups for crash recovery without rewriting the PDF',
+    descFa: 'ذخیره دوره‌ای نسخه پشتیبان سبک از یادداشت‌ها برای بازیابی پس از خطا بدون نوشتن کل PDF',
+    keywords: [
+      'autorecover', 'recovery', 'snapshot', 'backup', 'crash', 'autosave', 'restore',
+      'بازیابی', 'بکاپ', 'پشتیبان', 'خطا', 'کرش', 'اسنپ شات',
+    ],
+  },
+  {
+    id: 'autorecover-interval',
+    tab: 'storage',
+    icon: 'database',
+    titleEn: 'AutoRecover Interval (Minutes)',
+    titleFa: 'فاصله زمانی بازیابی خودکار (دقیقه)',
+    descEn: 'Set the snapshot capture period between 1 and 30 minutes',
+    descFa: 'تنظیم بازه زمانی تهیه نسخه پشتیبان بین ۱ تا ۳۰ دقیقه',
+    keywords: [
+      'autorecover', 'interval', 'minutes', 'timer', 'frequency', 'recovery',
+      'فاصله', 'زمان', 'دقیقه', 'تایمر', 'بازیابی',
+    ],
+  },
+  {
     id: 'reset-preferences',
     tab: 'storage',
     icon: 'database',

@@ -7,6 +7,7 @@
 import { escapeHtml } from '../../utils/html';
 import { getIconSvg } from '../../utils/icons';
 import { tr } from '../i18n';
+import type { AutoRecoverSnapshot } from '../../io/autorecover';
 
 export type AppDialogTone = 'warning' | 'danger' | 'info';
 
@@ -36,6 +37,11 @@ export interface AppPromptOptions {
 }
 
 export type UnsavedCloseChoice = 'save' | 'discard' | 'cancel';
+
+export type AutoRecoverDialogResult = {
+  action: 'restore' | 'discard' | 'later';
+  selectedDocIds: string[];
+};
 
 let activeDialogOverlay: HTMLElement | null = null;
 
@@ -389,6 +395,138 @@ export function showUnsavedCloseDialog(docNames: string[]): Promise<UnsavedClose
       return {
         focusSelector: '[data-dialog-action="save"]',
         onEnter: () => finish('save')
+      };
+    }
+  );
+}
+
+function formatAutoRecoverTimestamp(ts: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short'
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toLocaleString();
+  }
+}
+
+/**
+ * Shown on startup when one or more annotation-only AutoRecover snapshots exist
+ * from an unexpected shutdown. Pressing Esc or clicking outside chooses `'later'`
+ * so recoverable snapshots are never silently discarded.
+ */
+export function showAutoRecoverDialog(
+  snapshots: AutoRecoverSnapshot[]
+): Promise<AutoRecoverDialogResult> {
+  if (typeof document === 'undefined' || !document.body || snapshots.length === 0) {
+    return Promise.resolve({ action: 'later', selectedDocIds: [] });
+  }
+
+  const multiple = snapshots.length > 1;
+  const latestTime = formatAutoRecoverTimestamp(snapshots[0].savedAt);
+  const title = tr('Document Recovery', 'بازیابی اسناد');
+  const message = multiple
+    ? tr(
+        `It looks like veditor did not close normally. Backup annotation snapshots (latest from ${latestTime}) are available. Restoring will load your unsaved annotations into the editor; the original PDF files on disk remain untouched until you save.`,
+        `به نظر می‌رسد برنامه به‌درستی بسته نشده است. نسخه‌های پشتیبان از یادداشت‌های شما (آخرین مورد در ${latestTime}) موجود است. با بازیابی، یادداشت‌ها در ویرایشگر بارگذاری می‌شوند و فایل اصلی PDF روی دیسک تا زمان ذخیره شما تغییری نمی‌کند.`
+      )
+    : tr(
+        `It looks like veditor did not close normally. A backup snapshot from ${latestTime} is available. Would you like to restore your work from that snapshot? Restoring keeps the original PDF on disk untouched until you save.`,
+        `به نظر می‌رسد برنامه به‌درستی بسته نشده است. یک نسخه پشتیبان از زمان ${latestTime} موجود است. آیا می‌خواهید یادداشت‌های خود را بازیابی کنید؟ فایل اصلی PDF روی دیسک تا زمان ذخیره دستی شما بدون تغییر می‌ماند.`
+      );
+
+  const collectSelected = (overlay: HTMLElement): string[] => {
+    if (!multiple) return [snapshots[0].docId];
+    return Array.from(
+      overlay.querySelectorAll<HTMLInputElement>('[data-ar-doc-check]:checked')
+    ).map((el) => el.dataset.arDocCheck || '').filter(Boolean);
+  };
+
+  return mountDialog<AutoRecoverDialogResult>(
+    { action: 'later', selectedDocIds: [] },
+    () => `
+      <div class="modal-dialog app-dialog is-unsaved" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+        <div class="app-dialog-header">
+          <div class="app-dialog-icon is-warning">${renderToneIcon('warning')}</div>
+          <div class="app-dialog-copy">
+            <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
+            <p id="app-dialog-desc" class="app-dialog-message">${escapeHtml(message)}</p>
+          </div>
+          <button type="button" class="app-dialog-close" data-dialog-action="later" aria-label="${escapeHtml(tr('Decide later', 'بعداً تصمیم می‌گیرم'))}" title="${escapeHtml(tr('Decide later', 'بعداً تصمیم می‌گیرم'))}">
+            ${getIconSvg('close', 14)}
+          </button>
+        </div>
+
+        <div class="app-dialog-files">
+          ${snapshots
+            .map((snap) => {
+              const timeStr = formatAutoRecoverTimestamp(snap.savedAt);
+              const annLabel = tr(
+                `${snap.annotationCount} annotation${snap.annotationCount === 1 ? '' : 's'}`,
+                `${snap.annotationCount} یادداشت`
+              );
+              return `
+                <label class="app-dialog-file-item">
+                  ${
+                    multiple
+                      ? `<input type="checkbox" class="app-dialog-file-check" data-ar-doc-check="${escapeHtml(snap.docId)}" checked />`
+                      : ''
+                  }
+                  <span class="app-dialog-file-icon" aria-hidden="true">${getIconSvg('fileText', 13)}</span>
+                  <span class="app-dialog-file-name" dir="auto" title="${escapeHtml(snap.docName)}">${escapeHtml(snap.docName)}</span>
+                  <span class="app-dialog-file-meta">${escapeHtml(`${annLabel} · ${timeStr}`)}</span>
+                </label>
+              `;
+            })
+            .join('')}
+        </div>
+
+        <div class="app-dialog-actions is-split">
+          <button type="button" class="app-dialog-btn is-danger-ghost" data-dialog-action="discard">
+            ${escapeHtml(tr('Discard', 'حذف نسخه بازیابی'))}
+          </button>
+          <div class="app-dialog-actions-right">
+            <button type="button" class="app-dialog-btn is-secondary" data-dialog-action="later">
+              ${escapeHtml(tr('Later', 'بعداً'))}
+            </button>
+            <button type="button" class="app-dialog-btn is-primary" data-dialog-action="restore">
+              ${getIconSvg('rotate', 14)}
+              <span>${escapeHtml(tr('Restore Snapshot', 'بازیابی یادداشت‌ها'))}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `,
+    (overlay: HTMLElement, finish: (val: AutoRecoverDialogResult) => void) => {
+      const restoreBtn = overlay.querySelector<HTMLButtonElement>('[data-dialog-action="restore"]');
+      const syncRestoreBtnState = () => {
+        if (!restoreBtn || !multiple) return;
+        restoreBtn.disabled = collectSelected(overlay).length === 0;
+      };
+      overlay.querySelectorAll<HTMLInputElement>('[data-ar-doc-check]').forEach((cb) => {
+        cb.addEventListener('change', syncRestoreBtnState);
+      });
+
+      overlay.querySelectorAll('[data-dialog-action="later"]').forEach((btn: Element) => {
+        btn.addEventListener('click', () => finish({ action: 'later', selectedDocIds: [] }));
+      });
+      overlay.querySelector('[data-dialog-action="discard"]')?.addEventListener('click', () => {
+        finish({ action: 'discard', selectedDocIds: snapshots.map((s) => s.docId) });
+      });
+      restoreBtn?.addEventListener('click', () => {
+        const selectedDocIds = collectSelected(overlay);
+        if (selectedDocIds.length === 0) return;
+        finish({ action: 'restore', selectedDocIds });
+      });
+      return {
+        focusSelector: '[data-dialog-action="restore"]',
+        onEnter: () => {
+          const selectedDocIds = collectSelected(overlay);
+          if (selectedDocIds.length > 0) {
+            finish({ action: 'restore', selectedDocIds });
+          }
+        }
       };
     }
   );

@@ -162,8 +162,8 @@ export function getTabHeaderMeta(tab: SettingsTab): TabHeaderMeta {
       return {
         title: tr('Storage & Backup', 'حافظه و بازیابی'),
         subtitle: tr(
-          'Local-first auto-save cadence, offline guarantees, and reset controls.',
-          'ذخیره‌سازی خودکار محلی، تضمین حریم خصوصی آفلاین و ابزارهای بازنشانی.'
+          'AutoRecover crash protection, offline privacy guarantees, and reset controls.',
+          'بازیابی خودکار پس از خطا، تضمین حریم خصوصی آفلاین و ابزارهای بازنشانی.'
         ),
       };
     case 'language':
@@ -2470,7 +2470,13 @@ function renderPerformanceTab(app: AppSettings): string {
 /* --------------------------------------------------------------------------
  * 7. STORAGE & BACKUP
  * -------------------------------------------------------------------------- */
-function renderStorageTab(_app: AppSettings): string {
+function renderStorageTab(app: AppSettings): string {
+  const autoRecoverOn = app.autoRecoverEnabled !== false;
+  const intervalRaw = Number(app.autoRecoverIntervalMinutes);
+  const autoRecoverMins = Number.isFinite(intervalRaw)
+    ? Math.max(1, Math.min(30, Math.round(intervalRaw)))
+    : 5;
+
   return `
     <div class="sg-pane">
       <!-- Privacy Guarantee -->
@@ -2484,6 +2490,75 @@ function renderStorageTab(_app: AppSettings): string {
           )}</div>
         </div>
       </div>
+
+      <!-- AutoRecover Crash Protection -->
+      <section class="sg-section">
+        <div class="sg-section-head">
+          <h3 class="sg-heading">${tr('AutoRecover', 'بازیابی خودکار (AutoRecover)')}</h3>
+          <span class="sg-meta-mono">${
+            autoRecoverOn
+              ? tr(`Every ${autoRecoverMins} min`, `هر ${autoRecoverMins} دقیقه`)
+              : tr('Off', 'خاموش')
+          }</span>
+        </div>
+        <div class="sg-group">
+          ${renderSwitchRow({
+            id: 'autorecover-enabled-toggle',
+            settingKey: 'autorecover-enabled',
+            checked: autoRecoverOn,
+            title: tr('Enable AutoRecover Snapshots', 'فعال‌سازی ذخیره خودکار بازیابی'),
+            desc: tr(
+              'Periodically saves a lightweight backup of your unsaved annotations for crash recovery without writing the full PDF.',
+              'به‌صورت دوره‌ای تنها از یادداشت‌ها و حاشیه‌نویسی‌های ذخیره‌نشده نسخه پشتیبان سبک تهیه می‌کند تا در صورت بسته شدن ناگهانی بازیابی شوند.'
+            ),
+            note: tr(
+              'AutoRecover periodically saves your work for crash recovery; it does not replace manual Save (Ctrl+S).',
+              'این قابلیت فقط برای بازیابی پس از خطا یا بسته شدن ناگهانی است و جایگزین ذخیره دستی (Ctrl+S) نیست.'
+            ),
+          })}
+
+          <div class="sg-row sg-row-stacked${autoRecoverOn ? '' : ' is-soft-disabled'}" data-setting-key="autorecover-interval">
+            <div class="sg-row-body">
+              <div class="sg-row-title">${tr('AutoRecover interval (minutes)', 'فاصله زمانی بازیابی خودکار (دقیقه)')}</div>
+              <div class="sg-row-desc">${tr(
+                'Choose how often background snapshots are written (1–30 minutes). Takes effect immediately.',
+                'بازه زمانی تهیه نسخه پشتیبان سبک در پس‌زمینه (۱ تا ۳۰ دقیقه). تغییر بلافاصله اعمال می‌شود.'
+              )}</div>
+            </div>
+            <div class="sg-dpi-bar">
+              <div class="sg-dpi-input-wrap">
+                <input
+                  type="number"
+                  id="autorecover-interval-input"
+                  class="field sg-dpi-input"
+                  min="1"
+                  max="30"
+                  step="1"
+                  value="${autoRecoverMins}"
+                  ${autoRecoverOn ? '' : 'disabled'}
+                  aria-label="${tr('AutoRecover interval (minutes)', 'فاصله زمانی بازیابی خودکار (دقیقه)')}"
+                />
+                <span class="sg-dpi-unit">${tr('min', 'دقیقه')}</span>
+              </div>
+              <div class="sg-segmented" role="group" aria-label="${tr('AutoRecover interval presets', 'مقادیر آماده بازه زمانی')}">
+                ${[1, 5, 10, 15, 30]
+                  .map(
+                    (m) => `
+                  <button
+                    type="button"
+                    class="sg-seg-btn sg-seg-mono ${autoRecoverMins === m ? 'is-active' : ''}"
+                    data-autorecover-preset="${m}"
+                    aria-pressed="${autoRecoverMins === m}"
+                    ${autoRecoverOn ? '' : 'disabled'}
+                  >${m}m</button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Reset & Danger Zone -->
       <section class="sg-section">

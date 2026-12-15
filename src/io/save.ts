@@ -20,6 +20,7 @@ import {
   savePersistedFileHandle,
   getPersistedFileHandle
 } from './storage';
+import { autoRecover } from './autorecover';
 import { showToast } from '../ui/components/toast';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
 import { getElectronBridge, isDesktop } from '../core/platform';
@@ -139,6 +140,7 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
   try {
     await saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true });
     savedSnapshots.delete(docId);
+    await autoRecover.deleteSnapshot(docId);
     return true;
   } catch (err) {
     console.warn('Could not revert IndexedDB session cleanly during discard:', err);
@@ -312,6 +314,7 @@ function acceptSavedBytes(doc: DocumentSession, snapshot: DocumentSession, bytes
   doc.lastSavedAt = snapshot.lastModifiedAt;
   captureSavedSnapshot({ ...snapshot, diskRevision: revision, name: doc.name, fileData: bytes,
     importedAnnotationIds: doc.importedAnnotationIds, lastSavedAt: doc.lastSavedAt });
+  void autoRecover.deleteSnapshot(doc.id);
 }
 
 function reportConflict(): void {

@@ -89,13 +89,17 @@ interface VeditorDB extends DBSchema {
     key: string;
     value: { docId: string; handle: any };
   };
+  autorecover: {
+    key: string;
+    value: { docId: string; payload: string; savedAt: number };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<VeditorDB>> | null = null;
 
 function getDB() {
   if (!dbPromise) {
-    dbPromise = openDB<VeditorDB>('veditor-db', 4, {
+    dbPromise = openDB<VeditorDB>('veditor-db', 5, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('documents')) {
           db.createObjectStore('documents', { keyPath: 'id' });
@@ -117,6 +121,9 @@ function getDB() {
         }
         if (!db.objectStoreNames.contains('fileHandles')) {
           db.createObjectStore('fileHandles', { keyPath: 'docId' });
+        }
+        if (!db.objectStoreNames.contains('autorecover')) {
+          db.createObjectStore('autorecover', { keyPath: 'docId' });
         }
       }
     });
@@ -903,12 +910,53 @@ export async function reorderRecentDocuments(orderedIds: string[]): Promise<void
   }
 }
 
-// Stroke-aware Auto-save scheduler:
-// 1. Tracks the exact modified document ID(s) so switching tabs never drops an
-//    outgoing document's save or corrupts the newly active tab.
-// 2. Honors `store.appSettings.autoSaveIntervalMs` as a bounded trailing delay
-//    (instead of an infinite-reset debounce), so continuous writing still
-//    commits reliably on schedule without ever running mid-stroke.
+export async function idbWriteAutoRecoverSnapshot(
+  docId: string,
+  payload: string,
+  savedAt: number
+): Promise<void> {
+  if (!docId || !payload) return;
+  await enqueueIdbWrite(async () => {
+    const db = await getDB();
+    await db.put('autorecover', { docId, payload, savedAt });
+  });
+}
+
+export async function idbListAutoRecoverSnapshots(): Promise<string[]> {
+  try {
+    const db = await getDB();
+    const rows = await db.getAll('autorecover');
+    rows.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+    return rows.map((row) => row.payload).filter((p) => typeof p === 'string' && p.length > 0);
+  } catch (e) {
+    console.warn('Could not list AutoRecover snapshots from IndexedDB:', e);
+    return [];
+  }
+}
+
+export async function idbDeleteAutoRecoverSnapshot(docId: string): Promise<void> {
+  if (!docId) return;
+  try {
+    await enqueueIdbWrite(async () => {
+      const db = await getDB();
+      await db.delete('autorecover', docId);
+    });
+  } catch (e) {
+    console.warn('Could not delete AutoRecover snapshot from IndexedDB:', e);
+  }
+}
+
+export async function idbClearAutoRecoverSnapshots(): Promise<void> {
+  try {
+    await enqueueIdbWrite(async () => {
+      const db = await getDB();
+      await db.clear('autorecover');
+    });
+  } catch (e) {
+    console.warn('Could not clear AutoRecover snapshots from IndexedDB:', e);
+  }
+}
+
 /**
  * Debounced "where was I" persistence: reading page + scrolling doesn't
  * rewrite the (potentially huge) PDF bytes, only the lightweight position
@@ -947,6 +995,7 @@ export async function clearAllStorage(): Promise<void> {
     await db.clear('versions');
     await db.clear('pdfTemplates');
     await db.clear('customCovers');
+    await db.clear('autorecover');
     const storage = getStorageSafe();
     if (storage) {
       storage.removeItem(FOLDERS_STORAGE_KEY);

@@ -7047,6 +7047,19 @@ html.platform-desktop .jump-back-pill {
   padding-inline-start: 21px;
 }
 
+.app-dialog-file-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-dialog-file-check {
+  flex-shrink: 0;
+  accent-color: var(--accent-primary, #6366f1);
+  cursor: pointer;
+}
+
 .app-dialog-body {
   display: flex;
   flex-direction: column;

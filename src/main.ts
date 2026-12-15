@@ -68,6 +68,12 @@ import {
   clearDiscardedFlag,
   forgetSavedSnapshot
 } from './io/save';
+import {
+  autoRecover,
+  computeSnapshotSignature,
+  type AutoRecoverSnapshot
+} from './io/autorecover';
+import { dataExporter } from './io/export-data';
 import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
 import { openPrintDialog } from './ui/components/print-dialog';
 import { promptPdfPassword } from './ui/components/password-dialog';
@@ -101,7 +107,7 @@ import {
   isWritingCursorTool,
   onCrossCursorAssetReady
 } from './ui/cursor';
-import { showUnsavedCloseDialog } from './ui/components/app-dialog';
+import { showUnsavedCloseDialog, showAutoRecoverDialog } from './ui/components/app-dialog';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
 import { clearAllUndoSpill } from './core/undo-spill';
 import { stampTool } from './annotations/tools/stamp';
@@ -328,6 +334,166 @@ class VeditorApp {
   private _pendingInternalClipboardAt: number = 0;
   /** Optional category folderId remembered while the fallback <input type="file"> picker is open. */
   private _pendingImportFolderId: string | null = null;
+  private _lastAutoRecoverKey: string = '';
+
+  private syncAutoRecoverConfig(): void {
+    const enabled = store.appSettings.autoRecoverEnabled !== false;
+    const intervalMinutes = store.appSettings.autoRecoverIntervalMinutes ?? 5;
+    const key = `${enabled ? 1 : 0}:${intervalMinutes}`;
+    if (key === this._lastAutoRecoverKey) return;
+    this._lastAutoRecoverKey = key;
+    autoRecover.configure({ enabled, intervalMinutes });
+  }
+
+  private cloneRecoveryData<T>(val: T): T {
+    try {
+      return structuredClone(val);
+    } catch {
+      return JSON.parse(JSON.stringify(val));
+    }
+  }
+
+  private async restoreAutoRecoverSnapshot(snapshot: AutoRecoverSnapshot): Promise<boolean> {
+    const targetCanon = snapshot.nativeFilePath ? canonicalizeFilePath(snapshot.nativeFilePath) : '';
+    let docId: string | null = store.openDocuments.has(snapshot.docId) ? snapshot.docId : null;
+    if (!docId && targetCanon) {
+      for (const openDoc of store.openDocuments.values()) {
+        if (!openDoc.readOnly && canonicalizeFilePath(openDoc.nativeFilePath) === targetCanon) {
+          docId = openDoc.id;
+          break;
+        }
+      }
+    }
+
+    if (!docId && snapshot.nativeFilePath && isDesktop()) {
+      const diskBytes = await nativeReadFile(snapshot.nativeFilePath);
+      if (diskBytes && diskBytes.byteLength >= 8) {
+        docId = await this.openNativeFile(snapshot.nativeFilePath, diskBytes);
+      }
+    }
+
+    if (!docId) {
+      const existingSession = await getDocumentSession(snapshot.docId).catch(() => undefined);
+      if (existingSession?.fileData && existingSession.fileData.byteLength >= 8) {
+        await this.openRecentById(snapshot.docId);
+        docId = store.activeDocument?.id ?? null;
+      }
+    }
+
+    const doc = docId
+      ? (store.openDocuments.get(docId) ??
+        (store.activeDocument?.id === docId ? store.activeDocument : undefined))
+      : undefined;
+
+    if (!doc) {
+      const fallbackJson = JSON.stringify(
+        {
+          app: 'veditor',
+          recoveredAt: new Date(snapshot.savedAt).toISOString(),
+          docName: snapshot.docName,
+          annotations: snapshot.annotations
+        },
+        null,
+        2
+      );
+      const baseName = snapshot.docName.replace(/\.pdf$/i, '') || 'recovered';
+      dataExporter.downloadTextFile(
+        fallbackJson,
+        `${baseName}-recovered-annotations.json`,
+        'application/json'
+      );
+      await autoRecover.deleteSnapshot(snapshot.docId);
+      showToast(
+        tr(
+          `Original PDF for ${bidiIsolate(snapshot.docName)} was unavailable; downloaded annotations JSON instead.`,
+          `فایل اصلی ${bidiIsolate(snapshot.docName)} در دسترس نبود؛ نسخه JSON یادداشت‌ها دانلود شد.`
+        ),
+        'info'
+      );
+      return false;
+    }
+
+    // Apply recovered annotations/state onto the opened document while keeping
+    // the clean disk baseline captured in loadPDF intact for Discard / Safe Save.
+    doc.annotations = this.cloneRecoveryData(snapshot.annotations || {});
+    doc.annotationsInitialized = true;
+    if (snapshot.userBookmarks) {
+      doc.userBookmarks = this.cloneRecoveryData(snapshot.userBookmarks);
+    }
+    if (snapshot.formValues) {
+      doc.formValues = this.cloneRecoveryData(snapshot.formValues);
+    }
+    if (snapshot.layers) {
+      doc.layers = this.cloneRecoveryData(snapshot.layers);
+    }
+    const hasRotations =
+      Boolean(snapshot.pageRotations && Object.keys(snapshot.pageRotations).length > 0);
+    if (hasRotations && snapshot.pageRotations) {
+      store.setPageRotationsForDoc(doc.id, snapshot.pageRotations);
+    }
+    if (doc.pageCount > 0) {
+      const clampedPage = Math.max(0, Math.min(doc.pageCount - 1, snapshot.activePageIndex || 0));
+      doc.activePageIndex = clampedPage;
+      store.setActivePageIndex(clampedPage);
+      if (hasRotations) {
+        viewportManager.updateLayout(true);
+      }
+      if (clampedPage > 0) {
+        viewportManager.scrollToPage(clampedPage, { behavior: 'auto' });
+      }
+    }
+    doc.lastModifiedAt = Math.max(Date.now(), (doc.lastSavedAt ?? doc.createdAt ?? 0) + 1);
+    autoRecover.markSnapshotSignature(
+      doc.id,
+      computeSnapshotSignature(doc, store.getPageRotationsForDoc(doc.id))
+    );
+    if (doc.id !== snapshot.docId) {
+      await autoRecover.deleteSnapshot(snapshot.docId);
+    }
+    store.notify();
+    this.repaintAllRenderedAnnotations();
+    return true;
+  }
+
+  private async checkAndPromptAutoRecover(): Promise<void> {
+    try {
+      const snapshots = await autoRecover.listRecoverableSnapshots();
+      if (snapshots.length === 0) return;
+
+      const result = await showAutoRecoverDialog(snapshots);
+      if (result.action === 'later') {
+        return;
+      }
+      if (result.action === 'discard') {
+        await autoRecover.clearAllSnapshots();
+        showToast(tr('Recovery snapshots discarded', 'نسخه‌های بازیابی حذف شدند'), 'info');
+        return;
+      }
+
+      const selectedSet = new Set(result.selectedDocIds);
+      let restoredCount = 0;
+      for (const snap of snapshots) {
+        if (!selectedSet.has(snap.docId)) {
+          await autoRecover.deleteSnapshot(snap.docId);
+          continue;
+        }
+        const restored = await this.restoreAutoRecoverSnapshot(snap);
+        if (restored) restoredCount++;
+      }
+
+      if (restoredCount > 0) {
+        showToast(
+          tr(
+            'Recovered unsaved annotations. Press Ctrl+S to save changes to the PDF.',
+            'یادداشت‌های ذخیره‌نشده بازیابی شدند. برای ثبت در PDF کلیدهای Ctrl+S را بزنید.'
+          ),
+          'success'
+        );
+      }
+    } catch (err) {
+      console.warn('AutoRecover check failed:', err);
+    }
+  }
   private _annotationMenu = new AnnotationContextMenu();
   /** Timestamp of recent primary stylus pen activity to suppress OS press-and-hold contextmenu. */
   private _lastPrimaryPenAt: number = 0;
@@ -671,6 +837,30 @@ class VeditorApp {
     // 7c. Non-blocking startup update check (can be disabled in Settings → About for 100% offline use).
     updateNotificationController.start();
 
+    // 7d. Configure lightweight annotation-only AutoRecover & check for crash recovery snapshots.
+    autoRecover.setDocumentsProvider(() => store.openDocuments.values());
+    autoRecover.setRotationsProvider((docId) => store.getPageRotationsForDoc(docId));
+    autoRecover.setDirtyPredicate((docId) => isDocumentDirty(docId));
+    autoRecover.setBusyPredicate(
+      () =>
+        pointerHandler.isPointerDown ||
+        this._isFastScrolling ||
+        this._isScrollingActive ||
+        this._isZoomGestureActive ||
+        this._scrollContainer.dataset.kineticScrolling === '1'
+    );
+    autoRecover.setErrorHandler(() => {
+      showToast(
+        tr(
+          'AutoRecover could not write backup snapshot (check disk space or permissions).',
+          'امکان ذخیره نسخه پشتیبان AutoRecover نبود (فضای دیسک یا دسترسی را بررسی کنید).'
+        ),
+        'info'
+      );
+    });
+    this.syncAutoRecoverConfig();
+    void this.checkAndPromptAutoRecover();
+
     // 8. Clean up cached PDF documents and history when a tab is closed
     store.onTabClosed((tabId, closedDoc) => {
       this.destroyPageDomStash(tabId);
@@ -686,6 +876,7 @@ class VeditorApp {
       }
       forgetFileHandle(tabId);
       forgetSavedSnapshot(tabId);
+      void autoRecover.deleteSnapshot(tabId);
       // Nothing left open: the landing page is about to show. Reset the
       // scroll container so it doesn't inherit a bottom-scrolled offset
       // from whatever document was just closed.
@@ -2168,6 +2359,7 @@ class VeditorApp {
   }
 
   private async handleStoreUpdate() {
+    this.syncAutoRecoverConfig();
     const floatingToolbar = document.getElementById('app-floating-toolbar');
     const viewControls = document.getElementById('app-view-controls');
     const historyControls = document.getElementById('app-history-controls');
@@ -7846,6 +8038,7 @@ class VeditorApp {
       const dirty = [...store.openDocuments.values()].filter(doc => isDocumentDirty(doc.id));
       if (dirty.length === 0) {
         await flushPendingSessionSave();
+        await autoRecover.clearAllSnapshots();
         return true;
       }
 
@@ -7856,6 +8049,7 @@ class VeditorApp {
           await discardDocumentChanges(doc.id);
         }
         await flushPendingSessionSave();
+        await autoRecover.clearAllSnapshots();
         return true;
       }
 
@@ -7874,6 +8068,7 @@ class VeditorApp {
         }
       }
       await flushPendingSessionSave();
+      await autoRecover.clearAllSnapshots();
       return true;
     } finally {
       this._closeConfirmInFlight = false;

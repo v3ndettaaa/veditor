@@ -122,6 +122,19 @@ export interface StoreChangeHint {
   annotation: Annotation;
 }
 
+export const DEFAULT_AUTORECOVER_INTERVAL_MINUTES = 5;
+export const MIN_AUTORECOVER_INTERVAL_MINUTES = 1;
+export const MAX_AUTORECOVER_INTERVAL_MINUTES = 30;
+
+export function clampAutoRecoverIntervalMinutes(value: unknown): number {
+  const num = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(num)) return DEFAULT_AUTORECOVER_INTERVAL_MINUTES;
+  return Math.max(
+    MIN_AUTORECOVER_INTERVAL_MINUTES,
+    Math.min(MAX_AUTORECOVER_INTERVAL_MINUTES, Math.round(num))
+  );
+}
+
 export type StoreListener = () => void;
 
 class StateStore {
@@ -226,7 +239,8 @@ class StateStore {
     accentColor: '#6366f1',
     language: 'en',
     backgroundPattern: 'none',
-    autoSaveIntervalMs: 15000,
+    autoRecoverEnabled: true,
+    autoRecoverIntervalMinutes: DEFAULT_AUTORECOVER_INTERVAL_MINUTES,
     hardwareAcceleration: true,
     maxRenderBufferPages: 2,
     showPageShadows: true,
@@ -358,6 +372,13 @@ class StateStore {
             delete parsed.connectLines;
           }
           this._appSettings = { ...this._appSettings, ...parsed } as AppSettings;
+          this._appSettings.autoRecoverEnabled =
+            typeof this._appSettings.autoRecoverEnabled === 'boolean'
+              ? this._appSettings.autoRecoverEnabled
+              : true;
+          this._appSettings.autoRecoverIntervalMinutes = clampAutoRecoverIntervalMinutes(
+            this._appSettings.autoRecoverIntervalMinutes
+          );
           this._appSettings.readingTint = normalizeReadingTint(
             this._appSettings.readingTint,
             Boolean(this._appSettings.invertDocumentOled)
@@ -907,6 +928,22 @@ class StateStore {
     return this._pageRotationsByDoc.get(docId) ?? {};
   }
 
+  public setPageRotationsForDoc(docId: string, rotations: Record<number, number>): void {
+    const clean: Record<number, number> = {};
+    for (const [k, v] of Object.entries(rotations || {})) {
+      const idx = Number(k);
+      const deg = ((Number(v) || 0) % 360 + 360) % 360;
+      if (Number.isInteger(idx) && idx >= 0 && deg !== 0) {
+        clean[idx] = deg;
+      }
+    }
+    if (Object.keys(clean).length > 0) {
+      this._pageRotationsByDoc.set(docId, clean);
+    } else {
+      this._pageRotationsByDoc.delete(docId);
+    }
+  }
+
   public rotatePage(pageIndex: number, deltaDeg = 90) {
     const rotations = this.pageRotations;
     const current = rotations[pageIndex] || 0;
@@ -1172,6 +1209,12 @@ class StateStore {
 
   public updateAppSettings(partial: Partial<AppSettings>) {
     const next: AppSettings = { ...this._appSettings, ...partial };
+    if (partial.autoRecoverEnabled !== undefined) {
+      next.autoRecoverEnabled = typeof partial.autoRecoverEnabled === 'boolean' ? partial.autoRecoverEnabled : true;
+    }
+    if (partial.autoRecoverIntervalMinutes !== undefined) {
+      next.autoRecoverIntervalMinutes = clampAutoRecoverIntervalMinutes(partial.autoRecoverIntervalMinutes);
+    }
     if (partial.readingTint !== undefined) {
       next.readingTint = normalizeReadingTint(partial.readingTint);
       next.invertDocumentOled = isDarkReadingTint(next.readingTint);
@@ -1295,7 +1338,8 @@ class StateStore {
       accentColor: '#6366f1',
       language: 'en',
       backgroundPattern: 'none',
-      autoSaveIntervalMs: 15000,
+      autoRecoverEnabled: true,
+      autoRecoverIntervalMinutes: DEFAULT_AUTORECOVER_INTERVAL_MINUTES,
       hardwareAcceleration: true,
       maxRenderBufferPages: 3,
       showPageShadows: true,

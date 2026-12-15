@@ -5,7 +5,7 @@
  */
 
 import { mountDeviceSettings } from './device-settings';
-import { store } from '../../core/store';
+import { store, clampAutoRecoverIntervalMinutes } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
@@ -1524,6 +1524,34 @@ export class SettingsModalComponent {
       pdfEngine.destroy();
       viewportManager.updateLayout(true);
       showToast(tr('Render caches flushed and memory reclaimed!', 'کش رندر پاک‌سازی و حافظه آزاد شد!'), 'success');
+    });
+
+    // AutoRecover crash protection controls
+    const autoRecoverToggle = this._container.querySelector<HTMLInputElement>('#autorecover-enabled-toggle');
+    autoRecoverToggle?.addEventListener('change', () => {
+      store.updateAppSettings({ autoRecoverEnabled: autoRecoverToggle.checked });
+    });
+
+    const autoRecoverInput = this._container.querySelector<HTMLInputElement>('#autorecover-interval-input');
+    const commitAutoRecoverInterval = () => {
+      if (!autoRecoverInput) return;
+      const mins = clampAutoRecoverIntervalMinutes(autoRecoverInput.value);
+      autoRecoverInput.value = String(mins);
+      store.updateAppSettings({ autoRecoverIntervalMinutes: mins });
+    };
+    autoRecoverInput?.addEventListener('change', commitAutoRecoverInterval);
+    autoRecoverInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitAutoRecoverInterval();
+      }
+    });
+    this._container.querySelectorAll<HTMLElement>('[data-autorecover-preset]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const mins = clampAutoRecoverIntervalMinutes(chip.dataset.autorecoverPreset);
+        if (autoRecoverInput) autoRecoverInput.value = String(mins);
+        store.updateAppSettings({ autoRecoverIntervalMinutes: mins });
+      });
     });
 
     // Reset preferences

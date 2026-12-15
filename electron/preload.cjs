@@ -106,7 +106,12 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('library:fs-event', listener);
     return () => ipcRenderer.removeListener('library:fs-event', listener);
-  }
+  },
+
+  autoRecoverWrite: (docId, jsonText) => ipcRenderer.invoke('autorecover:write', docId, jsonText),
+  autoRecoverList: () => ipcRenderer.invoke('autorecover:list'),
+  autoRecoverDelete: (docId) => ipcRenderer.invoke('autorecover:delete', docId),
+  autoRecoverClearAll: () => ipcRenderer.invoke('autorecover:clear-all')
 });
 
 // Electron-only UX enhancements (completely isolated from Web/Extension/Tauri builds):
