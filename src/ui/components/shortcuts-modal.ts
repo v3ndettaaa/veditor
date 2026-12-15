@@ -79,7 +79,7 @@ export class ShortcutsModalComponent {
         title: tr('View & navigation', 'نمایش و پیمایش'),
         icon: 'eye',
         items: [
-          { key: `${formatShortcutKeyLabel(bindings.prevTab || 'alt+[')} / ${formatShortcutKeyLabel(bindings.nextTab || 'alt+]')}`, desc: tr('Previous / Next open PDF tab (or Ctrl+Tab)', 'رفتن به تب پی‌دی‌اف قبلی / بعدی (یا Ctrl+Tab)') },
+          { key: `${formatShortcutKeyLabel(bindings.prevTab)} / ${formatShortcutKeyLabel(bindings.nextTab)}`, desc: tr('Previous / Next open PDF tab (or Ctrl+Tab)', 'رفتن به تب پی‌دی‌اف قبلی / بعدی (یا Ctrl+Tab)') },
           { key: 'Ctrl / Cmd  +', desc: tr('Zoom in', 'بزرگ‌نمایی') },
           { key: 'Ctrl / Cmd  −', desc: tr('Zoom out', 'کوچک‌نمایی') },
           { key: 'Double-click', desc: tr('Toggle 200% / fit width', 'تغییر بین بزرگ‌نمایی ۲۰۰٪ و عرض صفحه') },
@@ -93,8 +93,8 @@ export class ShortcutsModalComponent {
         title: tr('Editing & app', 'ویرایش و برنامه'),
         icon: 'command',
         items: [
-          { key: 'Ctrl / Cmd  Z', desc: tr('Undo', 'واگرد (Undo)') },
-          { key: 'Ctrl / Cmd  ⇧ Z', desc: tr('Redo', 'ازنو (Redo)') },
+          { key: formatShortcutKeyLabel(bindings.undo), desc: tr('Undo', 'واگرد (Undo)') },
+          { key: [bindings.redo, bindings.redoAlt].filter(Boolean).map(formatShortcutKeyLabel).join(' / ') || '—', desc: tr('Redo', 'ازنو (Redo)') },
           { key: 'Ctrl / Cmd  S', desc: tr('Save', 'ذخیره در فایل فعلی') },
           { key: 'Ctrl / Cmd  ⇧ S', desc: tr('Save As', 'ذخیره به نام دیگر') },
           { key: 'Ctrl / Cmd  D', desc: tr('Duplicate selection', 'تکثیر انتخاب') },

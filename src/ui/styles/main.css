@@ -4221,6 +4221,8 @@ body.theme-light .gn-icon-tile.active {
   height: 100%;
   overflow: auto;
   overscroll-behavior: none;
+  /* Page virtualization manages its own anchor when shells mount or resize. */
+  overflow-anchor: none;
   touch-action: none;
   position: relative;
   direction: ltr;

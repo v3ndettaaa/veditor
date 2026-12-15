@@ -170,3 +170,29 @@ it('restores a 90% incomplete clean cache and respects deletions in a dirty draf
   expect(draft.annotations[0]).toHaveLength(10);
   expect(draft.importedAnnotationIds).toHaveLength(100);
 });
+
+it('joins a pending autosave on repeated manual saves without a second file transfer', async () => {
+  const doc = await makeSession('overlap');
+  const readFile = vi.fn();
+  const writeFile = vi.fn(async () => true);
+  desktop({ verifiesPdfRevision: true, readFile, writeFile });
+  store.setActiveDocument(doc);
+  const automatic = autoSaveDocumentToDisk(doc);
+  expect(await Promise.all([automatic, saveActiveDocument(), saveActiveDocument()])).toEqual([true, true, true]);
+  expect(writeFile).toHaveBeenCalledOnce();
+  expect(writeFile.mock.calls[0]).toHaveLength(3);
+  expect(readFile).not.toHaveBeenCalled();
+  expect(doc.lastSavedAt).toBe(doc.lastModifiedAt);
+});
+
+it('moves tabs without changing the active document or dropping edits', async () => {
+  const first = await makeSession('first');
+  const second = await makeSession('second');
+  store.setActiveDocument(first);
+  store.setActiveDocument(second);
+  store.moveDocumentTab('first', 'second');
+  store.moveDocumentTab('missing', 'first');
+  expect(store.documentTabs.map(tab => tab.id)).toEqual(['second', 'first']);
+  expect(store.activeDocument).toBe(second);
+  expect(store.openDocuments.get('first')).toBe(first);
+});

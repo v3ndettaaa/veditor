@@ -16,6 +16,7 @@ import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import {
   TOOL_SLOT_SHORTCUT_ACTIONS,
   TAB_SHORTCUT_ACTIONS,
+  HISTORY_SHORTCUT_ACTIONS,
   formatShortcutKeyLabel,
   getShortcutActionLabel,
   type ShortcutAction,
@@ -1999,18 +2000,22 @@ function renderShortcutsTab(
       </button>`;
   };
 
-  const renderTabRow = (action: ShortcutAction) => {
+  const renderCommandRow = (action: ShortcutAction) => {
     const raw = bindings[action] || '';
     const keyLabel = formatKeycap(raw);
     const isPrev = action === 'prevTab';
     const lang = document.documentElement.dir === 'rtl' ? 'fa' : 'en';
     const title = getShortcutActionLabel(action, lang);
-    const desc = isPrev
+    const isHistory = action === 'undo' || action === 'redo' || action === 'redoAlt';
+    const icon = isHistory ? (action === 'undo' ? 'undo' : 'redo') : (isPrev ? 'arrowLeft' : 'arrowRight');
+    const desc = isHistory
+      ? (action === 'undo' ? tr('Undo the last edit', 'بازگرداندن آخرین ویرایش') : tr('Reapply an undone edit', 'انجام دوبارهٔ ویرایش'))
+      : isPrev
       ? tr('Switch to the previous open document tab', 'رفتن به تب پی‌دی‌اف قبلی')
       : tr('Switch to the next open document tab', 'رفتن به تب پی‌دی‌اف بعدی');
     return `
       <button type="button" class="sc-row" data-rebind="${action}" aria-label="${title} — ${desc} (${keyLabel})">
-        <span class="sc-row-icon">${getIconSvg(isPrev ? 'arrowLeft' : 'arrowRight', 15)}</span>
+        <span class="sc-row-icon">${getIconSvg(icon, 15)}</span>
         <span class="sc-row-info">
           <span class="sc-row-title">${title}</span>
           <span class="sc-row-desc">${desc}</span>
@@ -2024,7 +2029,6 @@ function renderShortcutsTab(
   const isHoldHand = tools?.spacebarBehavior === 'hold-hand';
   const systemHints = [
     { labelEn: 'Next / Previous PDF Tab', labelFa: 'تب پی‌دی‌اف بعدی / قبلی', keys: ['Ctrl + Tab', 'Ctrl + Shift + Tab'] },
-    { labelEn: 'Undo / Redo', labelFa: 'بازگشت / تکرار عمل', keys: ['Ctrl + Z', 'Ctrl + Shift + Z'] },
     { labelEn: 'Print Document', labelFa: 'چاپ سند', keys: ['Ctrl + P'] },
     { labelEn: 'Lock Aspect Ratio', labelFa: 'حفظ تناسب اندازه', keys: ['Shift + Drag'] },
     isHoldHand
@@ -2055,13 +2059,21 @@ function renderShortcutsTab(
           </div>
         </section>
 
+        <section class="sc-group" data-setting-key="shortcuts-history">
+          <div class="sc-group-header">
+            <span class="sc-group-icon">${getIconSvg('undo', 13)}</span>
+            <span class="sc-group-title">${tr('Undo and Redo', 'واگرد و ازنو')}</span>
+          </div>
+          <div class="sc-grid">${HISTORY_SHORTCUT_ACTIONS.map(renderCommandRow).join('')}</div>
+        </section>
+
         <section class="sc-group" data-setting-key="shortcuts-tabs">
           <div class="sc-group-header">
             <span class="sc-group-icon">${getIconSvg('bookOpen', 13)}</span>
             <span class="sc-group-title">${tr('Open Document Tabs', 'تب‌های باز شده')}</span>
           </div>
           <div class="sc-grid">
-            ${TAB_SHORTCUT_ACTIONS.map((action) => renderTabRow(action)).join('')}
+            ${TAB_SHORTCUT_ACTIONS.map((action) => renderCommandRow(action)).join('')}
           </div>
         </section>
 

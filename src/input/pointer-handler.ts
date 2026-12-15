@@ -303,8 +303,6 @@ export class PointerHandler {
   private _holdDragEngaged: boolean = false;
   private _hoverCursorSig: string = '';
   private _hoverCursorValue: string = '';
-  /** Paused for 1 animation frame during window re-entry cursor reset so synchronous hover moves don't collapse the reset. */
-  private _cursorUpdatesPaused: boolean = false;
   /** Tracks a scratch canvas whose cursor was temporarily switched to the eraser circle for stylus barrel/inverted erasing. */
   private _stylusEraserCursorCanvas: HTMLCanvasElement | null = null;
   /** In-flight raw-ink -> fitted-shape crossfade on the scratch canvas. */
@@ -5164,12 +5162,15 @@ export class PointerHandler {
     this.setCanvasCursor(prev, this.getCachedDrawingCursor());
   }
 
-  public setCursorUpdatesPaused(paused: boolean): void {
-    this._cursorUpdatesPaused = paused;
+  public finishInterruptedPen(): void {
+    const contact = this.penContact;
+    if (this._isPointerDown && contact && contact[2].isConnected) {
+      this.handlePointerUp(...contact);
+    }
+    this.restoreStylusEraserCursor();
   }
 
   private setCanvasCursor(canvas: HTMLCanvasElement, cursor: string): void {
-    if (this._cursorUpdatesPaused) return;
     if (canvas.style.cursor !== cursor) {
       canvas.style.cursor = cursor;
     }

@@ -574,7 +574,10 @@ export class ViewControlsComponent {
     };
 
     if (pageInput) {
+      let edited = false;
+      pageInput.addEventListener('input', () => { edited = true; });
       pageInput.addEventListener('focus', () => {
+        edited = false;
         pageInput.select();
       });
 
@@ -583,7 +586,10 @@ export class ViewControlsComponent {
           this._enterCommitted = false;
           return;
         }
-        if (pageInput.value.trim() !== String(store.activePageIndex + 1)) {
+        // Scrolling can change the active page while the field keeps focus.
+        // Never navigate back to a stale number the user did not edit.
+        if (!edited) pageInput.value = String(store.activePageIndex + 1);
+        else if (pageInput.value.trim() !== String(store.activePageIndex + 1)) {
           commitPageJump();
         }
       });
@@ -628,11 +634,15 @@ export class ViewControlsComponent {
     };
 
     if (zoomInput) {
+      let edited = false;
+      zoomInput.addEventListener('input', () => { edited = true; });
       zoomInput.addEventListener('focus', () => {
+        edited = false;
         zoomInput.select();
       });
       zoomInput.addEventListener('blur', () => {
-        if (zoomInput.value.trim() !== `${Math.round(store.zoom * 100)}%`) {
+        if (!edited) zoomInput.value = `${Math.round(store.zoom * 100)}%`;
+        else if (zoomInput.value.trim() !== `${Math.round(store.zoom * 100)}%`) {
           commitZoom();
         }
       });

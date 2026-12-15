@@ -58,6 +58,8 @@ export class PalmRejectionEngine {
         if (pointerId >= 0) this._activeStylusPointerIds.add(pointerId);
         this._lastPenActivityTime = now;
       } else {
+        // Some drivers return to hover without sending a tip-up event.
+        if (e.buttons === 0 && e.type === 'pointermove') this._activeStylusPointerIds.delete(pointerId);
         // Hover move/enter: refresh the hover window so a palm landing while
         // the pen merely hovers (not drawing) is still rejected. Callers must
         // feed pen moves here; down/up alone left hover stale after ~320ms.
@@ -80,6 +82,11 @@ export class PalmRejectionEngine {
         return true;
       }
 
+      // A missed proximity-out must not suppress all later touch scrolling.
+      // Keep pressed tips and previously rejected palms latched.
+      if (!this._activeStylusPointerIds.size && now - this._lastPenHoverTime > 2000) {
+        this._penPresentIds.clear();
+      }
       let rejected = false;
 
       // Rule 1a: Reject any touch while the stylus is actively pressed OR hovering above the digitizer

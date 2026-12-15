@@ -64,4 +64,17 @@ describe('Positional toolbar tool shortcuts', () => {
     expect(shortcutManager.all().tool10).toBe('');
     expect(shortcutManager.all().tool11).toBe('');
   });
+
+  it('resolves history keys on a Persian layout and lets users clear every binding', () => {
+    const z = { key: 'ظ', code: 'KeyZ', ctrlKey: true } as KeyboardEvent;
+    const y = { key: 'غ', code: 'KeyY', ctrlKey: true } as KeyboardEvent;
+    const shiftZ = { ...z, shiftKey: true } as KeyboardEvent;
+    expect(shortcutManager.actionForEvent(z)).toBe('undo');
+    expect(shortcutManager.actionForEvent(shiftZ)).toBe('redo');
+    expect(shortcutManager.actionForEvent(y)).toBe('redoAlt');
+    for (const action of ['undo', 'redo', 'redoAlt'] as const) shortcutManager.set(action, '');
+    for (const key of [z, shiftZ, y]) expect(shortcutManager.actionForEvent(key)).toBeNull();
+    expect(shortcutManager.set('undo', 'ctrl+y')).toBeNull();
+    expect(shortcutManager.actionForEvent(y)).toBe('undo');
+  });
 });

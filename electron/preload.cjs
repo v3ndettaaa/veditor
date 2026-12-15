@@ -12,6 +12,7 @@ try {
 
 contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   isElectron: true,
+  verifiesPdfRevision: true,
   platform: process.platform,
   arch: process.arch,
   isAppImage: Boolean(process.env?.APPIMAGE),

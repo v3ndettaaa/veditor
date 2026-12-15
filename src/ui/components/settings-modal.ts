@@ -18,7 +18,7 @@ import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import {
   shortcutManager,
   getShortcutActionLabel,
-  isTabShortcutAction,
+  isToolSlotAction,
   shortcutComboFromEvent,
   formatShortcutKeyLabel,
   type ShortcutAction,
@@ -1763,8 +1763,10 @@ export class SettingsModalComponent {
       this._activeRebindCleanup = null;
       const content = this._container.querySelector('.settings-content');
       if (content) {
+        const scroll = content.scrollTop;
         content.innerHTML = this.renderCurrentTab();
         this.bindContentEvents();
+        content.scrollTop = scroll;
         const hint = this._container.querySelector<HTMLElement>('#shortcut-conflict');
         if (hint && conflictMsg) {
           hint.innerHTML = `${getIconSvg('info', 14)}<span>${conflictMsg}</span>`;
@@ -1774,6 +1776,23 @@ export class SettingsModalComponent {
     };
 
     this._container.querySelectorAll<HTMLElement>('[data-rebind]').forEach((row) => {
+      const bound = row.dataset.rebind as ShortcutAction;
+      if (shortcutManager.all()[bound]) {
+        const wrap = document.createElement('div');
+        wrap.className = 'sc-binding';
+        row.replaceWith(wrap);
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'sc-clear';
+        clear.title = tr('Clear shortcut', 'پاک کردن میانبر');
+        clear.setAttribute('aria-label', clear.title + ' · ' + getShortcutActionLabel(bound, store.appSettings.language));
+        clear.innerHTML = getIconSvg('x', 14);
+        clear.addEventListener('click', () => {
+          shortcutManager.set(bound, '');
+          refreshShortcutsPane();
+        });
+        wrap.append(row, clear);
+      }
       row.addEventListener('click', () => {
         const action = row.getAttribute('data-rebind') as ShortcutAction | null;
         if (!action) return;
@@ -1821,7 +1840,7 @@ export class SettingsModalComponent {
             return;
           }
 
-          if (isTabShortcutAction(action)) {
+          if (!isToolSlotAction(action)) {
             const combo = shortcutComboFromEvent(e);
             if (!combo) {
               refreshShortcutsPane();
@@ -1853,7 +1872,7 @@ export class SettingsModalComponent {
             return;
           }
 
-          const conflict = shortcutManager.set(action, e.key === ' ' ? 'space' : e.key);
+          const conflict = shortcutManager.set(action, shortcutComboFromEvent(e).replace(/^shift\+/, ''));
           if (conflict) {
             const keyLabel = formatShortcutKeyLabel(e.key === ' ' ? 'space' : e.key);
             const conflictLabel = getShortcutActionLabel(conflict, store.appSettings.language);

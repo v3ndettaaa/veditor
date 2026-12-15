@@ -23,7 +23,7 @@ import {
 } from './storage';
 import { showToast } from '../ui/components/toast';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
-import { isDesktop } from '../core/platform';
+import { getElectronBridge, isDesktop } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
 import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
 import { pdfRevision, originalRevision, verifyOriginal, PdfConflict } from './pdf-revision';
@@ -46,6 +46,8 @@ interface SavedDocumentSnapshot {
 
 const fileHandles = new Map<string, any>();
 const activeSavesByDocId = new Set<string>();
+const backgroundWrites = new Map<string, Promise<boolean>>();
+const manualWrites = new Map<string, Promise<boolean>>();
 const savedSnapshots = new Map<string, SavedDocumentSnapshot>();
 const discardedDocIds = new Set<string>();
 let pendingSessionPersist: Promise<void> = Promise.resolve();
@@ -182,7 +184,12 @@ function hideSaveLoadingOverlay(): void {
 function yieldForPaint(): Promise<void> {
   if (typeof requestAnimationFrame === 'function') {
     return new Promise((resolve) => {
-      requestAnimationFrame(() => setTimeout(resolve, 0));
+      // Hidden workspaces suspend animation frames. A save must still finish.
+      const timeout = setTimeout(resolve, 100);
+      requestAnimationFrame(() => {
+        clearTimeout(timeout);
+        setTimeout(resolve, 0);
+      });
     });
   }
   return Promise.resolve();
@@ -319,8 +326,14 @@ function reportConflict(): void {
 }
 
 async function writeOriginal(path: string, snapshot: DocumentSession, bytes: Uint8Array): Promise<boolean> {
-  await verifyOriginal(snapshot, await nativeReadFile(path));
-  return nativeWriteFile(path, bytes, await originalRevision(snapshot));
+  const revision = await originalRevision(snapshot);
+  // Recent Electron builds verify the original during atomic backup. Avoid
+  // reading it across IPC again unless a failed write needs diagnosis.
+  const checkedWrite = revision && getElectronBridge()?.verifiesPdfRevision;
+  if (!checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
+  const ok = await nativeWriteFile(path, bytes, revision);
+  if (!ok && checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
+  return ok;
 }
 
 async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array, original?: DocumentSession): Promise<void> {
@@ -346,7 +359,17 @@ async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array, orig
  * clears the dirty state once disk bytes match `doc.lastModifiedAt`.
  */
 export async function autoSaveDocumentToDisk(doc: DocumentSession): Promise<boolean> {
-  if (!doc?.fileData) return false;
+  if (!doc?.fileData || manualWrites.has(doc.id) || backgroundWrites.has(doc.id)) return false;
+  const write = writeBackgroundSnapshot(doc);
+  backgroundWrites.set(doc.id, write);
+  try {
+    return await write;
+  } finally {
+    backgroundWrites.delete(doc.id);
+  }
+}
+
+async function writeBackgroundSnapshot(doc: DocumentSession): Promise<boolean> {
   if (activeSavesByDocId.has(doc.id)) return false;
 
   const isDirty = (doc.lastModifiedAt ?? 0) > (doc.lastSavedAt ?? doc.createdAt ?? 0);
@@ -446,15 +469,42 @@ export async function saveActiveDocument(): Promise<boolean> {
     showToast(tr('No PDF document loaded to save', 'هیچ سند PDF برای ذخیره باز نیست'), 'error');
     return false;
   }
-  if (activeSavesByDocId.has(doc.id)) {
-    return false;
+  const pending = manualWrites.get(doc.id);
+  if (pending) return pending;
+  const write = saveRequestedDocument(doc);
+  manualWrites.set(doc.id, write);
+  try {
+    return await write;
+  } finally {
+    manualWrites.delete(doc.id);
   }
+}
 
+async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
+  const background = backgroundWrites.get(doc.id);
+  showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
+  if (background || doc.nativeFilePath) {
+    showSaveLoadingOverlay(doc.name, background
+      ? tr('Finishing automatic save…', 'در حال تکمیل ذخیرهٔ خودکار…')
+      : tr('Preparing document…', 'در حال آماده‌سازی سند…'), 8, '1 / 2');
+  }
+  if (background) {
+    const saved = await background.catch(() => false);
+    if (discardedDocIds.has(doc.id) || store.activeDocument !== doc) {
+      hideSaveLoadingOverlay();
+      return false;
+    }
+    if (saved && doc.lastSavedAt === doc.lastModifiedAt) {
+      hideSaveLoadingOverlay();
+      showToast(tr('Saved', 'ذخیره شد'), 'success');
+      return true;
+    }
+  }
   activeSavesByDocId.add(doc.id);
   try {
     // 1. Resolve target destination first so cancelling the dialog leaves state untouched
     let desktopPath = doc.nativeFilePath;
-    const storedSession = (!desktopPath || !doc.fromLibrary)
+    const storedSession = !desktopPath
       ? await getDocumentSession(doc.id).catch(() => undefined)
       : undefined;
     if (!desktopPath && storedSession?.nativeFilePath) {
@@ -500,7 +550,6 @@ export async function saveActiveDocument(): Promise<boolean> {
       }
     }
 
-    showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
     showSaveLoadingOverlay(
       doc.name,
       tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),

@@ -126,6 +126,7 @@ import {
   getToolSlotIndex,
   isTabShortcutAction,
   shortcutManager,
+  shortcutComboFromEvent,
 } from './input/shortcuts';
 import { isDesktop, isElectron, isTauri, openExternalUrl, isAllowedExternalUrl } from './core/platform';
 import {
@@ -388,7 +389,9 @@ class VeditorApp {
 
     const markWindowCursorDirty = (clearLastPos: boolean) => {
       this._cursorNeedsReapply = true;
-      this.resetCanvasCursorStyles();
+      this.cancelPendingHover();
+      if (this._cursorReapplyRafId !== null) window.cancelAnimationFrame(this._cursorReapplyRafId);
+      this._cursorReapplyRafId = null;
       this.hideFloatingToolCursor();
       if (clearLastPos) {
         this._floatingCursorLastClient = null;
@@ -396,6 +399,11 @@ class VeditorApp {
     };
 
     const resetTransientTouchState = () => {
+      pointerHandler.finishInterruptedPen();
+      this._postPinchIgnoredTouchIds.clear();
+      this._singlePageEdgeScroller.reset();
+      this.cancelTouchKineticScroll();
+      this.cancelTouchPanRaf();
       gestureEngine.reset();
       palmRejection.reset();
       this.endHandPan();
@@ -409,9 +417,9 @@ class VeditorApp {
       markWindowCursorDirty(false);
       resetTransientTouchState();
     });
-    window.addEventListener('focus', () => {
-      this.forceReapplyCanvasCursors(false);
-    });
+    const restoreWindowCursor = () => this.forceReapplyCanvasCursors(false);
+    window.addEventListener('focus', restoreWindowCursor);
+    window.addEventListener('pageshow', restoreWindowCursor);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         markWindowCursorDirty(false);
@@ -587,6 +595,7 @@ class VeditorApp {
         if (store.activeDocument?.id !== docId) return;
         if (store.isDocSwitching) return;
         if (
+          pointerHandler.isPointerDown ||
           this._isFastScrolling ||
           this._isScrollingActive ||
           this._isZoomGestureActive ||
@@ -595,15 +604,18 @@ class VeditorApp {
           window.setTimeout(applyDims, 160);
           return;
         }
-        const top = this._scrollContainer.scrollTop;
-        const left = this._scrollContainer.scrollLeft;
-        viewportManager.updateLayout(true);
-        // updateLayout's handleScroll may have nudged activePage; restore exact
-        // pixel offset so the correction doesn't visibly jump.
-        if (Math.abs(this._scrollContainer.scrollTop - top) > 2) {
-          this._scrollContainer.scrollTop = top;
-          this._scrollContainer.scrollLeft = left;
-        }
+        // Preserve the page under the viewport even when earlier placeholder
+        // heights change. Restore before handleScroll can persist a stale page.
+        const scroller = this._scrollContainer;
+        const top = scroller.scrollTop;
+        const left = scroller.scrollLeft;
+        const index = viewportManager.findCenterPageForScroll(top, scroller.clientHeight);
+        const before = viewportManager.getLayout(index);
+        viewportManager.updateLayout(true, { deferMount: true });
+        const after = viewportManager.getLayout(index);
+        scroller.scrollTop = before && after ? top + after.top - before.top : top;
+        scroller.scrollLeft = left;
+        viewportManager.handleScroll(true);
       };
       applyDims();
     });
@@ -697,7 +709,8 @@ class VeditorApp {
     // 9. Pause background auto-saves while a stroke is in progress, wire silent
     //    disk auto-save for opened desktop / granted-handle PDFs, auto-save every
     //    history-backed edit, and flush when the tab hides or unloads.
-    setAutoSavePausePredicate(() => pointerHandler.isPointerDown);
+    setAutoSavePausePredicate(() => pointerHandler.isPointerDown || this._isZoomGestureActive ||
+      this._isScrollingActive || performance.now() - this._lastPrimaryPenAt < 650);
     setAutoSaveDiskWriter((doc) => autoSaveDocumentToDisk(doc));
     history.onChange(() => {
       triggerAutoSave();
@@ -3917,6 +3930,13 @@ class VeditorApp {
     // Wheel zoom: Ctrl + Wheel (or trackpad pinch to zoom). Feeds the lag-free
     // preview; the real zoom commits once the gesture pauses.
     const handleDocumentWheel = (e: WheelEvent) => {
+      // A missed touch release can leave a stale pan anchored at page one.
+      // A new wheel sequence owns the viewport from its current offset.
+      if (this._handPan?.isTouchPan) {
+        this.cancelTouchPanRaf();
+        this.endHandPan(false);
+        gestureEngine.reset();
+      }
       this.cancelTouchKineticScroll();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
@@ -3973,6 +3993,24 @@ class VeditorApp {
       }
     };
     this._scrollContainer.addEventListener('wheel', handleDocumentWheel, { passive: false });
+    // Tablet drivers can deliver wheel input to the window or floating
+    // controls after focus changes, before a mouse has moved over the page.
+    window.addEventListener('wheel', e => {
+      if (!store.activeDocument || store.isDocSwitching || store.settingsModalOpen ||
+          e.defaultPrevented || !e.cancelable || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+          !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const target = e.target;
+      if (target instanceof Element && target.closest('input,textarea,select,[contenteditable],.context-menu,.modal-overlay')) return;
+      if (target !== window && target !== document && target !== document.body && target !== document.documentElement &&
+          !(target instanceof Element && (target.id === 'app-viewport-container' ||
+            target.closest('#app-view-controls,#app-history-controls')))) return;
+      if (document.querySelector('.modal-overlay,.latex-modal-backdrop')) return;
+      handleDocumentWheel(e);
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? this._scrollContainer.clientHeight : 1;
+      this._scrollContainer.scrollBy({ top: e.deltaY * unit, behavior: 'instant' });
+    }, { passive: false });
     document.getElementById('app-floating-toolbar')?.addEventListener('wheel', (event) => {
       if (store.activeDocument && !store.isDocSwitching) {
         routeToolbarWheel(event, this._scrollContainer, handleDocumentWheel);
@@ -5613,6 +5651,7 @@ class VeditorApp {
     canvas.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
         this._lastPrimaryPenAt = performance.now();
+        pdfEngine.deferDisplayRendering();
       }
       // A pending zoom preview leaves the wrapper CSS-scaled, so page
       // coordinates derived from bounding rects would be wrong — flush the
@@ -5770,6 +5809,7 @@ class VeditorApp {
     canvas.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
         this._lastPrimaryPenAt = performance.now();
+        if (pointerHandler.isPointerDown) pdfEngine.deferDisplayRendering();
       }
       // While a two-finger gesture is active, moves only zoom/pan — never draw.
       if (e.pointerType === 'touch') {
@@ -6471,47 +6511,16 @@ class VeditorApp {
     });
   }
 
-  private resetCanvasCursorStyles(): void {
-    if (this._cursorReapplyRafId !== null) {
-      window.cancelAnimationFrame(this._cursorReapplyRafId);
-      this._cursorReapplyRafId = null;
-    }
-    pointerHandler.setCursorUpdatesPaused(false);
-    if (pointerHandler.isPointerDown || this._handPan) return;
-    for (const [, p] of this._renderedPages) {
-      if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
-      p.scratchCanvas.style.cursor = '';
-    }
-  }
-
-  private forceReapplyCanvasCursors(clearNeedsReapply: boolean = true): void {
-    if (clearNeedsReapply) {
-      this._cursorNeedsReapply = false;
-    }
+  private forceReapplyCanvasCursors(clearNeedsReapply = true): void {
     if (this._handPan) return;
-
-    if (this._cursorReapplyRafId !== null) {
-      window.cancelAnimationFrame(this._cursorReapplyRafId);
-      this._cursorReapplyRafId = null;
-    }
-
-    // Clear inline cursor for 1 painted animation frame and pause synchronous hover overwrites
-    // so WebView2 / Chromium commits a genuine cursor state transition back to the active tool cursor.
-    pointerHandler.setCursorUpdatesPaused(true);
-    for (const [, p] of this._renderedPages) {
-      if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
-      p.scratchCanvas.style.cursor = '';
-    }
-
+    if (clearNeedsReapply) this._cursorNeedsReapply = false;
+    if (this._cursorReapplyRafId !== null) window.cancelAnimationFrame(this._cursorReapplyRafId);
+    // A hidden workspace may suspend rAF. Never leave a blank cursor waiting
+    // for the next frame. Reassert after the compositor restores the window.
+    this.updateCanvasCursors(true);
     this._cursorReapplyRafId = window.requestAnimationFrame(() => {
       this._cursorReapplyRafId = null;
-      pointerHandler.setCursorUpdatesPaused(false);
-      if (clearNeedsReapply) {
-        this._cursorNeedsReapply = false;
-      }
-      if (!this._handPan) {
-        this.updateCanvasCursors(true);
-      }
+      if (!this._handPan) this.updateCanvasCursors(true);
     });
   }
 
@@ -6536,9 +6545,12 @@ class VeditorApp {
       );
     }
     const cursor = this._lastCursorValue;
+    // Keep the tool visible across gaps and virtualized pages during remount.
+    const surfaceCursor = store.activeDocument && isWritingCursorTool(store.activeTool) ? cursor : '';
+    if (this._pagesWrapper.style.cursor !== surfaceCursor) this._pagesWrapper.style.cursor = surfaceCursor;
     for (const [, p] of this._renderedPages) {
       if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
-      if (p.scratchCanvas.style.cursor !== cursor) {
+      if (force || p.scratchCanvas.style.cursor !== cursor) {
         p.scratchCanvas.style.cursor = cursor;
       }
     }
@@ -7580,7 +7592,18 @@ class VeditorApp {
       }
 
       // Don't trigger tool shortcuts when typing in inputs or contenteditable elements
-      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
+      if (target && (target.matches?.('textarea,select,input:not([type=button],[type=checkbox],[type=radio],[type=range],[type=color])') || target.isContentEditable)) {
+        return;
+      }
+
+      if (e.isComposing || e.defaultPrevented) return;
+      const shortcutAction = shortcutManager.actionForEvent(e);
+      if (shortcutAction === 'undo' || shortcutAction === 'redo' || shortcutAction === 'redoAlt') {
+        if (!store.activeDocument || store.isActiveDocumentReadOnly) return;
+        e.preventDefault();
+        if (shortcutAction === 'undo') history.undo();
+        else history.redo();
+        this.repaintAllRenderedAnnotations();
         return;
       }
 
@@ -7621,7 +7644,6 @@ class VeditorApp {
         }
       }
 
-      const shortcutAction = shortcutManager.actionForEvent(e);
       if (shortcutAction && isTabShortcutAction(shortcutAction)) {
         e.preventDefault();
         this.switchAdjacentDocumentTab(shortcutAction === 'nextTab' ? 1 : -1);
@@ -7672,7 +7694,7 @@ class VeditorApp {
 
       // Handle Ctrl / Cmd modifier shortcuts
       if (e.ctrlKey || e.metaKey) {
-        const key = e.key.toLowerCase();
+        const key = shortcutComboFromEvent(e).split('+').pop() || e.key.toLowerCase();
         if (key === 'c') {
           if (store.textSelection?.text) {
             e.preventDefault();
@@ -7694,22 +7716,6 @@ class VeditorApp {
             this._pendingInternalClipboardAt = performance.now();
             return;
           }
-        } else if (key === 'z') {
-          e.preventDefault();
-          if (store.isActiveDocumentReadOnly) return;
-          if (e.shiftKey) {
-            history.redo();
-          } else {
-            history.undo();
-          }
-          this.repaintAllRenderedAnnotations();
-          return;
-        } else if (key === 'y') {
-          e.preventDefault();
-          if (store.isActiveDocumentReadOnly) return;
-          history.redo();
-          this.repaintAllRenderedAnnotations();
-          return;
         } else if (key === 'o') {
           e.preventDefault();
           void this.requestOpenFile();

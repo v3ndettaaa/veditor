@@ -30,6 +30,7 @@ export interface DefaultPdfOpenerResult {
 
 export interface ElectronBridge {
   readonly isElectron: true;
+  readonly verifiesPdfRevision?: boolean;
   readonly platform: string;
   readonly arch?: string;
   readonly isAppImage?: boolean;

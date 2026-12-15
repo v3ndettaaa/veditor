@@ -660,6 +660,37 @@ export class HeaderComponent {
       this.setDropdownOpen(!this._dropdownOpen);
     });
 
+    // Use stable IDs so reordering never activates or reloads a document.
+    const tabType = 'application/x-veditor-document-tab';
+    const rows = this._container.querySelectorAll<HTMLElement>('[data-tab-id]');
+    const resetDrag = () => rows.forEach(row => row.classList.remove('tab-moving', 'tab-drop'));
+    rows.forEach(row => {
+      row.draggable = tabs.length > 1;
+      row.addEventListener('dragstart', e => {
+        if (!e.dataTransfer || !row.dataset.tabId) return;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData(tabType, row.dataset.tabId);
+        row.classList.add('tab-moving');
+      });
+      row.addEventListener('dragover', e => {
+        if (!e.dataTransfer?.types.includes(tabType)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        row.classList.add('tab-drop');
+      });
+      row.addEventListener('dragleave', e => {
+        if (!row.contains(e.relatedTarget as Node | null)) row.classList.remove('tab-drop');
+      });
+      row.addEventListener('drop', e => {
+        const id = e.dataTransfer?.getData(tabType);
+        if (!id || !row.dataset.tabId) return;
+        e.preventDefault();
+        resetDrag();
+        store.moveDocumentTab(id, row.dataset.tabId);
+      });
+      row.addEventListener('dragend', resetDrag);
+    });
+
     // Tab item click events inside dropdown
     this._container.querySelectorAll('[data-tab-id]').forEach(tabEl => {
       tabEl.addEventListener('click', (e) => {

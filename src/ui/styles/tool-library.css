@@ -463,10 +463,6 @@ body.theme-light .tl-trigger.tl-add:hover {
   }
 }
 
-body.is-fullscreen
-  :is(#app-floating-toolbar, #app-sidebar, #app-properties-panel, #app-view-controls, #app-history-controls) {
-  display: none !important;
-}
 body.is-fullscreen #app-header {
   position: fixed;
   inset: 0 0 auto;

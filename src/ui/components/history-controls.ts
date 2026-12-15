@@ -5,6 +5,7 @@
  * the drawing toolbar.
  */
 
+import { shortcutManager, formatShortcutKeyLabel } from '../../input/shortcuts';
 import { store } from '../../core/store';
 import { history } from '../../core/history';
 import { getIconSvg } from '../../utils/icons';
@@ -13,6 +14,7 @@ import { t, tr } from '../i18n';
 export class HistoryControlsComponent {
   private _container: HTMLElement;
   private _isInitialized = false;
+  private _lastBindings = '';
   private _lastLang: 'en' | 'fa' = store.appSettings.language;
   private _unsubHistory: (() => void) | null = null;
 
@@ -44,25 +46,34 @@ export class HistoryControlsComponent {
     this._container.classList.toggle('is-read-only', readOnly);
     this._container.setAttribute('aria-label', tr('Undo and Redo', 'واگرد و ازنو'));
 
-    if (!this._isInitialized || this._lastLang !== lang) {
+    const { undo, redo, redoAlt } = shortcutManager.all();
+    const signature = [undo, redo, redoAlt].join('|');
+    if (!this._isInitialized || this._lastLang !== lang || signature !== this._lastBindings) {
+      this._lastBindings = signature;
       this._lastLang = lang;
       this._container.innerHTML = `
         <button type="button"
                 id="floating-undo-btn"
                 class="view-btn history-btn"
-                title="${t('undo')} (Ctrl+Z)"
-                aria-label="${t('undo')} (Ctrl+Z)">
+                title="${t('undo')}"
+                aria-label="${t('undo')}">
           ${getIconSvg('undo', 16)}
         </button>
         <div class="view-capsule-sep history-capsule-sep" aria-hidden="true"></div>
         <button type="button"
                 id="floating-redo-btn"
                 class="view-btn history-btn"
-                title="${t('redo')} (Ctrl+Y)"
-                aria-label="${t('redo')} (Ctrl+Y)">
+                title="${t('redo')}"
+                aria-label="${t('redo')}">
           ${getIconSvg('redo', 16)}
         </button>
       `;
+      for (const [action, keys] of [['undo', [undo]], ['redo', [redo, redoAlt]]] as const) {
+        const button = this._container.querySelector<HTMLButtonElement>(`#floating-${action}-btn`)!;
+        const hints = keys.filter(Boolean).map(formatShortcutKeyLabel).join(' / ');
+        if (hints) button.title += ' (' + hints + ')';
+        button.setAttribute('aria-label', button.title);
+      }
       this.bindEvents();
       this._isInitialized = true;
     }

@@ -15,7 +15,10 @@ export const TOOL_SLOT_SHORTCUT_ACTIONS = [
 
 export const TAB_SHORTCUT_ACTIONS = ['prevTab', 'nextTab'] as const;
 
+export const HISTORY_SHORTCUT_ACTIONS = ['undo', 'redo', 'redoAlt'] as const;
+
 export const ALL_SHORTCUT_ACTIONS = [
+  ...HISTORY_SHORTCUT_ACTIONS,
   ...TOOL_SLOT_SHORTCUT_ACTIONS,
   ...TAB_SHORTCUT_ACTIONS,
 ] as const;
@@ -27,6 +30,9 @@ export type ShortcutAction = (typeof ALL_SHORTCUT_ACTIONS)[number];
 const STORAGE_KEY = 'veditor_shortcuts_v2';
 
 export const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
+  undo: 'ctrl+z',
+  redo: 'ctrl+shift+z',
+  redoAlt: 'ctrl+y',
   tool1: '1',
   tool2: '2',
   tool3: '3',
@@ -59,6 +65,9 @@ export function getShortcutActionLabel(
   action: ShortcutAction,
   lang: 'en' | 'fa' = 'en'
 ): string {
+  if (action === 'undo') return lang === 'fa' ? 'واگرد' : 'Undo';
+  if (action === 'redo') return lang === 'fa' ? 'ازنو' : 'Redo';
+  if (action === 'redoAlt') return lang === 'fa' ? 'ازنو (جایگزین)' : 'Redo (alternate)';
   if (action === 'prevTab') {
     return lang === 'fa' ? 'تب PDF قبلی' : 'Previous PDF Tab';
   }

@@ -751,6 +751,16 @@ class StateStore {
     this.notify();
   }
 
+  public moveDocumentTab(sourceId: string, targetId: string) {
+    const from = this._documentTabs.findIndex(tab => tab.id === sourceId);
+    const to = this._documentTabs.findIndex(tab => tab.id === targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const tabs = [...this._documentTabs];
+    tabs.splice(to, 0, ...tabs.splice(from, 1));
+    this._documentTabs = tabs;
+    this.notify();
+  }
+
   public switchDocumentTab(tabId: string) {
     if (this._activeDocument?.id === tabId) return;
 

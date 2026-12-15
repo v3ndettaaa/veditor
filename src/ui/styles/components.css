@@ -10757,3 +10757,21 @@ body.rtl .star-prompt-cta:hover .star-prompt-arrow-icon {
     transition: none !important;
   }
 }
+
+#app-header [data-tab-id][draggable="true"] {
+  -webkit-app-region: no-drag;
+  user-select: none;
+}
+#app-header .tab-moving { opacity: .48; }
+#app-header .tab-drop { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sc-binding { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.sc-binding .sc-row { min-width: 0; flex: 1; }
+.sc-clear {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.sc-clear:hover, .sc-clear:focus-visible { background: var(--accent-subtle); color: var(--accent); }

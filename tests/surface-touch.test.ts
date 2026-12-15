@@ -41,6 +41,17 @@ describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
     expect(palm.registerPointer(makePointer({ pointerId: 5, pointerType: 'touch', width: 32, height: 56 }))).toBe(true);
   });
 
+  it('recovers from missed pen-up and proximity-out without releasing a resting palm', () => {
+    const palm = new PalmRejectionEngine();
+    palm.registerPointer(makePointer({ pointerId: 10, pointerType: 'pen', type: 'pointerdown', buttons: 1 }));
+    vi.advanceTimersByTime(2500);
+    expect(palm.registerPointer(makePointer({ pointerId: 11, pointerType: 'touch' }))).toBe(true);
+    palm.registerPointer(makePointer({ pointerId: 10, pointerType: 'pen', type: 'pointermove', buttons: 0 }));
+    vi.advanceTimersByTime(2500);
+    expect(palm.registerPointer(makePointer({ pointerId: 11, pointerType: 'touch', type: 'pointermove' }))).toBe(true);
+    expect(palm.registerPointer(makePointer({ pointerId: 12, pointerType: 'touch' }))).toBe(false);
+  });
+
   it('PalmRejectionEngine rejects touch while stylus hovers stationary and releases after pointerleave + cooldown', () => {
     const palm = new PalmRejectionEngine();
 

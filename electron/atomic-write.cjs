@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
-const { constants } = require('node:fs');
+const { constants, createReadStream } = require('node:fs');
 const { basename, dirname, join } = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 
@@ -28,13 +28,19 @@ async function stage(target, bytes, mode) {
 // Keep one previous version outside the PDF scanner's filename pattern.
 async function backupOriginal(target, expectedRevision) {
   const before = await fs.stat(target, { bigint: true });
-  const original = await fs.readFile(target);
-  if (createHash('sha256').update(original).digest('hex') !== expectedRevision) {
-    throw new Error('PDF changed since opening');
+  // Stream the original into the staged backup and check its revision in
+  // the same pass. Do not retain a second full PDF in Electron's main process.
+  const hash = createHash('sha256');
+  async function* originalChunks() {
+    for await (const chunk of createReadStream(target, { highWaterMark: 1024 * 1024 })) {
+      hash.update(chunk);
+      yield chunk;
+    }
   }
   const backup = join(dirname(target), `.${basename(target)}.veditor.bak`);
-  const temp = await stage(backup, original);
+  const temp = await stage(backup, originalChunks());
   try {
+    if (hash.digest('hex') !== expectedRevision) throw new Error('PDF changed since opening');
     await fs.rename(temp, backup);
   } catch (error) {
     await fs.unlink(temp).catch(() => {});
