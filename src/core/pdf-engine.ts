@@ -94,6 +94,105 @@ export function bytesMayContainAnnotationsOrVEditorState(bytes: Uint8Array): boo
 }
 
 const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
+export const HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES = 25 * 1024 * 1024;
+const RANGE_TRANSPORT_CHUNK_SIZE = 256 * 1024;
+
+function resolveBasePdfDataRangeTransport(): typeof pdfjsLib.PDFDataRangeTransport | null {
+  try {
+    const ctor = (pdfjsLib as Record<string, unknown>).PDFDataRangeTransport;
+    if (typeof ctor === 'function') {
+      return ctor as typeof pdfjsLib.PDFDataRangeTransport;
+    }
+  } catch (_) {}
+  return null;
+}
+
+const BasePDFDataRangeTransport: typeof pdfjsLib.PDFDataRangeTransport =
+  resolveBasePdfDataRangeTransport() ??
+  (class {
+    length: number;
+    initialData: Uint8Array | null;
+    progressiveDone: boolean;
+    contentDispositionFilename: string;
+    constructor(
+      length: number,
+      initialData: Uint8Array | null,
+      progressiveDone = false,
+      contentDispositionFilename = ''
+    ) {
+      this.length = length;
+      this.initialData = initialData;
+      this.progressiveDone = progressiveDone;
+      this.contentDispositionFilename = contentDispositionFilename;
+    }
+    onDataRange(_begin: number, _chunk: Uint8Array | null): void {}
+    onDataProgressiveRead(_chunk: Uint8Array | null): void {}
+    onDataProgressiveDone(): void {}
+    transportReady(_listener: unknown): void {}
+    requestDataRange(_begin: number, _end: number): void {}
+    abort(): void {}
+  } as unknown as typeof pdfjsLib.PDFDataRangeTransport);
+
+/**
+ * In-memory range transport for heavy PDFs (>25 MiB). Feeds the PDF.js worker
+ * only requested byte ranges instead of cloning and transferring the full buffer.
+ */
+export class MemoryPDFDataRangeTransport extends BasePDFDataRangeTransport {
+  private _data: Uint8Array | null;
+  public rangeRequests = 0;
+  public totalBytesServed = 0;
+
+  constructor(data: Uint8Array) {
+    super(data.byteLength, null);
+    this._data = data;
+  }
+
+  public requestDataRange(begin: number, end: number): void {
+    if (!this._data) return;
+    const len = this._data.byteLength;
+    const safeBegin = Math.max(0, Math.min(begin, len));
+    const safeEnd = Math.max(safeBegin, Math.min(end, len));
+    const chunk = this._data.slice(safeBegin, safeEnd);
+    this.rangeRequests++;
+    this.totalBytesServed += chunk.byteLength;
+    this.onDataRange(safeBegin, chunk);
+  }
+
+  public abort(): void {
+    this._data = null;
+    super.abort();
+  }
+}
+
+/**
+ * Inserts or promotes `pageIndex` in a bounded LRU map of `PDFPageProxy` instances,
+ * evicting and cleaning up the oldest non-busy entry when `maxEntries` is exceeded.
+ */
+export function cachePageProxyLru<T extends { cleanup?: () => void }>(
+  cache: Map<number, T>,
+  pageIndex: number,
+  page: T,
+  maxEntries: number,
+  isBusy?: (idx: number) => boolean
+): void {
+  cache.delete(pageIndex);
+  cache.set(pageIndex, page);
+  while (cache.size > maxEntries) {
+    let evictedKey: number | undefined;
+    for (const k of cache.keys()) {
+      if (k !== pageIndex && !isBusy?.(k)) {
+        evictedKey = k;
+        break;
+      }
+    }
+    if (evictedKey === undefined) break;
+    const evicted = cache.get(evictedKey);
+    cache.delete(evictedKey);
+    try {
+      evicted?.cleanup?.();
+    } catch (_) {}
+  }
+}
 
 export const PDF_DARK_MODE_FILTER = 'invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(1.05)';
 
@@ -485,29 +584,28 @@ export class PDFEngine {
       this.trimInactiveSessionCaches(prev);
     }
 
-    // Clone bytes and strip native /Ink + VEditor annotations from the render copy
-    // in a single pass so PDF.js does not bake them into the base raster underneath
-    // our editable vector strokes (caller's original Uint8Array stays untouched).
-    // Skip pdf-lib completely on clean PDFs or massive >15MB /ObjStm-only scans so
-    // we never parse the whole file on the main thread. When pdf-lib does parse,
-    // cache extracted state in one pass so extractNativeAnnotations skips reloading.
+    // Strip native /Ink + VEditor annotations only when present so PDF.js does not
+    // bake them into the base raster underneath our editable vector strokes.
+    // Scan and parse read-only on `data` without cloning the whole buffer upfront;
+    // for heavy unstripped PDFs (>25 MiB) we stream byte ranges via
+    // MemoryPDFDataRangeTransport instead of transferring a full second copy to the worker.
     this._prefetchedPdfLibExtraction = null;
-    let dataCopy: Uint8Array = data.slice(0);
+    let strippedRenderBytes: Uint8Array | null = null;
     let wasStrippedForRender = false;
-    const scanKind = classifyPdfAnnotationScan(dataCopy);
+    const scanKind = classifyPdfAnnotationScan(data);
     const shouldParsePdfLib =
       scanKind === 'direct' ||
-      (scanKind === 'objstm-only' && dataCopy.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
+      (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
     if (shouldParsePdfLib) {
       try {
-        const renderDocument = await PDFDocument.load(dataCopy, { ignoreEncryption: true, updateMetadata: false });
+        const renderDocument = await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
         if (!renderDocument.isEncrypted) {
           const parsedState = this.parseVEditorStateFromDoc(renderDocument);
           const importedNative = importNativeAnnotations(renderDocument);
           let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
           let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }> | undefined;
           let inkNames: ReadonlyMap<string, string> = new Map();
-          if (bytesMayContainInkAnnotations(dataCopy)) {
+          if (bytesMayContainInkAnnotations(data)) {
             try {
               toolMap = extractNativeInkToolMap(renderDocument);
               metaMap = extractNativeInkMetaMap(renderDocument);
@@ -532,7 +630,7 @@ export class PDFEngine {
             if (removeFormulaStreams(renderDocument, page, true)) formulasStripped = true;
           }
           if (inkStripped || nativeStripped || formulasStripped) {
-            dataCopy = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
+            strippedRenderBytes = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
             wasStrippedForRender = true;
           }
         }
@@ -542,9 +640,8 @@ export class PDFEngine {
     }
 
     await ensurePdfWorkerReady();
-    const preHeavyByBytes = data.byteLength > 25 * 1024 * 1024;
-    const loadingTask = pdfjsLib.getDocument({
-      data: dataCopy,
+    const preHeavyByBytes = data.byteLength > HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES;
+    const commonPdfOptions = {
       ...(password ? { password } : {}),
       ...pdfResourceOptions(),
       useSystemFonts: true,
@@ -554,9 +651,40 @@ export class PDFEngine {
       maxImageSize: -1,
       canvasMaxAreaInBytes: preHeavyByBytes ? 48 * 1024 * 1024 : 96 * 1024 * 1024,
       verbosity: 0
-    });
+    };
 
-    const newPdfDoc = await loadingTask.promise;
+    let newPdfDoc: pdfjsLib.PDFDocumentProxy;
+    if (!wasStrippedForRender && preHeavyByBytes && resolveBasePdfDataRangeTransport() !== null) {
+      const range = new MemoryPDFDataRangeTransport(data);
+      const loadingTask = pdfjsLib.getDocument({
+        range,
+        rangeChunkSize: RANGE_TRANSPORT_CHUNK_SIZE,
+        disableAutoFetch: true,
+        disableStream: true,
+        ...commonPdfOptions
+      });
+      try {
+        newPdfDoc = await loadingTask.promise;
+      } catch (err: any) {
+        range.abort();
+        try { await loadingTask.destroy(); } catch (_) {}
+        if (err?.name === 'PasswordException') {
+          throw err;
+        }
+        console.warn('Range transport PDF load failed, falling back to full buffer:', err);
+        const fallbackTask = pdfjsLib.getDocument({
+          data: data.slice(0),
+          ...commonPdfOptions
+        });
+        newPdfDoc = await fallbackTask.promise;
+      }
+    } else {
+      const loadingTask = pdfjsLib.getDocument({
+        data: wasStrippedForRender && strippedRenderBytes ? strippedRenderBytes : data.slice(0),
+        ...commonPdfOptions
+      });
+      newPdfDoc = await loadingTask.promise;
+    }
     if (wasStrippedForRender) {
       this._strippedPdfDocs.add(newPdfDoc);
     }
@@ -761,9 +889,16 @@ export class PDFEngine {
         await batch(2, headLimit);
         if (dimsChanged && docId) this.emitDimensionsUpdated(docId);
       }
-      // Tail in chunks of 20 with a macrotask yield between chunks.
+      // Tail in chunks of 20 with a macrotask yield between chunks; pause while scrolling/zooming.
       for (let start = headLimit + 1; start <= pageCount; start += 20) {
         if (docId && !this._docSessions.has(docId)) return;
+        while (
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) <
+          Math.max(this.scrollingActiveUntil, this.displayYieldUntil)
+        ) {
+          await new Promise(r => setTimeout(r, 120));
+          if (docId && !this._docSessions.has(docId)) return;
+        }
         const end = Math.min(pageCount, start + 19);
         await batch(start, end);
         await new Promise(r => setTimeout(r, 0));
@@ -1284,6 +1419,17 @@ export class PDFEngine {
     return undefined;
   }
 
+  private cachePageProxy(pageIndex: number, page: pdfjsLib.PDFPageProxy): void {
+    const maxPageCache = this._currentDocIsHeavy ? 3 : 24;
+    cachePageProxyLru(
+      this._pageCache,
+      pageIndex,
+      page,
+      maxPageCache,
+      (k) => this._activeRenderTasks.has(k) || this._activeChunkTasks.has(k)
+    );
+  }
+
   private trimBitmapCacheForIncoming(incomingPixels: number, preserveKey?: string): void {
     const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
     const maxCachedBitmaps = this._currentDocIsHeavy
@@ -1446,7 +1592,16 @@ export class PDFEngine {
         // Keep the last complete frame until every strip is ready. A partial
         // blit marks the page rendered even if scrolling cancels the next strip.
         if (tile !== tilePlan[tilePlan.length - 1]) {
-          await new Promise((r) => setTimeout(r, 0));
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (
+            now < this.scrollingActiveUntil &&
+            typeof window !== 'undefined' &&
+            typeof window.requestAnimationFrame === 'function'
+          ) {
+            await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+          } else {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
         }
       }
     } finally {
@@ -1487,11 +1642,15 @@ export class PDFEngine {
       exactCached.canvas.height > 0 &&
       blitPdfBitmap(exactCached.canvas, canvas, exactCached.width, exactCached.height, activeTint, false)
     ) {
+      this._renderedBitmaps.delete(exactKey);
+      this._renderedBitmaps.set(exactKey, exactCached);
       return;
     }
 
     let page = this._pageCache.get(pageIndex);
-    if (!page) {
+    if (page) {
+      this.cachePageProxy(pageIndex, page);
+    } else {
       try {
         page = await activeProxy.getPage(pageIndex + 1);
       } catch (e) {
@@ -1507,22 +1666,8 @@ export class PDFEngine {
       if (!canvas.isConnected) return;
       if (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId) return;
 
-      // Evict oldest page when cache gets large and release its PDF.js internal resources.
-      const maxPageCache = this._currentDocIsHeavy ? 2 : 24;
-      while (this._pageCache.size >= maxPageCache) {
-        let evictedKey: number | undefined;
-        for (const k of this._pageCache.keys()) {
-          if (k !== pageIndex && !this._activeRenderTasks.has(k) && !this._activeChunkTasks.has(k)) {
-            evictedKey = k;
-            break;
-          }
-        }
-        if (evictedKey === undefined) break;
-        const evicted = this._pageCache.get(evictedKey);
-        this._pageCache.delete(evictedKey);
-        try { evicted?.cleanup(); } catch (_) {}
-      }
-      this._pageCache.set(pageIndex, page);
+      // Keep active heavy pages warm in a bounded LRU cache instead of re-decoding on every zoom/pan.
+      this.cachePageProxy(pageIndex, page);
 
       // Heal placeholder geometry & dynamically detect heavy later pages (e.g. page 1 small, page 2+ 4000x6000)
       try {
@@ -1761,11 +1906,6 @@ export class PDFEngine {
         canvas.parentElement?.classList.remove('is-page-rendered');
         canvas.parentElement?.classList.add('is-page-render-error');
       }
-    } finally {
-      if (this._currentDocIsHeavy && page && !this._activeRenderTasks.has(pageIndex) && !this._activeChunkTasks.has(pageIndex)) {
-        // Release decoded 4000x6000 image operator buffers on heavy docs right after rasterizing
-        try { page.cleanup(); } catch (_) {}
-      }
     }
   }
 
@@ -1819,16 +1959,16 @@ export class PDFEngine {
 
     const activeProxy = this._pdfDoc;
     let page = this._pageCache.get(pageIndex);
-    if (!page) {
+    if (page) {
+      this.cachePageProxy(pageIndex, page);
+    } else {
       try {
         page = await activeProxy.getPage(pageIndex + 1);
       } catch (_) {
         return;
       }
       if (renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy || !chunkCanvas.isConnected) return;
-      if (!this._currentDocIsHeavy && this._pageCache.size < 24) {
-        this._pageCache.set(pageIndex, page);
-      }
+      this.cachePageProxy(pageIndex, page);
     }
 
     const chunkDpr = resolveAdaptiveCanvasDpr(rect.width, rect.height, store.appSettings.targetDPI);

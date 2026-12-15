@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
+import * as pdfjsLib from 'pdfjs-dist';
+import { resolve } from 'node:path';
 import {
   bytesMayContainAnnotationsOrVEditorState,
+  cachePageProxyLru,
   classifyPdfAnnotationScan,
+  HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES,
+  MemoryPDFDataRangeTransport,
   PDFEngine
 } from '../src/core/pdf-engine';
+import { pdfResourceOptions } from '../src/core/pdf-assets';
 
 describe('Fast PDF annotation scan classification', () => {
   it('distinguishes clean, objstm-only, and directly annotated buffers', () => {
@@ -40,5 +46,105 @@ describe('Fast PDF annotation scan classification', () => {
       loadSpy.mockRestore();
       engine.destroy();
     }
+  });
+});
+
+describe('MemoryPDFDataRangeTransport and LRU page cache', () => {
+  it('uses a >25 MiB threshold and serves clamped byte slices cleanly until aborted', () => {
+    expect(HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES).toBe(25 * 1024 * 1024);
+
+    const payload = new Uint8Array([10, 20, 30, 40, 50, 60]);
+    const transport = new MemoryPDFDataRangeTransport(payload);
+    const received: Array<{ begin: number; bytes: number[] }> = [];
+    transport.onDataRange = (begin, chunk) => {
+      received.push({ begin, bytes: chunk ? Array.from(chunk) : [] });
+    };
+
+    transport.requestDataRange(1, 4);
+    transport.requestDataRange(-5, 99);
+
+    expect(transport.rangeRequests).toBe(2);
+    expect(transport.totalBytesServed).toBe(3 + 6);
+    expect(received).toEqual([
+      { begin: 1, bytes: [20, 30, 40] },
+      { begin: 0, bytes: [10, 20, 30, 40, 50, 60] }
+    ]);
+
+    transport.abort();
+    transport.requestDataRange(0, 2);
+    expect(transport.rangeRequests).toBe(2);
+    expect(payload.byteLength).toBe(6);
+  });
+
+  it('loads multi-page PDF via MemoryPDFDataRangeTransport without detaching source bytes', async () => {
+    const base = resolve('node_modules/pdfjs-dist') + '/';
+    vi.stubGlobal('chrome', { runtime: { getURL: (path: string) => base + path } });
+    const prevWorker = (globalThis as any).pdfjsWorker;
+    (globalThis as any).pdfjsWorker = await import('pdfjs-dist/build/pdf.worker.mjs');
+
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < 4; i++) {
+      const page = doc.addPage([600, 800]);
+      page.drawText(`RangePage-${i + 1}`, { x: 48, y: 720 });
+    }
+    const bytes = new Uint8Array(await doc.save());
+    const transport = new MemoryPDFDataRangeTransport(bytes);
+    const task = pdfjsLib.getDocument({
+      range: transport,
+      rangeChunkSize: 512,
+      disableAutoFetch: true,
+      disableStream: true,
+      ...pdfResourceOptions(),
+      useWasm: false,
+      verbosity: 0
+    });
+
+    try {
+      const pdf = await task.promise;
+      expect(pdf.numPages).toBe(4);
+      const p1 = await pdf.getPage(1);
+      const p4 = await pdf.getPage(4);
+      const t1 = (await p1.getTextContent()).items.map((it: any) => it.str).join('');
+      const t4 = (await p4.getTextContent()).items.map((it: any) => it.str).join('');
+      expect(t1).toContain('RangePage-1');
+      expect(t4).toContain('RangePage-4');
+      expect(transport.rangeRequests).toBeGreaterThan(0);
+      expect(bytes.byteLength).toBeGreaterThan(0);
+    } finally {
+      await task.destroy();
+      if (prevWorker === undefined) delete (globalThis as any).pdfjsWorker;
+      else (globalThis as any).pdfjsWorker = prevWorker;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('maintains bounded LRU page cache order and skips evicting busy pages', () => {
+    const cache = new Map<number, any>();
+    const cleanups: number[] = [];
+    const mkPage = (idx: number) => ({
+      cleanup: () => {
+        cleanups.push(idx);
+      }
+    });
+
+    cachePageProxyLru(cache, 0, mkPage(0), 3);
+    cachePageProxyLru(cache, 1, mkPage(1), 3);
+    cachePageProxyLru(cache, 2, mkPage(2), 3);
+    expect(Array.from(cache.keys())).toEqual([0, 1, 2]);
+
+    // Touch page 0 so page 1 becomes least recently used
+    cachePageProxyLru(cache, 0, cache.get(0), 3);
+    expect(Array.from(cache.keys())).toEqual([1, 2, 0]);
+    expect(cleanups).toEqual([]);
+
+    // Mark page 1 busy -> page 2 should be evicted instead when page 3 arrives
+    cachePageProxyLru(cache, 3, mkPage(3), 3, (idx) => idx === 1);
+    expect(Array.from(cache.keys())).toEqual([1, 0, 3]);
+    expect(cleanups).toEqual([2]);
+
+    // When nothing is busy, inserting page 4 evicts oldest (page 1)
+    cachePageProxyLru(cache, 4, mkPage(4), 3);
+    expect(Array.from(cache.keys())).toEqual([0, 3, 4]);
+    expect(cleanups).toEqual([2, 1]);
   });
 });

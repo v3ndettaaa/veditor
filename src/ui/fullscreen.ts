@@ -184,13 +184,13 @@ export function initFullscreenSync(): void {
 }
 
 export async function toggleFullscreen(): Promise<void> {
+  if (inWindow) {
+    setFullscreenBodyState(false);
+    return;
+  }
   if (togglePending) return;
   togglePending = true;
   try {
-    if (inWindow) {
-      setFullscreenBodyState(false);
-      return;
-    }
     if (typeof document === 'undefined') return;
 
     const electron = getElectronBridge();
@@ -218,29 +218,49 @@ export async function toggleFullscreen(): Promise<void> {
 
     const doc = document as Document & {
       webkitExitFullscreen?: () => Promise<void> | void;
+      webkitFullscreenElement?: Element | null;
+      webkitFullscreenEnabled?: boolean;
     };
     const root = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => Promise<void> | void;
     };
 
+    const withTimeout = (maybePromise: Promise<void> | void, ms = 600): Promise<void> =>
+      Promise.race([
+        Promise.resolve(maybePromise),
+        new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      ]);
+
     try {
       if (isFullscreen()) {
         if (document.exitFullscreen) {
-          await document.exitFullscreen();
+          await withTimeout(document.exitFullscreen());
         } else if (doc.webkitExitFullscreen) {
-          await doc.webkitExitFullscreen();
+          await withTimeout(doc.webkitExitFullscreen());
         }
         setFullscreenBodyState(false);
       } else {
-        if (root.requestFullscreen) {
-          await root.requestFullscreen();
-        } else if (root.webkitRequestFullscreen) {
-          await root.webkitRequestFullscreen();
+        const domAllowed = doc.fullscreenEnabled !== false && doc.webkitFullscreenEnabled !== false;
+        if (domAllowed && root.requestFullscreen) {
+          await withTimeout(root.requestFullscreen());
+        } else if (domAllowed && root.webkitRequestFullscreen) {
+          await withTimeout(root.webkitRequestFullscreen());
         }
-        setFullscreenBodyState(true);
+        if (document.fullscreenElement || doc.webkitFullscreenElement) {
+          setFullscreenBodyState(true);
+        } else {
+          // Headless webviews / sandboxed frames may silently ignore or block native DOM fullscreen;
+          // fall back to in-window fullscreen so F11 still works reliably.
+          enterWindowFullscreen();
+        }
       }
     } catch (err) {
-      console.warn('Fullscreen toggle failed:', err);
+      console.warn('Fullscreen toggle failed, falling back to in-window fullscreen:', err);
+      if (!isFullscreen()) {
+        enterWindowFullscreen();
+      } else {
+        setFullscreenBodyState(false);
+      }
     }
   } finally {
     togglePending = false;
