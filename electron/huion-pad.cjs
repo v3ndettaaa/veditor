@@ -7,13 +7,14 @@ const { spawn } = require('node:child_process');
 // Match tablet Pad and Pen nodes across major tablet vendors; forward switches only, never coordinates.
 const TABLET_VENDORS = new Set(['256c', '28bd', '056a', '2d1f', '5543', '2179']);
 function matchesPad(name, vendor, _product, pen = false) {
-  const v = String(vendor || '').toLowerCase();
+  const v = String(vendor || '').toLowerCase().padStart(4, '0');
+  name = String(name || '').replace(/_/g, ' ');
   if (!TABLET_VENDORS.has(v)) return false;
   if (/\b(?:keyboard|mouse|touchpad|consumer|system)\b/i.test(name)) return false;
   // Strip brand name "XP-Pen" so "XP-Pen ... Pad" isn't mistaken for a Pen node.
   const cleanName = String(name || '').replace(/\bxp[-_ ]?pen\b/gi, '');
   if (pen) return /\b(?:pen|stylus)\b/i.test(cleanName) && !/\bpad\b/i.test(cleanName);
-  return /\bpad\b/i.test(cleanName) && !/\b(?:pen|stylus)\b/i.test(cleanName);
+  return /\b(?:pad|expresskeys?)\b/i.test(cleanName);
 }
 
 // Linux x86_64/arm64 input_event: timeval, type, code, signed value.
@@ -35,12 +36,22 @@ function decodePad(send, pen = false) {
         continue;
       }
       if (type === 1 && (value === 0 || value === 1)) {
-        if (code >= 0x100 && code <= 0x10f) send(code - 0xff, value === 1);
+        // KEY_MACRO1..24 and BTN_TRIGGER_HAPPY1..24 on programmable pads.
+        if (code >= 0x290 && code < 0x290 + 24) send(code - 0x290 + 1, value === 1);
+        else if (code >= 0x2c0 && code < 0x2c0 + 24) send(code - 0x2c0 + 1, value === 1);
+        else if (code >= 0x100 && code <= 0x10f) send(code - 0xff, value === 1);
         else if (code >= 0x130 && code <= 0x135) send(code - 0x130 + 11, value === 1);
       }
     }
     rest = data.subarray(i);
   };
+}
+
+// systemd-udev can identify tablet frames even when the vendor or device
+// name is unfamiliar. Never use a generic keyboard or mouse as a fallback.
+function isTabletFrame(properties) {
+  return /^E:ID_INPUT_TABLET_PAD=1$/m.test(properties) &&
+    !/^E:ID_INPUT_(?:KEYBOARD|MOUSE|TOUCHPAD|TOUCHSCREEN)=1$/m.test(properties);
 }
 
 async function findInputs() {
@@ -58,6 +69,12 @@ async function findInputs() {
       const devPath = '/dev/input/' + entry;
       if (matchesPad(name, vendor, product, true)) pens.push(devPath);
       else if (matchesPad(name, vendor, product, false)) pads.push(devPath);
+      else if (!/keyboard|mouse|touchpad|consumer|system/i.test(name)) {
+        const dev = (await fs.promises.readFile(base + '/' + entry + '/dev', 'utf8')).trim();
+        if (!/^\d+:\d+$/.test(dev)) continue;
+        const properties = await fs.promises.readFile('/run/udev/data/c' + dev, 'utf8');
+        if (isTabletFrame(properties)) pads.push(devPath);
+      }
     } catch {
       /* device removed */
     }
@@ -80,9 +97,9 @@ function registerPad(win, ipcMain) {
     for (const reader of readers.keys()) reader.kill();
     readers.clear();
   }
-  function send(key, down) {
+  function send(key, down, reason) {
     if (!win.isDestroyed() && win.isFocused() && win.webContents.getURL().startsWith('app://veditor/'))
-      win.webContents.send('huion:pad', key, down);
+      win.webContents.send('huion:pad', key, down, reason);
   }
   async function connect() {
     stop();
@@ -100,10 +117,12 @@ function registerPad(win, ipcMain) {
     }
     const { pads, pens } = await findInputs().catch(() => ({ pads: [], pens: [] }));
     if (current !== generation) return;
-    if (!pads.length) send(0, false);
-    if (!pens.length) send(-3, false);
-    for (const path of pads) openInput(path, false, current);
-    for (const path of pens) openInput(path, true, current);
+    for (const [paths, pen] of [[pads, false], [pens, true]]) {
+      const results = paths.map(path => openInput(path, pen, current));
+      const ready = results.includes('open');
+      const reason = ready ? undefined : results.includes('denied') ? 'denied' : paths.length ? 'unavailable' : 'missing';
+      send(pen ? -3 : 0, ready, reason);
+    }
   }
   function openInput(path, pen, current) {
     const status = pen ? -3 : 0;
@@ -114,8 +133,8 @@ function registerPad(win, ipcMain) {
     try {
       fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
       reader = spawn('/usr/bin/cat', [], { stdio: [fd, 'pipe', 'ignore'] });
-    } catch {
-      return send(status, false);
+    } catch (error) {
+      return error.code === 'EACCES' || error.code === 'EPERM' ? 'denied' : 'unavailable';
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
@@ -132,7 +151,7 @@ function registerPad(win, ipcMain) {
         if (!stillOpen) send(status, false);
       }
     });
-    send(status, true);
+    return 'open';
   }
   function toggle(event, value) {
     if (
@@ -160,4 +179,4 @@ function registerPad(win, ipcMain) {
   });
 }
 
-module.exports = { registerPad, matchesPad, decodePad };
+module.exports = { registerPad, matchesPad, decodePad, isTabletFrame };

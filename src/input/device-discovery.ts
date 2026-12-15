@@ -40,9 +40,11 @@ export function describeDevice(devices: Device[], fallback: DeviceKind): Discove
     ambiguous = false;
   for (const device of devices) {
     for (const [reportId, fields] of reportsOf(device)) {
-      const penReport = fields.some((f) => f.usage >>> 16 === 13);
+      // Pad reports often include digitizer status bits alongside Button usages.
+      const penReport = fields.some(f => f.usage === 0xd0042);
       for (const { usage, bit } of fields) {
         if (usage === 0xd0044 || usage === 0xd005a) switches.add(usage);
+        if (penReport && usage === 0xd0046) switches.add(0xd005a);
         if (!known && kind === 'tablet' && usage === 0xd0045) layout.eraser = true;
         if (usage >>> 16 !== 9 || penReport) continue;
         const n = usage & 0xffff;
@@ -50,7 +52,7 @@ export function describeDevice(devices: Device[], fallback: DeviceKind): Discove
           mouseCount = Math.max(mouseCount, n);
           continue;
         }
-        if (isMouse(device) || n < 1 || n > 24) continue;
+        if ((isMouse(device) && !device.collections.some(c => c.usagePage === 13)) || n < 1 || n > 24) continue;
         if (pad.has(n)) ambiguous = true;
         pad.set(n, hidSource(device, reportId, bit));
       }

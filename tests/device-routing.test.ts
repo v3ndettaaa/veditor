@@ -57,7 +57,7 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
   });
   vi.stubGlobal('navigator', { hid: Object.assign(new EventTarget(), { getDevices: async () => [pen] }) });
   const p = selectDevice(deviceControls.prefs, describeDevice([pen as unknown as Device], 'tablet'));
-  // pen1 (lower) -> pen:2, pen2 (upper) -> pen:1
+  // H610X on Linux reports the upper rocker as pen:2.
   p.bindings = { pad8: { tap: 'redo' }, pen1: { tap: 'eraser' }, pen2: { tap: 'undo' } };
   deviceControls.watch();
   await Promise.resolve();
@@ -90,14 +90,14 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
   hid(4);
   pointer(1, false);
   hid(0);
-  expect(vi.mocked(performAction).mock.calls.map(([action]) => action)).toEqual(['redo', 'eraser', 'undo']);
+  expect(vi.mocked(performAction).mock.calls.map(([action]) => action)).toEqual(['redo', 'undo', 'eraser']);
 
   // Mapped barrel buttons and pad keys also work while writing (isPointerDown === true)
   // and hold-only gestures fire immediately without waiting 380ms.
   vi.useFakeTimers();
   const release = vi.fn();
   vi.mocked(performAction).mockClear().mockReturnValueOnce(release);
-  p.bindings = { pen1: { hold: 'highlighter' }, pen2: { tap: 'undo' }, pad1: { tap: 'redo' } };
+  p.bindings = { pen2: { hold: 'highlighter' }, pen1: { tap: 'undo' }, pad1: { tap: 'redo' } };
   deviceControls.watch();
   pointerState.isPointerDown = true;
   pad(-2, true);
@@ -210,4 +210,28 @@ it('handles hover barrel buttons, contextmenu suppression, and Linux pad keys on
   win.dispatchEvent(context);
   expect(context.defaultPrevented).toBe(true);
   expect(vi.mocked(performAction).mock.calls.map(([a]) => a)).toEqual(['redo', 'undo', 'eraser']);
+});
+
+it('routes native frame keys through discovered HID bindings and cancels holds on disconnect', () => {
+  let pad = (_key: number, _down: boolean) => {};
+  const win = Object.assign(new EventTarget(), {
+    __VEDITOR_ELECTRON__: {
+      isElectron: true, platform: 'linux', watchHuionPad: vi.fn(),
+      onHuionPad: (fn: typeof pad) => { pad = fn; return () => {}; },
+    },
+  });
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('document', { hasFocus: () => true, querySelector: () => null });
+  vi.stubGlobal('navigator', {});
+  const p = deviceControls.prefs.profiles[0];
+  p.hardware = { id: 'pad', interfaces: [], name: 'Pad', known: true, layout: p.layout, sources: { pad2: 'hid:pad:3:1' } };
+  p.bindings.pad2 = { hold: 'highlighter' };
+  const release = vi.fn();
+  vi.mocked(performAction).mockClear().mockReturnValueOnce(release);
+  deviceControls.watch();
+  pad(2, true);
+  pad(2, true);
+  expect(performAction).toHaveBeenCalledExactlyOnceWith('highlighter', true);
+  pad(0, false);
+  expect(release).toHaveBeenCalledOnce();
 });

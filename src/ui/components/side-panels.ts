@@ -1704,7 +1704,7 @@ export class SidePanelsComponent {
           const fast = pdfEngine.thumbnailFromCache(idx);
           const rendered = fast ?? await pdfEngine.renderThumbnail(idx);
           didRenderAsync = !fast;
-          if (!rendered) return didRenderAsync;
+          if (!rendered || warmupToken !== this._thumbWarmupToken || store.activeDocument?.id !== docId) return didRenderAsync;
           src = rendered.toDataURL('image/jpeg', 0.80);
           this._thumbnailCache.set(key, src);
           this._prevThumbnailByPage.set(`${docId}:${idx}`, src);
@@ -1742,6 +1742,44 @@ export class SidePanelsComponent {
       frame.prepend(img);
       return didRenderAsync;
     };
+
+    // A thumbnail can decode an entire scan. Keep only the current sidebar
+    // window queued, and serialize misses behind interactive rendering.
+    if (pdfEngine.isCurrentDocHeavy) {
+      const pending = new Set<number>();
+      const active = () => warmupToken === this._thumbWarmupToken &&
+        store.activeDocument?.id === docId && store.sidebarOpen && el.isConnected;
+      let running = false;
+      const drain = async () => {
+        if (running) return;
+        running = true;
+        try {
+          while (active() && pending.size) {
+            if (pdfEngine.interactionActive) {
+              await new Promise(resolve => setTimeout(resolve, 80));
+              continue;
+            }
+            const idx = pending.values().next().value!;
+            pending.delete(idx);
+            await fillFrame(idx);
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          }
+        } finally {
+          running = false;
+        }
+      };
+      this._thumbObserver = new IntersectionObserver(entries => {
+        if (!active()) return;
+        for (const entry of entries) {
+          const idx = Number((entry.target as HTMLElement).dataset.thumbFrame);
+          if (entry.isIntersecting) pending.add(idx);
+          else pending.delete(idx);
+        }
+        void drain();
+      }, { rootMargin: '160px' });
+      for (const frame of frameByIndex.values()) this._thumbObserver.observe(frame);
+      return;
+    }
 
     // 1. Immediate priority batch around the current page (activePageIndex ± 6)
     const center = store.activePageIndex;

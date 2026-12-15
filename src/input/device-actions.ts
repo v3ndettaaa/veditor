@@ -57,18 +57,7 @@ export function performAction(action: string, temporary: boolean) {
   const tool = tools.find(([id]) => id === action)?.[0];
   if (tool) {
     if (store.isActiveDocumentReadOnly && tool !== 'select' && tool !== 'hand') return;
-    if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
-    const previous = store.activeTool;
-    const slot = store.activeToolbarSlotId;
-    store.setActiveTool(tool);
-    if (temporary)
-      return () => {
-        if (store.activeDocument?.id !== doc.id || store.activeTool !== tool || store.activeToolbarSlotId)
-          return;
-        if (slot && store.getCustomToolbarSlot(slot)) store.activateToolbarSlot(slot);
-        else store.setActiveTool(previous);
-      };
-    return;
+    return changeTool(() => store.setActiveTool(tool));
   }
   const viewport = viewportManager;
   switch (action) {
@@ -121,10 +110,30 @@ export function performAction(action: string, temporary: boolean) {
   } else if (/^slot\d+$/.test(action)) {
     const item = store.toolbarLayout.filter((t) => t.visible)[Number(action.slice(4))];
     if (!item) return;
-    if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
-    if (item.customSlot) store.activateToolbarSlot(item.id);
-    else if (item.tool === 'signature') store.setSignatureModalOpen(true);
-    else if (item.tool === 'scratchpad') store.setScratchpadOpen(true);
-    else store.setActiveTool(item.tool);
+    if (!item.customSlot && (item.tool === 'signature' || item.tool === 'scratchpad')) {
+      if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke();
+      if (item.tool === 'signature') store.setSignatureModalOpen(true);
+      else store.setScratchpadOpen(true);
+      return;
+    }
+    return changeTool(() => {
+      if (item.customSlot) store.activateToolbarSlot(item.id);
+      else store.setActiveTool(item.tool);
+    });
+  }
+
+  function changeTool(apply: () => void) {
+    const previous = store.activeTool;
+    const slot = store.activeToolbarSlotId;
+    pointerHandler.switchDeviceTool(apply);
+    const appliedTool = store.activeTool;
+    const appliedSlot = store.activeToolbarSlotId;
+    if (temporary) return () => {
+      if (store.activeDocument !== doc || store.activeTool !== appliedTool || store.activeToolbarSlotId !== appliedSlot) return;
+      pointerHandler.switchDeviceTool(() => {
+        if (slot && store.getCustomToolbarSlot(slot)) store.activateToolbarSlot(slot);
+        else store.setActiveTool(previous);
+      });
+    };
   }
 }

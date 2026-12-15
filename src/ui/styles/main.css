@@ -6133,7 +6133,10 @@ input.prop-hex-input:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--pdf-canvas-bg) 94%, transparent);
+  background:
+    radial-gradient(ellipse at 25% 35%, var(--accent-subtle), transparent 56%),
+    radial-gradient(ellipse at 80% 75%, #25c6ae15, transparent 48%),
+    var(--pdf-canvas-bg);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   opacity: 1;
@@ -6148,103 +6151,43 @@ input.prop-hex-input:focus {
 }
 
 .pdf-loading-card {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  padding: 22px 26px;
-  background: var(--bg-surface);
+  box-sizing: border-box;
+  width: min(390px, 92%);
+  padding: clamp(16px, 4vw, 32px);
+  border-radius: 26px;
+  background: radial-gradient(ellipse at 50% 20%, var(--accent-subtle), transparent 68%), var(--bg-surface);
   border: 1px solid var(--border-medium);
-  border-radius: 18px;
-  box-shadow: 0 20px 48px -12px rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.14);
-  width: min(400px, 90vw);
-  animation: loadingCardPop 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 32px 90px -24px #15133a55, 0 4px 12px #15133a0f;
 }
 
-@keyframes loadingCardPop {
-  from { transform: translateY(6px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-.pdf-loading-paper-stage {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.pdf-loading-paper-sheet {
-  position: relative;
-  width: 62px;
-  height: 80px;
-  border-radius: 8px;
-  background: var(--bg-surface-elevated);
-  border: 1.5px solid var(--border-medium);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
-  padding: 10px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  overflow: hidden;
-}
-
-.pdf-loading-paper-sheet::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    110deg,
-    transparent 20%,
-    color-mix(in srgb, var(--accent) 18%, rgba(255, 255, 255, 0.18)) 50%,
-    transparent 80%
-  );
-  transform: translateX(-100%);
-  animation: paperSkeletonSweep 1.35s ease-in-out infinite;
-}
-
-@keyframes paperSkeletonSweep {
-  0% { transform: translateX(-120%); }
-  100% { transform: translateX(120%); }
-}
-
-.pdf-loading-paper-corner {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 14px;
-  height: 14px;
-  background: var(--bg-surface);
-  border-left: 1.5px solid var(--border-medium);
-  border-bottom: 1.5px solid var(--border-medium);
-  border-bottom-left-radius: 4px;
-}
-
-.pdf-loading-paper-header {
-  width: 55%;
-  height: 6px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-  margin-bottom: 2px;
-}
-
-.pdf-loading-paper-line {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--border-strong);
-  opacity: 0.65;
-}
-
-.pdf-loading-paper-line.is-w90 { width: 90%; }
-.pdf-loading-paper-line.is-w85 { width: 85%; }
-.pdf-loading-paper-line.is-w75 { width: 75%; }
-.pdf-loading-paper-line.is-w60 { width: 60%; }
-
-.pdf-loading-paper-block {
+.pdf-loading-art {
+  display: block;
   width: 100%;
-  height: 14px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-surface-hover));
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  margin: 2px 0;
+  height: min(180px, 28vh);
+  color: var(--accent);
+  margin-bottom: 12px;
+}
+
+.pdf-loading-folio {
+  filter: drop-shadow(0 6px 6px #352a831e);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pdf-loading-overlay:not(.is-hidden) .pdf-loading-folio {
+    animation: pdf-float 3s ease-in-out infinite alternate;
+  }
+  .pdf-loading-overlay:not(.is-hidden) .pdf-loading-signature {
+    stroke-dasharray: 1;
+    animation: pdf-sign 2.8s ease-in-out infinite;
+  }
+}
+@keyframes pdf-float {
+  to { transform: translateY(6px); }
+}
+@keyframes pdf-sign {
+  0% { stroke-dashoffset: 1; }
+  60%, 84% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -1; }
 }
 
 .pdf-loading-info {
@@ -6285,7 +6228,7 @@ input.prop-hex-input:focus {
 
 .pdf-loading-title {
   font-family: var(--font-display);
-  font-size: 14px;
+  font-size: 18px;
   font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
@@ -6306,15 +6249,15 @@ input.prop-hex-input:focus {
   height: 6px;
   border-radius: 999px;
   background: var(--bg-surface-elevated);
-  border: 1px solid var(--border-subtle);
+  direction: ltr;
   overflow: hidden;
-  margin-top: 4px;
+  margin-top: 12px;
 }
 
 .pdf-loading-progress-bar {
   height: 100%;
   border-radius: 999px;
-  background: var(--accent-gradient, var(--accent));
+  background: linear-gradient(90deg, #7963ff, #5264eb, #12c5b5);
   transition: width 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 

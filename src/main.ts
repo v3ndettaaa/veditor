@@ -2637,6 +2637,10 @@ class VeditorApp {
     if (!Number.isFinite(factor) || factor <= 0) return;
     this.cancelZoomAnimation();
 
+    if (pdfEngine.isCurrentDocHeavy) {
+      pdfEngine.noteUserScrolling(180);
+      pdfEngine.deferDisplayRendering();
+    }
     this._previewPendingFactor *= factor;
     this._previewPendingCenter = { x: centerClient.x, y: centerClient.y };
     if (this._previewRafId === null) {
@@ -2776,7 +2780,7 @@ class VeditorApp {
     // Electron touchpad pinch delivers lower-frequency Wayland bursts, so a 120ms
     // settle window prevents choppy mid-pinch re-rasterization while committing
     // promptly before the user places the pen down.
-    const commitDelayMs = isElectron() ? 120 : 65;
+    const commitDelayMs = pdfEngine.isCurrentDocHeavy ? 165 : isElectron() ? 120 : 65;
     this._zoomCommitTimer = window.setTimeout(() => this.commitZoomPreview(), commitDelayMs);
   }
 
@@ -4260,7 +4264,7 @@ class VeditorApp {
 
         // Ignore focal-anchored programmatic scroll jumps triggered by zoom itself
         if (viewportManager.isProgrammaticScroll()) {
-          this.updateVisiblePageChunks(false, false);
+          if (!pdfEngine.isCurrentDocHeavy) this.updateVisiblePageChunks(false, false);
           this.scheduleChunkUpdate(50);
           return;
         }
@@ -4429,6 +4433,14 @@ class VeditorApp {
       }
     }
 
+    const onScreenSet = viewportManager.getOnScreenPages();
+    if (pdfEngine.isCurrentDocHeavy && onScreenSet.size) {
+      // Keep at most one adjacent page on each side. Decoding a distant
+      // scan can evict the current page from the three-page PDF.js cache.
+      visibleIndices = visibleIndices.filter(i =>
+        onScreenSet.has(i) || onScreenSet.has(i - 1) || onScreenSet.has(i + 1));
+    }
+
     // Keep lightweight zero-VRAM placeholder shells mounted and positioned
     // ahead of the viewport so fast scrolls always glide over designed pages.
     this.syncPlaceholderShells(visibleIndices[0] ?? store.activePageIndex);
@@ -4450,10 +4462,10 @@ class VeditorApp {
     // (0 canvases, 0 VRAM) instead of removing the page container from the DOM.
     // During active scrolling, defer canvas teardowns until scroll settles unless
     // the rendered pool grows significantly beyond the target window.
-    const bufferPages = Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
+    const bufferPages = pdfEngine.isCurrentDocHeavy ? 1 : Math.max(1, Math.min(8, store.appSettings.maxRenderBufferPages || 3));
     const maxKeepDistance = store.zoom > 2.4 ? 1 : Math.max(1, Math.min(3, Math.ceil(bufferPages / 2)));
     const shouldDeferEviction =
-      this._isScrollingActive && this._renderedPages.size <= bufferPages * 2 + 8;
+      this._isScrollingActive && this._renderedPages.size <= (pdfEngine.isCurrentDocHeavy ? onScreenSet.size + 3 : bufferPages * 2 + 8);
     if (!shouldDeferEviction) {
       for (const [pageIndex, p] of this._renderedPages) {
         if (store.activeDocument?.id !== docId || store.isDocSwitching) return;
@@ -4501,7 +4513,6 @@ class VeditorApp {
 
     const docStillCurrent = () => store.activeDocument?.id === docId && !store.isDocSwitching;
     const visibleSet = new Set(visibleIndices);
-    const onScreenSet = viewportManager.getOnScreenPages();
     let minOnScreenIdx = Infinity;
     let maxOnScreenIdx = -Infinity;
     for (const idx of onScreenSet) {
@@ -4738,7 +4749,7 @@ class VeditorApp {
             pdfEngine.blitCachedPreview(pageIndex, p.pdfCanvas, store.zoom, rot);
           if (blitted) {
             p.needsRaster = false;
-          } else if (this._isScrollingActive && onScreenRenderPromises.length >= 1) {
+          } else if ((this._isScrollingActive || pdfEngine.isCurrentDocHeavy) && onScreenRenderPromises.length >= 1) {
             deferredOnScreen.push(pageIndex);
           } else {
             p.needsRaster = false;

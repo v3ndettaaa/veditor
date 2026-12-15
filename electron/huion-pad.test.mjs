@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { decodePad, matchesPad } from './huion-pad.cjs';
+import { decodePad, matchesPad, isTabletFrame } from './huion-pad.cjs';
 
 test('matches tablet Pad and Pen nodes across major vendors and rejects keyboards/mice/touchpads', () => {
   assert.ok(matchesPad('HUION Huion TabletH610x Pad', '256c', '0064'));
@@ -79,4 +79,29 @@ test('reads only the H610X pen switches, ignoring tip, pressure, motion and repe
     [-1, true],
     [-1, false],
   ]);
+});
+
+test('accepts named tablet frame macro switches while ignoring ordinary keyboard codes', () => {
+  assert.ok(matchesPad('Wacom Pen Tablet Pad', '056a', '0374'));
+  assert.ok(matchesPad('HUION_T212_ExpressKeys', '256c', '0064'));
+  assert.equal(matchesPad('HUION_T212_Keyboard_Pad', '256c', '0064'), false);
+  const events = [];
+  const decode = decodePad((...args) => events.push(args));
+  for (const code of [30, 0x290, 0x2c0 + 23]) {
+    const data = Buffer.alloc(24);
+    data.writeUInt16LE(1, 16);
+    data.writeUInt16LE(code, 18);
+    data.writeInt32LE(1, 20);
+    decode(data);
+  }
+  assert.deepEqual(events, [[1, true], [24, true]]);
+});
+
+test('recognizes unknown vendors only with a dedicated udev tablet pad classification', () => {
+  const pad = 'E:ID_INPUT=1\nE:ID_INPUT_TABLET_PAD=1\n';
+  assert.ok(isTabletFrame(pad));
+  assert.equal(isTabletFrame('E:ID_INPUT_TABLET=1\n'), false);
+  for (const kind of ['MOUSE', 'KEYBOARD', 'TOUCHPAD', 'TOUCHSCREEN']) {
+    assert.equal(isTabletFrame(pad + 'E:ID_INPUT_' + kind + '=1\n'), false);
+  }
 });

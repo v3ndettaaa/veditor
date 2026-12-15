@@ -8,6 +8,7 @@ import {
   profile,
   readPrefs,
   sourceOf,
+  swapPenInputs,
 } from '../src/input/device-models';
 import { DeviceGestures } from '../src/input/device-gestures';
 import { buttonBits, ButtonReader, deviceId, type Device } from '../src/input/device-hid';
@@ -175,7 +176,7 @@ describe('Device gestures', () => {
 describe('Permissioned HID button input', () => {
   afterEach(() => vi.unstubAllGlobals());
   const item = { reportSize: 1, reportCount: 2, isArray: false, isConstant: false, usageMinimum: 0x90001 };
-  it('maps lower barrel button (pen1) to pen:2 and upper barrel button (pen2) to pen:1 and defaults native pad keys for any named tablet', () => {
+  it('uses the Linux rocker order for each tablet and exposes native frame keys', () => {
     vi.stubGlobal('window', {
       __VEDITOR_ELECTRON__: { isElectron: true, platform: 'linux', watchHuionPad: vi.fn() },
     });
@@ -184,6 +185,9 @@ describe('Permissioned HID button input', () => {
       const list = controls('tablet', p.layout);
       const pen1 = list.find((c) => c.id === 'pen1')!;
       const pen2 = list.find((c) => c.id === 'pen2')!;
+      expect(sourceOf(p, pen1)).toBe(modelId === 'H610X' ? 'pen:1' : 'pen:2');
+      expect(sourceOf(p, pen2)).toBe(modelId === 'H610X' ? 'pen:2' : 'pen:1');
+      p.bindings.pen1 = { source: 'pen:2' };
       expect(sourceOf(p, pen1)).toBe('pen:2');
       expect(sourceOf(p, pen2)).toBe('pen:1');
       const keys = list.filter((c) => c.id.startsWith('pad'));
@@ -195,7 +199,7 @@ describe('Permissioned HID button input', () => {
     h610.bindings.pad1 = { source: 'key:ctrl+z' };
     const h610Keys = controls('tablet', h610.layout).filter((c) => c.id.startsWith('pad'));
     expect(sourceOf(h610, h610Keys[0])).toBe('key:ctrl+z');
-    expect(sourceOf(profile(models[0]), h610Keys[0])).toBe('');
+    expect(sourceOf(profile(models[0]), h610Keys[0])).toBe('huion:1');
   });
 
   it('routes the two Linux H610X switches to pointer bindings without binding tip contact', async () => {
@@ -279,4 +283,15 @@ describe('Permissioned HID button input', () => {
     ]);
     expect(d.close).toHaveBeenCalledOnce();
   });
+});
+
+it('swaps rocker inputs reversibly without moving tool actions', () => {
+  const p = profile(models.find(m => m.id === 'H610X')!);
+  p.bindings = { pen1: { hold: 'highlighter' }, pen2: { tap: 'undo' } };
+  swapPenInputs(p);
+  expect(p.bindings.pen1).toEqual({ hold: 'highlighter', source: 'pen:1' });
+  expect(p.bindings.pen2).toEqual({ tap: 'undo', source: 'pen:2' });
+  swapPenInputs(p);
+  expect(p.bindings.pen1.source).toBe('pen:2');
+  expect(p.bindings.pen2.source).toBe('pen:1');
 });

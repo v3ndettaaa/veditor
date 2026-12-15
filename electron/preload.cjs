@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
 
   watchHuionPad: (enabled) => ipcRenderer.send('huion:watch', enabled === true),
   onHuionPad: (callback) => {
-    const listener = (_event, key, down) => callback(key, down);
+    const listener = (_event, key, down, reason) => callback(key, down, reason);
     ipcRenderer.on('huion:pad', listener);
     return () => ipcRenderer.off('huion:pad', listener);
   },

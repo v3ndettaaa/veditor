@@ -59,20 +59,33 @@
         <!-- Floating Scratchpad / Draft Overlay -->
         <div id="app-scratchpad"></div>
 
-        <!-- Centered PDF Loading Overlay (Paper Skeleton + Step Progress) -->
-        <div id="pdf-loading-overlay" class="pdf-loading-overlay is-hidden" aria-live="polite">
+        <div id="pdf-loading-overlay" class="pdf-loading-overlay is-hidden" role="status" aria-live="polite">
           <div class="pdf-loading-card">
-            <div class="pdf-loading-paper-stage" aria-hidden="true">
-              <div class="pdf-loading-paper-sheet">
-                <div class="pdf-loading-paper-corner"></div>
-                <div class="pdf-loading-paper-header"></div>
-                <div class="pdf-loading-paper-line is-w90"></div>
-                <div class="pdf-loading-paper-line is-w75"></div>
-                <div class="pdf-loading-paper-line is-w85"></div>
-                <div class="pdf-loading-paper-block"></div>
-                <div class="pdf-loading-paper-line is-w60"></div>
-              </div>
-            </div>
+            <svg class="pdf-loading-art" viewBox="0 0 320 180" aria-hidden="true">
+              <defs>
+                <linearGradient id="pdf-dawn" x2="0" y2="1">
+                  <stop stop-color="#8082ff"/><stop offset="1" stop-color="#f8c5c6"/>
+                </linearGradient>
+                <linearGradient id="pdf-ink">
+                  <stop stop-color="#8265ff"/><stop offset=".55" stop-color="#4846dc"/><stop offset="1" stop-color="#0ac4ac"/>
+                </linearGradient>
+              </defs>
+              <ellipse cx="160" cy="94" rx="137" ry="56" fill="none" stroke="currentColor" stroke-opacity=".27" stroke-dasharray="2 5" transform="rotate(-12 160 94)"/>
+              <g class="pdf-loading-folio">
+                <rect x="105" y="23" width="100" height="130" rx="9" fill="#9b91ff" transform="rotate(-15 155 140)"/>
+                <rect x="115" y="23" width="100" height="130" rx="9" fill="#65d9cb" transform="rotate(15 165 140)"/>
+                <rect x="108" y="13" width="104" height="142" rx="9" fill="#fff"/>
+                <rect x="118" y="24" width="84" height="57" rx="5" fill="url(#pdf-dawn)"/>
+                <circle cx="178" cy="44" r="10" fill="#fff1cd"/>
+                <path d="M118 70L142 43L167 69L188 55L202 68V77Q202 81 197 81H123Q118 81 118 76Z" fill="#6554b7"/>
+                <path d="M118 57L146 69L163 57L202 76Q202 81 197 81H123Q118 81 118 76Z" fill="#383488"/>
+                <path d="M120 94H168" stroke="#48457b" stroke-width="5" stroke-linecap="round"/>
+                <path d="M120 105H199M120 113H185M120 121H193" stroke="#dedff2" stroke-width="3" stroke-linecap="round"/>
+                <path class="pdf-loading-signature" pathLength="1" d="M71 141C118 151 166 108 147 118S118 166 156 133S147 154 170 137S159 147 192 134Q226 120 249 127" fill="none" stroke="url(#pdf-ink)" stroke-width="3.5" stroke-linecap="round"/>
+              </g>
+              <path fill="currentColor" d="M65 36q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12M259 82q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9"/>
+              <circle cx="268" cy="51" r="4" fill="#36c8bb"/><circle cx="47" cy="110" r="3" fill="#ffb479"/>
+            </svg>
             <div class="pdf-loading-info">
               <div class="pdf-loading-top-row">
                 <span class="pdf-loading-step-badge" id="pdf-loading-step-badge">1 / 3</span>

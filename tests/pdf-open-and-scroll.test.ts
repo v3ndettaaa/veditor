@@ -9,6 +9,7 @@ import {
   bytesMayContainEditablePdfLibState,
   cachePageProxyLru,
   classifyPdfAnnotationScan,
+  scanLargePdf,
   HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES,
   MemoryPDFDataRangeTransport,
   PDFEngine
@@ -201,4 +202,33 @@ describe('MemoryPDFDataRangeTransport and LRU page cache', () => {
       db.close();
     }
   });
+});
+
+it('finds editable names crossing large PDF scan boundaries', async () => {
+  const block = 4 * 1024 * 1024;
+  const bytes = new Uint8Array(block + 64);
+  expect(await scanLargePdf(bytes)).toBe(false);
+  bytes.set(new TextEncoder().encode('/StrikeOut'), block - 3);
+  expect(await scanLargePdf(bytes)).toBe(true);
+});
+
+it('releases thumbnail-only scan resources without expanding the heavy viewport cache', async () => {
+  const engine = new PDFEngine();
+  const page = {
+    getViewport: () => ({ width: 600, height: 800 }),
+    render: () => ({ promise: Promise.resolve() }),
+    cleanup: vi.fn(),
+  };
+  Object.assign(engine, { _currentDocIsHeavy: true, _pdfDoc: { getPage: async () => page } });
+  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ fillRect: vi.fn() }) }) });
+  try {
+    expect(await engine.renderThumbnail(4)).toBeTruthy();
+    expect(page.cleanup).toHaveBeenCalledOnce();
+    expect(engine['_pageCache'].size).toBe(0);
+    engine['_pageCache'].set(4, page as unknown as pdfjsLib.PDFPageProxy);
+    expect(await engine.renderThumbnail(4)).toBeTruthy();
+    expect(page.cleanup).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

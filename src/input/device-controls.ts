@@ -37,6 +37,7 @@ interface Monitor {
 class DeviceControls {
   prefs = defaults();
   padReady?: boolean;
+  padIssue?: 'denied' | 'missing' | 'unavailable';
   private unwatchPad?: () => void;
   private syncPad(enabled: boolean) {
     const bridge = getElectronBridge();
@@ -45,8 +46,9 @@ class DeviceControls {
     this.unwatchPad?.();
     this.unwatchPad = undefined;
     this.padReady = undefined;
+    this.padIssue = undefined;
     if (enabled) {
-      this.unwatchPad = bridge.onHuionPad((key, down) => {
+      this.unwatchPad = bridge.onHuionPad((key, down, reason) => {
         if (key === -3) {
           if (!down) for (const source of ['pen:1', 'pen:2']) this.switchEvent(source, 'linux', false, true);
           return;
@@ -56,14 +58,20 @@ class DeviceControls {
           return;
         }
         if (key === 0) {
-          for (let i = 1; i <= 16; i++) this.gestures.up('huion:' + i, true);
+          for (const source of this.held.keys()) {
+            if (!source.startsWith('pen:')) this.switchEvent(source, 'linux', false, true);
+          }
           this.padReady = down;
+          this.padIssue = down ? undefined : reason;
           this.monitor?.padStatus?.(down);
           return;
         }
-        const source = 'huion:' + key;
-        if (!down) this.gestures.up(source);
-        else if (document.hasFocus()) this.press(source);
+        // A discovered HID pad can also be reported by the native Linux reader.
+        const profile = this.prefs.profiles[this.prefs.active.tablet];
+        const control = 'pad' + key;
+        const source = profile.hardware?.sources[control] && !profile.bindings[control]?.source
+          ? profile.hardware.sources[control] : 'huion:' + key;
+        this.switchEvent(source, 'linux', down);
       });
     }
     bridge.watchHuionPad(enabled);
@@ -94,12 +102,7 @@ class DeviceControls {
     return handled;
   }
   private reader = new ButtonReader((source, down, cancelled) => {
-    if (source.startsWith('pen:')) {
-      this.switchEvent(source, 'hid', down, cancelled);
-      return;
-    }
-    if (!down) this.gestures.up(source, cancelled);
-    else if (document.hasFocus()) this.press(source);
+    this.switchEvent(source, 'hid', down, cancelled);
   });
   private keys = new Map<string, string>();
   private pointers = new Map<string, string>();
@@ -178,7 +181,7 @@ class DeviceControls {
         this.bindings.has('pen:1') ||
         this.bindings.has('pen:2') ||
         this.bindings.has('pen:5') ||
-        [...this.bindings.keys()].some((s) => s.startsWith('huion:'))
+        [...this.bindings.keys()].some((s) => s.startsWith('huion:') || s.startsWith('hid:'))
     );
     const mapEraserSwitchTo =
       !tablet.layout.eraser &&
@@ -253,10 +256,16 @@ class DeviceControls {
     if (this.monitor || sources.some((s) => s.startsWith('mouse:') || s.startsWith('pen:'))) {
       let lastRightPen = -Infinity;
       const pointer = (e: PointerEvent) => {
+        // Track the tip independently of barrel buttons. Drivers may report
+        // tip transitions as button=-1 while a barrel switch stays down.
+        const pen = e.pointerType === 'pen';
+        const hadTip = this.tipContacts.has(e.pointerId);
+        if (pen && e.type === 'pointerdown' && e.button === 0) this.tipContacts.add(e.pointerId);
+        if (pen && e.type === 'pointerup') this.tipContacts.delete(e.pointerId);
         // Some compositors/drivers report hover barrel switches only in the buttons mask.
         if (e.pointerType === 'pen' && e.type === 'pointermove' && e.button < 0) {
           const activeMask = (mapEraserSwitchTo || this.bindings.has('pen:5') ? 32 : 0) | 6;
-          if (!(e.buttons & activeMask) && !this.held.size) return;
+          if (!(e.buttons & activeMask) && !this.held.size && (!hadTip || (e.buttons & 1))) return;
           const checks: Array<[number, boolean]> = [
             [1, !!(e.buttons & (mapEraserSwitchTo === 1 ? 36 : 4))],
             [2, !!(e.buttons & (mapEraserSwitchTo === 2 ? 34 : 2))],
@@ -274,24 +283,24 @@ class DeviceControls {
               if (button === 2) lastRightPen = performance.now();
             } else if (!down) this.pointers.delete(id);
           }
-          return;
+          if (hadTip === !!(e.buttons & 1) || this.monitor) return;
         }
-        if (e.button < 0 || e.pointerType === 'touch') return;
+        if (e.pointerType === 'touch') return;
         // While a mapped barrel button is held the browser reports tip contact
         // as a chord, not a new pointerdown. Route just the two transitions
         // through the normal canvas handlers so drawing and pan still work.
         if (e.type === 'pointerup' && e.button === 0) this.tipContacts.delete(e.pointerId);
         if (
           e.type === 'pointermove' &&
-          e.button === 0 &&
+          (e.button === 0 || (pen && e.button < 0)) &&
           !this.monitor &&
           !this.bindings.has(e.pointerType + ':0') &&
-          e.target instanceof HTMLCanvasElement
+          typeof HTMLCanvasElement !== 'undefined' && e.target instanceof HTMLCanvasElement
         ) {
           const touching = !!(e.buttons & 1);
-          const sidePressed =
+          const sidePressed = (pen && ['pen:1', 'pen:2', 'pen:5'].some(s => this.held.has(s))) ||
             this.pointers.size && [1, 2, 3, 4, 5].some((n) => this.pointers.has(e.pointerId + ':' + n));
-          if ((touching && sidePressed && onCanvas(e)) || (!touching && this.tipContacts.has(e.pointerId))) {
+          if ((touching && !hadTip && sidePressed && onCanvas(e)) || (!touching && this.tipContacts.has(e.pointerId))) {
             if (touching) this.tipContacts.add(e.pointerId);
             else this.tipContacts.delete(e.pointerId);
             consume(e);
@@ -318,6 +327,7 @@ class DeviceControls {
             return;
           }
         }
+        if (e.button < 0) return;
         // Some drivers expose a barrel rocker as button 5 when there is no inverted eraser.
         // Explicitly learned pen:5 inputs still take priority.
         const button =
@@ -374,7 +384,7 @@ class DeviceControls {
             this.switchEvent('pen:' + button, e.pointerId + ':' + button, false, true);
           for (const [id, source] of this.pointers)
             if (id.startsWith(e.pointerId + ':')) {
-              this.gestures.up(source, true);
+              if (!this.held.has(source)) this.gestures.up(source, true);
               this.pointers.delete(id);
             }
         },

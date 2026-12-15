@@ -1254,6 +1254,25 @@ export class PointerHandler {
     return { width: 0, height: 0 };
   }
 
+  private penContact?: Parameters<PointerHandler['handlePointerDown']>;
+
+  /** Finish the previous ink segment before changing brushes under a held tip. */
+  public switchDeviceTool(change: () => void): void {
+    const contact = this.penContact;
+    const ink = ['pen', 'highlighter', 'eraser'];
+    if (!this._isPointerDown || !contact || !ink.includes(this._strokeTool ?? store.activeTool)) {
+      if (this._isPointerDown) this.cancelActiveStroke();
+      change();
+      return;
+    }
+    const doc = store.activeDocument;
+    this.handlePointerUp(...contact);
+    change();
+    if (doc === store.activeDocument && contact[2].isConnected && ink.includes(store.activeTool)) {
+      this.handlePointerDown(...contact);
+    }
+  }
+
   public handlePointerDown(
     e: PointerEvent,
     pageIndex: number,
@@ -1293,6 +1312,8 @@ export class PointerHandler {
     }
 
     this.cancelScratchRaf();
+    this.penContact = e.pointerType === 'pen' && (e.buttons & 1)
+      ? [e, pageIndex, scratchCanvas, onNeedRepaint] : undefined;
     this._isPointerDown = true;
     this._activePointerId = typeof e.pointerId === 'number' ? e.pointerId : -1;
     this._activePointerType = e.pointerType || 'mouse';
@@ -2600,6 +2621,7 @@ export class PointerHandler {
       return;
     }
 
+    if (this.penContact && (e.buttons & 1)) this.penContact[0] = e;
     const tool = this._strokeTool ?? store.activeTool;
     const ctx = this._pageScratchCtx;
     if (!ctx) return;
@@ -3678,6 +3700,7 @@ export class PointerHandler {
     if (!this.isStrokeOwnerEvent(_e)) return;
 
     this.cancelScratchRaf();
+    this.penContact = undefined;
     this._isPointerDown = false;
     this._activePointerId = -1;
     this._activePointerType = '';
@@ -5373,6 +5396,7 @@ export class PointerHandler {
     } else {
       penTool.hideTipOverlay();
     }
+    this.penContact = undefined;
     this._isPointerDown = false;
     this._activePointerId = -1;
     this._activePointerType = '';

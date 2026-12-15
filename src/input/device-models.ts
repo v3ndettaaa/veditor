@@ -172,29 +172,37 @@ export function sourceOf(p: Profile, c: Control) {
   // can still carry the raw report-8 bit for the same physical switch.
   if (p.model === 'H610X' && learned && p.hardware?.interfaces.some((id) => learned === 'hid:' + id + ':8:1'))
     return 'pen:2';
-  // Two-button tablet pens (including Huion PW100 on H610X): lower switch
-  // nearest the nib (pen1) sends pen:2 (BTN_STYLUS / right-click), upper switch
-  // (pen2) sends pen:1 (BTN_STYLUS2 / middle-click). Preserve explicit calibration.
+  // Keep raw HID, evdev and Pointer Event identities stable. Apply the
+  // physical rocker order only when the user has not calibrated it.
   if ((c.id === 'pen1' || c.id === 'pen2') && !learned && !p.hardware?.sources[c.id]) {
     const other = p.bindings[c.id === 'pen1' ? 'pen2' : 'pen1']?.source;
     if (other === 'pen:1') return 'pen:2';
     if (other === 'pen:2') return 'pen:1';
-    return c.id === 'pen1' ? 'pen:2' : 'pen:1';
+    const reversed = p.model === 'H610X' && getElectronBridge()?.platform === 'linux';
+    return (c.id === 'pen1') !== reversed ? 'pen:2' : 'pen:1';
   }
   const padMatch = /^pad(\d+)$/.exec(c.id);
   if (
     padMatch &&
     Number(padMatch[1]) >= 1 &&
-    Number(padMatch[1]) <= 16 &&
+    Number(padMatch[1]) <= 24 &&
     !learned &&
-    !p.hardware?.sources[c.id] &&
-    ((p.model !== 'tablet' && p.model !== 'stylus') || Boolean(p.hardware))
+    !p.hardware?.sources[c.id] && p.model !== 'stylus'
   ) {
     const bridge = getElectronBridge();
     if (bridge?.platform === 'linux' && bridge.watchHuionPad) return 'huion:' + padMatch[1];
   }
   return learned ?? p.hardware?.sources[c.id] ?? c.source ?? '';
 }
+/** Swap physical switches without moving their tap, double or hold actions. */
+export function swapPenInputs(p: Profile) {
+  const buttons = controls('tablet', p.layout).filter(c => c.id === 'pen1' || c.id === 'pen2');
+  if (buttons.length !== 2) return;
+  const [lower, upper] = buttons.map(c => sourceOf(p, c));
+  (p.bindings.pen1 ??= {}).source = upper;
+  (p.bindings.pen2 ??= {}).source = lower;
+}
+
 export function mapped(b?: Binding) {
   return !!(b?.tap || b?.double || b?.hold);
 }

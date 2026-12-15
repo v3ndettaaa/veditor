@@ -128,6 +128,18 @@ export function bytesMayContainEditablePdfLibState(bytes: Uint8Array): boolean {
   return false;
 }
 
+// Limit main-thread scan time without cloning the PDF. Overlap slices so
+// names spanning a boundary are still detected.
+export async function scanLargePdf(bytes: Uint8Array): Promise<boolean> {
+  const block = 4 * 1024 * 1024;
+  const overlap = Math.max(...EDITABLE_PDFLIB_SLASH_TOKENS.map(token => token.length));
+  for (let offset = 0; offset < bytes.length; offset += block) {
+    if (offset) await new Promise(resolve => setTimeout(resolve, 0));
+    if (bytesMayContainEditablePdfLibState(bytes.subarray(offset, offset + block + overlap))) return true;
+  }
+  return false;
+}
+
 const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
 export const HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES = 40 * 1024 * 1024;
 export const HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES = 25 * 1024 * 1024;
@@ -432,6 +444,10 @@ export class PDFEngine {
     this.displayYieldUntil = now + 55;
   }
 
+  public get interactionActive(): boolean {
+    return performance.now() < Math.max(this.scrollingActiveUntil, this.displayYieldUntil);
+  }
+
   /** Record active scrolling so PDF.js display slices yield at ~5ms frame budgets. */
   public noteUserScrolling(windowMs: number = 140): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -502,6 +518,7 @@ export class PDFEngine {
   } | null = null;
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
+  private readonly cleanScans = new WeakSet<Uint8Array>();
   /**
    * Monotonic activation counter. Every cached activation and every real
    * load increments it; a load that finishes after a newer activation is
@@ -646,12 +663,14 @@ export class PDFEngine {
     this._prefetchedPdfLibExtraction = null;
     let strippedRenderBytes: Uint8Array | null = null;
     let wasStrippedForRender = false;
-    const scanKind = classifyPdfAnnotationScan(data);
+    const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
+    const scanKind = large ? 'none' : classifyPdfAnnotationScan(data);
     const shouldParsePdfLib =
-      data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES
-        ? bytesMayContainEditablePdfLibState(data)
+      large
+        ? await scanLargePdf(data)
         : scanKind === 'direct' ||
           (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
+    if (large && !shouldParsePdfLib) this.cleanScans.add(data);
     if (shouldParsePdfLib) {
       try {
         const renderDocument = await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
@@ -1132,7 +1151,9 @@ export class PDFEngine {
       );
       return [...inkStrokes, ...prefetched.importedNative, ...prefetched.compositeAnnotations];
     }
-    const scanKind = classifyPdfAnnotationScan(bytes);
+    // Consume the negative result only for the same buffer used at open.
+    const alreadyScanned = this.cleanScans.delete(bytes);
+    const scanKind = alreadyScanned ? 'none' : classifyPdfAnnotationScan(bytes);
     if (
       scanKind === 'none' ||
       (scanKind === 'objstm-only' && bytes.byteLength > HEAVY_OBJSTM_ONLY_SKIP_BYTES) ||
@@ -2245,11 +2266,13 @@ export class PDFEngine {
   public async renderThumbnail(pageIndex: number, maxWidth = 240, maxHeight = 312): Promise<HTMLCanvasElement | null> {
     if (!this._pdfDoc) return null;
 
+    const doc = this._pdfDoc;
     let page = this._pageCache.get(pageIndex);
     if (!page) {
       try {
-        page = await this._pdfDoc.getPage(pageIndex + 1);
-        if (this._pageCache.size < 24) {
+        page = await doc.getPage(pageIndex + 1);
+        if (doc !== this._pdfDoc) return null;
+        if (!this._currentDocIsHeavy && this._pageCache.size < 24) {
           this._pageCache.set(pageIndex, page);
         }
       } catch (_) {
@@ -2273,21 +2296,30 @@ export class PDFEngine {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     try {
-      await page.render({
+      const task = page.render({
         canvas,
         canvasContext: ctx,
         viewport,
         intent: 'display',
         annotationMode: pdfjsLib.AnnotationMode.ENABLE
-      }).promise;
+      });
+      task.onContinue = this.continueDisplayRender;
+      await task.promise;
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
         console.error(`Error rendering thumbnail ${pageIndex}:`, err);
       }
       return null;
+    } finally {
+      // PDF.js keeps page proxies alive even outside our LRU. Release decoded
+      // scan images after thumbnail-only work without evicting viewport pages.
+      if (doc === this._pdfDoc && this._currentDocIsHeavy && !this._pageCache.has(pageIndex)
+          && !this._activeRenderTasks.has(pageIndex) && !this._activeChunkTasks.has(pageIndex)) {
+        page.cleanup();
+      }
     }
 
-    return canvas;
+    return doc === this._pdfDoc ? canvas : null;
   }
 
   /**
@@ -2338,8 +2370,9 @@ export class PDFEngine {
 
     let page = this._pageCache.get(pageIndex);
     if (!page) {
-      page = await this._pdfDoc.getPage(pageIndex + 1);
-      this._pageCache.set(pageIndex, page);
+      const doc = this._pdfDoc;
+      page = await doc.getPage(pageIndex + 1);
+      if (doc === this._pdfDoc) this.cachePageProxy(pageIndex, page);
     }
 
     const textContent = await page.getTextContent();
@@ -2427,9 +2460,7 @@ export class PDFEngine {
       let page = this._pageCache.get(pageIndex);
       if (!page) {
         page = await doc.getPage(pageIndex + 1);
-        if (renderDocId === this._currentDocId && this._pageCache.size < 24) {
-          this._pageCache.set(pageIndex, page);
-        }
+        if (doc === this._pdfDoc) this.cachePageProxy(pageIndex, page);
       }
 
       const userRot = rotationOverride ?? (store.pageRotations[pageIndex] || 0);

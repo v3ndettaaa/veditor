@@ -10,6 +10,7 @@ import {
   models,
   profile,
   sourceOf,
+  swapPenInputs,
   type Control,
   type DeviceKind,
   type Gesture,
@@ -117,6 +118,14 @@ export function mountDeviceSettings(root: HTMLElement) {
   const current = () => items().find((c) => c.id === selected)!;
 
   function padHint() {
+    if (deviceControls.padIssue === 'denied') return tr(
+      'Linux denied access to the tablet keys. Check device permissions or use Learn with driver shortcuts.',
+      'لینوکس اجازهٔ خواندن کلیدهای تبلت را نداد. مجوز دستگاه را بررسی کنید یا میان‌برهای درایور را با «ثبت ورودی» ثبت کنید.'
+    );
+    if (deviceControls.padIssue === 'missing') return tr(
+      'No tablet keypad detected by Linux. If your driver sends shortcuts, use Learn.',
+      'کلیدهای تبلت در لینوکس شناسایی نشدند. اگر درایور میان‌بر می‌فرستد، «ثبت ورودی» را بزنید.'
+    );
     return tr(
       'Pad unavailable. Check Linux tablet permissions or learn driver shortcuts.',
       'کلیدهای صفحه در دسترس نیستند. دسترسی قلم در لینوکس را بررسی کنید یا میان‌برهای درایور را ثبت کنید.'
@@ -234,8 +243,10 @@ export function mountDeviceSettings(root: HTMLElement) {
             <button class="dc-reset" data-reset title="${resetLabel}" aria-label="${resetLabel}">${getIconSvg('rotate', 15)}</button>
           </div>
           <div class="dc-row dc-source"><bdi>${esc(inputLabel(source))}</bdi><button class="sg-inline-btn" data-learn>${getIconSvg('zap', 13)}${tr('Learn', 'ثبت ورودی')}</button></div>
+          ${tablet && l.barrel === 2 && selected.startsWith('pen') ? `<button class="sg-inline-btn" data-swap-pen>${tr('Swap upper and lower inputs', 'جابه‌جایی ورودی دکمه‌های بالا و پایین')}</button>` : ''}
+          ${tablet && selected.startsWith('pad') ? `<button class="sg-inline-btn" data-calibrate="pad">${tr('Learn pad keys in order', 'ثبت کلیدهای تبلت به‌ترتیب')}</button>` : ''}
           ${gesture('tap', wheel ? tr('Each step', 'هر گام') : tr('Single press', 'یک فشار'))}
-          ${wheel ? '' : gesture('double', tr('Double press', 'دو فشار')) + gesture('hold', tr('Hold · 380 ms', 'نگه داشتن · ۳۸۰ میلی‌ثانیه'))}
+          ${wheel ? '' : gesture('double', tr('Double press', 'دو فشار')) + gesture('hold', mapped(p.bindings[selected]) && !p.bindings[selected]?.tap && !p.bindings[selected]?.double ? tr('Hold · immediate', 'نگه داشتن · فوری') : tr('Hold · 380 ms', 'نگه داشتن · ۳۸۰ میلی‌ثانیه'))}
         </div>
       </div>
       <div class="sg-group dc-profiles">
@@ -507,6 +518,10 @@ export function mountDeviceSettings(root: HTMLElement) {
         const device = paired.find((v) => v.hardware.id === d.paired);
         if (device) useDevice(device);
         return;
+      }
+      if ('swapPen' in d) {
+        swapPenInputs(group());
+        return save();
       }
       if (d.calibrate) {
         const sequence = items().filter((c) => c.id.startsWith(d.calibrate!));
