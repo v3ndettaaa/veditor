@@ -1786,7 +1786,7 @@ export class SettingsModalComponent {
         clear.className = 'sc-clear';
         clear.title = tr('Clear shortcut', 'پاک کردن میانبر');
         clear.setAttribute('aria-label', clear.title + ' · ' + getShortcutActionLabel(bound, store.appSettings.language));
-        clear.innerHTML = getIconSvg('x', 14);
+        clear.innerHTML = getIconSvg('close', 13);
         clear.addEventListener('click', () => {
           shortcutManager.set(bound, '');
           refreshShortcutsPane();

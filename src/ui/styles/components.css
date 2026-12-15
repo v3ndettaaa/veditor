@@ -10764,14 +10764,82 @@ body.rtl .star-prompt-cta:hover .star-prompt-arrow-icon {
 }
 #app-header .tab-moving { opacity: .48; }
 #app-header .tab-drop { outline: 2px solid var(--accent); outline-offset: -2px; }
-.sc-binding { display: flex; align-items: center; min-width: 0; gap: 4px; }
-.sc-binding .sc-row { min-width: 0; flex: 1; }
-.sc-clear {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 28px;
-  border-radius: 7px;
-  color: var(--text-secondary);
+.sc-binding {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border-radius: 11px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
 }
-.sc-clear:hover, .sc-clear:focus-visible { background: var(--accent-subtle); color: var(--accent); }
+
+.sc-binding:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-medium);
+  transform: translateY(-1px);
+}
+
+.sc-binding:has(.sc-row.is-listening) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface-elevated));
+  box-shadow: 0 0 0 3px var(--accent-subtle);
+  animation: scListenPulse 1.3s ease-in-out infinite;
+}
+
+.sc-binding:has(.sc-row.is-listening) .sc-clear {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sc-binding .sc-row {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  transform: none;
+  box-shadow: none;
+  padding-inline-end: 6px;
+}
+
+.sc-binding .sc-row:hover,
+.sc-binding .sc-row.is-listening {
+  background: transparent;
+  border-color: transparent;
+  transform: none;
+  box-shadow: none;
+  animation: none;
+}
+
+.sc-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-inline-end: 8px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted, var(--text-secondary));
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.55;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.sc-binding:hover .sc-clear,
+.sc-binding:focus-within .sc-clear {
+  opacity: 0.9;
+}
+
+.sc-clear:hover,
+.sc-clear:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, var(--danger, #ef4444) 14%, transparent);
+  border-color: color-mix(in srgb, var(--danger, #ef4444) 28%, transparent);
+  color: var(--danger, #ef4444);
+  outline: none;
+}
