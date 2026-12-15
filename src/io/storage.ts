@@ -357,11 +357,13 @@ export async function saveDocumentSession(
       const byteLength = fileData instanceof Blob ? fileData.size : fileData?.byteLength;
       const resolvedNativeFilePath =
         session.nativeFilePath ?? existing?.nativeFilePath ?? existingRecent?.filePath;
-      // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB;
+      // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB on clean opens
+      // or during annotation/metadata autosaves (`includeBytes !== true`);
       // openRecentById reloads bytes directly from `nativeFilePath`.
+      const isHugeNativeFile = Boolean(resolvedNativeFilePath && byteLength && byteLength > 40 * 1024 * 1024);
+      const isClean = (session.lastModifiedAt ?? 0) <= (session.lastSavedAt ?? session.createdAt ?? 0);
       const persistFileData =
-        resolvedNativeFilePath && session.diskRevision && session.lastModifiedAt <= (session.lastSavedAt ?? 0) &&
-        byteLength && byteLength > 40 * 1024 * 1024
+        isHugeNativeFile && (isClean || !opts?.includeBytes)
           ? new Uint8Array(0)
           : fileData;
 

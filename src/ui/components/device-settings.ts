@@ -338,12 +338,18 @@ export function mountDeviceSettings(root: HTMLElement) {
     learning: false,
     devices: group().hardware?.interfaces,
     padStatus(ready: boolean) {
-      if (disposed || !sourceOf(group(), current()).startsWith('huion:')) return;
-      if (learning) {
+      if (disposed) return;
+      const onPadControl = sourceOf(group(), current()).startsWith('huion:');
+      if (learning && onPadControl) {
         const hint = root.querySelector('.dc-listen > span:last-of-type');
         if (hint) hint.textContent = ready ? tr('Press a pad key', 'کلید صفحه را فشار دهید') : padHint();
-      } else if (!root.querySelector('[aria-expanded="true"]') && !root.contains(document.activeElement))
+      } else if (
+        (onPadControl || root.querySelector('.dc-status .sg-note-text')?.textContent === padHint()) &&
+        !root.querySelector('[aria-expanded="true"]') &&
+        !root.contains(document.activeElement)
+      ) {
         render();
+      }
     },
     cancel() {
       monitor.learning = learning = false;
@@ -355,7 +361,14 @@ export function mountDeviceSettings(root: HTMLElement) {
       if (disposed) return;
       if (learning) {
         message = '';
-        if (source.startsWith('huion:') && !selected.startsWith('pad')) return;
+        if (source.startsWith('huion:') && !selected.startsWith('pad')) {
+          message = tr(
+            'Select a pad key first to assign a tablet button.',
+            'ابتدا یک کلید صفحه انتخاب کنید تا دکمهٔ تبلت را ثبت کنید.'
+          );
+          render();
+          return;
+        }
         if (calibration && selected.startsWith('pad') && source.startsWith('pen:')) return;
         if (calibration) {
           const { controls: sequence, sources } = calibration;
@@ -487,6 +500,7 @@ export function mountDeviceSettings(root: HTMLElement) {
       if (!el || el.classList.contains('dc-combo')) return;
       const d = el.dataset;
       message = '';
+      if (!('delete' in d)) confirming = false;
       if ('dcCancel' in d) return monitor.cancel();
       if (learning) return;
       if ('paired' in d) {
@@ -588,7 +602,10 @@ export function mountDeviceSettings(root: HTMLElement) {
         root.querySelector<HTMLElement>('[data-picker]')?.focus();
         return;
       }
-      if ('profile' in d) prefs.active[prefs.kind] = Number(value);
+      if ('profile' in d) {
+        confirming = false;
+        prefs.active[prefs.kind] = Number(value);
+      }
       if ('name' in d) p.name = value.trim();
       if (d.layout === 'edge') p.layout.edge = value as Profile['layout']['edge'];
       if (d.layout === 'keys' || d.layout === 'barrel') p.layout[d.layout] = Number(value);

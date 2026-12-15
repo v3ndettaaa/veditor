@@ -139,6 +139,23 @@ describe('Device gestures', () => {
       ['undo', false],
     ]);
   });
+  it('fires hold-only gestures immediately without a 380ms delay while keeping combined hold at 380ms', () => {
+    const g = new DeviceGestures();
+    const release = vi.fn();
+    const fire = vi.fn(() => release);
+    g.down('hold-only', { hold: 'eraser' }, fire);
+    expect(fire).toHaveBeenCalledTimes(1);
+    expect(fire).toHaveBeenCalledWith('eraser', true);
+    g.up('hold-only');
+    expect(release).toHaveBeenCalledTimes(1);
+
+    const fire2 = vi.fn(() => release);
+    g.down('combo', { tap: 'undo', hold: 'eraser' }, fire2);
+    expect(fire2).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(380);
+    expect(fire2).toHaveBeenCalledWith('eraser', true);
+  });
+
   it('restores held tools on blur and cancels pending taps', () => {
     const g = new DeviceGestures(),
       release = vi.fn(),
@@ -158,16 +175,27 @@ describe('Device gestures', () => {
 describe('Permissioned HID button input', () => {
   afterEach(() => vi.unstubAllGlobals());
   const item = { reportSize: 1, reportCount: 2, isArray: false, isConstant: false, usageMinimum: 0x90001 };
-  it('uses native Linux pad keys when no other source exists and respects learned shortcuts', () => {
+  it('maps lower barrel button (pen1) to pen:2 and upper barrel button (pen2) to pen:1 and defaults native pad keys for any named tablet', () => {
     vi.stubGlobal('window', {
       __VEDITOR_ELECTRON__: { isElectron: true, platform: 'linux', watchHuionPad: vi.fn() },
     });
-    const p = profile(models.find((m) => m.id === 'H610X')!);
-    const keys = controls('tablet', p.layout).filter((c) => c.id.startsWith('pad'));
-    expect(keys.map((c) => sourceOf(p, c))).toEqual(Array.from({ length: 8 }, (_, i) => 'huion:' + (i + 1)));
-    p.bindings.pad1 = { source: 'key:ctrl+z' };
-    expect(sourceOf(p, keys[0])).toBe('key:ctrl+z');
-    expect(sourceOf(profile(models[0]), keys[0])).toBe('');
+    for (const modelId of ['H610X', 'H640P', 'CTL-4100']) {
+      const p = profile(models.find((m) => m.id === modelId)!);
+      const list = controls('tablet', p.layout);
+      const pen1 = list.find((c) => c.id === 'pen1')!;
+      const pen2 = list.find((c) => c.id === 'pen2')!;
+      expect(sourceOf(p, pen1)).toBe('pen:2');
+      expect(sourceOf(p, pen2)).toBe('pen:1');
+      const keys = list.filter((c) => c.id.startsWith('pad'));
+      expect(keys.map((c) => sourceOf(p, c))).toEqual(
+        Array.from({ length: keys.length }, (_, i) => 'huion:' + (i + 1))
+      );
+    }
+    const h610 = profile(models.find((m) => m.id === 'H610X')!);
+    h610.bindings.pad1 = { source: 'key:ctrl+z' };
+    const h610Keys = controls('tablet', h610.layout).filter((c) => c.id.startsWith('pad'));
+    expect(sourceOf(h610, h610Keys[0])).toBe('key:ctrl+z');
+    expect(sourceOf(profile(models[0]), h610Keys[0])).toBe('');
   });
 
   it('routes the two Linux H610X switches to pointer bindings without binding tip contact', async () => {

@@ -1,9 +1,12 @@
+import 'fake-indexeddb/auto';
+import { openDB } from 'idb';
 import { describe, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import { resolve } from 'node:path';
 import {
   bytesMayContainAnnotationsOrVEditorState,
+  bytesMayContainEditablePdfLibState,
   cachePageProxyLru,
   classifyPdfAnnotationScan,
   HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES,
@@ -11,6 +14,7 @@ import {
   PDFEngine
 } from '../src/core/pdf-engine';
 import { pdfResourceOptions } from '../src/core/pdf-assets';
+import { getDocumentSession, saveDocumentSession } from '../src/io/storage';
 
 describe('Fast PDF annotation scan classification', () => {
   it('distinguishes clean, objstm-only, and directly annotated buffers', () => {
@@ -146,5 +150,55 @@ describe('MemoryPDFDataRangeTransport and LRU page cache', () => {
     cachePageProxyLru(cache, 4, mkPage(4), 3);
     expect(Array.from(cache.keys())).toEqual([0, 3, 4]);
     expect(cleanups).toEqual([2, 1]);
+  });
+
+  it('skips pdf-lib parsing on >40 MiB PDFs containing only TOC /Annots links', () => {
+    const enc = new TextEncoder();
+    const linkOnly = enc.encode('%PDF-1.7\n1 0 obj << /Annots [2 0 R] /Subtype /Link >> endobj\n%%EOF');
+    const withInk = enc.encode('%PDF-1.7\n1 0 obj << /Annots [2 0 R] /Subtype /Ink >> endobj\n%%EOF');
+    const withVEditor = enc.encode('%PDF-1.7\n1 0 obj << /VEditorState <7b7d> >> endobj\n%%EOF');
+    const withHighlight = enc.encode('%PDF-1.7\n1 0 obj << /Subtype /Highlight >> endobj\n%%EOF');
+
+    expect(bytesMayContainEditablePdfLibState(linkOnly)).toBe(false);
+    expect(bytesMayContainEditablePdfLibState(withInk)).toBe(true);
+    expect(bytesMayContainEditablePdfLibState(withVEditor)).toBe(true);
+    expect(bytesMayContainEditablePdfLibState(withHighlight)).toBe(true);
+  });
+
+  it('omits >40 MiB native-disk PDF bytes in IndexedDB during annotation autosaves while keeping annotations', async () => {
+    const id = 'huge-native-doc';
+    const fileData = new Uint8Array(41 * 1024 * 1024);
+    fileData.set([37, 80, 68, 70]);
+    const session = {
+      id,
+      name: 'huge.pdf',
+      nativeFilePath: '/tmp/huge.pdf',
+      diskRevision: 'rev-1',
+      fileData,
+      pageCount: 100,
+      pages: [],
+      bookmarks: [],
+      annotations: {
+        0: [{ id: 'a1', type: 'pen', color: '#000', width: 2, opacity: 1, points: [{ x: 1, y: 1 }] }] as any,
+      },
+      annotationsInitialized: true,
+      layers: {},
+      activePageIndex: 0,
+      createdAt: 10,
+      lastModifiedAt: 20,
+      lastSavedAt: 10,
+    };
+
+    await saveDocumentSession(session, { includeBytes: false, rethrowOnError: true });
+    const db = await openDB('veditor-db');
+    try {
+      const stored = await db.get('documents', id);
+      expect(stored.pdfBlob).toBeUndefined();
+      expect(stored.fileData?.byteLength ?? 0).toBe(0);
+      const reopened = await getDocumentSession(id);
+      expect(reopened?.annotations?.[0]?.length).toBe(1);
+    } finally {
+      db.close();
+    }
   });
 });

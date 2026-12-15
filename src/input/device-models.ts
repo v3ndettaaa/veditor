@@ -118,7 +118,9 @@ export function controls(kind: DeviceKind, layout: Layout): Control[] {
   } else {
     add('tip', 'Pen tip', 'نوک قلم', 'pen:0');
     for (let i = 1; i <= layout.barrel; i++) {
-      add('pen' + i, 'Pen ' + i, 'قلم ' + i, ['pen:2', 'pen:1'][i - 1]);
+      const en = layout.barrel === 2 ? (i === 1 ? 'Pen 1 (Lower)' : 'Pen 2 (Upper)') : 'Pen ' + i;
+      const fa = layout.barrel === 2 ? (i === 1 ? 'قلم ۱ (پایین)' : 'قلم ۲ (بالا)') : 'قلم ' + i;
+      add('pen' + i, en, fa, ['pen:2', 'pen:1'][i - 1]);
     }
     if (layout.eraser) add('tail', 'Eraser end', 'ته قلم', 'pen:5');
     for (let i = 1; i <= layout.keys; i++) add('pad' + i, 'Pad ' + i, 'صفحه ' + i);
@@ -170,17 +172,26 @@ export function sourceOf(p: Profile, c: Control) {
   // can still carry the raw report-8 bit for the same physical switch.
   if (p.model === 'H610X' && learned && p.hardware?.interfaces.some((id) => learned === 'hid:' + id + ':8:1'))
     return 'pen:2';
-  // PW100 on the H610X: the upper rocker sends right-click, the
-  // switch nearest the nib sends middle-click. Preserve explicit calibration.
-  if (p.model === 'H610X' && !learned && (c.id === 'pen1' || c.id === 'pen2')) {
+  // Two-button tablet pens (including Huion PW100 on H610X): lower switch
+  // nearest the nib (pen1) sends pen:2 (BTN_STYLUS / right-click), upper switch
+  // (pen2) sends pen:1 (BTN_STYLUS2 / middle-click). Preserve explicit calibration.
+  if ((c.id === 'pen1' || c.id === 'pen2') && !learned && !p.hardware?.sources[c.id]) {
     const other = p.bindings[c.id === 'pen1' ? 'pen2' : 'pen1']?.source;
     if (other === 'pen:1') return 'pen:2';
     if (other === 'pen:2') return 'pen:1';
-    return c.id === 'pen1' ? 'pen:1' : 'pen:2';
+    return c.id === 'pen1' ? 'pen:2' : 'pen:1';
   }
-  if (p.model === 'H610X' && /^pad[1-8]$/.test(c.id) && !learned && !p.hardware?.sources[c.id]) {
+  const padMatch = /^pad(\d+)$/.exec(c.id);
+  if (
+    padMatch &&
+    Number(padMatch[1]) >= 1 &&
+    Number(padMatch[1]) <= 16 &&
+    !learned &&
+    !p.hardware?.sources[c.id] &&
+    ((p.model !== 'tablet' && p.model !== 'stylus') || Boolean(p.hardware))
+  ) {
     const bridge = getElectronBridge();
-    if (bridge?.platform === 'linux' && bridge.watchHuionPad) return 'huion:' + c.id.slice(3);
+    if (bridge?.platform === 'linux' && bridge.watchHuionPad) return 'huion:' + padMatch[1];
   }
   return learned ?? p.hardware?.sources[c.id] ?? c.source ?? '';
 }

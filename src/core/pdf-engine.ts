@@ -93,9 +93,45 @@ export function bytesMayContainAnnotationsOrVEditorState(bytes: Uint8Array): boo
   return classifyPdfAnnotationScan(bytes) !== 'none';
 }
 
+const EDITABLE_PDFLIB_SLASH_TOKENS = [
+  '/Ink',
+  '/AcroForm',
+  '/Highlight',
+  '/Underline',
+  '/StrikeOut',
+  '/Squiggly',
+  '/FreeText',
+  '/Stamp',
+  '/Square',
+  '/Circle',
+  '/Polygon',
+  '/PolyLine',
+  '/Caret'
+] as const;
+
+/**
+ * Fast zero-allocation scan for actual editable annotation/form/VEditor state.
+ * Unlike `classifyPdfAnnotationScan`, ignores generic `/Annots` (such as internal
+ * TOC `/Link`s) so multi-hundred-MB textbooks skip full-file `pdf-lib` parsing.
+ */
+export function bytesMayContainEditablePdfLibState(bytes: Uint8Array): boolean {
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0x2f /* '/' */) {
+      for (const token of EDITABLE_PDFLIB_SLASH_TOKENS) {
+        if (bytesMatchAsciiAt(bytes, i, token)) return true;
+      }
+    } else if (b === 0x56 /* 'V' */) {
+      if (bytesMatchAsciiAt(bytes, i, 'VEditor')) return true;
+    }
+  }
+  return false;
+}
+
 const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
+export const HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES = 40 * 1024 * 1024;
 export const HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES = 25 * 1024 * 1024;
-const RANGE_TRANSPORT_CHUNK_SIZE = 256 * 1024;
+const RANGE_TRANSPORT_CHUNK_SIZE = 64 * 1024;
 
 function resolveBasePdfDataRangeTransport(): typeof pdfjsLib.PDFDataRangeTransport | null {
   try {
@@ -372,6 +408,8 @@ interface CachedDocSession {
   previewBitmaps: Map<number, CachedBitmap>;
   /** True when file size > 25MB or page dimensions > 2000pt (e.g. 4000x6000 scans). */
   isHeavyDocument?: boolean;
+  /** Original PDF byte length for adaptive background work limits. */
+  byteLength?: number;
   meta: {
     pageCount: number;
     pages: PageInfo[];
@@ -414,7 +452,19 @@ export class PDFEngine {
     }
     if (
       this.scrollingActiveUntil > now &&
-      now - this.renderSliceStart >= 5 &&
+      now - this.renderSliceStart >= 4 &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      window.requestAnimationFrame(() => {
+        this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        resume();
+      });
+      return;
+    }
+    if (
+      this._currentDocIsHeavy &&
+      now - this.renderSliceStart >= 10 &&
       typeof window !== 'undefined' &&
       typeof window.requestAnimationFrame === 'function'
     ) {
@@ -479,6 +529,10 @@ export class PDFEngine {
 
   public get currentDocId(): string | null {
     return this._currentDocId;
+  }
+
+  public get isCurrentDocHeavy(): boolean {
+    return this._currentDocIsHeavy;
   }
 
   private trimInactiveSessionCaches(session: CachedDocSession): void {
@@ -594,8 +648,10 @@ export class PDFEngine {
     let wasStrippedForRender = false;
     const scanKind = classifyPdfAnnotationScan(data);
     const shouldParsePdfLib =
-      scanKind === 'direct' ||
-      (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
+      data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES
+        ? bytesMayContainEditablePdfLibState(data)
+        : scanKind === 'direct' ||
+          (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
     if (shouldParsePdfLib) {
       try {
         const renderDocument = await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
@@ -800,6 +856,7 @@ export class PDFEngine {
         renderedBitmaps: superseded ? newRenderedBitmaps : this._renderedBitmaps,
         previewBitmaps: superseded ? newPreviewBitmaps : this._previewBitmaps,
         isHeavyDocument,
+        byteLength: data.byteLength,
         meta
       });
       if (!superseded) {
@@ -807,7 +864,7 @@ export class PDFEngine {
       }
       void this.fillMetadataBackground(docId);
     } else {
-      void this.fillMetadataBackground(null, { doc: newPdfDoc, meta } as any);
+      void this.fillMetadataBackground(null, { doc: newPdfDoc, byteLength: data.byteLength, meta });
     }
 
     return meta;
@@ -821,7 +878,11 @@ export class PDFEngine {
    */
   private async fillMetadataBackground(
     docId: string | null,
-    ephemeral?: { doc: pdfjsLib.PDFDocumentProxy; meta: { pageCount: number; pages: PageInfo[]; bookmarks: PDFBookmarkItem[] } }
+    ephemeral?: {
+      doc: pdfjsLib.PDFDocumentProxy;
+      byteLength?: number;
+      meta: { pageCount: number; pages: PageInfo[]; bookmarks: PDFBookmarkItem[] };
+    }
   ): Promise<void> {
     try {
       const session = docId ? this._docSessions.get(docId) : undefined;
@@ -830,7 +891,9 @@ export class PDFEngine {
       if (!doc || !meta) return;
       const pageCount = meta.pageCount;
 
-      const headLimit = Math.min(pageCount, 30);
+      const docByteLength = session?.byteLength ?? ephemeral?.byteLength ?? 0;
+      const skipFullDimCrawl = docByteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
+      const headLimit = Math.min(pageCount, skipFullDimCrawl ? 8 : 30);
       let dimsChanged = false;
       const fetchOne = async (pageNum: number): Promise<void> => {
         if (docId && !this._docSessions.has(docId)) return;
@@ -890,21 +953,24 @@ export class PDFEngine {
         if (dimsChanged && docId) this.emitDimensionsUpdated(docId);
       }
       // Tail in chunks of 20 with a macrotask yield between chunks; pause while scrolling/zooming.
-      for (let start = headLimit + 1; start <= pageCount; start += 20) {
-        if (docId && !this._docSessions.has(docId)) return;
-        while (
-          (typeof performance !== 'undefined' ? performance.now() : Date.now()) <
-          Math.max(this.scrollingActiveUntil, this.displayYieldUntil)
-        ) {
-          await new Promise(r => setTimeout(r, 120));
+      // Skip tail crawl on huge (>40 MiB) docs so ChunkedStream doesn't fault the entire file into RAM.
+      if (!skipFullDimCrawl) {
+        for (let start = headLimit + 1; start <= pageCount; start += 20) {
           if (docId && !this._docSessions.has(docId)) return;
-        }
-        const end = Math.min(pageCount, start + 19);
-        await batch(start, end);
-        await new Promise(r => setTimeout(r, 0));
-        if (dimsChanged && docId) {
-          this.emitDimensionsUpdated(docId);
-          dimsChanged = false;
+          while (
+            (typeof performance !== 'undefined' ? performance.now() : Date.now()) <
+            Math.max(this.scrollingActiveUntil, this.displayYieldUntil)
+          ) {
+            await new Promise(r => setTimeout(r, 120));
+            if (docId && !this._docSessions.has(docId)) return;
+          }
+          const end = Math.min(pageCount, start + 19);
+          await batch(start, end);
+          await new Promise(r => setTimeout(r, 0));
+          if (dimsChanged && docId) {
+            this.emitDimensionsUpdated(docId);
+            dimsChanged = false;
+          }
         }
       }
       if (dimsChanged && docId) this.emitDimensionsUpdated(docId);
@@ -1067,7 +1133,11 @@ export class PDFEngine {
       return [...inkStrokes, ...prefetched.importedNative, ...prefetched.compositeAnnotations];
     }
     const scanKind = classifyPdfAnnotationScan(bytes);
-    if (scanKind === 'none' || (scanKind === 'objstm-only' && bytes.byteLength > HEAVY_OBJSTM_ONLY_SKIP_BYTES)) {
+    if (
+      scanKind === 'none' ||
+      (scanKind === 'objstm-only' && bytes.byteLength > HEAVY_OBJSTM_ONLY_SKIP_BYTES) ||
+      (bytes.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES && !bytesMayContainEditablePdfLibState(bytes))
+    ) {
       this._lastExtractedBookmarks = [];
       this._lastExtractedFormValues = {};
       return [];
@@ -1694,7 +1764,7 @@ export class PDFEngine {
       ? (scale > 2.2 ? 1920 : (isElectron() ? 2400 : 3072))
       : (scale > 2.2 ? 2048 : ADAPTIVE_CANVAS_MAX_DIMENSION);
     const maxPixels = this._currentDocIsHeavy
-      ? (scale > 2.2 ? 1920 * 1920 : (isElectron() ? 2_800_000 : 4_800_000))
+      ? (scale > 2.2 ? 1920 * 1920 : (isElectron() ? 2_400_000 : 4_800_000))
       : (scale > 2.2 ? 2048 * 2048 : ADAPTIVE_CANVAS_MAX_PIXELS);
 
     const { width: targetWidth, height: targetHeight, renderScale } = computeSafeTargetRasterSize(
@@ -1736,7 +1806,7 @@ export class PDFEngine {
     // Proactively enforce cache memory limits before allocating offscreen canvas
     this.trimBitmapCacheForIncoming(targetWidth * targetHeight, exactKey);
 
-    const tilePixelThreshold = this._currentDocIsHeavy ? 1_600_000 : 3_200_000;
+    const tilePixelThreshold = this._currentDocIsHeavy ? 2_400_000 : 3_200_000;
     const tileBudget = this._currentDocIsHeavy ? 900_000 : 1_500_000;
     const shouldTilePrimary = targetWidth * targetHeight > tilePixelThreshold;
 

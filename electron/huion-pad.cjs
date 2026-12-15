@@ -3,15 +3,17 @@
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 
-// Linux hid-uclogic exposes the frame as a keypad (protected by WebHID).
-// Only open H610X Pad and Pen nodes. Forward switches only, never coordinates.
-function matchesPad(name, vendor, product, pen = false) {
-  return (
-    vendor === '256c' &&
-    ['0064', '006d', '006e', '006f'].includes(product) &&
-    /(?:H610X|HUION[_ -]T(?:212|229))\b/i.test(name) &&
-    (pen ? /\bpen$/i : /\bpad$/i).test(name)
-  );
+// Linux tablet drivers expose the frame as a keypad (protected by WebHID).
+// Match tablet Pad and Pen nodes across major tablet vendors; forward switches only, never coordinates.
+const TABLET_VENDORS = new Set(['256c', '28bd', '056a', '2d1f', '5543', '2179']);
+function matchesPad(name, vendor, _product, pen = false) {
+  const v = String(vendor || '').toLowerCase();
+  if (!TABLET_VENDORS.has(v)) return false;
+  if (/\b(?:keyboard|mouse|touchpad|consumer|system)\b/i.test(name)) return false;
+  // Strip brand name "XP-Pen" so "XP-Pen ... Pad" isn't mistaken for a Pen node.
+  const cleanName = String(name || '').replace(/\bxp[-_ ]?pen\b/gi, '');
+  if (pen) return /\b(?:pen|stylus)\b/i.test(cleanName) && !/\bpad\b/i.test(cleanName);
+  return /\bpad\b/i.test(cleanName) && !/\b(?:pen|stylus)\b/i.test(cleanName);
 }
 
 // Linux x86_64/arm64 input_event: timeval, type, code, signed value.
@@ -26,21 +28,24 @@ function decodePad(send, pen = false) {
       const code = data.readUInt16LE(i + 18);
       const value = data.readInt32LE(i + 20);
       if (type === 0 && code === 3) send(pen ? -3 : 0, false); // SYN_DROPPED
-      // Negative keys distinguish pen switches from the eight frame keys.
+      // Negative keys distinguish pen switches from frame keys.
       if (pen) {
         if (type === 1 && (code === 0x14b || code === 0x14c) && (value === 0 || value === 1))
           send(code === 0x14b ? -2 : -1, value === 1);
         continue;
       }
-      if (type === 1 && code >= 0x100 && code <= 0x107 && (value === 0 || value === 1))
-        send(code - 0xff, value === 1);
+      if (type === 1 && (value === 0 || value === 1)) {
+        if (code >= 0x100 && code <= 0x10f) send(code - 0xff, value === 1);
+        else if (code >= 0x130 && code <= 0x135) send(code - 0x130 + 11, value === 1);
+      }
     }
     rest = data.subarray(i);
   };
 }
 
 async function findInputs() {
-  const inputs = new Map();
+  const pads = [];
+  const pens = [];
   const base = '/sys/class/input';
   for (const entry of await fs.promises.readdir(base)) {
     if (!/^event\d+$/.test(entry)) continue;
@@ -48,20 +53,22 @@ async function findInputs() {
       (await fs.promises.readFile(base + '/' + entry + '/device/' + file, 'utf8')).trim();
     try {
       const name = await read('name');
-      const pen = /\bpen$/i.test(name);
-      if (!inputs.has(pen) && matchesPad(name, await read('id/vendor'), await read('id/product'), pen))
-        inputs.set(pen, '/dev/input/' + entry);
+      const vendor = await read('id/vendor');
+      const product = await read('id/product');
+      const devPath = '/dev/input/' + entry;
+      if (matchesPad(name, vendor, product, true)) pens.push(devPath);
+      else if (matchesPad(name, vendor, product, false)) pads.push(devPath);
     } catch {
       /* device removed */
     }
   }
-  return inputs;
+  return { pads, pens };
 }
 
 function registerPad(win, ipcMain) {
   if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) return;
   let enabled = false,
-    readers = new Set(),
+    readers = new Map(),
     watcher,
     timer,
     generation = 0;
@@ -70,7 +77,7 @@ function registerPad(win, ipcMain) {
     clearTimeout(timer);
     watcher?.close();
     watcher = undefined;
-    for (const reader of readers) reader.kill();
+    for (const reader of readers.keys()) reader.kill();
     readers.clear();
   }
   function send(key, down) {
@@ -91,11 +98,12 @@ function registerPad(win, ipcMain) {
     } catch {
       /* hotplug unavailable */
     }
-    const inputs = await findInputs().catch(() => new Map());
+    const { pads, pens } = await findInputs().catch(() => ({ pads: [], pens: [] }));
     if (current !== generation) return;
-    if (!inputs.has(false)) send(0, false);
-    send(-3, false);
-    for (const [pen, path] of inputs) openInput(path, pen, current);
+    if (!pads.length) send(0, false);
+    if (!pens.length) send(-3, false);
+    for (const path of pads) openInput(path, false, current);
+    for (const path of pens) openInput(path, true, current);
   }
   function openInput(path, pen, current) {
     const status = pen ? -3 : 0;
@@ -111,7 +119,7 @@ function registerPad(win, ipcMain) {
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
-    readers.add(reader);
+    readers.set(reader, pen);
     const decode = decodePad(send, pen);
     reader.stdout.on('data', (data) => {
       if (current === generation) decode(data);
@@ -120,7 +128,8 @@ function registerPad(win, ipcMain) {
     reader.once('close', () => {
       if (current === generation) {
         readers.delete(reader);
-        send(status, false);
+        const stillOpen = Array.from(readers.values()).some((isPen) => isPen === pen);
+        if (!stillOpen) send(status, false);
       }
     });
     send(status, true);

@@ -5,11 +5,13 @@ import { defaults } from '../src/input/device-models';
 import { describeDevice, selectDevice } from '../src/input/device-discovery';
 import type { Device } from '../src/input/device-hid';
 
+const pointerState = vi.hoisted(() => ({ isPointerDown: false }));
 vi.mock('../src/core/store', () => ({ store: { activeDocument: { id: 1 } } }));
-vi.mock('../src/input/pointer-handler', () => ({ pointerHandler: { isPointerDown: false } }));
+vi.mock('../src/input/pointer-handler', () => ({ pointerHandler: pointerState }));
 vi.mock('../src/input/device-actions', () => ({ performAction: vi.fn() }));
 
 afterEach(() => {
+  pointerState.isPointerDown = false;
   deviceControls.prefs = defaults();
   deviceControls.watch();
   vi.useRealTimers();
@@ -55,7 +57,8 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
   });
   vi.stubGlobal('navigator', { hid: Object.assign(new EventTarget(), { getDevices: async () => [pen] }) });
   const p = selectDevice(deviceControls.prefs, describeDevice([pen as unknown as Device], 'tablet'));
-  p.bindings = { pad8: { tap: 'redo' }, pen1: { tap: 'undo' }, pen2: { tap: 'eraser' } };
+  // pen1 (lower) -> pen:2, pen2 (upper) -> pen:1
+  p.bindings = { pad8: { tap: 'redo' }, pen1: { tap: 'eraser' }, pen2: { tap: 'undo' } };
   deviceControls.watch();
   await Promise.resolve();
   expect(watchHuionPad).toHaveBeenCalledWith(true);
@@ -89,17 +92,17 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
   hid(0);
   expect(vi.mocked(performAction).mock.calls.map(([action]) => action)).toEqual(['redo', 'eraser', 'undo']);
 
+  // Mapped barrel buttons and pad keys also work while writing (isPointerDown === true)
+  // and hold-only gestures fire immediately without waiting 380ms.
   vi.useFakeTimers();
   const release = vi.fn();
   vi.mocked(performAction).mockClear().mockReturnValueOnce(release);
-  p.bindings = { pen2: { hold: 'highlighter' }, pen1: { tap: 'undo' } };
+  p.bindings = { pen1: { hold: 'highlighter' }, pen2: { tap: 'undo' }, pad1: { tap: 'redo' } };
   deviceControls.watch();
+  pointerState.isPointerDown = true;
   pad(-2, true);
   pointer(2, true);
   pointer(2, false);
-  vi.advanceTimersByTime(379);
-  expect(performAction).not.toHaveBeenCalled();
-  vi.advanceTimersByTime(1);
   expect(performAction).toHaveBeenCalledWith('highlighter', true);
   const context = Object.assign(new Event('contextmenu', { cancelable: true }), {
     button: 2,
@@ -120,14 +123,17 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
     Object.defineProperty(move, 'target', { value: canvas });
     win.dispatchEvent(move);
   }
+  pad(1, true);
+  pad(1, false);
   expect(vi.mocked(performAction).mock.calls).toEqual([
     ['highlighter', true],
     ['undo', false],
+    ['redo', false],
   ]);
   pointer(5, true);
   pointer(5, false);
-  expect(performAction).toHaveBeenCalledTimes(3);
-  expect(performAction).toHaveBeenLastCalledWith('undo', false);
+  expect(performAction).toHaveBeenCalledTimes(4);
+  expect(performAction).toHaveBeenLastCalledWith('highlighter', true);
   const received = vi.fn();
   deviceControls.watch({ learning: false, receive: received, cancel: vi.fn() });
   pad(-1, true);
@@ -144,4 +150,64 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
     });
     win.dispatchEvent(e);
   }
+});
+
+it('handles hover barrel buttons, contextmenu suppression, and Linux pad keys on non-H610X tablets (e.g. H640P)', async () => {
+  let pad: (key: number, down: boolean) => void = () => {};
+  const win = Object.assign(new EventTarget(), {
+    __VEDITOR_ELECTRON__: {
+      isElectron: true,
+      platform: 'linux',
+      watchHuionPad: vi.fn(),
+      onHuionPad: (receive: typeof pad) => {
+        pad = receive;
+        return () => {};
+      },
+    },
+  });
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('document', { hasFocus: () => true, querySelector: () => null });
+  class Canvas extends EventTarget {
+    closest(selector: string) {
+      return selector.includes('.pdf-page-container') ? this : null;
+    }
+  }
+  vi.stubGlobal('Element', Canvas);
+  const canvas = new Canvas();
+  vi.stubGlobal('navigator', { hid: Object.assign(new EventTarget(), { getDevices: async () => [] }) });
+
+  const h640 = deviceControls.prefs.profiles.push({
+    model: 'H640P',
+    name: '',
+    layout: { keys: 6, edge: 'left', barrel: 2, eraser: false, dpi: false },
+    bindings: { pen1: { tap: 'undo' }, pen2: { tap: 'eraser' }, pad2: { tap: 'redo' } },
+  }) - 1;
+  deviceControls.prefs.active.tablet = h640;
+  deviceControls.prefs.kind = 'tablet';
+  vi.mocked(performAction).mockClear();
+  deviceControls.watch();
+  await Promise.resolve();
+
+  pad(2, true);
+  pad(2, false);
+
+  for (const buttons of [2, 0, 4, 0]) {
+    const move = Object.assign(new Event('pointermove', { cancelable: true }), {
+      button: -1,
+      pointerType: 'pen',
+      pointerId: 7,
+      buttons,
+    });
+    Object.defineProperty(move, 'target', { value: canvas });
+    win.dispatchEvent(move);
+  }
+
+  const context = Object.assign(new Event('contextmenu', { cancelable: true }), {
+    button: 2,
+    pointerType: 'pen',
+  });
+  Object.defineProperty(context, 'target', { value: canvas });
+  win.dispatchEvent(context);
+  expect(context.defaultPrevented).toBe(true);
+  expect(vi.mocked(performAction).mock.calls.map(([a]) => a)).toEqual(['redo', 'undo', 'eraser']);
 });

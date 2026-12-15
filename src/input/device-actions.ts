@@ -1,6 +1,7 @@
 import { store } from '../core/store';
 import { history } from '../core/history';
 import { viewportManager } from '../core/viewport';
+import { pointerHandler } from './pointer-handler';
 import { tr } from '../ui/i18n';
 import type { ToolbarLayoutItem } from '../core/store';
 
@@ -56,6 +57,7 @@ export function performAction(action: string, temporary: boolean) {
   const tool = tools.find(([id]) => id === action)?.[0];
   if (tool) {
     if (store.isActiveDocumentReadOnly && tool !== 'select' && tool !== 'hand') return;
+    if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
     const previous = store.activeTool;
     const slot = store.activeToolbarSlotId;
     store.setActiveTool(tool);
@@ -72,6 +74,7 @@ export function performAction(action: string, temporary: boolean) {
   switch (action) {
     case 'next':
     case 'prev': {
+      if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
       const page = store.activePageIndex + (action === 'next' ? 1 : -1);
       if (page >= 0 && page < doc.pageCount) viewport.scrollToPage(page);
       return;
@@ -95,9 +98,13 @@ export function performAction(action: string, temporary: boolean) {
       return;
   }
   if (store.isActiveDocumentReadOnly) return;
-  if (action === 'undo') history.undo();
-  else if (action === 'redo') history.redo();
-  else if (action === 'ruler') store.toggleRuler();
+  if (action === 'undo') {
+    if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
+    history.undo();
+  } else if (action === 'redo') {
+    if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
+    history.redo();
+  } else if (action === 'ruler') store.toggleRuler();
   else if (action === 'thicker' || action === 'thinner') {
     const field =
       store.activeTool === 'highlighter'
@@ -114,6 +121,7 @@ export function performAction(action: string, temporary: boolean) {
   } else if (/^slot\d+$/.test(action)) {
     const item = store.toolbarLayout.filter((t) => t.visible)[Number(action.slice(4))];
     if (!item) return;
+    if (pointerHandler.isPointerDown) pointerHandler.cancelActiveStroke?.();
     if (item.customSlot) store.activateToolbarSlot(item.id);
     else if (item.tool === 'signature') store.setSignatureModalOpen(true);
     else if (item.tool === 'scratchpad') store.setScratchpadOpen(true);

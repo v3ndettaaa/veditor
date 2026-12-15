@@ -586,7 +586,12 @@ class VeditorApp {
       const applyDims = () => {
         if (store.activeDocument?.id !== docId) return;
         if (store.isDocSwitching) return;
-        if (this._isFastScrolling || this._scrollContainer.dataset.kineticScrolling === '1') {
+        if (
+          this._isFastScrolling ||
+          this._isScrollingActive ||
+          this._isZoomGestureActive ||
+          this._scrollContainer.dataset.kineticScrolling === '1'
+        ) {
           window.setTimeout(applyDims, 160);
           return;
         }
@@ -4798,6 +4803,7 @@ class VeditorApp {
           renderGen !== this._visibleRenderGen ||
           !docStillCurrent() ||
           this._isFastScrolling ||
+          this._isScrollingActive ||
           this._isZoomGestureActive
         ) {
           return;
@@ -4813,7 +4819,7 @@ class VeditorApp {
           void this.populatePageLinks(pageIndex, p, docId);
         }
       };
-      window.setTimeout(runTextAndLinks, 180);
+      window.setTimeout(runTextAndLinks, pdfEngine.isCurrentDocHeavy ? 350 : 180);
     };
 
     const runTier2Sequential = async () => {

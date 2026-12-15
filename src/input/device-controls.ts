@@ -9,7 +9,7 @@ import { performAction } from './device-actions';
 
 const storageKey = 'veditor_device_controls_v1';
 const editable = 'input,textarea,select,[contenteditable="true"],.inline-text-editor,.sticky-note-editor';
-function available() {
+function available(allowWhileWriting = false) {
   return (
     store.activeDocument &&
     !store.isDocSwitching &&
@@ -17,7 +17,7 @@ function available() {
     !store.signatureModalOpen &&
     !store.shortcutsModalOpen &&
     !store.commandPaletteOpen &&
-    !pointerHandler.isPointerDown &&
+    (allowWhileWriting || !pointerHandler.isPointerDown) &&
     !document.activeElement?.closest(editable) &&
     !document.querySelector('.modal-overlay,.latex-modal-backdrop')
   );
@@ -56,7 +56,7 @@ class DeviceControls {
           return;
         }
         if (key === 0) {
-          for (let i = 1; i <= 8; i++) this.gestures.up('huion:' + i, true);
+          for (let i = 1; i <= 16; i++) this.gestures.up('huion:' + i, true);
           this.padReady = down;
           this.monitor?.padStatus?.(down);
           return;
@@ -144,10 +144,11 @@ class DeviceControls {
       return learning;
     }
     const binding = this.bindings.get(source);
-    if (!binding || !available()) return false;
+    const allowWhileWriting = source !== 'pen:0' && source !== 'mouse:0';
+    if (!binding || !available(allowWhileWriting)) return false;
     const doc = store.activeDocument;
     this.gestures.down(source, binding, (action, temporary) => {
-      if (doc === store.activeDocument && available()) return performAction(action, temporary);
+      if (doc === store.activeDocument && available(allowWhileWriting)) return performAction(action, temporary);
     });
     return true;
   }
@@ -169,33 +170,41 @@ class DeviceControls {
     for (const source of conflicts) this.bindings.delete(source);
     for (const id of this.monitor?.devices ?? []) ids.add(id);
     const tablet = this.prefs.profiles[this.prefs.active.tablet];
-    const h610 = tablet.model === 'H610X';
-    if (h610 && (this.bindings.has('pen:1') || this.bindings.has('pen:2'))) {
+    if (this.bindings.has('pen:1') || this.bindings.has('pen:2') || this.bindings.has('pen:5')) {
       for (const id of tablet.hardware?.interfaces ?? []) ids.add(id);
     }
     this.syncPad(
-      h610 &&
-        ((!!this.monitor && this.prefs.kind === 'tablet') ||
-          this.bindings.has('pen:1') ||
-          this.bindings.has('pen:2') ||
-          [...this.bindings.keys()].some((s) => s.startsWith('huion:')))
+      (!!this.monitor && this.prefs.kind === 'tablet') ||
+        this.bindings.has('pen:1') ||
+        this.bindings.has('pen:2') ||
+        this.bindings.has('pen:5') ||
+        [...this.bindings.keys()].some((s) => s.startsWith('huion:'))
     );
-    const lowerAsEraser =
-      h610 &&
+    const mapEraserSwitchTo =
       !tablet.layout.eraser &&
       !this.bindings.has('pen:5') &&
       tablet.bindings.pen1?.source !== 'pen:5' &&
-      tablet.bindings.pen2?.source !== 'pen:5';
+      tablet.bindings.pen2?.source !== 'pen:5'
+        ? this.bindings.has('pen:2')
+          ? 2
+          : this.bindings.has('pen:1')
+            ? 1
+            : 0
+        : 0;
     pointerHandler.mappedEraserButton =
-      this.bindings.has('pen:5') || (lowerAsEraser && this.bindings.has('pen:1'));
+      this.bindings.has('pen:5') || mapEraserSwitchTo !== 0;
     this.reader.sync(ids);
     if (!this.bindings.size && !this.monitor) return;
 
     this.events = new AbortController();
     const opts = { capture: true, signal: this.events.signal };
-    const onCanvas = (e: Event) =>
+    const onCanvas = (e: Event, allowContainer = false) =>
       e.target instanceof Element &&
-      !!e.target.closest('.pdf-page-container,#scratchpad-canvas') &&
+      !!e.target.closest(
+        allowContainer
+          ? '.pdf-page-container,#scratchpad-canvas,#document-scroll-container'
+          : '.pdf-page-container,#scratchpad-canvas'
+      ) &&
       !e.target.closest(editable);
     window.addEventListener('blur', this.clear, opts);
     const sources = [...this.bindings.keys()];
@@ -244,15 +253,22 @@ class DeviceControls {
     if (this.monitor || sources.some((s) => s.startsWith('mouse:') || s.startsWith('pen:'))) {
       let lastRightPen = -Infinity;
       const pointer = (e: PointerEvent) => {
-        // Some Linux compositors report hover switches only in the buttons mask.
-        if (h610 && e.pointerType === 'pen' && e.type === 'pointermove' && e.button < 0) {
-          if (!(e.buttons & (lowerAsEraser ? 38 : 6)) && !this.held.size) return;
-          for (const button of [1, 2]) {
+        // Some compositors/drivers report hover barrel switches only in the buttons mask.
+        if (e.pointerType === 'pen' && e.type === 'pointermove' && e.button < 0) {
+          const activeMask = (mapEraserSwitchTo || this.bindings.has('pen:5') ? 32 : 0) | 6;
+          if (!(e.buttons & activeMask) && !this.held.size) return;
+          const checks: Array<[number, boolean]> = [
+            [1, !!(e.buttons & (mapEraserSwitchTo === 1 ? 36 : 4))],
+            [2, !!(e.buttons & (mapEraserSwitchTo === 2 ? 34 : 2))],
+          ];
+          if (this.bindings.has('pen:5') && !mapEraserSwitchTo) {
+            checks.push([5, !!(e.buttons & 32)]);
+          }
+          for (const [button, down] of checks) {
             const id = e.pointerId + ':' + button;
             const source = 'pen:' + button;
-            const down = !!(e.buttons & (button === 1 ? (lowerAsEraser ? 36 : 4) : 2));
             if (down === !!this.held.get(source)?.has(id)) continue;
-            if (down && !this.monitor && !onCanvas(e)) continue;
+            if (down && !this.monitor && !onCanvas(e, true)) continue;
             if (this.switchEvent(source, id, down)) {
               this.pointers.set(id, source);
               if (button === 2) lastRightPen = performance.now();
@@ -302,18 +318,19 @@ class DeviceControls {
             return;
           }
         }
-        // PW100 has no inverted eraser. Some drivers expose the lower
-        // rocker as button 5. Explicitly learned inputs still take priority.
-        const button = lowerAsEraser && e.pointerType === 'pen' && e.button === 5 ? 1 : e.button;
+        // Some drivers expose a barrel rocker as button 5 when there is no inverted eraser.
+        // Explicitly learned pen:5 inputs still take priority.
+        const button =
+          mapEraserSwitchTo && e.pointerType === 'pen' && e.button === 5 ? mapEraserSwitchTo : e.button;
         const id = e.pointerId + ':' + button;
         // Pointer Events deliver extra button transitions as pointermove.
         const mask = [1, 4, 2, 8, 16, 32][e.button] ?? 0;
         if (e.type === 'pointerup' || (e.type === 'pointermove' && !(e.buttons & mask))) {
           const source = this.pointers.get(id);
-          if (h610 && e.pointerType === 'pen' && (button === 1 || button === 2)) {
+          if (e.pointerType === 'pen' && (button === 1 || button === 2 || button === 5)) {
             this.switchEvent('pen:' + button, id, false);
             if (source) {
-              if (e.button === 2) lastRightPen = performance.now();
+              if (button === 2) lastRightPen = performance.now();
               this.pointers.delete(id);
               consume(e);
             }
@@ -337,9 +354,9 @@ class DeviceControls {
               e.target.closest('[data-dc-cancel]'))
           )
             return;
-        } else if (!onCanvas(e)) return;
+        } else if (!onCanvas(e, e.pointerType === 'pen' && e.button !== 0)) return;
         const source = e.pointerType === 'eraser' ? 'pen:5' : e.pointerType + ':' + button;
-        const barrel = h610 && (source === 'pen:1' || source === 'pen:2');
+        const barrel = source === 'pen:1' || source === 'pen:2' || source === 'pen:5';
         if (barrel ? this.switchEvent(source, id, true) : this.press(source)) {
           if (source === 'pen:2') lastRightPen = performance.now();
           consume(e);
@@ -353,9 +370,8 @@ class DeviceControls {
         'pointercancel',
         (e) => {
           this.tipContacts.delete(e.pointerId);
-          if (h610)
-            for (const button of [1, 2])
-              this.switchEvent('pen:' + button, e.pointerId + ':' + button, false, true);
+          for (const button of [1, 2, 5])
+            this.switchEvent('pen:' + button, e.pointerId + ':' + button, false, true);
           for (const [id, source] of this.pointers)
             if (id.startsWith(e.pointerId + ':')) {
               this.gestures.up(source, true);
@@ -368,10 +384,11 @@ class DeviceControls {
         window.addEventListener(
           type,
           (e) => {
-            if (this.monitor || !onCanvas(e) || (e as PointerEvent).pointerType === 'touch') return;
+            if (this.monitor || (e as PointerEvent).pointerType === 'touch') return;
             const kind = (e as PointerEvent).pointerType || 'mouse';
+            const allowContainer = kind === 'pen' || type === 'contextmenu';
+            if (!onCanvas(e, allowContainer)) return;
             if (
-              h610 &&
               type === 'contextmenu' &&
               this.bindings.has('pen:2') &&
               (this.held.has('pen:2') || performance.now() - lastRightPen < 300)

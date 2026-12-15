@@ -25,10 +25,15 @@ export class DeviceGestures {
     this.pressed.set(id, press);
     if (binding.hold) {
       const hold = binding.hold;
-      press.timer = setTimeout(() => {
+      if (!binding.tap && !binding.double) {
         press.held = true;
         press.release = fire(hold, true);
-      }, 380);
+      } else {
+        press.timer = setTimeout(() => {
+          press.held = true;
+          press.release = fire(hold, true);
+        }, 380);
+      }
     } else if (!binding.double && binding.tap) fire(binding.tap, false);
   }
 

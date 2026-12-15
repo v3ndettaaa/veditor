@@ -911,6 +911,7 @@ function createMainWindow() {
       });
       if (!win.isDestroyed() && frame === win.webContents.mainFrame) choice = devices[response - 1]?.deviceId;
     } catch { /* Closing the window also cancels the request. */ }
+    if (!win.isDestroyed()) win.focus();
     callback(choice);
   };
   session.on('select-hid-device', chooseHidDevice);

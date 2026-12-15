@@ -1,4 +1,4 @@
-import { matchModel, type Identity } from './device-models';
+import { type Identity } from './device-models';
 
 // WebHID is optional (notably absent on Safari, Firefox and some webviews).
 // Only use declared one-bit buttons. Never interpret arbitrary vendor data,
@@ -116,13 +116,12 @@ export class ButtonReader {
     if (this.handlers.has(device) || this.pending.has(device)) return;
     const reports = reportsOf(device);
     if (!reports.size) return;
-    // hid-uclogic uses Tablet Pick for the second barrel switch. Use
-    // pointer names for both paths so a learned press also consumes the
-    // matching canvas event instead of invoking the default tool.
-    const h610 = matchModel(device)?.id === 'H610X';
+    // Linux/Windows HID digitizers use Tablet Pick / Barrel Switch / Invert
+    // usages for stylus switches. Map to pointer names across all tablets so
+    // a learned press also consumes the matching canvas event.
     const inputs = new Map<number, { bit: number; source: string }[]>();
     for (const [reportId, fields] of reports) {
-      const stylus = h610 && fields.some((f) => f.usage === 0xd0042);
+      const stylus = fields.some((f) => f.usage === 0xd0042);
       inputs.set(
         reportId,
         fields.map(({ bit, usage }) => {
