@@ -123,9 +123,87 @@ export async function nativeReadFile(path: string): Promise<Uint8Array | null> {
   }
 }
 
+const ELECTRON_WRITE_CHUNK_BYTES = 8 * 1024 * 1024;
+
+export interface NativeWriteResult {
+  ok: boolean;
+  revision?: string;
+}
+
+/**
+ * Streams large writes over Electron IPC in bounded 8 MiB chunks so 500–700 MB
+ * PDFs never exceed Chromium's Mojo IPC message size limit or duplicate the
+ * full buffer across processes, and returns the SHA-256 revision computed on
+ * the fly in Node.js.
+ */
+export async function nativeWriteFileWithRevision(
+  path: string,
+  bytes: Uint8Array,
+  expectedRevision?: string,
+  onProgress?: (fraction: number) => void
+): Promise<NativeWriteResult> {
+  const electron = getElectronBridge();
+  if (
+    electron &&
+    typeof electron.writeFileBegin === 'function' &&
+    typeof electron.writeFileChunk === 'function' &&
+    typeof electron.writeFileCommit === 'function' &&
+    typeof electron.writeFileAbort === 'function'
+  ) {
+    let writeId: string | undefined;
+    try {
+      const started = await electron.writeFileBegin(path, expectedRevision);
+      if (!started?.ok || !started.writeId) {
+        return { ok: false };
+      }
+      writeId = started.writeId;
+      const total = bytes.byteLength;
+      if (total === 0) {
+        onProgress?.(1);
+      } else {
+        for (let offset = 0; offset < total; offset += ELECTRON_WRITE_CHUNK_BYTES) {
+          const end = Math.min(total, offset + ELECTRON_WRITE_CHUNK_BYTES);
+          const chunk = bytes.subarray(offset, end);
+          const wroteChunk = await electron.writeFileChunk(writeId, chunk);
+          if (!wroteChunk) {
+            await electron.writeFileAbort(writeId).catch(() => {});
+            return { ok: false };
+          }
+          onProgress?.(end / total);
+        }
+      }
+      const committed = await electron.writeFileCommit(writeId);
+      writeId = undefined;
+      if (!committed?.ok) {
+        return { ok: false };
+      }
+      return { ok: true, revision: committed.revision };
+    } catch (e) {
+      if (writeId) {
+        await electron.writeFileAbort(writeId).catch(() => {});
+      }
+      console.warn('Electron streaming write failed:', e);
+      return { ok: false };
+    }
+  }
+  const ok = await nativeWriteFile(path, bytes, expectedRevision);
+  if (ok) onProgress?.(1);
+  return { ok };
+}
+
 export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean> {
   const electron = getElectronBridge();
   if (electron) {
+    if (
+      bytes.byteLength > ELECTRON_WRITE_CHUNK_BYTES &&
+      typeof electron.writeFileBegin === 'function' &&
+      typeof electron.writeFileChunk === 'function' &&
+      typeof electron.writeFileCommit === 'function' &&
+      typeof electron.writeFileAbort === 'function'
+    ) {
+      const res = await nativeWriteFileWithRevision(path, bytes, expectedRevision);
+      return res.ok;
+    }
     try {
       return expectedRevision ? await electron.writeFile(path, bytes, expectedRevision) : await electron.writeFile(path, bytes);
     } catch (e) {

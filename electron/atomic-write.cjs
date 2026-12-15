@@ -28,38 +28,49 @@ async function stage(target, bytes, mode) {
 // Keep one previous version outside the PDF scanner's filename pattern.
 async function backupOriginal(target, expectedRevision) {
   const before = await fs.stat(target, { bigint: true });
-  // Stream the original into the staged backup and check its revision in
-  // the same pass. Do not retain a second full PDF in Electron's main process.
+  // Stream-hash the original read-only first (no 700 MB duplicate write during hashing),
+  // then preserve the previous version via zero-copy hardlink (falling back to copyFile).
   const hash = createHash('sha256');
-  async function* originalChunks() {
-    for await (const chunk of createReadStream(target, { highWaterMark: 1024 * 1024 })) {
-      hash.update(chunk);
-      yield chunk;
-    }
+  for await (const chunk of createReadStream(target, { highWaterMark: 1024 * 1024 })) {
+    hash.update(chunk);
   }
+  if (hash.digest('hex') !== expectedRevision) {
+    throw new Error('PDF changed since opening');
+  }
+  const mid = await fs.stat(target, { bigint: true });
+  if (mid.ino !== before.ino || mid.ctimeNs !== before.ctimeNs || mid.size !== before.size) {
+    throw new Error('PDF changed during save');
+  }
+
   const backup = join(dirname(target), `.${basename(target)}.veditor.bak`);
-  const temp = await stage(backup, originalChunks());
+  const tempBackup = join(dirname(target), `.veditor-bak-${randomUUID()}.tmp`);
   try {
-    if (hash.digest('hex') !== expectedRevision) throw new Error('PDF changed since opening');
-    await fs.rename(temp, backup);
+    try {
+      await fs.link(target, tempBackup);
+    } catch {
+      await fs.copyFile(target, tempBackup, constants.COPYFILE_FICLONE);
+    }
+    await fs.rename(tempBackup, backup);
   } catch (error) {
-    await fs.unlink(temp).catch(() => {});
+    await fs.unlink(tempBackup).catch(() => {});
     throw error;
   }
+
+  // Note: fs.link updates ctime (nlink count) on POSIX without touching content,
+  // so verify inode, mtimeNs, and size after creating the hardlink backup.
   const after = await fs.stat(target, { bigint: true });
-  if (after.ino !== before.ino || after.ctimeNs !== before.ctimeNs || after.size !== before.size) {
+  if (after.ino !== before.ino || after.mtimeNs !== before.mtimeNs || after.size !== before.size) {
     throw new Error('PDF changed during save');
   }
 }
 
-async function writePdfAtomically(path, bytes, expectedRevision) {
-  const existing = await fs.lstat(path).catch(error => {
+async function resolveTargetAndMode(filePath, expectedRevision) {
+  const existing = await fs.lstat(filePath).catch(error => {
     if (error.code !== 'ENOENT' || expectedRevision) throw error;
   });
-  const target = existing ? await fs.realpath(path) : path;
+  const target = existing ? await fs.realpath(filePath) : filePath;
   if (writing.has(target)) throw new Error('Another save is in progress');
   writing.add(target);
-  let temporary;
   try {
     let mode;
     if (existing) {
@@ -68,6 +79,17 @@ async function writePdfAtomically(path, bytes, expectedRevision) {
       await fs.access(target, constants.W_OK);
       mode = stat.mode & 0o777;
     }
+    return { target, mode };
+  } catch (error) {
+    writing.delete(target);
+    throw error;
+  }
+}
+
+async function writePdfAtomically(path, bytes, expectedRevision) {
+  const { target, mode } = await resolveTargetAndMode(path, expectedRevision);
+  let temporary;
+  try {
     temporary = await stage(target, bytes, mode);
     if (expectedRevision) await backupOriginal(target, expectedRevision);
     await fs.rename(temporary, target);
@@ -79,4 +101,73 @@ async function writePdfAtomically(path, bytes, expectedRevision) {
   }
 }
 
-module.exports = { writePdfAtomically };
+async function createAtomicPdfWriteStream(path, expectedRevision) {
+  const { target, mode } = await resolveTargetAndMode(path, expectedRevision);
+  const temp = join(dirname(target), `.veditor-${randomUUID()}.tmp`);
+  let file;
+  try {
+    file = await fs.open(temp, 'wx', 0o600);
+  } catch (error) {
+    writing.delete(target);
+    throw error;
+  }
+
+  const hash = createHash('sha256');
+  let finished = false;
+
+  const cleanup = async () => {
+    if (finished) return;
+    finished = true;
+    try {
+      await file.close();
+    } catch {}
+    await fs.unlink(temp).catch(() => {});
+    writing.delete(target);
+  };
+
+  return {
+    async writeChunk(chunk) {
+      if (finished) throw new Error('Write stream already closed');
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : chunk instanceof Uint8Array
+          ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+          : Buffer.from(new Uint8Array(chunk));
+      if (buf.length === 0) return;
+      hash.update(buf);
+      let written = 0;
+      while (written < buf.length) {
+        const res = await file.write(buf, written, buf.length - written);
+        if (!res || res.bytesWritten <= 0) {
+          throw new Error('Short write while staging PDF');
+        }
+        written += res.bytesWritten;
+      }
+    },
+    async commit() {
+      if (finished) throw new Error('Write stream already closed');
+      finished = true;
+      try {
+        try {
+          if (mode !== undefined) await file.chmod(mode);
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        if (expectedRevision) await backupOriginal(target, expectedRevision);
+        await fs.rename(temp, target);
+        return { ok: true, revision: hash.digest('hex') };
+      } catch (error) {
+        await fs.unlink(temp).catch(() => {});
+        throw error;
+      } finally {
+        writing.delete(target);
+      }
+    },
+    async abort() {
+      await cleanup();
+    }
+  };
+}
+
+module.exports = { writePdfAtomically, createAtomicPdfWriteStream };

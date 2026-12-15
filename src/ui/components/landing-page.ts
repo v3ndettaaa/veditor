@@ -157,6 +157,7 @@ export class LandingPageComponent {
   private _onDocKeyDownBound: (e: KeyboardEvent) => void;
   private _onDocPointerDownBound: (e: PointerEvent) => void;
   private _onFullscreenSyncBound: () => void;
+  private _unsubStore: (() => void) | null = null;
   private _unsubWatcher: (() => void) | null = null;
   private _isLibrarySyncing: boolean = false;
   private _thumbObserver: IntersectionObserver | null = null;
@@ -217,7 +218,7 @@ export class LandingPageComponent {
     document.addEventListener('keydown', this._onDocKeyDownBound);
     document.addEventListener('pointerdown', this._onDocPointerDownBound);
 
-    store.subscribe(() => {
+    this._unsubStore = store.subscribe(() => {
       if (store.appSettings.language !== this._lastLang) {
         this._lastLang = store.appSettings.language;
         this._lastTheme = store.appSettings.theme;
@@ -249,6 +250,8 @@ export class LandingPageComponent {
   }
 
   public destroy(): void {
+    this._unsubStore?.();
+    this._unsubStore = null;
     this._unsubWatcher?.();
     this._unsubWatcher = null;
     this._thumbObserver?.disconnect();

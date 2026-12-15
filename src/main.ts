@@ -133,7 +133,7 @@ import {
   shortcutManager,
   shortcutComboFromEvent,
 } from './input/shortcuts';
-import { isDesktop, isElectron, isTauri, openExternalUrl, isAllowedExternalUrl } from './core/platform';
+import { getElectronBridge, isDesktop, isElectron, isTauri, openExternalUrl, isAllowedExternalUrl } from './core/platform';
 import {
   nativeOpenPdfDialog,
   nativeReadFile,
@@ -500,6 +500,7 @@ class VeditorApp {
   /** Set when pointer leaves window or window blurs so re-entry forces fresh OS cursor IPC. */
   private _cursorNeedsReapply: boolean = false;
   private _cursorReapplyRafId: number | null = null;
+  private _cursorReapplyTimerId: number | null = null;
   /** Generation counter to cancel stale deferred text/link/Tier-2 preload work. */
   private _visibleRenderGen: number = 0;
 
@@ -557,6 +558,8 @@ class VeditorApp {
       this.cancelPendingHover();
       if (this._cursorReapplyRafId !== null) window.cancelAnimationFrame(this._cursorReapplyRafId);
       this._cursorReapplyRafId = null;
+      if (this._cursorReapplyTimerId !== null) window.clearTimeout(this._cursorReapplyTimerId);
+      this._cursorReapplyTimerId = null;
       this.hideFloatingToolCursor();
       if (clearLastPos) {
         this._floatingCursorLastClient = null;
@@ -607,6 +610,14 @@ class VeditorApp {
     document.documentElement.addEventListener('mouseenter', () => {
       this.forceReapplyCanvasCursors(false);
     });
+    document.documentElement.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'touch') {
+        this.forceReapplyCanvasCursors(false);
+      }
+    });
+    getElectronBridge()?.onWindowFocused?.(() => {
+      this.forceReapplyCanvasCursors(false);
+    });
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') {
         this.hideFloatingToolCursor();
@@ -628,7 +639,7 @@ class VeditorApp {
           e.target instanceof HTMLCanvasElement && e.target.classList.contains('scratchpad-canvas')
             ? e.target
             : undefined;
-        if (scratchTarget && this._cursorNeedsReapply) {
+        if (this._cursorNeedsReapply) {
           this.forceReapplyCanvasCursors(true);
         }
         const isStylusEraser = pointerHandler.isStylusEraserEvent(e);
@@ -5831,6 +5842,9 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerdown', (e) => {
+      if (this._cursorNeedsReapply && e.pointerType !== 'touch') {
+        this.forceReapplyCanvasCursors(true);
+      }
       if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
         this._lastPrimaryPenAt = performance.now();
         pdfEngine.deferDisplayRendering();
@@ -6691,17 +6705,48 @@ class VeditorApp {
     });
   }
 
+  private invalidateAndReapplyCanvasCursors(): void {
+    if (this._handPan) return;
+    // Blink/Ozone-Wayland deduplicates identical inline cursor strings and skips
+    // sending SetCursor IPC when returning from another workspace (especially for
+    // zwp_tablet_tool_v2 stylus proximity_in). Briefly toggling to a distinct
+    // non-arrow cursor + forcing a style flush guarantees a fresh OS SetCursor IPC.
+    const writing = Boolean(store.activeDocument && isWritingCursorTool(store.activeTool));
+    const nudgeCursor = writing ? 'crosshair' : '';
+    if (writing) {
+      if (this._pagesWrapper.style.cursor && this._pagesWrapper.style.cursor !== nudgeCursor) {
+        this._pagesWrapper.style.cursor = nudgeCursor;
+      }
+      for (const [, p] of this._renderedPages) {
+        if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
+        if (p.scratchCanvas.style.cursor && p.scratchCanvas.style.cursor !== nudgeCursor) {
+          p.scratchCanvas.style.cursor = nudgeCursor;
+        }
+      }
+      void this._pagesWrapper.offsetWidth;
+    }
+    this.updateCanvasCursors(true);
+  }
+
   private forceReapplyCanvasCursors(clearNeedsReapply = true): void {
     if (this._handPan) return;
     if (clearNeedsReapply) this._cursorNeedsReapply = false;
     if (this._cursorReapplyRafId !== null) window.cancelAnimationFrame(this._cursorReapplyRafId);
+    if (this._cursorReapplyTimerId !== null) window.clearTimeout(this._cursorReapplyTimerId);
     // A hidden workspace may suspend rAF. Never leave a blank cursor waiting
-    // for the next frame. Reassert after the compositor restores the window.
-    this.updateCanvasCursors(true);
+    // for the next frame. Reassert synchronously, on the next compositor frame,
+    // and after a short Wayland surface/tablet-tool remap settle window.
+    this.invalidateAndReapplyCanvasCursors();
     this._cursorReapplyRafId = window.requestAnimationFrame(() => {
       this._cursorReapplyRafId = null;
-      if (!this._handPan) this.updateCanvasCursors(true);
+      if (!this._handPan) this.invalidateAndReapplyCanvasCursors();
     });
+    this._cursorReapplyTimerId = window.setTimeout(() => {
+      this._cursorReapplyTimerId = null;
+      if (!this._handPan && !document.hidden) {
+        this.invalidateAndReapplyCanvasCursors();
+      }
+    }, 140);
   }
 
   public updateCanvasCursors(force: boolean = false): void {

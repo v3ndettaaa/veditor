@@ -35,6 +35,10 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
 
   readFile: (filePath) => ipcRenderer.invoke('fs:read-file', filePath),
   writeFile: (filePath, bytes, expectedRevision) => ipcRenderer.invoke('fs:write-file', filePath, bytes, expectedRevision),
+  writeFileBegin: (filePath, expectedRevision) => ipcRenderer.invoke('fs:write-begin', filePath, expectedRevision),
+  writeFileChunk: (writeId, chunk) => ipcRenderer.invoke('fs:write-chunk', writeId, chunk),
+  writeFileCommit: (writeId) => ipcRenderer.invoke('fs:write-commit', writeId),
+  writeFileAbort: (writeId) => ipcRenderer.invoke('fs:write-abort', writeId),
   readDir: (dirPath) => ipcRenderer.invoke('fs:read-dir', dirPath),
   buildFileTree: (rootPath) => ipcRenderer.invoke('fs:build-file-tree', rootPath),
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
@@ -66,6 +70,12 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
     const listener = (_event, isMaximized) => callback(Boolean(isMaximized));
     ipcRenderer.on('window:maximized-changed', listener);
     return () => ipcRenderer.removeListener('window:maximized-changed', listener);
+  },
+
+  onWindowFocused: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('window:focused', listener);
+    return () => ipcRenderer.removeListener('window:focused', listener);
   },
 
   onOpenFilePath: (callback) => {

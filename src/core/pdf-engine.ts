@@ -504,6 +504,8 @@ export class PDFEngine {
   private _previewBitmaps = new Map<number, CachedBitmap>();
   private _textLayoutCache = new Map<string, PageTextLayout>();
   private _textLayoutInFlight = new Map<string, Promise<PageTextLayout | null>>();
+  private _heavyRendersSinceCleanup: number = 0;
+  private _idleDocCleanupTimer: ReturnType<typeof setTimeout> | null = null;
   private _docSessions: Map<string, CachedDocSession> = new Map();
   private _strippedPdfDocs: WeakSet<pdfjsLib.PDFDocumentProxy> = new WeakSet();
   private _prefetchedPdfLibExtraction: {
@@ -550,6 +552,55 @@ export class PDFEngine {
 
   public get isCurrentDocHeavy(): boolean {
     return this._currentDocIsHeavy;
+  }
+
+  private clearIdleDocCleanupTimer(): void {
+    if (this._idleDocCleanupTimer !== null) {
+      clearTimeout(this._idleDocCleanupTimer);
+      this._idleDocCleanupTimer = null;
+    }
+    this._heavyRendersSinceCleanup = 0;
+  }
+
+  private scheduleHeavyIdleDocCleanup(): void {
+    if (!this._currentDocIsHeavy || !this._pdfDoc) return;
+    this._heavyRendersSinceCleanup++;
+    if (this._heavyRendersSinceCleanup < 16) return;
+    if (this._idleDocCleanupTimer !== null) return;
+    const targetDoc = this._pdfDoc;
+    const run = () => {
+      this._idleDocCleanupTimer = null;
+      if (this._pdfDoc !== targetDoc || !this._currentDocIsHeavy) {
+        this._heavyRendersSinceCleanup = 0;
+        return;
+      }
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (
+        now < this.scrollingActiveUntil ||
+        this._activeRenderTasks.size > 0 ||
+        this._activeChunkTasks.size > 0
+      ) {
+        this._idleDocCleanupTimer = setTimeout(run, 2500);
+        return;
+      }
+      this._heavyRendersSinceCleanup = 0;
+      try {
+        if (typeof (targetDoc as any).cleanup === 'function') {
+          void Promise.resolve((targetDoc as any).cleanup()).catch(() => {});
+        }
+      } catch (_) {}
+    };
+    this._idleDocCleanupTimer = setTimeout(run, 2500);
+  }
+
+  private putBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V, maxEntries: number): void {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
   }
 
   private trimInactiveSessionCaches(session: CachedDocSession): void {
@@ -1909,6 +1960,7 @@ export class PDFEngine {
         rotation: totalRotation,
         canvas: offscreen
       });
+      this.scheduleHeavyIdleDocCleanup();
     };
 
     try {
@@ -2414,7 +2466,11 @@ export class PDFEngine {
     const key = this.textLayoutKey(pageIndex, rotationOverride);
     const cached = this._textLayoutCache.get(key);
     if (cached) {
-      if (!this.hasPendingFontsNowLoaded(cached)) return cached;
+      if (!this.hasPendingFontsNowLoaded(cached)) {
+        this._textLayoutCache.delete(key);
+        this._textLayoutCache.set(key, cached);
+        return cached;
+      }
       this._textLayoutCache.delete(key);
     }
 
@@ -2424,7 +2480,8 @@ export class PDFEngine {
     const userRot = rotationOverride ?? (store.pageRotations[pageIndex] || 0);
     const promise = extractPageTextLayout(this._pdfDoc, pageIndex, userRot)
       .then((layout) => {
-        this._textLayoutCache.set(key, layout);
+        const maxTextEntries = this._currentDocIsHeavy ? 16 : 48;
+        this.putBoundedMapEntry(this._textLayoutCache, key, layout, maxTextEntries);
         this._textLayoutInFlight.delete(key);
         return layout;
       })
@@ -2451,7 +2508,11 @@ export class PDFEngine {
     if (!this._pdfDoc) return [];
     const key = this.textLayoutKey(pageIndex, rotationOverride);
     const cached = this._linkCache.get(key);
-    if (cached) return cached;
+    if (cached) {
+      this._linkCache.delete(key);
+      this._linkCache.set(key, cached);
+      return cached;
+    }
 
     const doc = this._pdfDoc;
     const renderDocId = this._currentDocId;
@@ -2853,7 +2914,8 @@ export class PDFEngine {
         }
       } catch (_) {}
 
-      this._linkCache.set(key, links);
+      const maxLinkEntries = this._currentDocIsHeavy ? 24 : 64;
+      this.putBoundedMapEntry(this._linkCache, key, links, maxLinkEntries);
       return links;
     } catch (e) {
       console.warn(`Could not extract links for page ${pageIndex}:`, e);
@@ -2962,6 +3024,7 @@ export class PDFEngine {
     }
     this._activeChunkTasks.clear();
     this._activeChunkKeys.clear();
+    this.clearIdleDocCleanupTimer();
     this._pageCache.clear();
     this._renderedBitmaps.clear();
     if (this._pdfDoc) {

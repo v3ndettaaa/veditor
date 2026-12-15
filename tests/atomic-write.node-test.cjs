@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { writePdfAtomically } = require('../electron/atomic-write.cjs');
+const { writePdfAtomically, createAtomicPdfWriteStream } = require('../electron/atomic-write.cjs');
 
 test('failed PDF replacement leaves the original intact and cleans up the temporary file', async t => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'veditor-write-'));
@@ -33,5 +33,31 @@ test('a stale window cannot overwrite a newer PDF or rotate away its backup', as
   assert.equal(await fs.readFile(backup, 'utf8'), 'one');
   await writePdfAtomically(path, 'new', hash('two'));
   assert.equal(await fs.readFile(backup, 'utf8'), 'two');
+  assert.equal((await fs.readdir(dir)).length, 2);
+});
+
+test('chunked streaming atomic write computes SHA-256 revision, preserves backup, and rejects stale writes', async t => {
+  const { createHash } = require('node:crypto');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const dir = await fs.mkdtemp(join(tmpdir(), 'veditor-stream-write-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'huge.pdf');
+  const backup = join(dir, '.huge.pdf.veditor.bak');
+  await fs.writeFile(path, 'initial-content');
+
+  const stream = await createAtomicPdfWriteStream(path, hash('initial-content'));
+  await stream.writeChunk(Buffer.from('chunk-1-'));
+  await stream.writeChunk(new Uint8Array(Buffer.from('chunk-2')));
+  const result = await stream.commit();
+  assert.equal(result.ok, true);
+  assert.equal(result.revision, hash('chunk-1-chunk-2'));
+  assert.equal(await fs.readFile(path, 'utf8'), 'chunk-1-chunk-2');
+  assert.equal(await fs.readFile(backup, 'utf8'), 'initial-content');
+
+  const stale = await createAtomicPdfWriteStream(path, hash('initial-content'));
+  await stale.writeChunk(Buffer.from('should-fail'));
+  await assert.rejects(stale.commit(), /changed/);
+  assert.equal(await fs.readFile(path, 'utf8'), 'chunk-1-chunk-2');
+  assert.equal(await fs.readFile(backup, 'utf8'), 'initial-content');
   assert.equal((await fs.readdir(dir)).length, 2);
 });

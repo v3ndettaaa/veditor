@@ -4,7 +4,7 @@
  * Save As prompts for a new file/location.
  */
 
-import { PDFDocument, degrees } from 'pdf-lib';
+import { PDFDocument, ParseSpeeds, degrees } from 'pdf-lib';
 import { canonicalizeFilePath } from '../utils/path';
 import { store } from '../core/store';
 import { pdfEngine } from '../core/pdf-engine';
@@ -27,7 +27,7 @@ import { getElectronBridge, isDesktop } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
 import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
 import { pdfRevision, originalRevision, verifyOriginal, PdfConflict } from './pdf-revision';
-import { nativeSaveAsDialog, nativeWriteFile, nativeReadFile } from './native-fs';
+import { nativeSaveAsDialog, nativeWriteFile, nativeWriteFileWithRevision, nativeReadFile } from './native-fs';
 import { tr } from '../ui/i18n';
 
 interface SavedDocumentSnapshot {
@@ -208,9 +208,10 @@ export function flushPendingSessionSave(): Promise<void> {
 }
 
 function persistSessionInBackground(doc: any): void {
+  const isHugeNative = Boolean(doc?.nativeFilePath && doc?.fileData?.byteLength > 40 * 1024 * 1024);
   pendingSessionPersist = pendingSessionPersist
     .catch(() => {})
-    .then(() => saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true }))
+    .then(() => saveDocumentSession(doc, { includeBytes: !isHugeNative, rethrowOnError: true }))
     .catch((err) => {
       console.warn('Background session persist failed:', err);
       showToast(
@@ -255,7 +256,11 @@ async function bakeRotationsIntoBytes(
   baseBytes: Uint8Array,
   rotations: Record<number, number> = store.pageRotations
 ): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.load(baseBytes, { ignoreEncryption: true, updateMetadata: false });
+  const pdfDoc = await PDFDocument.load(baseBytes, {
+    ignoreEncryption: true,
+    updateMetadata: false,
+    parseSpeed: ParseSpeeds.Fastest
+  });
   const pdfPages = pdfDoc.getPages();
   let modified = false;
   for (let idx = 0; idx < pdfPages.length; idx++) {
@@ -267,7 +272,7 @@ async function bakeRotationsIntoBytes(
     }
   }
   if (!modified) return baseBytes;
-  return await pdfDoc.save({ useObjectStreams: false, updateFieldAppearances: false });
+  return await pdfDoc.save({ useObjectStreams: false, updateFieldAppearances: false, objectsPerTick: 2500 });
 }
 
 async function buildSavedBytes(opts?: Partial<PDFExportOptions>): Promise<Uint8Array> {
@@ -329,15 +334,20 @@ function reportConflict(): void {
   ), 'error');
 }
 
-async function writeOriginal(path: string, snapshot: DocumentSession, bytes: Uint8Array): Promise<boolean> {
+async function writeOriginal(
+  path: string,
+  snapshot: DocumentSession,
+  bytes: Uint8Array,
+  onProgress?: (fraction: number) => void
+): Promise<{ ok: boolean; revision?: string }> {
   const revision = await originalRevision(snapshot);
   // Recent Electron builds verify the original during atomic backup. Avoid
   // reading it across IPC again unless a failed write needs diagnosis.
   const checkedWrite = revision && getElectronBridge()?.verifiesPdfRevision;
   if (!checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
-  const ok = await nativeWriteFile(path, bytes, revision);
-  if (!ok && checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
-  return ok;
+  const res = await nativeWriteFileWithRevision(path, bytes, revision, onProgress);
+  if (!res.ok && checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
+  return res;
 }
 
 async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array, original?: DocumentSession): Promise<void> {
@@ -458,12 +468,12 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
     showSaveLoadingOverlay(
       doc.name,
       tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
-      82,
+      62,
       '2 / 2'
     );
     await yieldForPaint();
 
-    const revision = isLibraryManagedOnly ? undefined : await pdfRevision(diskBytes);
+    let revision: string | undefined;
     if (isLibraryManagedOnly) {
       await flushPendingSessionSave();
       await saveDocumentSession({
@@ -471,12 +481,21 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
         importedAnnotationIds: savedAnnotationIds(snapshot)
       }, { includeBytes: true, rethrowOnError: true });
     } else if (isDesktop() && desktopPath) {
-      const wrote = existingDestination
-        ? await writeOriginal(desktopPath, snapshot, diskBytes)
-        : await nativeWriteFile(desktopPath, diskBytes);
-      if (!wrote) {
+      const onWriteProgress = (fraction: number) => {
+        showSaveLoadingOverlay(
+          doc.name,
+          tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
+          62 + Math.round(fraction * 34),
+          '2 / 2'
+        );
+      };
+      const res = existingDestination
+        ? await writeOriginal(desktopPath, snapshot, diskBytes, onWriteProgress)
+        : await nativeWriteFileWithRevision(desktopPath, diskBytes, undefined, onWriteProgress);
+      if (!res.ok) {
         throw new Error(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'));
       }
+      revision = res.revision ?? (await pdfRevision(diskBytes));
       doc.nativeFilePath = desktopPath;
       doc.name = desktopPath.split(/[\\/]/).pop() || doc.name;
     } else if (browserHandle) {
@@ -485,9 +504,11 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
           await browserHandle.requestPermission(mode) !== 'granted') return false;
       await writeHandle(browserHandle, diskBytes, existingDestination ? snapshot : undefined);
       if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
+      revision = await pdfRevision(diskBytes);
     } else {
       const result = await pdfExporter.saveToFileWithResult(diskBytes, doc.name);
       if (result.cancelled) return false;
+      revision = await pdfRevision(diskBytes);
     }
     acceptSavedBytes(doc, snapshot, sessionBytes, revision);
     if (!isLibraryManagedOnly || doc.lastModifiedAt !== snapshot.lastModifiedAt) persistSessionInBackground(doc);

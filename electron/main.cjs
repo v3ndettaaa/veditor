@@ -2,7 +2,7 @@
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require('electron');
 const crypto = require('node:crypto');
-const { writePdfAtomically } = require('./atomic-write.cjs');
+const { writePdfAtomically, createAtomicPdfWriteStream } = require('./atomic-write.cjs');
 const { createAutoRecoverStore } = require('./autorecover-store.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -523,6 +523,8 @@ function registerIpcHandlers() {
     }
   });
 
+  const activeWriteStreams = new Map();
+
   ipcMain.handle('fs:write-file', async (_event, filePath, bytes, expectedRevision) => {
     if (typeof filePath !== 'string' || !filePath || !bytes) return false;
     try {
@@ -536,6 +538,53 @@ function registerIpcHandlers() {
       console.warn('fs:write-file failed:', err);
       return false;
     }
+  });
+
+  ipcMain.handle('fs:write-begin', async (_event, filePath, expectedRevision) => {
+    if (typeof filePath !== 'string' || !filePath) return { ok: false, error: 'Invalid path' };
+    try {
+      const stream = await createAtomicPdfWriteStream(filePath, expectedRevision || undefined);
+      const writeId = crypto.randomUUID();
+      activeWriteStreams.set(writeId, stream);
+      return { ok: true, writeId };
+    } catch (err) {
+      console.warn('fs:write-begin failed:', err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:write-chunk', async (_event, writeId, chunk) => {
+    const stream = typeof writeId === 'string' ? activeWriteStreams.get(writeId) : null;
+    if (!stream || !chunk) return false;
+    try {
+      await stream.writeChunk(chunk);
+      return true;
+    } catch (err) {
+      console.warn('fs:write-chunk failed:', err);
+      activeWriteStreams.delete(writeId);
+      await stream.abort().catch(() => {});
+      return false;
+    }
+  });
+
+  ipcMain.handle('fs:write-commit', async (_event, writeId) => {
+    const stream = typeof writeId === 'string' ? activeWriteStreams.get(writeId) : null;
+    if (!stream) return { ok: false, error: 'Unknown write session' };
+    activeWriteStreams.delete(writeId);
+    try {
+      return await stream.commit();
+    } catch (err) {
+      console.warn('fs:write-commit failed:', err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('fs:write-abort', async (_event, writeId) => {
+    const stream = typeof writeId === 'string' ? activeWriteStreams.get(writeId) : null;
+    if (!stream) return true;
+    activeWriteStreams.delete(writeId);
+    await stream.abort().catch(() => {});
+    return true;
   });
 
   ipcMain.handle('fs:read-dir', async (_event, dirPath) => {
@@ -998,6 +1047,12 @@ function createMainWindow() {
   win.on('maximize', () => {
     if (!win.isDestroyed()) {
       win.webContents.send('window:maximized-changed', true);
+    }
+  });
+
+  win.on('focus', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('window:focused');
     }
   });
 

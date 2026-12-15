@@ -15,6 +15,7 @@ import {
   PDFNumber,
   PDFPage,
   PDFString,
+  ParseSpeeds,
   StandardFonts,
   degrees,
 } from 'pdf-lib';
@@ -274,7 +275,11 @@ export class PDFExporter {
     const userRotations = options.pageRotations ?? store.getPageRotationsForDoc(doc.id);
 
     // Load original PDF using pdf-lib to preserve structure and metadata
-    const pdfDoc = await PDFDocument.load(doc.fileData, { ignoreEncryption: true, updateMetadata: false });
+    const pdfDoc = await PDFDocument.load(doc.fileData, {
+      ignoreEncryption: true,
+      updateMetadata: false,
+      parseSpeed: ParseSpeeds.Fastest
+    });
     const formsModified = applyFormValuesToPdfLibDoc(pdfDoc, doc.formValues, options.flatten);
     const fallbackBakedIds = new Set<string>();
     // A cached session can contain only part of the original PDF. Only replace
@@ -774,7 +779,8 @@ export class PDFExporter {
 
     const saveOpts = {
       useObjectStreams: false,
-      updateFieldAppearances: formsModified && !options.flatten
+      updateFieldAppearances: formsModified && !options.flatten,
+      objectsPerTick: 2500
     };
 
     // Copy selected pages into a fresh document. This is more reliable than

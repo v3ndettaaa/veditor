@@ -46,6 +46,10 @@ export interface ElectronBridge {
   pickDirectory(): Promise<string | null>;
   readFile(filePath: string): Promise<Uint8Array | null>;
   writeFile(filePath: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean>;
+  writeFileBegin?(filePath: string, expectedRevision?: string): Promise<{ ok: boolean; writeId?: string; error?: string }>;
+  writeFileChunk?(writeId: string, chunk: Uint8Array): Promise<boolean>;
+  writeFileCommit?(writeId: string): Promise<{ ok: boolean; revision?: string; error?: string }>;
+  writeFileAbort?(writeId: string): Promise<boolean>;
   readDir(dirPath: string): Promise<ElectronDirEntry[]>;
   buildFileTree(rootPath: string): Promise<ElectronFileNode | null>;
   renameFile(oldPath: string, newPath: string): Promise<boolean>;
@@ -61,6 +65,7 @@ export interface ElectronBridge {
   forceCloseWindow(): Promise<void>;
   onFullscreenChanged(callback: (isFullscreen: boolean) => void): () => void;
   onMaximizedChanged?(callback: (isMaximized: boolean) => void): () => void;
+  onWindowFocused?(callback: () => void): () => void;
   onOpenFilePath(callback: (filePath: string) => void): () => void;
   onCloseRequested(callback: () => Promise<boolean>): () => void;
   updaterCheckLatest?(timeoutMs?: number): Promise<{
