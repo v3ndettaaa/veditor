@@ -634,6 +634,11 @@ export interface DocumentSession {
   importedAnnotationIds?: string[];
   /** SHA-256 of the last PDF opened from or successfully written to disk. */
   diskRevision?: string;
+  /**
+   * Appended ISO 32000-1 incremental PDF update deltas stacked onto `fileData`
+   * in memory so large native files avoid full multi-hundred-MB reallocations.
+   */
+  incrementalDeltas?: Uint8Array[];
 }
 
 /**

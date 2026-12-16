@@ -652,6 +652,7 @@ export class PageOpsCommand implements Command {
       const liveDoc = store.activeDocument;
       if (!liveDoc || liveDoc.id !== targetDocId) return;
       liveDoc.fileData = restoredBytes;
+      liveDoc.incrementalDeltas = undefined;
       notifyPageStructureChanged(liveDoc);
       store.notify();
       history.scheduleMemoryEnforce();

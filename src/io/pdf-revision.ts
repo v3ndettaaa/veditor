@@ -9,7 +9,21 @@ export async function pdfRevision(bytes: Uint8Array): Promise<string> {
 
 export async function originalRevision(session: DocumentSession): Promise<string | undefined> {
   if (session.diskRevision) return session.diskRevision;
-  if (session.fileData?.length) return pdfRevision(session.fileData);
+  if (session.fileData?.length) {
+    if (session.incrementalDeltas?.length) {
+      let total = session.fileData.byteLength;
+      for (const d of session.incrementalDeltas) total += d.byteLength;
+      const merged = new Uint8Array(total);
+      merged.set(session.fileData, 0);
+      let off = session.fileData.byteLength;
+      for (const d of session.incrementalDeltas) {
+        merged.set(d, off);
+        off += d.byteLength;
+      }
+      return pdfRevision(merged);
+    }
+    return pdfRevision(session.fileData);
+  }
   return undefined;
 }
 

@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   writeFileChunk: (writeId, chunk) => ipcRenderer.invoke('fs:write-chunk', writeId, chunk),
   writeFileCommit: (writeId) => ipcRenderer.invoke('fs:write-commit', writeId),
   writeFileAbort: (writeId) => ipcRenderer.invoke('fs:write-abort', writeId),
+  writeFileIncremental: (sourcePath, destPath, deltaBytes, expectedRevision) =>
+    ipcRenderer.invoke('fs:write-incremental', sourcePath, destPath, deltaBytes, expectedRevision),
   readDir: (dirPath) => ipcRenderer.invoke('fs:read-dir', dirPath),
   buildFileTree: (rootPath) => ipcRenderer.invoke('fs:build-file-tree', rootPath),
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('fs:rename', oldPath, newPath),

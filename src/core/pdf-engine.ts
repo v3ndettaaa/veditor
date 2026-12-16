@@ -2710,7 +2710,13 @@ export class PDFEngine {
       }
 
       // --- LAYER 2: Raw PDF Page `/Annots` Dictionary Inspector via pdf-lib ---
-      if (store.activeDocument?.fileData) {
+      // Skip on heavy/large PDFs (>12 MiB) so scrolling never parses a massive PDF
+      // synchronously on the main thread just to look for legacy non-standard links.
+      if (
+        store.activeDocument?.fileData &&
+        !this._currentDocIsHeavy &&
+        store.activeDocument.fileData.byteLength <= 12 * 1024 * 1024
+      ) {
         try {
           const pdfLibDoc = await PDFDocument.load(store.activeDocument.fileData, {
             ignoreEncryption: true,

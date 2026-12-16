@@ -10,6 +10,7 @@
 
 import { offsetAnnotation } from '../annotations/selection';
 import { pdfExporter } from '../io/export-pdf';
+import { materializeDocumentBytes } from '../io/pdf-incremental';
 import { nativeSaveAsDialog, nativeWriteFile } from '../io/native-fs';
 import { history, PageOpsCommand } from './history';
 import { notebookController } from './notebook';
@@ -82,7 +83,7 @@ class PageActions {
   private async buildClipboard(doc: DocumentSession, indices: number[]): Promise<PageClipboard | null> {
     if (!doc.fileData) return null;
     try {
-      const result = await exportPdfPages(doc.fileData, indices);
+      const result = await exportPdfPages(materializeDocumentBytes(doc), indices);
       if (!result || result.pageCount === 0) return null;
       const first = result.pages[0];
       return {
@@ -355,7 +356,7 @@ class PageActions {
           pageIndices: list
         });
       } catch {
-        const fallback = await exportPdfPages(doc.fileData, list);
+        const fallback = await exportPdfPages(materializeDocumentBytes(doc), list);
         exportedBytes = fallback ? fallback.bytes : null;
       }
       if (!exportedBytes || exportedBytes.byteLength === 0) return false;

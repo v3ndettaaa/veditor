@@ -1099,8 +1099,79 @@ export function toOpaqueHighlighterColor(color: string): { opaqueColor: string; 
 }
 
 /**
- * Appends an upright rectangular chisel tap (strictly vertical/horizontal straight
- * edges, centered at `(x, y)` in positive CCW winding order) to a path.
+ * Fixed slanted chisel nib orientation (~22 deg from vertical, leaning top-right
+ * to bottom-left) inspired by Drawboard PDF, PDF Annotator, and physical Stabilo
+ * chisel-tip markers. Using a fixed-angle rigid nib swept along a smoothed spine
+ * produces crisp slanted caps, natural thin-vertical / full-horizontal strokes,
+ * and mathematically seamless corners with zero crookedness or miter kinks.
+ */
+const CHISEL_NIB_ANGLE_RAD = (22 * Math.PI) / 180;
+const CHISEL_MAJOR_X = Math.sin(CHISEL_NIB_ANGLE_RAD);
+const CHISEL_MAJOR_Y = -Math.cos(CHISEL_NIB_ANGLE_RAD);
+const CHISEL_MINOR_X = -CHISEL_MAJOR_Y;
+const CHISEL_MINOR_Y = CHISEL_MAJOR_X;
+
+export interface ChiselCorner {
+  x: number;
+  y: number;
+}
+
+/**
+ * Returns the 4 corners of the slanted chisel-tip nib rectangle centered at `(x, y)`.
+ * Major half-length is calibrated so horizontal strokes across text have exact
+ * visual height `baseWidth`, while minor half-thickness keeps vertical/diagonal
+ * strokes crisp and never collapsing to zero.
+ */
+export function getChiselNibCorners(
+  x: number,
+  y: number,
+  baseWidth: number
+): [ChiselCorner, ChiselCorner, ChiselCorner, ChiselCorner] {
+  const halfLen = Math.max(1, baseWidth * 0.52);
+  const halfThick = Math.max(0.9, baseWidth * 0.125);
+  const ax = CHISEL_MAJOR_X * halfLen;
+  const ay = CHISEL_MAJOR_Y * halfLen;
+  const bx = CHISEL_MINOR_X * halfThick;
+  const by = CHISEL_MINOR_Y * halfThick;
+  return [
+    { x: x + ax + bx, y: y + ay + by },
+    { x: x - ax + bx, y: y - ay + by },
+    { x: x - ax - bx, y: y - ay - by },
+    { x: x + ax - bx, y: y + ay - by }
+  ];
+}
+
+/** Computes the convex hull of a small point set (8 chisel corners -> 4..6 hull vertices). */
+function convexHullSmall(pts: ChiselCorner[]): ChiselCorner[] {
+  const sorted = pts.slice().sort((a, b) => (a.x !== b.x ? a.x - b.x : a.y - b.y));
+  const cross = (o: ChiselCorner, a: ChiselCorner, b: ChiselCorner) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  const lower: ChiselCorner[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const p = sorted[i];
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-6) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+
+  const upper: ChiselCorner[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-6) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * Appends a crisp slanted chisel-tip tap centered at `(x, y)` to a path.
  */
 export function addChiselTapToPath(
   path: CanvasPath,
@@ -1108,19 +1179,19 @@ export function addChiselTapToPath(
   y: number,
   baseWidth: number
 ): void {
-  const halfHeight = Math.max(1, baseWidth * 0.5);
-  const halfThick = Math.max(1.25, baseWidth * 0.14);
-  path.moveTo(x - halfThick, y - halfHeight);
-  path.lineTo(x + halfThick, y - halfHeight);
-  path.lineTo(x + halfThick, y + halfHeight);
-  path.lineTo(x - halfThick, y + halfHeight);
+  const corners = getChiselNibCorners(x, y, baseWidth);
+  path.moveTo(corners[0].x, corners[0].y);
+  path.lineTo(corners[1].x, corners[1].y);
+  path.lineTo(corners[2].x, corners[2].y);
+  path.lineTo(corners[3].x, corners[3].y);
   path.closePath();
 }
 
 /**
- * Appends a straight, rectangular segment quad from `(ax, ay)` to `(bx, by)` whose
- * start and end edges are strictly perpendicular to the stroke direction vector.
- * Supports variable `widthA` and `widthB` for smooth pressure-modulated strokes.
+ * Appends the exact convex-hull Minkowski sweep of the fixed-angle chisel nib
+ * from `(ax, ay)` with `widthA` to `(bx, by)` with `widthB`. Because the nib
+ * orientation is constant across consecutive segments, adjacent polygons share
+ * the exact nib footprint at every joint with zero cracks, kinks, or spikes.
  */
 export function addChiselSegmentToPath(
   path: CanvasPath,
@@ -1131,112 +1202,37 @@ export function addChiselSegmentToPath(
   widthA: number,
   widthB: number = widthA
 ): void {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const len = Math.hypot(dx, dy);
-  if (len < 1e-4) {
+  if (Math.hypot(bx - ax, by - ay) < 1e-4) {
     addChiselTapToPath(path, ax, ay, Math.max(widthA, widthB));
     return;
   }
-  const ux = dx / len;
-  const uy = dy / len;
-  // Unit normal perpendicular to stroke tangent (u · n === 0)
-  const nx = -uy;
-  const ny = ux;
-  const ra = Math.max(0.5, widthA * 0.5);
-  const rb = Math.max(0.5, widthB * 0.5);
-
-  path.moveTo(ax + nx * ra, ay + ny * ra);
-  path.lineTo(ax - nx * ra, ay - ny * ra);
-  path.lineTo(bx - nx * rb, by - ny * rb);
-  path.lineTo(bx + nx * rb, by + ny * rb);
+  const cA = getChiselNibCorners(ax, ay, widthA);
+  const cB = getChiselNibCorners(bx, by, widthB);
+  const hull = convexHullSmall([cA[0], cA[1], cA[2], cA[3], cB[0], cB[1], cB[2], cB[3]]);
+  if (hull.length < 3) return;
+  path.moveTo(hull[0].x, hull[0].y);
+  for (let i = 1; i < hull.length; i++) {
+    path.lineTo(hull[i].x, hull[i].y);
+  }
   path.closePath();
 }
 
 /**
- * Fills the small exterior corner wedge between consecutive perpendicular chisel
- * segments `A -> B -> C` using a miter-clamped join (or flat bevel on sharp
- * reversals) so curved paths never open notches at bends while stroke start/end
- * edges remain strictly perpendicular straight terminations.
+ * Compatibility helper retained for callers: with the fixed-angle Minkowski
+ * chisel sweep, consecutive segments share the exact nib polygon at vertex B
+ * so corners are already seamlessly fused without extra miter wedges.
  */
 export function addChiselJoinToPath(
-  path: CanvasPath,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cx: number,
-  cy: number,
-  widthB: number
+  _path: CanvasPath,
+  _ax: number,
+  _ay: number,
+  _bx: number,
+  _by: number,
+  _cx: number,
+  _cy: number,
+  _widthB: number
 ): void {
-  const d1x = bx - ax;
-  const d1y = by - ay;
-  const d2x = cx - bx;
-  const d2y = cy - by;
-  const len1 = Math.hypot(d1x, d1y);
-  const len2 = Math.hypot(d2x, d2y);
-  if (len1 < 1e-4 || len2 < 1e-4) return;
-
-  const u1x = d1x / len1;
-  const u1y = d1y / len1;
-  const u2x = d2x / len2;
-  const u2y = d2y / len2;
-
-  const cross = u1x * u2y - u1y * u2x;
-  const dot = u1x * u2x + u1y * u2y;
-  // Nearly collinear (< ~0.5 deg bend): no corner gap to bridge
-  if (Math.abs(cross) < 0.008 && dot > 0) return;
-
-  // Determine which side (+/- normal) opens on the exterior of the bend.
-  // For n = (-uy, ux): in Y-down coordinates a positive cross turns toward +n1/-n2? Check:
-  // A=(0,0)->B=(10,0)->C=(10,10): cross=+1, n1=(0,1), n2=(-1,0); outer gap is at (10+r, -r) = side=-1.
-  const r = Math.max(0.5, widthB * 0.5);
-  const n1x = -u1y;
-  const n1y = u1x;
-  const n2x = -u2y;
-  const n2y = u2x;
-  const side = cross > 0 ? -1 : 1;
-
-  const p1x = bx + side * n1x * r;
-  const p1y = by + side * n1y * r;
-  const p2x = bx + side * n2x * r;
-  const p2y = by + side * n2y * r;
-
-  const mx = side * (n1x + n2x);
-  const my = side * (n1y + n2y);
-  const mLen = Math.hypot(mx, my);
-  if (mLen > 1e-4) {
-    // cos(theta/2) = dot(unit miter, side * n1) = (mLen / 2)
-    const miterScale = 2 / mLen;
-    if (miterScale <= 1.8 && dot > -0.35) {
-      const mDist = r * miterScale;
-      const apexX = bx + (mx / mLen) * mDist;
-      const apexY = by + (my / mLen) * mDist;
-      path.moveTo(bx, by);
-      if (cross > 0) {
-        path.lineTo(p1x, p1y);
-        path.lineTo(apexX, apexY);
-        path.lineTo(p2x, p2y);
-      } else {
-        path.lineTo(p2x, p2y);
-        path.lineTo(apexX, apexY);
-        path.lineTo(p1x, p1y);
-      }
-      path.closePath();
-      return;
-    }
-  }
-
-  // Flat bevel wedge for tight hairpin turns (always clockwise, never rounded!)
-  path.moveTo(bx, by);
-  if (cross > 0) {
-    path.lineTo(p1x, p1y);
-    path.lineTo(p2x, p2y);
-  } else {
-    path.lineTo(p2x, p2y);
-    path.lineTo(p1x, p1y);
-  }
-  path.closePath();
+  // No extra wedge needed — shared fixed-angle nib polygon bridges every corner cleanly.
 }
 
 const DEFAULT_HIGHLIGHTER_WIDTH_CALC: WidthCalcFn = (
@@ -1282,7 +1278,7 @@ export function prepareHighlighterPoints(
   tipShape: 'chisel' | 'round' = 'round'
 ): StrokePoint[] {
   if (points.length <= 2) return [...points];
-  const minStep = tipShape === 'chisel' ? 2.0 : 0.65;
+  const minStep = tipShape === 'chisel' ? 1.6 : 0.65;
   const out: StrokePoint[] = [points[0]];
   for (let i = 1; i < points.length - 1; i++) {
     const prev = out[out.length - 1];
@@ -1300,7 +1296,41 @@ export function prepareHighlighterPoints(
       pressure: last.pressure ?? prev.pressure
     };
   }
-  return out;
+  if (tipShape !== 'chisel' || out.length < 3) {
+    return out;
+  }
+
+  // Endpoint-pinned Chaikin corner-cutting (2 passes) smooths stylus/mouse
+  // tremor into a fluid Drawboard/PDF-Annotator ribbon while keeping the exact
+  // start and end coordinates pinned.
+  let smoothed = out;
+  for (let pass = 0; pass < 2; pass++) {
+    if (smoothed.length < 3) break;
+    const next: StrokePoint[] = [smoothed[0]];
+    for (let i = 0; i < smoothed.length - 1; i++) {
+      const a = smoothed[i];
+      const b = smoothed[i + 1];
+      const pa = a.pressure ?? 0.5;
+      const pb = b.pressure ?? 0.5;
+      if (i > 0) {
+        next.push({
+          x: a.x * 0.75 + b.x * 0.25,
+          y: a.y * 0.75 + b.y * 0.25,
+          pressure: pa * 0.75 + pb * 0.25
+        });
+      }
+      if (i < smoothed.length - 2) {
+        next.push({
+          x: a.x * 0.25 + b.x * 0.75,
+          y: a.y * 0.25 + b.y * 0.75,
+          pressure: pa * 0.25 + pb * 0.75
+        });
+      }
+    }
+    next.push(smoothed[smoothed.length - 1]);
+    smoothed = next;
+  }
+  return smoothed;
 }
 
 /**
@@ -1529,13 +1559,18 @@ export class StreamingHighlighterRenderer {
         ? darkModeOverride
         : typeof document !== 'undefined' && Boolean(document.body?.classList?.contains('invert-pdf-document'));
     const paint = resolveHighlighterPaint(color, 0.3, { darkMode: isDark, blendMode });
-    const opaqueColor = paint.opaqueColor;
-    const alpha = paint.alpha;
-    if (this._appliedOpacityCanvas && this._appliedOpacityCanvas !== canvas) {
+    const hlRgbaColor = paint.rgbaColor;
+    // Keep canvas CSS opacity at 1 so `mix-blend-mode: multiply` / `screen` never
+    // degrades on GPU compositors (especially Windows WebView2/DirectComposition)
+    // and live text underneath stays 100% razor-sharp during the stroke, matching
+    // committed `.highlighter-canvas` compositing pixel-for-pixel.
+    if (this._appliedOpacityCanvas) {
       this._appliedOpacityCanvas.style.opacity = '';
+      this._appliedOpacityCanvas = null;
     }
-    canvas.style.opacity = String(alpha);
-    this._appliedOpacityCanvas = canvas;
+    if (canvas.style.opacity) {
+      canvas.style.opacity = '';
+    }
 
     const sameCanvas =
       this._lastCanvas === canvas &&
@@ -1597,10 +1632,10 @@ export class StreamingHighlighterRenderer {
       calcWidth
     );
     if (traced.mode === 'fill') {
-      ctx.fillStyle = opaqueColor;
+      ctx.fillStyle = hlRgbaColor;
       ctx.fill('nonzero');
     } else {
-      ctx.strokeStyle = opaqueColor;
+      ctx.strokeStyle = hlRgbaColor;
       ctx.lineWidth = traced.strokeWidth;
       ctx.stroke();
     }

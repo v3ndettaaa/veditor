@@ -191,6 +191,33 @@ export async function nativeWriteFileWithRevision(
   return { ok };
 }
 
+/**
+ * Zero-copy incremental disk commit: clones `sourcePath` on disk via OS CoW/copy
+ * and appends only the compact PDF delta + atomic rename in Electron main process.
+ * Returns `null` when unavailable (web/Tauri or older bridges) so callers fall back.
+ */
+export async function nativeWriteFileIncremental(
+  sourcePath: string,
+  destPath: string,
+  deltaBytes: Uint8Array,
+  expectedRevision?: string
+): Promise<NativeWriteResult | null> {
+  const electron = getElectronBridge();
+  if (!electron || typeof electron.writeFileIncremental !== 'function') {
+    return null;
+  }
+  try {
+    const res = await electron.writeFileIncremental(sourcePath, destPath, deltaBytes, expectedRevision);
+    if (!res?.ok) {
+      return { ok: false };
+    }
+    return { ok: true, revision: res.revision };
+  } catch (e) {
+    console.warn('Electron incremental write failed:', e);
+    return { ok: false };
+  }
+}
+
 export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean> {
   const electron = getElectronBridge();
   if (electron) {

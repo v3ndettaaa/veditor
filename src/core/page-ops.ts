@@ -14,6 +14,7 @@
  */
 
 import { PDFArray, PDFDocument, PDFName, PDFNumber } from 'pdf-lib';
+import { materializeDocumentBytes } from '../io/pdf-incremental';
 import {
   Annotation,
   DocumentSession,
@@ -543,6 +544,9 @@ export function capturePageSnapshot(
   rotations: Record<number, number>,
   opts?: { omitBytes?: boolean }
 ): PageSnapshot {
+  const materialized = !opts?.omitBytes && doc.incrementalDeltas?.length
+    ? materializeDocumentBytes(doc)
+    : doc.fileData;
   return {
     // Aliased, not copied: the document's bytes are only ever *replaced*
     // (`applyPageBytesResult`, `save.ts`, the notebook rebuild), never mutated
@@ -550,8 +554,8 @@ export function capturePageSnapshot(
     // the PDF.js worker — so nobody can detach or scribble on this one. Copying
     // here would cost a full document-sized allocation per snapshot, twice per
     // page op, for up to 150 undo levels.
-    bytes: !opts?.omitBytes ? doc.fileData : undefined,
-    byteLength: !opts?.omitBytes ? doc.fileData?.byteLength : undefined,
+    bytes: !opts?.omitBytes ? materialized : undefined,
+    byteLength: !opts?.omitBytes ? materialized?.byteLength : undefined,
     pages: doc.pages.map(p => ({ ...p })),
     pageCount: doc.pageCount,
     annotations: clone(doc.annotations ?? {}),
@@ -570,7 +574,10 @@ export function applyPageSnapshot(
   rotations: Record<number, number>,
   snapshot: PageSnapshot
 ): void {
-  if (snapshot.bytes !== undefined) doc.fileData = snapshot.bytes;
+  if (snapshot.bytes !== undefined) {
+    doc.fileData = snapshot.bytes;
+    doc.incrementalDeltas = undefined;
+  }
   doc.pages = snapshot.pages.map(p => ({ ...p }));
   doc.pageCount = snapshot.pageCount;
   doc.annotations = clone(snapshot.annotations);
@@ -620,6 +627,7 @@ export function applyPageBytesResult(
   map: PageIndexMap
 ): void {
   doc.fileData = result.bytes;
+  doc.incrementalDeltas = undefined;
   doc.pages = result.pages.map(p => ({ ...p }));
   doc.pageCount = result.pageCount;
   applyRecordMap(doc, rotations, map);

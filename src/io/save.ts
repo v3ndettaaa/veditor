@@ -9,8 +9,10 @@ import { canonicalizeFilePath } from '../utils/path';
 import { store } from '../core/store';
 import { pdfEngine } from '../core/pdf-engine';
 import { viewportManager } from '../core/viewport';
-import { pdfExporter } from './export-pdf';
+import { pdfExporter, loadUnicodeFont } from './export-pdf';
 import type { PDFExportOptions } from './export-pdf';
+import { buildNormalizedNativeAnnotationsMap, collectCompositeAnnotationsByPage, type PreRenderedCompositeStamp } from './pdf-export-shared';
+import { buildIncrementalPdfUpdate, materializeDocumentBytes } from './pdf-incremental';
 import { imageExporter } from './export-image';
 import { dataExporter } from './export-data';
 import { buildZipBlob } from './zip';
@@ -27,7 +29,13 @@ import { getElectronBridge, isDesktop } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
 import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
 import { pdfRevision, originalRevision, verifyOriginal, PdfConflict } from './pdf-revision';
-import { nativeSaveAsDialog, nativeWriteFile, nativeWriteFileWithRevision, nativeReadFile } from './native-fs';
+import {
+  nativeSaveAsDialog,
+  nativeWriteFile,
+  nativeWriteFileIncremental,
+  nativeWriteFileWithRevision,
+  nativeReadFile,
+} from './native-fs';
 import { tr } from '../ui/i18n';
 
 interface SavedDocumentSnapshot {
@@ -41,6 +49,7 @@ interface SavedDocumentSnapshot {
   notebook?: NotebookSpec;
   name: string;
   fileData: Uint8Array;
+  incrementalDeltas?: Uint8Array[];
   lastSavedAt: number;
 }
 
@@ -67,6 +76,7 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
   if (!doc || doc.readOnly || !doc.fileData) return;
   discardedDocIds.delete(doc.id);
   const cleanTimestamp = doc.lastSavedAt ?? doc.createdAt ?? Date.now();
+  const isHeavyNative = doc.nativeFilePath && (doc.fileData?.byteLength ?? 0) > 10 * 1024 * 1024;
   savedSnapshots.set(doc.id, {
     diskRevision: doc.diskRevision,
     importedAnnotationIds: doc.importedAnnotationIds,
@@ -78,6 +88,7 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
     notebook: doc.notebook ? cloneSnapshotData(doc.notebook) : undefined,
     name: doc.name,
     fileData: doc.fileData,
+    incrementalDeltas: isHeavyNative ? doc.incrementalDeltas?.slice() : undefined,
     lastSavedAt: cleanTimestamp
   });
 }
@@ -131,6 +142,7 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
   doc.notebook = revertedNotebook;
   doc.name = snapshot.name;
   doc.fileData = snapshot.fileData;
+  doc.incrementalDeltas = snapshot.incrementalDeltas?.slice();
   doc.diskRevision = snapshot.diskRevision;
   doc.importedAnnotationIds = snapshot.importedAnnotationIds;
   doc.lastSavedAt = snapshot.lastSavedAt;
@@ -287,8 +299,84 @@ async function buildSavedBytes(opts?: Partial<PDFExportOptions>): Promise<Uint8A
     bakePageRotations: opts?.bakePageRotations ?? true,
     password: opts?.password,
     document: opts?.document,
-    pageRotations: opts?.pageRotations
+    pageRotations: opts?.pageRotations,
+    onProgress: opts?.onProgress,
   });
+}
+
+function mergeDeltaBytes(base: Uint8Array, deltas: readonly Uint8Array[] | undefined, newDelta: Uint8Array): Uint8Array {
+  let total = base.byteLength + newDelta.byteLength;
+  if (deltas) {
+    for (let i = 0; i < deltas.length; i++) total += deltas[i].byteLength;
+  }
+  const merged = new Uint8Array(total);
+  merged.set(base, 0);
+  let off = base.byteLength;
+  if (deltas) {
+    for (let i = 0; i < deltas.length; i++) {
+      merged.set(deltas[i], off);
+      off += deltas[i].byteLength;
+    }
+  }
+  merged.set(newDelta, off);
+  return merged;
+}
+
+async function tryBuildIncrementalDelta(
+  snapshot: DocumentSession,
+  rotations: Record<number, number>,
+  opts: {
+    previousAnnotations?: Record<number, Annotation[]>;
+    bakePageRotations: boolean;
+    dpi: 72 | 150 | 300 | 600;
+  }
+): Promise<{ deltaBytes: Uint8Array; newTotalBytes: number } | null> {
+  try {
+    if (!snapshot.fileData || snapshot.fileData.byteLength < 32) return null;
+    const fallbackIds = new Set<string>();
+    buildNormalizedNativeAnnotationsMap(snapshot.annotations, fallbackIds);
+    const pageIndices = Object.keys(snapshot.annotations)
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n >= 0 && n < snapshot.pageCount);
+    const compByPage = collectCompositeAnnotationsByPage(snapshot.annotations, pageIndices, fallbackIds);
+    const pagesNeedingStampRender: number[] = [];
+    for (const pIdx of pageIndices) {
+      const items = (compByPage[pIdx] || []).filter(
+        (a) => a.type !== 'latex' && !(a.type === 'link' && a.style === 'invisible')
+      );
+      if (items.length > 0) {
+        if (!opts.previousAnnotations) {
+          pagesNeedingStampRender.push(pIdx);
+        } else if (JSON.stringify(snapshot.annotations[pIdx] ?? []) !== JSON.stringify(opts.previousAnnotations[pIdx] ?? [])) {
+          pagesNeedingStampRender.push(pIdx);
+        }
+      }
+    }
+    let preRenderedComposites: Map<number, PreRenderedCompositeStamp> | undefined;
+    if (pagesNeedingStampRender.length > 0) {
+      preRenderedComposites = await pdfExporter.preRenderCompositeStampsForPages(
+        snapshot,
+        snapshot.annotations,
+        pagesNeedingStampRender,
+        rotations,
+        opts.bakePageRotations,
+        opts.dpi
+      );
+    }
+    return await buildIncrementalPdfUpdate({
+      document: snapshot,
+      previousAnnotations: opts.previousAnnotations,
+      pageRotations: rotations,
+      bakePageRotations: opts.bakePageRotations,
+      dpi: opts.dpi,
+      embedCompositeAnnotations: true,
+      preRenderedComposites,
+      loadUnicodeFont,
+    });
+  } catch (err) {
+    console.warn('Incremental PDF update skipped; falling back to full save:', err);
+    return null;
+  }
 }
 
 async function refreshEngineFromSavedBytes(docId: string, bytes: Uint8Array): Promise<void> {
@@ -320,10 +408,45 @@ function savedAnnotationIds(snapshot: DocumentSession): string[] {
 function acceptSavedBytes(doc: DocumentSession, snapshot: DocumentSession, bytes: Uint8Array, revision?: string): void {
   doc.diskRevision = revision;
   doc.fileData = bytes;
+  doc.incrementalDeltas = undefined;
   doc.importedAnnotationIds = savedAnnotationIds(snapshot);
   doc.lastSavedAt = snapshot.lastModifiedAt;
   captureSavedSnapshot({ ...snapshot, diskRevision: revision, name: doc.name, fileData: bytes,
-    importedAnnotationIds: doc.importedAnnotationIds, lastSavedAt: doc.lastSavedAt });
+    incrementalDeltas: undefined, importedAnnotationIds: doc.importedAnnotationIds, lastSavedAt: doc.lastSavedAt });
+  void autoRecover.deleteSnapshot(doc.id);
+}
+
+function acceptIncrementalSave(
+  doc: DocumentSession,
+  snapshot: DocumentSession,
+  deltaBytes: Uint8Array,
+  revision?: string
+): void {
+  doc.diskRevision = revision;
+  doc.importedAnnotationIds = savedAnnotationIds(snapshot);
+  doc.lastSavedAt = snapshot.lastModifiedAt;
+  if (doc.fileData) {
+    const isHeavy = Boolean(doc.nativeFilePath && doc.fileData.byteLength > 10 * 1024 * 1024);
+    if (isHeavy) {
+      if (deltaBytes.byteLength > 0) {
+        doc.incrementalDeltas = [...(doc.incrementalDeltas ?? []), deltaBytes];
+      }
+    } else {
+      if (deltaBytes.byteLength > 0 || (doc.incrementalDeltas && doc.incrementalDeltas.length > 0)) {
+        doc.fileData = mergeDeltaBytes(doc.fileData, doc.incrementalDeltas, deltaBytes);
+      }
+      doc.incrementalDeltas = undefined;
+    }
+  }
+  captureSavedSnapshot({
+    ...snapshot,
+    diskRevision: revision,
+    name: doc.name,
+    fileData: doc.fileData!,
+    incrementalDeltas: doc.incrementalDeltas?.slice(),
+    importedAnnotationIds: doc.importedAnnotationIds,
+    lastSavedAt: doc.lastSavedAt,
+  });
   void autoRecover.deleteSnapshot(doc.id);
 }
 
@@ -350,10 +473,10 @@ async function writeOriginal(
   return res;
 }
 
-async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array, original?: DocumentSession): Promise<void> {
+async function writeHandle(handle: FileSystemFileHandle, data: Uint8Array | Blob, original?: DocumentSession): Promise<void> {
   const writable = await handle.createWritable();
   try {
-    await writable.write(bytes as Uint8Array<ArrayBuffer>);
+    await writable.write(data as any);
     // The browser stages data until close(). Recheck just before committing.
     if (original) {
       const current = await handle.getFile();
@@ -442,26 +565,109 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
       }
     }
 
+    const rotations = { ...store.getPageRotationsForDoc(doc.id) };
+    const snapshot = snapshotForExport(doc);
+    const hasRotations = hasUserPageRotations(rotations);
+    const canTryIncremental =
+      !isLibraryManagedOnly &&
+      !hasRotations &&
+      ((isDesktop() && Boolean(desktopPath) && Boolean(doc.nativeFilePath) && Boolean(getElectronBridge()?.writeFileIncremental)) ||
+        Boolean(browserHandle));
+
+    if (canTryIncremental) {
+      const incremental = await tryBuildIncrementalDelta(snapshot, rotations, {
+        previousAnnotations: savedSnapshots.get(doc.id)?.annotations,
+        bakePageRotations: false,
+        dpi: 150,
+      });
+
+      if (incremental) {
+        if (isDesktop() && desktopPath && doc.nativeFilePath) {
+          const expectedRev = existingDestination ? await originalRevision(snapshot) : undefined;
+          const checkedWrite = Boolean(expectedRev && getElectronBridge()?.verifiesPdfRevision);
+          if (existingDestination && !checkedWrite) {
+            await verifyOriginal(snapshot, await nativeReadFile(desktopPath));
+          }
+          showSaveLoadingOverlay(doc.name, tr('Writing changes to disk…', 'در حال ثبت سریع تغییرات روی دیسک…'), 78, '2 / 2');
+          const incRes = await nativeWriteFileIncremental(
+            doc.nativeFilePath,
+            desktopPath,
+            incremental.deltaBytes,
+            existingDestination ? expectedRev : undefined
+          );
+          if (incRes && !incRes.ok && existingDestination && checkedWrite) {
+            await verifyOriginal(snapshot, await nativeReadFile(desktopPath));
+          }
+          if (incRes?.ok) {
+            let finalRevision = incRes.revision;
+            if (!finalRevision) {
+              const full = mergeDeltaBytes(snapshot.fileData!, snapshot.incrementalDeltas, incremental.deltaBytes);
+              finalRevision = await pdfRevision(full);
+            }
+            doc.nativeFilePath = desktopPath;
+            doc.name = desktopPath.split(/[\\/]/).pop() || doc.name;
+            acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRevision);
+            persistSessionInBackground(doc);
+            showToast(tr('Saved', 'ذخیره شد'), 'success');
+            store.notify();
+            return true;
+          }
+        } else if (browserHandle) {
+          const mode = { mode: 'readwrite' };
+          if (
+            (await browserHandle.queryPermission(mode)) !== 'granted' &&
+            (await browserHandle.requestPermission(mode)) !== 'granted'
+          ) {
+            return false;
+          }
+          showSaveLoadingOverlay(doc.name, tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'), 78, '2 / 2');
+          const blob = new Blob(
+            [
+              snapshot.fileData! as Uint8Array<ArrayBuffer>,
+              ...(snapshot.incrementalDeltas ?? []).map((d) => d as Uint8Array<ArrayBuffer>),
+              incremental.deltaBytes as Uint8Array<ArrayBuffer>,
+            ],
+            { type: 'application/pdf' }
+          );
+          await writeHandle(browserHandle, blob, existingDestination ? snapshot : undefined);
+          if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
+          const merged = mergeDeltaBytes(snapshot.fileData!, snapshot.incrementalDeltas, incremental.deltaBytes);
+          const finalRev = await pdfRevision(merged);
+          acceptSavedBytes(doc, snapshot, merged, finalRev);
+          persistSessionInBackground(doc);
+          showToast(tr('Saved', 'ذخیره شد'), 'success');
+          store.notify();
+          return true;
+        }
+      }
+    }
+
     showSaveLoadingOverlay(
       doc.name,
       tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),
-      35,
+      18,
       '1 / 2'
     );
     await yieldForPaint();
 
-    // Build session bytes ONCE (un-flattened, un-rotated); if pages are rotated,
-    // apply /Rotate metadata in a fast ~5ms pass instead of rebuilding everything twice.
-    const rotations = { ...store.getPageRotationsForDoc(doc.id) };
-    const snapshot = snapshotForExport(doc);
+    // Full off-main-thread Web Worker serialization fallback (rotations, LaTeX, form values, library-only, encrypted/anomalous PDFs).
     const sessionBytes = await buildSavedBytes({
       document: snapshot,
       pageRotations: rotations,
       flatten: false,
       embedCompositeAnnotations: true,
-      bakePageRotations: false
+      bakePageRotations: false,
+      onProgress: (pct) => {
+        const mapped = 18 + Math.round((pct / 100) * 44);
+        showSaveLoadingOverlay(
+          doc.name,
+          tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),
+          mapped,
+          '1 / 2'
+        );
+      },
     });
-    const diskBytes = hasUserPageRotations(rotations)
+    const diskBytes = hasRotations
       ? await bakeRotationsIntoBytes(sessionBytes, rotations)
       : sessionBytes;
 
@@ -720,16 +926,70 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             return;
           }
 
+          const isPartialPageExport = Boolean(opts.pageRange || opts.pageIndices?.length);
+          const isSimpleEditablePdf =
+            !opts.flatten &&
+            !opts.password &&
+            !isPartialPageExport &&
+            !opts.darkMode &&
+            (!opts.readingTint || opts.readingTint === 'normal');
+
+          let chosenDesktopPath: string | undefined;
+          if (isDesktop()) {
+            const picked = await nativeSaveAsDialog(opts.filename);
+            if (!picked) {
+              resolve(false);
+              return;
+            }
+            if (canonicalizeFilePath(picked) === canonicalizeFilePath(doc.nativeFilePath)) {
+              throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
+            }
+            chosenDesktopPath = picked;
+          }
+
+          const snapshot = snapshotForExport(doc);
+          const rotations = { ...store.getPageRotationsForDoc(doc.id) };
+
+          // Fast ISO 32000-1 incremental CoW copy+append for editable Save As on desktop
+          if (
+            isSimpleEditablePdf &&
+            isDesktop() &&
+            chosenDesktopPath &&
+            doc.nativeFilePath &&
+            getElectronBridge()?.writeFileIncremental
+          ) {
+            const chosenName = chosenDesktopPath.split(/[\\/]/).pop() || opts.filename;
+            showSaveLoadingOverlay(chosenName, tr('Saving copy…', 'در حال ذخیره نسخه جدید…'), 72, '2 / 2');
+            const incremental = await tryBuildIncrementalDelta(snapshot, rotations, {
+              bakePageRotations: true,
+              dpi: opts.dpi,
+            });
+            if (incremental) {
+              const incRes = await nativeWriteFileIncremental(
+                doc.nativeFilePath,
+                chosenDesktopPath,
+                incremental.deltaBytes
+              );
+              if (incRes?.ok) {
+                showToast(tr(`Saved copy as ${chosenName}`, `نسخه جدید با نام ${chosenName} ذخیره شد`), 'success');
+                resolve(true);
+                return;
+              }
+            }
+          }
+
           showToast(tr('Preparing Save As…', 'در حال آماده‌سازی فایل…'), 'progress');
           showSaveLoadingOverlay(
             opts.filename,
             tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),
-            35,
+            14,
             '1 / 2'
           );
           await yieldForPaint();
+
           const diskBytes = await buildSavedBytes({
-            document: snapshotForExport(doc),
+            document: snapshot,
+            pageRotations: rotations,
             dpi: opts.dpi,
             flatten: opts.flatten,
             darkMode: opts.darkMode === true,
@@ -738,16 +998,51 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             pageIndices: opts.pageIndices,
             embedCompositeAnnotations: true,
             bakePageRotations: true,
-            password: opts.password
+            password: opts.password,
+            onProgress: (pct) => {
+              const mapped = 14 + Math.round((pct / 100) * 54);
+              showSaveLoadingOverlay(
+                opts.filename,
+                tr('Preparing PDF with annotations…', 'در حال آماده‌سازی و ذخیره PDF…'),
+                mapped,
+                '1 / 2'
+              );
+            },
           });
-          hideSaveLoadingOverlay();
-          const result = await writeExportedBytes(diskBytes, opts.filename, doc);
-          if (result.cancelled) {
-            resolve(false);
-            return;
+
+          let chosenName = opts.filename;
+          if (isDesktop()) {
+            const targetPath = chosenDesktopPath!;
+            chosenName = targetPath.split(/[\\/]/).pop() || opts.filename;
+            showSaveLoadingOverlay(
+              chosenName,
+              tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
+              72,
+              '2 / 2'
+            );
+            await yieldForPaint();
+            const writeRes = await nativeWriteFileWithRevision(targetPath, diskBytes, undefined, (fraction) => {
+              showSaveLoadingOverlay(
+                chosenName,
+                tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
+                72 + Math.round(fraction * 26),
+                '2 / 2'
+              );
+            });
+            if (!writeRes.ok) {
+              showToast(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
+              resolve(false);
+              return;
+            }
+          } else {
+            hideSaveLoadingOverlay();
+            const result = await writeExportedBytes(diskBytes, opts.filename, doc);
+            if (result.cancelled) {
+              resolve(false);
+              return;
+            }
+            chosenName = result.chosenName;
           }
-          const chosenName = result.chosenName;
-          const isPartialPageExport = Boolean(opts.pageRange || opts.pageIndices?.length);
 
           // Preserve the open document's original Library/file association when exporting a separate copy via Save As
           if (isPartialPageExport || opts.flatten || opts.darkMode || (opts.readingTint && opts.readingTint !== 'normal') || opts.password) {

@@ -1,7 +1,8 @@
-import { drawFormula, formulaMatrix, removeFormulaStreams } from '../core/pdf-formula';
+import { drawFormula, removeFormulaStreams } from '../core/pdf-formula';
 /**
  * PDF Export Engine powered by pdf-lib
- * Supports high-resolution annotation flattening and native vector/composite embedding.
+ * Supports high-resolution annotation flattening, native vector/composite embedding,
+ * and off-main-thread Web Worker serialization to keep the UI responsive at 60 FPS.
  */
 
 import {
@@ -9,17 +10,12 @@ import {
   PDFDict,
   PDFDocument,
   PDFFont,
-  PDFHexString,
   PDFName,
-  PDFNull,
   PDFNumber,
-  PDFPage,
   PDFString,
   ParseSpeeds,
-  StandardFonts,
   degrees,
 } from 'pdf-lib';
-import fontkit from '@pdf-lib/fontkit';
 import { store } from '../core/store';
 import {
   drawWithReadingTint,
@@ -29,7 +25,6 @@ import {
 } from '../core/reading-tint';
 import { pdfEngine } from '../core/pdf-engine';
 import { annotationEngine } from '../annotations/engine';
-import { normalizeLinkUrl } from '../annotations/tools/link';
 import { syncNativeInkAnnotations, stripNativeInkAnnotations } from '../core/native-ink';
 import { syncNativeAnnotations, stripImportedNativeAnnotations } from '../core/native-annotations';
 import { applyFormValuesToPdfLibDoc } from '../core/pdf-forms';
@@ -42,25 +37,27 @@ import {
   isolatePageContentStream,
   resolveSafeRasterScale,
   screenRectToPdfRect,
-  type PageBoxMetrics,
 } from '../core/pdf-flatten';
-import { latexToSelectableText } from '../core/latex-renderer';
-import type { Annotation, DocumentSession, LatexAnnotation, LinkAnnotation } from '../core/types';
+import {
+  applyVEditorCatalogState,
+  buildNormalizedNativeAnnotationsMap,
+  collectCompositeAnnotationsByPage,
+  computeCompositeHash,
+  embedPreRenderedCompositeStampOnPage,
+  embedSelectableLatexTextLayerWithFontBytes,
+  parseVEditorStateFromCatalog,
+  stripCompositeStampOnPage,
+  syncVEditorLinkAnnotations,
+  type PreRenderedCompositeStamp,
+} from './pdf-export-shared';
+import { materializeDocumentBytes } from './pdf-incremental';
+import type { PdfSaveWorkerRequest, PdfSaveWorkerResponse } from './pdf-save.worker';
+import type { Annotation, BoundingBox, DocumentSession, LatexAnnotation } from '../core/types';
 import unicodeFontUrl from '@fontsource/vazirmatn/files/vazirmatn-arabic-400-normal.woff?url';
 
 let cachedUnicodeFontBytes: Uint8Array | null = null;
 
-function computeCompositeHash(annotations: Annotation[], pageRot: number, dpi: number): string {
-  const payload = `${pageRot}|${dpi}|${JSON.stringify(annotations)}`;
-  let h = 0x811c9dc5;
-  for (let i = 0; i < payload.length; i++) {
-    h ^= payload.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return `comp1_${(h >>> 0).toString(36)}_${payload.length}`;
-}
-
-async function loadUnicodeFont(): Promise<Uint8Array> {
+export async function loadUnicodeFont(): Promise<Uint8Array> {
   if (cachedUnicodeFontBytes) return cachedUnicodeFontBytes;
   const response = await fetch(unicodeFontUrl);
   if (!response.ok) throw new Error('Could not load the bundled Unicode font');
@@ -68,133 +65,60 @@ async function loadUnicodeFont(): Promise<Uint8Array> {
   return cachedUnicodeFontBytes;
 }
 
-function isWinAnsiSafe(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c < 0x20 || c > 0x7e) return false;
-  }
-  return true;
-}
-
-function sanitizeToAscii(text: string): string {
-  let out = '';
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    out += c >= 0x20 && c <= 0x7e ? text[i] : ' ';
-  }
-  return out.replace(/\s{2,}/g, ' ').trim();
-}
-
-async function embedSelectableLatexTextLayer(
-  pdfDoc: PDFDocument,
-  pdfPage: PDFPage,
-  latexAnns: LatexAnnotation[],
-  metrics: PageBoxMetrics,
-  fontCache: { standard?: PDFFont; unicode?: PDFFont | null },
-  flattened: boolean
-): Promise<void> {
-  if (latexAnns.length === 0) return;
-
-  const ops: string[] = [];
-  let stdFontKey: PDFName | null = null;
-  let uniFontKey: PDFName | null = null;
-
-  const ensureStandardFont = async (): Promise<{ font: PDFFont; key: PDFName }> => {
-    if (!fontCache.standard) {
-      fontCache.standard = await pdfDoc.embedFont(StandardFonts.Helvetica);
+function annotationsNeedUnicodeFont(annotations: Record<number, Annotation[]>): boolean {
+  const checkStr = (s: unknown): boolean => {
+    if (typeof s !== 'string') return false;
+    for (let i = 0; i < s.length; i++) {
+      if (s.charCodeAt(i) > 0x7e) return true;
     }
-    if (!stdFontKey) {
-      stdFontKey = pdfPage.node.newFontDictionary('VEdLtxS', fontCache.standard.ref);
-    }
-    return { font: fontCache.standard, key: stdFontKey };
+    return false;
   };
-
-  const ensureUnicodeFont = async (): Promise<{ font: PDFFont; key: PDFName } | null> => {
-    if (fontCache.unicode === undefined) {
-      try {
-        const bytes = await loadUnicodeFont();
-        pdfDoc.registerFontkit(fontkit);
-        fontCache.unicode = await pdfDoc.embedFont(bytes, { subset: true });
-      } catch (_) {
-        fontCache.unicode = null;
+  for (const list of Object.values(annotations)) {
+    if (!Array.isArray(list)) continue;
+    for (const a of list as any[]) {
+      if (checkStr(a?.text) || checkStr(a?.contents) || checkStr(a?.latex) || checkStr(a?.label)) {
+        return true;
       }
-    }
-    if (!fontCache.unicode) return null;
-    if (!uniFontKey) {
-      uniFontKey = pdfPage.node.newFontDictionary('VEdLtxU', fontCache.unicode.ref);
-    }
-    return { font: fontCache.unicode, key: uniFontKey };
-  };
-
-  for (const ann of latexAnns) {
-    const rawText = latexToSelectableText(ann.latex);
-    if (!rawText) continue;
-
-    const b = ann.box;
-    if (!b || b.width <= 1 || b.height <= 1) continue;
-
-    let chosenFont: PDFFont;
-    let chosenKey: PDFName;
-    let textToEncode = rawText;
-
-    if (isWinAnsiSafe(rawText)) {
-      const std = await ensureStandardFont();
-      chosenFont = std.font;
-      chosenKey = std.key;
-    } else {
-      const uni = await ensureUnicodeFont();
-      if (uni) {
-        try {
-          uni.font.encodeText(rawText);
-          chosenFont = uni.font;
-          chosenKey = uni.key;
-        } catch (_) {
-          const std = await ensureStandardFont();
-          chosenFont = std.font;
-          chosenKey = std.key;
-          textToEncode = sanitizeToAscii(rawText);
+      if (Array.isArray(a?.items)) {
+        for (const it of a.items) {
+          if (checkStr(it?.text) || checkStr(it?.contents)) return true;
         }
-      } else {
-        const std = await ensureStandardFont();
-        chosenFont = std.font;
-        chosenKey = std.key;
-        textToEncode = sanitizeToAscii(rawText);
       }
     }
-
-    // Even when the bundled font lacks a glyph, ActualText carries the source.
-    if (!textToEncode) textToEncode = '?';
-
-    let encodedHex: string;
-    let naturalWidth: number;
-    const fontSize = Math.max(6, Math.min(48, b.height * 0.58));
-    try {
-      encodedHex = chosenFont.encodeText(textToEncode).toString();
-      naturalWidth = Math.max(1, chosenFont.widthOfTextAtSize(textToEncode, fontSize));
-    } catch (_) {
-      continue;
-    }
-
-    const targetWidth = Math.max(4, b.width * 0.94);
-    const hScalePct = targetWidth / naturalWidth * 100;
-    const actualText = PDFHexString.fromText(rawText);
-    ops.push([
-      'q', formulaMatrix(ann, metrics) + ' cm',
-      `/Span << /ActualText ${actualText} >> BDC`,
-      'BT', '3 Tr', `${chosenKey} ${fontSize.toFixed(2)} Tf`,
-      `${hScalePct.toFixed(5)} Tz`,
-      `1 0 0 1 ${(b.width * 0.03).toFixed(3)} ${(b.height * 0.26).toFixed(3)} Tm`,
-      `${encodedHex} Tj`, 'ET', 'EMC', 'Q', ''
-    ].join('\n'));
   }
+  return false;
+}
 
-  if (ops.length === 0) return;
+function yieldFrame(): Promise<void> {
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise((resolve) => {
+      const timeout = setTimeout(resolve, 64);
+      requestAnimationFrame(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+  }
+  return Promise.resolve();
+}
 
-  const stream = pdfDoc.context.flateStream(new TextEncoder().encode(ops.join('')), {
-    VEditorLatexText: PDFNumber.of(1),
-    VEditorFlattened: PDFNumber.of(flattened ? 1 : 0),
-  });
-  pdfPage.node.addContentStream(pdfDoc.context.register(stream));
+async function getPageScreenGeometry(
+  doc: DocumentSession,
+  pageIndex: number,
+  userRotationDeg: number,
+  bakePageRotations: boolean
+): Promise<{ screenWidth: number; screenHeight: number; pageRot: number }> {
+  const userRot = bakePageRotations ? (((userRotationDeg || 0) % 360) + 360) % 360 : 0;
+  const pageInfo = doc.pages?.[pageIndex];
+  const w = pageInfo?.originalWidth ?? pageInfo?.width ?? 612;
+  const h = pageInfo?.originalHeight ?? pageInfo?.height ?? 792;
+  const nativeRot = ((pageInfo?.rotation ?? 0) % 360 + 360) % 360;
+  const swap = userRot === 90 || userRot === 270;
+  return {
+    screenWidth: swap ? h : w,
+    screenHeight: swap ? w : h,
+    pageRot: (nativeRot + userRot) % 360,
+  };
 }
 
 /**
@@ -261,9 +185,114 @@ export interface PDFExportOptions {
   document?: DocumentSession;
   /** Optional explicit user page rotations map (defaults to `store.pageRotations`). */
   pageRotations?: Record<number, number>;
+  /** Optional progress callback invoked smoothly while pre-rendering & serializing in Web Worker. */
+  onProgress?: (percent: number, status?: string) => void;
 }
 
 export class PDFExporter {
+  /**
+   * Pre-renders tight-bounding-box Canvas2D PNG stamps for composite annotations
+   * (signatures, measurements, custom image stamps) on the main thread so both
+   * incremental updates and off-main-thread Web Workers can embed them cleanly.
+   */
+  public async preRenderCompositeStampsForPages(
+    doc: DocumentSession,
+    annotations: Record<number, Annotation[]>,
+    pageIndices: number[],
+    userRotations: Record<number, number>,
+    bakePageRotations: boolean,
+    dpi: 72 | 150 | 300 | 600 = 150
+  ): Promise<Map<number, PreRenderedCompositeStamp>> {
+    const out = new Map<number, PreRenderedCompositeStamp>();
+    if (typeof document === 'undefined' || pageIndices.length === 0) return out;
+    const fallbackBakedIds = new Set<string>();
+    buildNormalizedNativeAnnotationsMap(annotations, fallbackBakedIds);
+    const compositeByPage = collectCompositeAnnotationsByPage(annotations, pageIndices, fallbackBakedIds);
+
+    for (const i of pageIndices) {
+      const compositeAnns = (compositeByPage[i] || []).filter(
+        (a) => a.type !== 'latex' && !(a.type === 'link' && a.style === 'invisible')
+      );
+      if (compositeAnns.length === 0) continue;
+
+      const { screenWidth, screenHeight, pageRot } = await getPageScreenGeometry(
+        doc,
+        i,
+        userRotations[i] || 0,
+        bakePageRotations
+      );
+      const cropRect = computeUnionScreenBounds(compositeAnns, screenWidth, screenHeight);
+      if (!cropRect) continue;
+
+      const safeScale = resolveSafeRasterScale(cropRect.width, cropRect.height, (dpi || 150) / 72);
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = Math.max(1, Math.ceil(cropRect.width * safeScale));
+      offCanvas.height = Math.max(1, Math.ceil(cropRect.height * safeScale));
+      const ctx = offCanvas.getContext('2d');
+      if (!ctx) throw new Error('Cannot render composite annotations');
+      ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
+      ctx.save();
+      ctx.translate(-cropRect.x * safeScale, -cropRect.y * safeScale);
+      annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
+      ctx.restore();
+
+      const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
+      const pngBytes = await this.canvasToBytes(orientedCanvas, 'image/png');
+      const compHash = computeCompositeHash(compositeAnns, pageRot, dpi || 150);
+      out.set(i, { compHash, cropRect, pngBytes });
+      await yieldFrame();
+    }
+    return out;
+  }
+
+  private async runExportWorker(payload: PdfSaveWorkerRequest, onProgress?: (pct: number, status?: string) => void): Promise<Uint8Array> {
+    const worker = new Worker(new URL('./pdf-save.worker.ts', import.meta.url), { type: 'module' });
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        try {
+          worker.terminate();
+        } catch {
+          // Ignore
+        }
+      };
+      worker.onmessage = (ev: MessageEvent<PdfSaveWorkerResponse>) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'progress') {
+          onProgress?.(msg.percent, msg.status);
+        } else if (msg.type === 'done') {
+          settled = true;
+          cleanup();
+          resolve(msg.bytes);
+        } else if (msg.type === 'error') {
+          settled = true;
+          cleanup();
+          reject(new Error(msg.message || 'Worker PDF export failed'));
+        }
+      };
+      worker.onerror = (ev) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(ev?.message || 'PDF save worker crashed'));
+      };
+      // Transfer ONLY the pre-rendered temporary raster/composite buffers (zero-copy!),
+      // keeping `payload.fileBytes` intact so the live session never detaches.
+      const transfers: Transferable[] = [];
+      for (const item of payload.preRenderedTints ?? []) {
+        if (item.jpgBytes.buffer instanceof ArrayBuffer) transfers.push(item.jpgBytes.buffer);
+      }
+      for (const item of payload.preRenderedRasterRuns ?? []) {
+        if (item.pngBytes.buffer instanceof ArrayBuffer) transfers.push(item.pngBytes.buffer);
+      }
+      for (const item of payload.preRenderedComposites ?? []) {
+        if (item.pngBytes.buffer instanceof ArrayBuffer) transfers.push(item.pngBytes.buffer);
+      }
+      worker.postMessage(payload, transfers);
+    });
+  }
+
   /**
    * Exports document with annotations.
    */
@@ -272,28 +301,201 @@ export class PDFExporter {
     if (!doc || !doc.fileData) {
       throw new Error('No PDF document loaded to export');
     }
+    const baseBytes = materializeDocumentBytes(doc);
     const userRotations = options.pageRotations ?? store.getPageRotationsForDoc(doc.id);
+    const exportTint: ReadingTintMode = options.readingTint
+      ? normalizeReadingTint(options.readingTint)
+      : (options.darkMode ? 'oled-dark' : 'normal');
+    const bakeRotations = options.bakePageRotations !== false;
 
-    // Load original PDF using pdf-lib to preserve structure and metadata
-    const pdfDoc = await PDFDocument.load(doc.fileData, {
+    // Offload heavy pdf-lib parse + object sync + save to Web Worker when running in browser/Electron renderer
+    if (typeof Worker !== 'undefined') {
+      try {
+        const pageCount = doc.pageCount || doc.pages?.length || 0;
+        const selectedIndices = options.pageIndices?.length
+          ? [...new Set(options.pageIndices)].filter((i) => i >= 0 && i < pageCount).sort((a, b) => a - b)
+          : options.pageRange
+            ? Array.from(
+                { length: Math.max(0, options.pageRange.end - options.pageRange.start + 1) },
+                (_, offset) => options.pageRange!.start - 1 + offset
+              ).filter((i) => i >= 0 && i < pageCount)
+            : Array.from({ length: pageCount }, (_, i) => i);
+
+        const preRenderedTints: Array<{ pageIndex: number; jpgBytes: Uint8Array }> = [];
+        const preRenderedRasterRuns: Array<{
+          pageIndex: number;
+          runIndex: number;
+          cropRect: BoundingBox;
+          pngBytes: Uint8Array;
+        }> = [];
+        const preRenderedComposites: Array<{
+          pageIndex: number;
+          compHash: string;
+          cropRect: BoundingBox;
+          pngBytes: Uint8Array;
+        }> = [];
+
+        if (typeof document !== 'undefined' && pageCount > 0) {
+          if (exportTint !== 'normal') {
+            const desiredScale = (options.dpi || 150) / 72;
+            const isDarkTint = isDarkReadingTint(exportTint);
+            for (let idx = 0; idx < selectedIndices.length; idx++) {
+              const i = selectedIndices[idx];
+              const pageAnnotations = doc.annotations[i] || [];
+              const pageLatexAnns = pageAnnotations.filter((a): a is LatexAnnotation => a.type === 'latex');
+              const { screenWidth, screenHeight, pageRot } = await getPageScreenGeometry(
+                doc,
+                i,
+                userRotations[i] || 0,
+                bakeRotations
+              );
+              const safeScale = resolveSafeRasterScale(screenWidth, screenHeight, desiredScale);
+              const totalRotation = userRotations[i] || 0;
+
+              const rawCanvas = document.createElement('canvas');
+              const rendered = await pdfEngine.renderPageAtScale(i, rawCanvas, safeScale, totalRotation);
+              if (!rendered || !rawCanvas.width || !rawCanvas.height) {
+                throw new Error('Failed to render tinted PDF page');
+              }
+              const tintedCanvas = document.createElement('canvas');
+              tintedCanvas.width = rawCanvas.width;
+              tintedCanvas.height = rawCanvas.height;
+              const tintedCtx = tintedCanvas.getContext('2d');
+              if (!tintedCtx) throw new Error('Cannot create PDF tint canvas');
+              drawWithReadingTint(tintedCtx, rawCanvas, tintedCanvas.width, tintedCanvas.height, exportTint);
+
+              if (options.flatten && pageAnnotations.length > 0) {
+                annotationEngine.setDarkModeOverride(isDarkTint);
+                try {
+                  const formulaIds = new Set(pageLatexAnns.map((ann) => ann.id));
+                  annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, formulaIds, null, 'non-highlighter');
+                  tintedCtx.save();
+                  tintedCtx.globalCompositeOperation = isDarkTint ? 'screen' : 'multiply';
+                  annotationEngine.renderAnnotationsToCanvas(tintedCtx, i, safeScale, null, null, 'highlighter-only');
+                  tintedCtx.restore();
+                } finally {
+                  annotationEngine.setDarkModeOverride(null);
+                }
+              }
+
+              const orientedCanvas = orientCanvasForPdfPage(tintedCanvas, pageRot);
+              const jpgBytes = await this.canvasToBytes(orientedCanvas, 'image/jpeg', 0.92);
+              preRenderedTints.push({ pageIndex: i, jpgBytes });
+              options.onProgress?.(10 + Math.round(((idx + 1) / Math.max(1, selectedIndices.length)) * 12));
+              await yieldFrame();
+            }
+          } else if (options.flatten) {
+            const desiredScale = (options.dpi || 150) / 72;
+            for (const i of selectedIndices) {
+              const pageAnnotations = doc.annotations[i] || [];
+              if (pageAnnotations.length === 0) continue;
+              const runs: Array<{ kind: 'vector' | 'raster' | 'latex'; items: Annotation[] }> = [];
+              for (const ann of pageAnnotations) {
+                if (ann.type === 'link' && ann.style === 'invisible') continue;
+                const kind = ann.type === 'latex' ? 'latex' : canVectorFlattenAnnotation(ann) ? 'vector' : 'raster';
+                const prev = runs[runs.length - 1];
+                if (prev && prev.kind === kind) prev.items.push(ann);
+                else runs.push({ kind, items: [ann] });
+              }
+              if (!runs.some((r) => r.kind === 'raster')) continue;
+              const { screenWidth, screenHeight, pageRot } = await getPageScreenGeometry(
+                doc,
+                i,
+                userRotations[i] || 0,
+                bakeRotations
+              );
+              for (let rIdx = 0; rIdx < runs.length; rIdx++) {
+                const run = runs[rIdx];
+                if (run.kind !== 'raster') continue;
+                const cropRect = computeUnionScreenBounds(run.items, screenWidth, screenHeight);
+                if (!cropRect) continue;
+                const safeScale = resolveSafeRasterScale(cropRect.width, cropRect.height, desiredScale);
+                const offCanvas = document.createElement('canvas');
+                offCanvas.width = Math.max(1, Math.ceil(cropRect.width * safeScale));
+                offCanvas.height = Math.max(1, Math.ceil(cropRect.height * safeScale));
+                const ctx = offCanvas.getContext('2d');
+                if (!ctx) throw new Error('Cannot render flattened annotations');
+                ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
+                ctx.save();
+                ctx.translate(-cropRect.x * safeScale, -cropRect.y * safeScale);
+                annotationEngine.renderCommittedAnnotations(ctx, run.items, [], safeScale);
+                ctx.restore();
+                const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
+                const pngBytes = await this.canvasToBytes(orientedCanvas, 'image/png');
+                preRenderedRasterRuns.push({ pageIndex: i, runIndex: rIdx, cropRect, pngBytes });
+                await yieldFrame();
+              }
+            }
+          } else if (options.embedCompositeAnnotations !== false) {
+            const compMap = await this.preRenderCompositeStampsForPages(
+              doc,
+              doc.annotations,
+              selectedIndices,
+              userRotations,
+              bakeRotations,
+              options.dpi || 150
+            );
+            for (const [pageIndex, stamp] of compMap.entries()) {
+              preRenderedComposites.push({ pageIndex, ...stamp });
+            }
+          }
+        }
+
+        let unicodeFontBytes: Uint8Array | undefined;
+        if (annotationsNeedUnicodeFont(doc.annotations)) {
+          try {
+            unicodeFontBytes = await loadUnicodeFont();
+          } catch {
+            // Optional fallback when offline/test env lacks font asset
+          }
+        }
+
+        return await this.runExportWorker(
+          {
+            fileBytes: baseBytes,
+            annotations: doc.annotations,
+            userBookmarks: doc.userBookmarks ?? [],
+            formValues: doc.formValues ?? {},
+            importedAnnotationIds: doc.importedAnnotationIds ?? [],
+            userRotations,
+            options: {
+              flatten: options.flatten,
+              dpi: options.dpi,
+              bakePageRotations: bakeRotations,
+              embedCompositeAnnotations: options.embedCompositeAnnotations !== false,
+              isTintExport: exportTint !== 'normal',
+              password: options.password,
+              pageRange: options.pageRange,
+              pageIndices: options.pageIndices,
+            },
+            unicodeFontBytes,
+            preRenderedTints,
+            preRenderedRasterRuns,
+            preRenderedComposites,
+          },
+          options.onProgress
+        );
+      } catch (workerErr) {
+        console.warn('Worker export unavailable or failed; falling back to main-thread export:', workerErr);
+      }
+    }
+
+    // In-process fallback (Node/Vitest or environments where module Worker cannot spawn)
+    const pdfDoc = await PDFDocument.load(baseBytes, {
       ignoreEncryption: true,
       updateMetadata: false,
       parseSpeed: ParseSpeeds.Fastest
     });
     const formsModified = applyFormValuesToPdfLibDoc(pdfDoc, doc.formValues, options.flatten);
     const fallbackBakedIds = new Set<string>();
-    // A cached session can contain only part of the original PDF. Only replace
-    // or delete annotations that the editor actually loaded or is writing.
     const knownIds = new Set(doc.importedAnnotationIds);
     for (const list of Object.values(doc.annotations)) {
       for (const ann of list) knownIds.add(ann.id);
     }
 
-    // Recover editable items from a partial session before replacing its
-    // composite stamp and formula streams. Never resurrect explicit deletions.
     const annotations = { ...doc.annotations };
     if (pdfDoc.catalog.has(PDFName.of('VEditorState'))) {
-      const previous = pdfEngine.parseVEditorStateFromDoc(pdfDoc);
+      const previous = parseVEditorStateFromCatalog(pdfDoc.catalog, pdfDoc.context);
       for (const { pageIndex, annotation } of previous.compositeAnnotations) {
         if (knownIds.has(annotation.id)) continue;
         annotations[pageIndex] = [...(annotations[pageIndex] ?? []), annotation];
@@ -314,49 +516,7 @@ export class PDFExporter {
 
     // Bidirectionally sync Veditor pen/highlighter vector ink into native PDF /Ink dicts
     if (!options.flatten) {
-      const normalizedAnnotations: Record<number, any[]> = {};
-      for (const [pageKey, list] of Object.entries(annotations)) {
-        const pageIdx = Number(pageKey);
-        if (!Array.isArray(list)) continue;
-        normalizedAnnotations[pageIdx] = list
-          .filter((a) => {
-            if (a.type === 'latex') {
-              return false;
-            }
-            if (a.type === 'stamp' && a.stampType === 'custom') {
-              fallbackBakedIds.add(a.id);
-              return false;
-            }
-            if (
-              a.type === 'sticky-note' &&
-              Array.isArray(a.items) &&
-              a.items.some((it: any) =>
-                it?.type === 'stamp' ||
-                it?.type === 'signature' ||
-                it?.type === 'text' ||
-                it?.type === 'ellipse' ||
-                it?.type === 'arrow' ||
-                it?.type === 'measure-distance' ||
-                it?.type === 'measure-angle' ||
-                it?.type === 'measure-area' ||
-                Boolean(it?.rotation) ||
-                it?.strokeStyle === 'dashed' ||
-                it?.strokeStyle === 'dotted' ||
-                (it?.type === 'highlighter' && Array.isArray(it?.quadPoints))
-              )
-            ) {
-              fallbackBakedIds.add(a.id);
-              return false;
-            }
-            return true;
-          })
-          .map((a) => {
-            if (a.type === 'highlighter' && 'quadPoints' in a && Array.isArray(a.quadPoints) && a.quadPoints.length > 0) {
-              return { ...a, points: [], blendMode: a.blendMode || 'multiply' };
-            }
-            return a;
-          });
-      }
+      const normalizedAnnotations = buildNormalizedNativeAnnotationsMap(annotations, fallbackBakedIds);
 
       try {
         await syncNativeAnnotations(pdfDoc, normalizedAnnotations, loadUnicodeFont, knownIds);
@@ -388,24 +548,7 @@ export class PDFExporter {
         : pages.map((_, index) => index);
 
     // Collect composite annotations per page for lossless round-trip restoration
-    const compositeStateByPage: Record<number, any[]> = {};
-    for (const i of selectedIndices) {
-      const pageAnns = annotations[i] || [];
-      const comp = pageAnns.filter(
-        (a) =>
-          a.type === 'signature' ||
-          a.type === 'latex' ||
-          a.type === 'measure-distance' ||
-          a.type === 'measure-angle' ||
-          a.type === 'measure-area' ||
-          a.type === 'link' ||
-          (a.type === 'stamp' && a.stampType === 'custom') ||
-          fallbackBakedIds.has(a.id)
-      );
-      if (comp.length > 0) {
-        compositeStateByPage[i] = comp;
-      }
-    }
+    const compositeStateByPage = collectCompositeAnnotationsByPage(annotations, selectedIndices, fallbackBakedIds);
 
     const latexFontCache: { standard?: PDFFont; unicode?: PDFFont | null } = {};
 
@@ -465,7 +608,7 @@ export class PDFExporter {
             for (const ann of pageLatexAnns) {
               await drawFormula(pdfDoc, pdfPage, ann, metrics, true);
             }
-            await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten);
+            await embedSelectableLatexTextLayerWithFontBytes(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten, loadUnicodeFont);
           }
           continue;
         }
@@ -530,7 +673,7 @@ export class PDFExporter {
           }
         }
         if (pageLatexAnns.length > 0) {
-          await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten);
+          await embedSelectableLatexTextLayerWithFontBytes(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten, loadUnicodeFont);
         }
         continue;
       }
@@ -543,7 +686,7 @@ export class PDFExporter {
         if (options.embedCompositeAnnotations !== false) {
           for (const ann of pageLatexAnns) await drawFormula(pdfDoc, pdfPage, ann, metrics, false);
         }
-        await embedSelectableLatexTextLayer(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten);
+        await embedSelectableLatexTextLayerWithFontBytes(pdfDoc, pdfPage, pageLatexAnns, metrics, latexFontCache, options.flatten, loadUnicodeFont);
       }
 
       if (options.embedCompositeAnnotations !== false) {
@@ -556,27 +699,21 @@ export class PDFExporter {
         const existingAnnots = pdfPage.node.Annots();
         let existingCompRef: any = null;
         let existingCompHash: string | undefined;
-        const keptAnnots: any[] = [];
-        let hadExistingComposite = false;
 
         if (existingAnnots instanceof PDFArray) {
           for (let k = 0; k < existingAnnots.size(); k++) {
             const rawItem = existingAnnots.get(k);
             const d = pdfDoc.context.lookup(rawItem);
             if (d instanceof PDFDict && d.lookupMaybe(PDFName.of('VEditorComposite'), PDFNumber)?.asNumber() === 1) {
-              hadExistingComposite = true;
               existingCompRef = rawItem;
               existingCompHash = d.lookupMaybe(PDFName.of('VEditorCompositeHash'), PDFString)?.decodeText();
-              continue;
+              break;
             }
-            keptAnnots.push(rawItem);
           }
         }
 
         if (compositeAnns.length === 0) {
-          if (hadExistingComposite) {
-            pdfPage.node.set(PDFName.of('Annots'), pdfDoc.context.obj(keptAnnots));
-          }
+          stripCompositeStampOnPage(pdfDoc, pdfPage);
           continue;
         }
 
@@ -604,178 +741,9 @@ export class PDFExporter {
 
         const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
         const pngBytes = await this.canvasToBytes(orientedCanvas, 'image/png');
-        const embeddedPng = await pdfDoc.embedPng(pngBytes);
-        const pdfRect = screenRectToPdfRect(cropRect, metrics);
-
-        const rect = [pdfRect.x, pdfRect.y, pdfRect.x + pdfRect.width, pdfRect.y + pdfRect.height];
-        const streamOps = `q\n${pdfRect.width.toFixed(4)} 0 0 ${pdfRect.height.toFixed(4)} ${pdfRect.x.toFixed(4)} ${pdfRect.y.toFixed(4)} cm\n/Im0 Do\nQ\n`;
-        const formStream = pdfDoc.context.flateStream(streamOps, {
-          Type: 'XObject',
-          Subtype: 'Form',
-          FormType: 1,
-          BBox: rect,
-          Matrix: [1, 0, 0, 1, 0, 0],
-          Resources: {
-            XObject: { Im0: embeddedPng.ref }
-          }
-        });
-        const formRef = pdfDoc.context.register(formStream);
-        const compDictEntries: Record<string, any> = {
-          Type: 'Annot',
-          Subtype: 'Stamp',
-          NM: PDFHexString.fromText(`veditor-composite-${i}`),
-          VEditorComposite: PDFNumber.of(1),
-          VEditorCompositeHash: PDFString.of(compHash),
-          // Print (4) + ReadOnly (64) = 68 so external viewers do not hijack text drag-selection
-          F: PDFNumber.of(68),
-          Rect: rect,
-          AP: { N: formRef }
-        };
-        const compDict = pdfDoc.context.obj(compDictEntries) as PDFDict;
-        const compRef = pdfDoc.context.register(compDict);
-        keptAnnots.push(compRef);
-        pdfPage.node.set(PDFName.of('Annots'), pdfDoc.context.obj(keptAnnots));
+        await embedPreRenderedCompositeStampOnPage(pdfDoc, pdfPage, i, compHash, cropRect, pngBytes, metrics);
       }
     }
-
-    const writeVEditorCatalogState = (targetDoc: PDFDocument, pageMapping?: number[]) => {
-      if (options.flatten) {
-        targetDoc.catalog.delete(PDFName.of('VEditorState'));
-        return;
-      }
-      const rawBookmarks = doc.userBookmarks || [];
-      const mappedBookmarks = pageMapping
-        ? rawBookmarks
-            .map((bm) => {
-              const newPageIdx = pageMapping.indexOf(bm.pageIndex);
-              return newPageIdx >= 0 ? { ...bm, pageIndex: newPageIdx } : null;
-            })
-            .filter((bm): bm is NonNullable<typeof bm> => bm !== null)
-        : rawBookmarks;
-
-      const mappedComposite: Record<number, any[]> = {};
-      if (pageMapping) {
-        pageMapping.forEach((origPageIdx, newPageIdx) => {
-          const list = compositeStateByPage[origPageIdx];
-          if (list && list.length > 0) {
-            mappedComposite[newPageIdx] = list.map(a => ({ ...a, pageIndex: newPageIdx }));
-          }
-        });
-      } else {
-        for (const [k, list] of Object.entries(compositeStateByPage)) {
-          if (list && list.length > 0) mappedComposite[Number(k)] = list;
-        }
-      }
-
-      const formValues = doc.formValues && Object.keys(doc.formValues).length > 0
-        ? doc.formValues
-        : undefined;
-
-      if (mappedBookmarks.length === 0 && Object.keys(mappedComposite).length === 0 && !formValues) {
-        targetDoc.catalog.delete(PDFName.of('VEditorState'));
-        return;
-      }
-
-      const statePayload = JSON.stringify({
-        version: 4,
-        userBookmarks: mappedBookmarks,
-        compositeAnnotations: mappedComposite,
-        ...(formValues ? { formValues } : {})
-      });
-      targetDoc.catalog.set(PDFName.of('VEditorState'), PDFHexString.fromText(statePayload));
-    };
-
-    const syncVEditorLinkAnnotations = (
-      targetDoc: PDFDocument,
-      targetPages: PDFPage[],
-      pageIndicesInTarget: number[]
-    ) => {
-      const targetIndexByOrig = new Map<number, number>();
-      pageIndicesInTarget.forEach((origIdx, newIdx) => {
-        targetIndexByOrig.set(origIdx, newIdx);
-      });
-
-      for (let tIdx = 0; tIdx < targetPages.length; tIdx++) {
-        const origIdx = pageIndicesInTarget[tIdx];
-        const targetPage = targetPages[tIdx];
-        const existingAnnots = targetPage.node.Annots();
-        const keptAnnots: any[] = [];
-        let strippedOld = false;
-
-        if (existingAnnots instanceof PDFArray) {
-          for (let k = 0; k < existingAnnots.size(); k++) {
-            const rawItem = existingAnnots.get(k);
-            const d = targetDoc.context.lookup(rawItem);
-            if (d instanceof PDFDict && d.lookupMaybe(PDFName.of('VEditorLink'), PDFNumber)?.asNumber() === 1) {
-              strippedOld = true;
-              continue;
-            }
-            keptAnnots.push(rawItem);
-          }
-        }
-
-        const linkAnns = (annotations[origIdx] || []).filter(
-          (a): a is LinkAnnotation => a.type === 'link'
-        );
-
-        if (linkAnns.length === 0) {
-          if (strippedOld) {
-            targetPage.node.set(PDFName.of('Annots'), targetDoc.context.obj(keptAnnots));
-          }
-          continue;
-        }
-
-        const metrics = getPageBoxMetrics(targetPage);
-        for (const linkAnn of linkAnns) {
-          const pdfRect = screenRectToPdfRect(linkAnn.box, metrics);
-          const rect = [pdfRect.x, pdfRect.y, pdfRect.x + pdfRect.width, pdfRect.y + pdfRect.height];
-
-          if (linkAnn.targetType === 'page' && typeof linkAnn.targetPageIndex === 'number') {
-            const mappedTargetIdx = targetIndexByOrig.get(linkAnn.targetPageIndex);
-            if (mappedTargetIdx === undefined) continue;
-            const destPage = targetPages[mappedTargetIdx];
-            if (!destPage) continue;
-            const destMetrics = getPageBoxMetrics(destPage);
-            const yRatio = Math.max(0, Math.min(1, linkAnn.targetOffsetYRatio ?? 0));
-            const destTopY = destMetrics.boxY + destMetrics.height * (1 - yRatio);
-            const linkRef = targetDoc.context.register(
-              targetDoc.context.obj({
-                Type: PDFName.of('Annot'),
-                Subtype: PDFName.of('Link'),
-                Rect: rect,
-                Border: [0, 0, 0],
-                F: PDFNumber.of(4),
-                VEditorLink: PDFNumber.of(1),
-                VEditorLinkId: PDFString.of(linkAnn.id),
-                Dest: [destPage.ref, PDFName.of('XYZ'), PDFNumber.of(0), PDFNumber.of(destTopY), PDFNull],
-              })
-            );
-            keptAnnots.push(linkRef);
-          } else if (linkAnn.targetType === 'url' && linkAnn.url) {
-            const validUrl = normalizeLinkUrl(linkAnn.url);
-            if (!validUrl) continue;
-            const linkRef = targetDoc.context.register(
-              targetDoc.context.obj({
-                Type: PDFName.of('Annot'),
-                Subtype: PDFName.of('Link'),
-                Rect: rect,
-                Border: [0, 0, 0],
-                F: PDFNumber.of(4),
-                VEditorLink: PDFNumber.of(1),
-                VEditorLinkId: PDFString.of(linkAnn.id),
-                A: targetDoc.context.obj({
-                  Type: PDFName.of('Action'),
-                  S: PDFName.of('URI'),
-                  URI: PDFString.of(validUrl),
-                }),
-              })
-            );
-            keptAnnots.push(linkRef);
-          }
-        }
-        targetPage.node.set(PDFName.of('Annots'), targetDoc.context.obj(keptAnnots));
-      }
-    };
 
     const saveOpts = {
       useObjectStreams: false,
@@ -790,16 +758,16 @@ export class PDFExporter {
       const selectedDocument = await PDFDocument.create();
       const copiedPages = await selectedDocument.copyPages(pdfDoc, selectedIndices);
       copiedPages.forEach(page => selectedDocument.addPage(page));
-      syncVEditorLinkAnnotations(selectedDocument, selectedDocument.getPages(), selectedIndices);
-      writeVEditorCatalogState(selectedDocument, selectedIndices);
+      syncVEditorLinkAnnotations(selectedDocument, selectedDocument.getPages(), selectedIndices, annotations);
+      applyVEditorCatalogState(selectedDocument.catalog, doc, compositeStateByPage, options.flatten, selectedIndices);
       if (options.password) {
         return encryptAndSavePdfDocument(selectedDocument, options.password);
       }
       return selectedDocument.save(saveOpts);
     }
 
-    syncVEditorLinkAnnotations(pdfDoc, pages, pages.map((_, idx) => idx));
-    writeVEditorCatalogState(pdfDoc);
+    syncVEditorLinkAnnotations(pdfDoc, pages, pages.map((_, idx) => idx), annotations);
+    applyVEditorCatalogState(pdfDoc.catalog, doc, compositeStateByPage, options.flatten);
     if (options.password) {
       return encryptAndSavePdfDocument(pdfDoc, options.password);
     }

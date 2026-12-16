@@ -2,7 +2,7 @@
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require('electron');
 const crypto = require('node:crypto');
-const { writePdfAtomically, createAtomicPdfWriteStream } = require('./atomic-write.cjs');
+const { writePdfAtomically, createAtomicPdfWriteStream, writePdfIncrementally } = require('./atomic-write.cjs');
 const { createAutoRecoverStore } = require('./autorecover-store.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -585,6 +585,18 @@ function registerIpcHandlers() {
     activeWriteStreams.delete(writeId);
     await stream.abort().catch(() => {});
     return true;
+  });
+
+  ipcMain.handle('fs:write-incremental', async (_event, sourcePath, destPath, deltaBytes, expectedRevision) => {
+    if (typeof sourcePath !== 'string' || !sourcePath || typeof destPath !== 'string' || !destPath) {
+      return { ok: false, error: 'Invalid path' };
+    }
+    try {
+      return await writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision || undefined);
+    } catch (err) {
+      console.warn('fs:write-incremental failed:', err);
+      return { ok: false, error: err?.message || String(err) };
+    }
   });
 
   ipcMain.handle('fs:read-dir', async (_event, dirPath) => {

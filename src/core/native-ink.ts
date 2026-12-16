@@ -10,6 +10,7 @@
  */
 
 import { pdfNib } from '../annotations/calligraphy';
+import { addChiselTapToPath, addChiselSegmentToPath, prepareHighlighterPoints } from '../annotations/ink-engine';
 import { PDFArray, PDFRef, PDFDocument, PDFHexString, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
 import type { PenAnnotation, HighlighterAnnotation, StrokePoint } from './types';
 
@@ -422,7 +423,48 @@ export function syncNativeInkAnnotations(
 
       // EMIT_ISO: Generate /AP /N FormXObject appearance stream
       let streamContent = `${capJoin}\n/GS gs\n${strokeWidth} w\n${r} ${g} ${b} RG\n`;
-      if(ann.type==='pen' && ann.penMode==='calligraphy'){
+      if (isChisel) {
+        const chiselPts = prepareHighlighterPoints(rawPoints, 'chisel');
+        const ops: string[] = [];
+        let openStart: [number, number] | null = null;
+        const chiselPathAdapter = {
+          moveTo(x: number, y: number) {
+            const [rx, ry] = screenToPdfPoint(x, y, pageWidth, pageHeight, rotation);
+            const px = boxX + rx;
+            const py = boxY + ry;
+            openStart = [px, py];
+            ops.push(`${px.toFixed(2)} ${py.toFixed(2)} m`);
+          },
+          lineTo(x: number, y: number) {
+            const [rx, ry] = screenToPdfPoint(x, y, pageWidth, pageHeight, rotation);
+            const px = boxX + rx;
+            const py = boxY + ry;
+            ops.push(`${px.toFixed(2)} ${py.toFixed(2)} l`);
+          },
+          closePath() {
+            ops.push('h');
+            openStart = null;
+          },
+        } as unknown as CanvasPath;
+
+        if (chiselPts.length === 1) {
+          addChiselTapToPath(chiselPathAdapter, chiselPts[0].x, chiselPts[0].y, strokeWidth);
+        } else {
+          for (let i = 0; i < chiselPts.length - 1; i++) {
+            addChiselSegmentToPath(
+              chiselPathAdapter,
+              chiselPts[i].x,
+              chiselPts[i].y,
+              chiselPts[i + 1].x,
+              chiselPts[i + 1].y,
+              strokeWidth,
+              strokeWidth
+            );
+          }
+        }
+        if (openStart) ops.push('h');
+        streamContent += `${r} ${g} ${b} rg\n${ops.join('\n')}\nf\n`;
+      } else if(ann.type==='pen' && ann.penMode==='calligraphy'){
         annotDict.set(PDFName.of('VEditorNib'),PDFString.of('calligraphy'));
         streamContent+=`${r} ${g} ${b} rg\n`+pdfNib(filteredPoints,strokeWidth,(x,y)=>{
           const [px,py]=screenToPdfPoint(x,y,pageWidth,pageHeight,rotation);

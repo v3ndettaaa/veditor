@@ -50,6 +50,12 @@ export interface ElectronBridge {
   writeFileChunk?(writeId: string, chunk: Uint8Array): Promise<boolean>;
   writeFileCommit?(writeId: string): Promise<{ ok: boolean; revision?: string; error?: string }>;
   writeFileAbort?(writeId: string): Promise<boolean>;
+  writeFileIncremental?(
+    sourcePath: string,
+    destPath: string,
+    deltaBytes: Uint8Array,
+    expectedRevision?: string
+  ): Promise<{ ok: boolean; revision?: string; error?: string }>;
   readDir(dirPath: string): Promise<ElectronDirEntry[]>;
   buildFileTree(rootPath: string): Promise<ElectronFileNode | null>;
   renameFile(oldPath: string, newPath: string): Promise<boolean>;

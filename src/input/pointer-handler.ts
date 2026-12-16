@@ -1756,7 +1756,9 @@ export class PointerHandler {
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
           const cv = this._pageScratchCanvas;
-          cv.classList.remove('is-highlighter-blending');
+          const stickyHlBlend =
+            mode === 'highlighter' && ((this._activeStickyStroke?.blendMode || 'multiply') !== 'source-over');
+          cv.classList.toggle('is-highlighter-blending', stickyHlBlend);
           const dpr = this.renderDpr();
           const rs = store.zoom * dpr;
           const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
