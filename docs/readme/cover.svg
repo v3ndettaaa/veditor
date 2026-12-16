@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="316" viewBox="0 0 1000 316" role="img" aria-labelledby="title">
+  <title id="title">veditor — PDF editor and digital notebook</title>
+  <defs>
+    <linearGradient id="ink" x2="1" y2=".34">
+      <stop stop-color="#10102b"/><stop offset=".56" stop-color="#232058"/><stop offset="1" stop-color="#5441c2"/>
+    </linearGradient>
+    <linearGradient id="body">
+      <stop stop-color="#312593"/><stop offset=".42" stop-color="#8074ff"/><stop offset=".65" stop-color="#5644e0"/><stop offset="1" stop-color="#33259c"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.2" fill="#d3d0ff" opacity=".22"/>
+    </pattern>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <path d="M0 18V0H18" fill="none" stroke="#bcc4e8" stroke-width="1.2"/>
+    </pattern>
+    <clipPath id="edge"><rect width="1000" height="316" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="1000" height="316" fill="url(#ink)"/>
+    <rect width="1000" height="316" fill="url(#dots)"/>
+    <g fill="none" stroke="#b0a6ff" opacity=".32">
+      <circle cx="781" cy="161" r="216"/><circle cx="781" cy="161" r="245"/><circle cx="781" cy="161" r="274"/>
+    </g>
+    <g font-family="Arial, Helvetica, sans-serif">
+      <text x="62" y="171" font-size="125" font-weight="700" letter-spacing="-7" fill="#fff">veditor</text>
+      <text x="69" y="234" fill="#e2dfff" font-size="29" letter-spacing=".3">PDF editor &amp; digital notebook</text>
+    </g>
+    <path d="M71 188Q185 178 294 186Q145 186 76 195Z" fill="#ffcd63"/>
+    <g transform="translate(611 50) rotate(-9 125 160)">
+      <rect x="-14" y="6" width="263" height="345" rx="18" fill="#131339" stroke="#9184ff" stroke-width="2"/>
+      <rect width="260" height="340" rx="15" fill="#fafaff"/>
+      <rect x="12" y="12" width="236" height="320" rx="8" fill="url(#grid)"/>
+      <path d="M38 55L181 51" stroke="#ffda6a" stroke-width="22"/>
+      <text x="42" y="60" font-family="Georgia,serif" font-style="italic" font-size="27" fill="#1d2057">f(x) = sin x</text>
+      <path d="M43 102v124M26 164h206m-6 -5 6 5-6 5M38 108l5-6 5 6" fill="none" stroke="#74769d" stroke-width="2"/>
+      <path d="M43 164C72 91 100 91 129 164S186 237 215 164" fill="none" stroke="#5441df" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="86" cy="109" r="6" fill="#ff9b32" stroke="white" stroke-width="2"/>
+      <path d="M93 104q32-24 63-9m-7-9 7 9-11 2" fill="none" stroke="#ff9b32" stroke-width="3" stroke-linecap="round"/>
+      <path d="M47 258q34-28 19-6t25-7q-13 16 12 7t35-4" fill="none" stroke="#5340cf" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(815 229) rotate(35)">
+      <path d="M-20-43L0 0l20-43-9-26h-22Z" fill="#ffc451" stroke="#30236b" stroke-width="2"/>
+      <path d="M0-3v-32" stroke="#37245d" stroke-width="2"/>
+      <circle cy="-36" r="5" fill="#37245d"/>
+      <rect x="-23" y="-266" width="46" height="211" rx="12" fill="url(#body)" stroke="#271d80" stroke-width="2"/>
+      <path d="M-22-64h44m-44-11h44m-44-142h44" stroke="#ffca58" stroke-width="5"/>
+      <path d="M8-225v72" stroke="#ffdf91" stroke-width="7" stroke-linecap="round"/>
+    </g>
+    <path d="M520 76q0 18-18 18 18 0 18 18 0-18 18-18-18 0-18-18M935 199q0 25-25 25 25 0 25 25 0-25 25-25-25 0-25-25" fill="#ffdd85"/>
+  </g>
+</svg>

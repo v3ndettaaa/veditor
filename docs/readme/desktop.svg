@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="194" height="60" viewBox="0 -4 194 60">
+  <title>Desktop</title>
+  <rect width="194" height="52" rx="14" fill="#5842d8"/>
+  <g fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(15 14)" d="M4 3h16q2 0 2 2v11H2V5q0-2 2-2M12 16v5m-5 0h10"/>
+    <path d="M169 18v13m-6-6 6 6 6-6m-12 11h12"/>
+  </g>
+  <text x="49" y="32" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold">Desktop</text>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="194" height="60" viewBox="0 -4 194 60">
+  <title>Chromium</title>
+  <rect width="194" height="52" rx="14" fill="#e6e4ff"/>
+  <g fill="none" stroke="#30246f" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(15 14)" d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 8h8M8.5 14l-4-7M15.5 14l-4 7"/>
+    <path d="M169 18v13m-6-6 6 6 6-6m-12 11h12"/>
+  </g>
+  <text x="49" y="32" fill="#30246f" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold">Chromium</text>
+</svg>
