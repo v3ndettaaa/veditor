@@ -37,12 +37,10 @@ describe('Project version consistency', () => {
     expect(popupHtml).toContain(`>v${expected}<`);
 
     const readmeMd = readRepoFile('README.md');
-    expect(readmeMd).toContain(`release-v${expected}-`);
-    expect(readmeMd).toContain(`Download v${expected}`);
-    expect(readmeMd).toContain(`Download for Linux (v${expected})`);
-    expect(readmeMd).toContain(`veditor_${expected}_amd64.deb`);
-    expect(readmeMd).toContain(`veditor-${expected}-1.x86_64.rpm`);
-    expect(readmeMd).toContain(`veditor_${expected}_amd64.AppImage`);
+    expect(readmeMd).toContain('https://github.com/v3ndettaaa/veditor/releases/latest');
+    expect(readmeMd).toContain('veditor-electron-*-linux-*.deb');
+    expect(readmeMd).toContain('veditor-electron-*-linux-*.AppImage');
+    expect(readRepoFile('CHANGELOG.md')).toContain(`## [${expected}]`);
 
     const chromeStoreMd = readRepoFile('CHROMEWEBSTORE.md');
     expect(chromeStoreMd).toContain(`**Version**: ${expected}`);

@@ -137,6 +137,8 @@ You can reassign or clear shortcuts in Settings. See the [keyboard reference](SH
 
 ## Development
 
+Read the [contributing guide](CONTRIBUTING.md) before committing changes. See the [changelog](CHANGELOG.md) for release notes in English and Persian.
+
 [![Release workflow](https://img.shields.io/github/actions/workflow/status/v3ndettaaa/veditor/release.yml?branch=main&style=flat-square&label=Release&color=5842d8)](https://github.com/v3ndettaaa/veditor/actions/workflows/release.yml)
 
 Use **Node.js 26** and npm for the full test suite. Start the development server at [localhost:3000](http://localhost:3000).

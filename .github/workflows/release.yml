@@ -35,6 +35,7 @@ jobs:
     outputs:
       version: ${{ steps.pkg_version.outputs.VERSION }}
       tag: ${{ steps.pkg_version.outputs.TAG }}
+      release_id: ${{ steps.pkg_version.outputs.RELEASE_ID }}
 
     steps:
       - name: Checkout repository
@@ -51,10 +52,15 @@ jobs:
           TAG="v${VERSION}"
           echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "TAG=${TAG}" >> "$GITHUB_OUTPUT"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Creating release $TAG..."
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "veditor $TAG" --notes "See the assets below to download and install veditor for Windows, macOS, Linux (Electron), Chrome & Firefox."
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          node scripts/release-notes.mjs > "$NOTES"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "veditor $TAG" --notes-file "$NOTES"
           fi
+          RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')
+          echo "RELEASE_ID=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
   build-electron-linux:
     needs: prepare-release
@@ -169,11 +175,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
           NO_STRIP: "true"
         with:
-          tagName: v__VERSION__
-          releaseName: 'veditor v__VERSION__'
-          releaseBody: 'See the assets below to download and install veditor for Windows, macOS, Linux, Chrome & Firefox.'
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: '--target aarch64-apple-darwin'
 
       - name: Build Tauri Desktop Application (Intel)
@@ -183,11 +185,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
           NO_STRIP: "true"
         with:
-          tagName: v__VERSION__
-          releaseName: 'veditor v__VERSION__'
-          releaseBody: 'See the assets below to download and install veditor for Windows, macOS, Linux, Chrome & Firefox.'
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: '--target x86_64-apple-darwin'
 
   build-tauri-windows:
@@ -219,11 +217,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
           NO_STRIP: "true"
         with:
-          tagName: v__VERSION__
-          releaseName: 'veditor v__VERSION__'
-          releaseBody: 'See the assets below to download and install veditor for Windows, macOS, Linux, Chrome & Firefox.'
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: ''
 
   package-extensions:

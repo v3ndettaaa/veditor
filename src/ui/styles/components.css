@@ -10299,6 +10299,8 @@ body.theme-light .print-tint-picker {
   inset-inline-end: 22px;
   z-index: 9400;
   width: min(356px, calc(100vw - 32px));
+  max-height: calc(100vh - 44px);
+  overflow-y: auto;
   padding: 15px 16px 12px;
   border-radius: 15px;
   border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 28%, var(--border-medium));
@@ -10310,7 +10312,7 @@ body.theme-light .print-tint-picker {
     0 20px 44px rgba(0, 0, 0, 0.34),
     0 4px 12px rgba(0, 0, 0, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  overflow: hidden;
+  overflow-x: hidden;
   opacity: 0;
   transform: translateY(16px) scale(0.97);
   transition:
@@ -10433,6 +10435,50 @@ body.theme-light .update-banner {
   line-height: 1.5;
   color: var(--text-secondary);
 }
+
+.update-notes {
+  margin: 12px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.update-notes summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 11px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: inherit;
+}
+
+.update-notes summary::-webkit-details-marker { display: none; }
+.update-notes summary:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.update-notes[open] summary svg { transform: rotate(180deg); }
+.update-notes :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .update-notes summary svg { transition: transform 180ms ease; }
+}
+
+.update-notes ul {
+  max-height: min(210px, 32vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 8px 12px 10px;
+  padding-inline-start: 28px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.update-notes li::marker { color: var(--accent); }
+.update-notes li + li { margin-top: 6px; }
 
 .update-banner-actions {
   display: flex;

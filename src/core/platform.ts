@@ -76,6 +76,7 @@ export interface ElectronBridge {
   onCloseRequested(callback: () => Promise<boolean>): () => void;
   updaterCheckLatest?(timeoutMs?: number): Promise<{
     tagName: string;
+    body?: string;
     name?: string;
     htmlUrl?: string;
     publishedAt?: string;

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  releaseNoteItems,
   normalizeVersion,
   compareSemver,
   shouldNotifyForUpdate,
@@ -88,6 +89,7 @@ describe('Update Checker & Offline Gate', () => {
         status: 200,
         json: async () => ({
           tag_name: 'v6.2.0',
+          body: '- Faster saves',
           name: 'veditor 6.2.0',
           html_url: 'https://github.com/v3ndettaaa/veditor/releases/tag/v6.2.0',
           published_at: '2026-12-01T00:00:00Z',
@@ -110,6 +112,7 @@ describe('Update Checker & Offline Gate', () => {
 
     expect(result.currentVersion).toBe('6.1.0');
     expect(result.latestVersion).toBe('6.2.0');
+    expect(result.releaseNotes).toBe('- Faster saves');
     expect(result.releaseName).toBe('veditor 6.2.0');
     expect(result.releaseUrl).toBe('https://github.com/v3ndettaaa/veditor/releases/tag/v6.2.0');
     expect(result.isUpdateAvailable).toBe(true);
@@ -149,5 +152,19 @@ describe('Update Checker & Offline Gate', () => {
         currentVersionOverride: '6.1.0'
       })
     ).rejects.toThrow(/timed out|Aborted/i);
+  });
+});
+
+describe('Update banner release notes', () => {
+  it('selects the translated list from GitHub release Markdown', () => {
+    const body = '- Faster saves\r\n<details>\r\n<summary>فارسی</summary>\r\n<div dir="rtl">\r\n- ذخیرهٔ سریع‌تر\r\n</div>\r\n</details>';
+    expect(releaseNoteItems(body, 'en')).toEqual(['Faster saves']);
+    expect(releaseNoteItems(body, 'fa')).toEqual(['ذخیرهٔ سریع‌تر']);
+  });
+
+  it('falls back to English and skips generic download instructions', () => {
+    expect(releaseNoteItems('- Faster saves', 'fa')).toEqual(['Faster saves']);
+    expect(releaseNoteItems(undefined, 'fa')).toEqual([]);
+    expect(releaseNoteItems('See the assets below to download and install veditor for Windows', 'en')).toEqual([]);
   });
 });

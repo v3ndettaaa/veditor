@@ -13,6 +13,7 @@ import {
   dismissUpdateVersion,
   getDismissedUpdateVersion,
   shouldNotifyForUpdate,
+  releaseNoteItems,
   type ReleaseCheckResult,
 } from '../../core/update-checker';
 import { autoUpdaterController, type UpdateProgressInfo } from '../../core/auto-updater';
@@ -84,7 +85,6 @@ export class UpdateNotificationController {
       });
 
       if (shouldShow) {
-        this._activeRelease = result;
         this.renderBanner(result);
       }
     } catch (_) {
@@ -93,7 +93,11 @@ export class UpdateNotificationController {
   }
 
   public renderBanner(release: ReleaseCheckResult): void {
+    const expanded = this._activeRelease?.latestVersion === release.latestVersion &&
+      document.querySelector<HTMLDetailsElement>('#veditor-update-banner details')?.open;
     this.dismissFromDom(false);
+    this._activeRelease = release;
+    const notes = releaseNoteItems(release.releaseNotes, store.appSettings.language);
 
     const card = document.createElement('aside');
     card.id = BANNER_ID;
@@ -119,6 +123,7 @@ export class UpdateNotificationController {
       const actionsEl = card.querySelector<HTMLElement>('.update-banner-actions');
       const descEl = card.querySelector<HTMLElement>('.update-banner-desc');
       if (!actionsEl || !descEl) return;
+      descEl.hidden = notes.length > 0;
       descEl.textContent = defaultDesc;
       actionsEl.innerHTML = `
         <button
@@ -148,6 +153,7 @@ export class UpdateNotificationController {
         return;
       }
 
+      descEl.hidden = false;
       if (info.state === 'restarting') {
         descEl.textContent =
           info.statusText ||
@@ -241,7 +247,7 @@ export class UpdateNotificationController {
         </span>
         <div class="update-banner-copy">
           <div class="update-banner-title">${tr('New Version Available', 'نسخه جدید منتشر شد')}</div>
-          <div class="update-banner-ver tabular-nums">
+          <div class="update-banner-ver tabular-nums" dir="ltr">
             <span class="update-ver-old">v${safeCurrent}</span>
             <span class="update-ver-arrow" aria-hidden="true">→</span>
             <span class="update-ver-new">v${safeLatest}</span>
@@ -258,7 +264,16 @@ export class UpdateNotificationController {
         </button>
       </div>
 
-      <p class="update-banner-desc">${defaultDesc}</p>
+      <p class="update-banner-desc" ${notes.length ? 'hidden' : ''}>${defaultDesc}</p>
+      ${notes.length ? `
+        <details class="update-notes" ${expanded ? 'open' : ''}>
+          <summary>
+            <span>${tr('What’s new', 'تغییرات این نسخه')}</span>
+            ${getIconSvg('chevronDown', 15, 2)}
+          </summary>
+          <ul tabindex="0">${notes.map(item => `<li dir="auto">${escapeHtml(item)}</li>`).join('')}</ul>
+        </details>
+      ` : ''}
 
       <div class="update-banner-actions">
         <button

@@ -750,6 +750,7 @@ function registerIpcHandlers() {
           if (data && typeof data.tag_name === 'string' && data.tag_name) {
             return {
               tagName: data.tag_name,
+              body: typeof data.body === 'string' ? data.body : undefined,
               name: typeof data.name === 'string' ? data.name : data.tag_name,
               htmlUrl: typeof data.html_url === 'string' ? data.html_url : undefined,
               publishedAt: typeof data.published_at === 'string' ? data.published_at : undefined,
