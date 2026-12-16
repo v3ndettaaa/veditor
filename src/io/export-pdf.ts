@@ -50,6 +50,7 @@ import {
   syncVEditorLinkAnnotations,
   type PreRenderedCompositeStamp,
 } from './pdf-export-shared';
+import { createSaveCheckpoint } from './save-scheduling';
 import { materializeDocumentBytes } from './pdf-incremental';
 import type { PdfSaveWorkerRequest, PdfSaveWorkerResponse } from './pdf-save.worker';
 import type { Annotation, BoundingBox, DocumentSession, LatexAnnotation } from '../core/types';
@@ -87,6 +88,24 @@ function annotationsNeedUnicodeFont(annotations: Record<number, Annotation[]>): 
     }
   }
   return false;
+}
+
+// Create one worker-owned buffer, including prior incremental saves. A normal
+// postMessage of the live buffer would synchronously clone the whole PDF.
+async function copyForWorker(parts: Uint8Array[]): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  const checkpoint = createSaveCheckpoint();
+  const chunkSize = 2 * 1024 * 1024;
+  let offset = 0;
+  for (const part of parts) {
+    for (let start = 0; start < part.byteLength; start += chunkSize) {
+      const chunk = part.subarray(start, start + chunkSize);
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+      await checkpoint();
+    }
+  }
+  return bytes;
 }
 
 function yieldFrame(): Promise<void> {
@@ -179,6 +198,8 @@ export interface PDFExportOptions {
    * bytes where `store.pageRotations` remains active on top of native rotation.
    */
   bakePageRotations?: boolean;
+  /** Optional disk version for in-place saves of rotated documents. */
+  onRotatedCopy?: (bytes: Uint8Array) => void;
   /** Optional user password to encrypt the exported PDF with RC4-128 security. */
   password?: string;
   /** Optional explicit document to export (defaults to `store.activeDocument`). */
@@ -245,7 +266,7 @@ export class PDFExporter {
     return out;
   }
 
-  private async runExportWorker(payload: PdfSaveWorkerRequest, onProgress?: (pct: number, status?: string) => void): Promise<Uint8Array> {
+  private async runExportWorker(payload: PdfSaveWorkerRequest, options: PDFExportOptions): Promise<Uint8Array> {
     const worker = new Worker(new URL('./pdf-save.worker.ts', import.meta.url), { type: 'module' });
     return await new Promise<Uint8Array>((resolve, reject) => {
       let settled = false;
@@ -260,10 +281,11 @@ export class PDFExporter {
         const msg = ev.data;
         if (!msg) return;
         if (msg.type === 'progress') {
-          onProgress?.(msg.percent, msg.status);
+          options.onProgress?.(msg.percent, msg.status);
         } else if (msg.type === 'done') {
           settled = true;
           cleanup();
+          if (msg.rotatedCopy) options.onRotatedCopy?.(msg.rotatedCopy);
           resolve(msg.bytes);
         } else if (msg.type === 'error') {
           settled = true;
@@ -277,9 +299,7 @@ export class PDFExporter {
         cleanup();
         reject(new Error(ev?.message || 'PDF save worker crashed'));
       };
-      // Transfer ONLY the pre-rendered temporary raster/composite buffers (zero-copy!),
-      // keeping `payload.fileBytes` intact so the live session never detaches.
-      const transfers: Transferable[] = [];
+      const transfers: Transferable[] = [payload.fileBytes.buffer as ArrayBuffer];
       for (const item of payload.preRenderedTints ?? []) {
         if (item.jpgBytes.buffer instanceof ArrayBuffer) transfers.push(item.jpgBytes.buffer);
       }
@@ -289,7 +309,12 @@ export class PDFExporter {
       for (const item of payload.preRenderedComposites ?? []) {
         if (item.pngBytes.buffer instanceof ArrayBuffer) transfers.push(item.pngBytes.buffer);
       }
-      worker.postMessage(payload, transfers);
+      try {
+        worker.postMessage(payload, transfers);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
   }
 
@@ -301,7 +326,7 @@ export class PDFExporter {
     if (!doc || !doc.fileData) {
       throw new Error('No PDF document loaded to export');
     }
-    const baseBytes = materializeDocumentBytes(doc);
+    const sourceParts = [doc.fileData, ...(doc.incrementalDeltas ?? [])];
     const userRotations = options.pageRotations ?? store.getPageRotationsForDoc(doc.id);
     const exportTint: ReadingTintMode = options.readingTint
       ? normalizeReadingTint(options.readingTint)
@@ -452,7 +477,7 @@ export class PDFExporter {
 
         return await this.runExportWorker(
           {
-            fileBytes: baseBytes,
+            fileBytes: await copyForWorker(sourceParts),
             annotations: doc.annotations,
             userBookmarks: doc.userBookmarks ?? [],
             formValues: doc.formValues ?? {},
@@ -462,6 +487,7 @@ export class PDFExporter {
               flatten: options.flatten,
               dpi: options.dpi,
               bakePageRotations: bakeRotations,
+              includeRotatedCopy: Boolean(options.onRotatedCopy),
               embedCompositeAnnotations: options.embedCompositeAnnotations !== false,
               isTintExport: exportTint !== 'normal',
               password: options.password,
@@ -473,7 +499,7 @@ export class PDFExporter {
             preRenderedRasterRuns,
             preRenderedComposites,
           },
-          options.onProgress
+          options
         );
       } catch (workerErr) {
         console.warn('Worker export unavailable or failed; falling back to main-thread export:', workerErr);
@@ -481,6 +507,7 @@ export class PDFExporter {
     }
 
     // In-process fallback (Node/Vitest or environments where module Worker cannot spawn)
+    const baseBytes = materializeDocumentBytes(doc);
     const pdfDoc = await PDFDocument.load(baseBytes, {
       ignoreEncryption: true,
       updateMetadata: false,

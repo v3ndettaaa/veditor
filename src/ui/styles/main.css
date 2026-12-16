@@ -6356,6 +6356,7 @@ body.theme-light .pdf-loading-stage {
   }
 
   .pdf-loading-overlay:not(.is-hidden) .pdf-loading-pen {
+    will-change: transform, opacity;
     animation: pdfPenGlide 2.6s linear infinite;
   }
 }

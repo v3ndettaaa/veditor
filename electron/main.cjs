@@ -649,6 +649,7 @@ function registerIpcHandlers() {
   ipcMain.handle('shell:reveal-path', async (_event, targetPath) => {
     if (typeof targetPath !== 'string' || !targetPath) return false;
     try {
+      await fsp.access(targetPath);
       shell.showItemInFolder(targetPath);
       return true;
     } catch (err) {

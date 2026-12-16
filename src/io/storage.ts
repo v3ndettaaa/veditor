@@ -24,7 +24,7 @@ type StoredSession = DocumentSession & { pdfBlob?: Blob };
 function storePdfBytes(session: DocumentSession, data: Uint8Array | Blob | undefined = session.fileData): StoredSession {
   const { incrementalDeltas: deltas, ...rest } = session;
   if (data instanceof Blob) return { ...rest, fileData: undefined, pdfBlob: data };
-  if (deltas && deltas.length > 0 && data) {
+  if (deltas && deltas.length > 0 && data?.byteLength) {
     const parts = [data as Uint8Array<ArrayBuffer>, ...deltas.map((d) => d as Uint8Array<ArrayBuffer>)];
     const pdfBlob = new Blob(parts, { type: 'application/pdf' });
     return { ...rest, fileData: undefined, pdfBlob };

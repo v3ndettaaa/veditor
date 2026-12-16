@@ -12,7 +12,7 @@ import { viewportManager } from '../core/viewport';
 import { pdfExporter, loadUnicodeFont } from './export-pdf';
 import type { PDFExportOptions } from './export-pdf';
 import { buildNormalizedNativeAnnotationsMap, collectCompositeAnnotationsByPage, type PreRenderedCompositeStamp } from './pdf-export-shared';
-import { buildIncrementalPdfUpdate, materializeDocumentBytes } from './pdf-incremental';
+import { buildIncrementalPdfUpdate } from './pdf-incremental';
 import { imageExporter } from './export-image';
 import { dataExporter } from './export-data';
 import { buildZipBlob } from './zip';
@@ -31,6 +31,7 @@ import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkI
 import { pdfRevision, originalRevision, verifyOriginal, PdfConflict } from './pdf-revision';
 import {
   nativeSaveAsDialog,
+  nativeRevealPath,
   nativeWriteFile,
   nativeWriteFileIncremental,
   nativeWriteFileWithRevision,
@@ -174,16 +175,17 @@ function showSaveLoadingOverlay(
   const pctEl = document.getElementById('pdf-loading-pct');
   const stepEl = document.getElementById('pdf-loading-step-badge');
   const clamped = Math.max(5, Math.min(100, Math.round(progressPct)));
-  if (titleEl) titleEl.textContent = filename;
+  if (titleEl && titleEl.textContent !== filename) titleEl.textContent = filename;
   if (statusEl && statusEl.textContent !== statusText) {
     statusEl.textContent = statusText;
-    statusEl.classList.remove('is-swapping');
-    void statusEl.offsetWidth;
-    statusEl.classList.add('is-swapping');
+    if (!statusEl.classList.contains('is-swapping')) {
+      statusEl.classList.add('is-swapping');
+      statusEl.addEventListener('animationend', () => statusEl.classList.remove('is-swapping'), { once: true });
+    }
   }
   if (barEl) barEl.style.width = `${clamped}%`;
-  if (pctEl) pctEl.textContent = `${clamped}%`;
-  if (stepEl) stepEl.textContent = stepLabel;
+  if (pctEl && pctEl.textContent !== `${clamped}%`) pctEl.textContent = `${clamped}%`;
+  if (stepEl && stepEl.textContent !== stepLabel) stepEl.textContent = stepLabel;
   if (overlay) {
     overlay.classList.remove('is-hidden');
   }
@@ -301,6 +303,7 @@ async function buildSavedBytes(opts?: Partial<PDFExportOptions>): Promise<Uint8A
     document: opts?.document,
     pageRotations: opts?.pageRotations,
     onProgress: opts?.onProgress,
+    onRotatedCopy: opts?.onRotatedCopy,
   });
 }
 
@@ -575,6 +578,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
         Boolean(browserHandle));
 
     if (canTryIncremental) {
+      if (doc.nativeFilePath) await yieldForPaint();
       const incremental = await tryBuildIncrementalDelta(snapshot, rotations, {
         previousAnnotations: savedSnapshots.get(doc.id)?.annotations,
         bakePageRotations: false,
@@ -651,7 +655,10 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
     await yieldForPaint();
 
     // Full off-main-thread Web Worker serialization fallback (rotations, LaTeX, form values, library-only, encrypted/anomalous PDFs).
+    const needsRotatedCopy = hasRotations && !isLibraryManagedOnly;
+    let rotatedCopy: Uint8Array | undefined;
     const sessionBytes = await buildSavedBytes({
+      onRotatedCopy: needsRotatedCopy ? bytes => { rotatedCopy = bytes; } : undefined,
       document: snapshot,
       pageRotations: rotations,
       flatten: false,
@@ -667,8 +674,8 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
         );
       },
     });
-    const diskBytes = hasRotations
-      ? await bakeRotationsIntoBytes(sessionBytes, rotations)
+    const diskBytes = needsRotatedCopy
+      ? rotatedCopy ?? await bakeRotationsIntoBytes(sessionBytes, rotations)
       : sessionBytes;
 
     showSaveLoadingOverlay(
@@ -729,6 +736,56 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
   } finally {
     hideSaveLoadingOverlay();
     activeSavesByDocId.delete(doc.id);
+  }
+}
+
+async function writeDesktopCopy(path: string, bytes: Uint8Array, name: string): Promise<void> {
+  const status = tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…');
+  showSaveLoadingOverlay(name, status, 72, '2 / 2');
+  await yieldForPaint();
+  const result = await nativeWriteFileWithRevision(path, bytes, undefined, fraction => {
+    showSaveLoadingOverlay(name, status, 72 + fraction * 26, '2 / 2');
+  });
+  if (!result.ok) throw new Error(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'));
+}
+
+// Library notebooks can live entirely in IndexedDB. Export an editable copy
+// only after the user chooses a destination, preserving the library association.
+async function exportNotebookCopy(doc: DocumentSession): Promise<string | null> {
+  const name = /\.pdf$/i.test(doc.name) ? doc.name : doc.name + '.pdf';
+  const path = await nativeSaveAsDialog(name);
+  if (!path) return null;
+  const status = tr('Saving a PDF copy…', 'در حال ذخیرهٔ کپی PDF…');
+  try {
+    showSaveLoadingOverlay(name, status, 10, '1 / 2');
+    await yieldForPaint();
+    const bytes = await buildSavedBytes({
+      document: snapshotForExport(doc),
+      pageRotations: { ...store.getPageRotationsForDoc(doc.id) },
+      onProgress: pct => showSaveLoadingOverlay(name, status, 10 + pct * 0.6, '1 / 2'),
+    });
+    await writeDesktopCopy(path, bytes, name);
+    return path;
+  } finally {
+    hideSaveLoadingOverlay();
+  }
+}
+
+export async function revealDocument(docId: string, filePath?: string): Promise<void> {
+  try {
+    const live = store.openDocuments.get(docId);
+    const doc = live ?? (filePath ? undefined : await getDocumentSession(docId));
+    let path = doc?.nativeFilePath ?? filePath;
+    if (!path) {
+      if (!doc?.fileData?.length) throw new Error('Missing notebook data');
+      const copy = await exportNotebookCopy(doc);
+      if (!copy) return;
+      path = copy;
+    }
+    if (!await nativeRevealPath(path)) throw new Error('Reveal failed');
+  } catch (error) {
+    console.warn('Could not reveal document', error);
+    showToast(tr('Could not show the file in its folder.', 'نمایش فایل در پوشه انجام نشد.'), 'error');
   }
 }
 
@@ -959,12 +1016,14 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             getElectronBridge()?.writeFileIncremental
           ) {
             const chosenName = chosenDesktopPath.split(/[\\/]/).pop() || opts.filename;
-            showSaveLoadingOverlay(chosenName, tr('Saving copy…', 'در حال ذخیره نسخه جدید…'), 72, '2 / 2');
+            showSaveLoadingOverlay(chosenName, tr('Preparing document…', 'در حال آماده‌سازی سند…'), 10, '1 / 2');
+            await yieldForPaint();
             const incremental = await tryBuildIncrementalDelta(snapshot, rotations, {
               bakePageRotations: true,
               dpi: opts.dpi,
             });
             if (incremental) {
+              showSaveLoadingOverlay(chosenName, tr('Saving copy…', 'در حال ذخیره نسخه جدید…'), 72, '2 / 2');
               const incRes = await nativeWriteFileIncremental(
                 doc.nativeFilePath,
                 chosenDesktopPath,
@@ -1014,26 +1073,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           if (isDesktop()) {
             const targetPath = chosenDesktopPath!;
             chosenName = targetPath.split(/[\\/]/).pop() || opts.filename;
-            showSaveLoadingOverlay(
-              chosenName,
-              tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
-              72,
-              '2 / 2'
-            );
-            await yieldForPaint();
-            const writeRes = await nativeWriteFileWithRevision(targetPath, diskBytes, undefined, (fraction) => {
-              showSaveLoadingOverlay(
-                chosenName,
-                tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
-                72 + Math.round(fraction * 26),
-                '2 / 2'
-              );
-            });
-            if (!writeRes.ok) {
-              showToast(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
-              resolve(false);
-              return;
-            }
+            await writeDesktopCopy(targetPath, diskBytes, chosenName);
           } else {
             hideSaveLoadingOverlay();
             const result = await writeExportedBytes(diskBytes, opts.filename, doc);

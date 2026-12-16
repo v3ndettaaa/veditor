@@ -123,7 +123,7 @@ export async function nativeReadFile(path: string): Promise<Uint8Array | null> {
   }
 }
 
-const ELECTRON_WRITE_CHUNK_BYTES = 8 * 1024 * 1024;
+const ELECTRON_WRITE_CHUNK_BYTES = 2 * 1024 * 1024;
 
 export interface NativeWriteResult {
   ok: boolean;
@@ -131,7 +131,7 @@ export interface NativeWriteResult {
 }
 
 /**
- * Streams large writes over Electron IPC in bounded 8 MiB chunks so 500–700 MB
+ * Streams large writes over Electron IPC in bounded 2 MiB chunks so 500–700 MB
  * PDFs never exceed Chromium's Mojo IPC message size limit or duplicate the
  * full buffer across processes, and returns the SHA-256 revision computed on
  * the fly in Node.js.
@@ -163,7 +163,9 @@ export async function nativeWriteFileWithRevision(
       } else {
         for (let offset = 0; offset < total; offset += ELECTRON_WRITE_CHUNK_BYTES) {
           const end = Math.min(total, offset + ELECTRON_WRITE_CHUNK_BYTES);
-          const chunk = bytes.subarray(offset, end);
+          // Electron clones the backing ArrayBuffer, even for a small view.
+          // Give each message its own bounded buffer (also for Node Buffers).
+          const chunk = new Uint8Array(bytes.subarray(offset, end));
           const wroteChunk = await electron.writeFileChunk(writeId, chunk);
           if (!wroteChunk) {
             await electron.writeFileAbort(writeId).catch(() => {});
@@ -254,6 +256,14 @@ export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedR
     console.warn('Native write failed:', e);
   }
   return false;
+}
+
+export async function nativeRevealPath(path: string): Promise<boolean> {
+  const electron = getElectronBridge();
+  if (electron) return electron.revealPath(path);
+  if (!isDesktop()) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('native_reveal_path', { path });
 }
 
 export async function nativeSaveAsDialog(suggestedName: string): Promise<string | null> {

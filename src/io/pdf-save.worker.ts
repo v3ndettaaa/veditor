@@ -46,6 +46,7 @@ export interface PdfSaveWorkerRequest {
     flatten: boolean;
     dpi: 72 | 150 | 300 | 600;
     bakePageRotations: boolean;
+    includeRotatedCopy?: boolean;
     embedCompositeAnnotations: boolean;
     isTintExport: boolean;
     password?: string;
@@ -70,7 +71,7 @@ export interface PdfSaveWorkerRequest {
 
 export type PdfSaveWorkerResponse =
   | { type: 'progress'; percent: number; status?: string }
-  | { type: 'done'; bytes: Uint8Array }
+  | { type: 'done'; bytes: Uint8Array; rotatedCopy?: Uint8Array }
   | { type: 'error'; message: string };
 
 const workerScope = self as unknown as {
@@ -111,7 +112,7 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
       }
     }
 
-    if (opts.bakePageRotations !== false) {
+    const rotatePages = () => {
       const pdfPages = pdfDoc.getPages();
       for (let idx = 0; idx < pdfPages.length; idx++) {
         const userRot = ((req.userRotations[idx] || 0) % 360 + 360) % 360;
@@ -120,7 +121,8 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
           pdfPages[idx].setRotation(degrees((nativeRot + userRot) % 360));
         }
       }
-    }
+    };
+    if (opts.bakePageRotations) rotatePages();
 
     postProgress(35);
     const getUnicodeFont = req.unicodeFontBytes
@@ -345,9 +347,18 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
         : await pdfDoc.save(saveOpts);
     }
 
+    // In-place Save keeps session bytes unrotated. Reuse the parsed document
+    // for the disk version instead of loading the serialized PDF in the UI.
+    let rotatedCopy: Uint8Array | undefined;
+    if (opts.includeRotatedCopy && !opts.bakePageRotations && !opts.password && !opts.pageRange && !opts.pageIndices?.length) {
+      postProgress(85);
+      rotatePages();
+      rotatedCopy = await pdfDoc.save({ ...saveOpts, updateFieldAppearances: false });
+    }
     postProgress(95);
     const transfer = outBytes.buffer instanceof ArrayBuffer ? [outBytes.buffer] : [];
-    workerScope.postMessage({ type: 'done', bytes: outBytes }, transfer);
+    if (rotatedCopy?.buffer instanceof ArrayBuffer) transfer.push(rotatedCopy.buffer);
+    workerScope.postMessage({ type: 'done', bytes: outBytes, rotatedCopy }, transfer);
   } catch (err: any) {
     workerScope.postMessage({
       type: 'error',

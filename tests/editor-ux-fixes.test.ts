@@ -41,6 +41,7 @@ import { pdfExporter } from '../src/io/export-pdf';
 import {
   saveActiveDocument,
   saveActiveDocumentAs,
+  revealDocument,
   flushPendingSessionSave,
   captureSavedSnapshot,
   discardDocumentChanges,
@@ -421,6 +422,57 @@ describe('Library PDF save in place', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     store.closeAllDocumentTabs();
+  });
+
+  it('sends only the current chunk backing buffer across Electron IPC', async () => {
+    const bytes = new Uint8Array(9 * 1024 * 1024 + 3);
+    bytes.fill(17);
+    bytes[bytes.length - 1] = 42;
+    const received = new Uint8Array(bytes.length);
+    let offset = 0;
+    const sizes: number[] = [];
+    vi.stubGlobal('window', { __VEDITOR_ELECTRON__: {
+      isElectron: true,
+      writeFileBegin: async () => ({ ok: true, writeId: 'test' }),
+      writeFileChunk: async (_id: string, chunk: Uint8Array) => {
+        sizes.push(chunk.buffer.byteLength);
+        received.set(chunk, offset);
+        offset += chunk.length;
+        return true;
+      },
+      writeFileCommit: async () => ({ ok: true, revision: 'saved' }),
+      writeFileAbort: vi.fn(),
+    } });
+    try {
+      const result = await nativeFs.nativeWriteFileWithRevision('/notes.pdf', bytes);
+      expect(result.revision).toBe('saved');
+      expect(sizes.length).toBeGreaterThan(1);
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(bytes.length);
+      expect(Buffer.compare(bytes, received)).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reveals an existing file directly and only reveals a library copy after a successful write', async () => {
+    const reveal = vi.spyOn(nativeFs, 'nativeRevealPath').mockResolvedValue(true);
+    const dialog = vi.spyOn(nativeFs, 'nativeSaveAsDialog').mockResolvedValueOnce(null).mockResolvedValue('/copy.pdf');
+    const write = vi.spyOn(nativeFs, 'nativeWriteFileWithRevision').mockResolvedValue({ ok: true });
+    const doc: DocumentSession = {
+      id: 'library', name: 'Notes', fileData: new Uint8Array([1]), fromLibrary: true,
+      pageCount: 1, pages: [], bookmarks: [], annotations: {}, layers: {},
+      activePageIndex: 0, createdAt: 1, lastModifiedAt: 2,
+    };
+    vi.spyOn(storage, 'getDocumentSession').mockResolvedValue(doc);
+    vi.spyOn(pdfExporter, 'exportPDF').mockResolvedValue(new Uint8Array([2]));
+    await revealDocument('disk', '/original.pdf');
+    expect(dialog).not.toHaveBeenCalled();
+    await revealDocument(doc.id);
+    expect(write).not.toHaveBeenCalled();
+    await revealDocument(doc.id);
+    expect(write).toHaveBeenCalledOnce();
+    expect(reveal.mock.calls).toEqual([['/original.pdf'], ['/copy.pdf']]);
+    expect(doc.nativeFilePath).toBeUndefined();
   });
 
   it.each([true, false])('keeps edits made during a file write dirty (write succeeded: %s)', async wrote => {

@@ -11,6 +11,7 @@ import { escapeHtml } from '../../utils/html';
 import {
   saveActiveDocument,
   saveActiveDocumentAs,
+  revealDocument,
   isDocumentDirty,
   forgetFileHandle,
   discardDocumentChanges
@@ -18,7 +19,7 @@ import {
 import { openPrintDialog } from './print-dialog';
 import { isFullscreen, initFullscreenSync } from '../fullscreen';
 import { showToast } from './toast';
-import { t } from '../i18n';
+import { t, tr } from '../i18n';
 import { resolveEffectiveTheme } from '../theme';
 import { notebookController } from '../../core/notebook';
 import { NotebookDialogComponent } from './notebook-dialog';
@@ -781,6 +782,14 @@ export class HeaderComponent {
         run: () => { void this.closeTabsWithConfirm(tabs.map(t => t.id)); }
       }
     ];
+    const doc = store.openDocuments.get(tabId);
+    if (isDesktop() && (doc?.nativeFilePath || doc?.notebook)) {
+      entries.splice(1, 0, {
+        kind: 'action', id: 'reveal', icon: 'folder',
+        label: tr('Open in File Explorer', 'نمایش در فایل‌منیجر') + (doc.nativeFilePath ? '' : '…'),
+        run: () => { void revealDocument(tabId, doc.nativeFilePath); }
+      });
+    }
     openContextMenu(e.clientX, e.clientY, entries);
   }
 

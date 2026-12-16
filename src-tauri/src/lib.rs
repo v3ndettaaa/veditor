@@ -730,6 +730,18 @@ fn is_tiling_wm() -> bool {
     }
 }
 
+#[tauri::command]
+async fn native_reveal_path(path: String) -> Result<bool, String> {
+    let target = std::fs::canonicalize(path).map_err(|err| err.to_string())?;
+    #[cfg(target_os = "windows")]
+    let result = Command::new("explorer.exe").arg("/select,").arg(&target).spawn();
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg("-R").arg(&target).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = Command::new("xdg-open").arg(target.parent().unwrap_or(&target)).spawn();
+    result.map(|_| true).map_err(|err| err.to_string())
+}
+
 /// Fast zero-JSON-overhead binary PDF reader executed on a native worker thread.
 #[tauri::command]
 async fn native_read_pdf_fast(path: String) -> Result<tauri::ipc::Response, String> {
@@ -1058,6 +1070,7 @@ pub fn run() {
             native_download_and_install_update,
             native_get_arch,
             is_tiling_wm,
+            native_reveal_path,
             native_read_pdf_fast,
             native_write_pdf_fast,
             native_build_file_tree,

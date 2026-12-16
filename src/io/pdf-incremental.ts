@@ -35,6 +35,7 @@ import {
   PDFTrailerDict,
   decodePDFRawStream,
 } from 'pdf-lib';
+import { createSaveCheckpoint, type SaveCheckpoint } from './save-scheduling';
 import { syncNativeAnnotations } from '../core/native-annotations';
 import { syncNativeInkAnnotations } from '../core/native-ink';
 import { getPageBoxMetrics, type PageBoxMetrics } from '../core/pdf-flatten';
@@ -338,11 +339,12 @@ function findTrailerEndOffset(source: ChunkedByteSource, startOffset: number): n
   return null;
 }
 
-function parseXRefSectionFromSource(
+async function parseXRefSectionFromSource(
   source: ChunkedByteSource,
   sectionOffset: number,
-  entries: Map<number, XRefEntry>
-): {
+  entries: Map<number, XRefEntry>,
+  checkpoint: SaveCheckpoint
+): Promise<{
   isXRefStream: boolean;
   size: number;
   prev?: number;
@@ -352,7 +354,7 @@ function parseXRefSectionFromSource(
   infoRef?: PDFRef;
   idObj?: PDFObject;
   maxObjNum: number;
-} | null {
+} | null> {
   const start = skipPdfWhitespace(source, sectionOffset);
   const head = readAsciiToken(source, start);
   let maxObjNum = 0;
@@ -377,6 +379,7 @@ function parseXRefSectionFromSource(
 
       cursor = countTok.nextPos;
       for (let i = 0; i < count; i++) {
+        if (i % 1024 === 0) await checkpoint();
         const offTok = readAsciiToken(source, cursor);
         const genTok = readAsciiToken(source, offTok.nextPos);
         const flagTok = readAsciiToken(source, genTok.nextPos);
@@ -485,6 +488,7 @@ function parseXRefSectionFromSource(
   let bytePos = 0;
   for (const sub of subsections) {
     for (let i = 0; i < sub.count; i++) {
+      if (i % 4096 === 0) await checkpoint();
       if (bytePos + rowWidth > decoded.byteLength) return null;
       const type = w0 === 0 ? 1 : parseUnsignedIntBytes(decoded, bytePos, w0);
       const field1 = w1 === 0 ? 0 : parseUnsignedIntBytes(decoded, bytePos + w0, w1);
@@ -524,7 +528,7 @@ function parseXRefSectionFromSource(
   };
 }
 
-function parsePdfXRefIndex(source: ChunkedByteSource): XRefIndex | null {
+async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveCheckpoint): Promise<XRefIndex | null> {
   const lastStartXRef = findLastStartXRefOffset(source);
   if (lastStartXRef === null) return null;
 
@@ -544,7 +548,7 @@ function parsePdfXRefIndex(source: ChunkedByteSource): XRefIndex | null {
     visitedOffsets.add(nextOffset);
     guard++;
 
-    const sec = parseXRefSectionFromSource(source, nextOffset, entries);
+    const sec = await parseXRefSectionFromSource(source, nextOffset, entries, checkpoint);
     if (!sec || sec.hasEncrypt) return null;
 
     if (isFirstSection) {
@@ -559,7 +563,7 @@ function parsePdfXRefIndex(source: ChunkedByteSource): XRefIndex | null {
 
     if (sec.xrefStm !== undefined && !visitedOffsets.has(sec.xrefStm)) {
       visitedOffsets.add(sec.xrefStm);
-      const hybrid = parseXRefSectionFromSource(source, sec.xrefStm, entries);
+      const hybrid = await parseXRefSectionFromSource(source, sec.xrefStm, entries, checkpoint);
       if (!hybrid || hybrid.hasEncrypt) return null;
       if (hybrid.maxObjNum + 1 > maxSize) maxSize = hybrid.maxObjNum + 1;
     }
@@ -707,7 +711,7 @@ interface CollectedPageMeta {
   inheritedRotate?: PDFNumber;
 }
 
-function collectPagesFromTree(
+async function collectPagesFromTree(
   reader: PdfByteObjectReader,
   nodeRef: PDFRef,
   parentRef: PDFRef | undefined,
@@ -715,8 +719,10 @@ function collectPagesFromTree(
   inheritedCropBox: PDFArray | undefined,
   inheritedRotate: PDFNumber | undefined,
   out: CollectedPageMeta[],
-  visited: Set<number>
-): boolean {
+  visited: Set<number>,
+  checkpoint: SaveCheckpoint
+): Promise<boolean> {
+  if (visited.size % 32 === 0) await checkpoint();
   if (visited.has(nodeRef.objectNumber)) return false;
   visited.add(nodeRef.objectNumber);
 
@@ -748,7 +754,7 @@ function collectPagesFromTree(
     for (let i = 0; i < kidsArr.size(); i++) {
       const kidRaw = kidsArr.get(i);
       if (!(kidRaw instanceof PDFRef)) return false;
-      if (!collectPagesFromTree(reader, kidRaw, nodeRef, mediaBox, cropBox, rotate, out, visited)) {
+      if (!await collectPagesFromTree(reader, kidRaw, nodeRef, mediaBox, cropBox, rotate, out, visited, checkpoint)) {
         return false;
       }
     }
@@ -893,7 +899,8 @@ export async function buildIncrementalPdfUpdate(
   const chunkList: Uint8Array[] = [doc.fileData, ...(doc.incrementalDeltas ?? [])];
   const source = new ChunkedByteSource(chunkList);
 
-  const xref = parsePdfXRefIndex(source);
+  const checkpoint = createSaveCheckpoint();
+  const xref = await parsePdfXRefIndex(source, checkpoint);
   if (!xref) return null;
 
   const reader = new PdfByteObjectReader(source, xref);
@@ -906,7 +913,7 @@ export async function buildIncrementalPdfUpdate(
   if (!(pagesRootRef instanceof PDFRef)) return null;
 
   const allPages: CollectedPageMeta[] = [];
-  if (!collectPagesFromTree(reader, pagesRootRef, undefined, undefined, undefined, undefined, allPages, new Set())) {
+  if (!await collectPagesFromTree(reader, pagesRootRef, undefined, undefined, undefined, undefined, allPages, new Set(), checkpoint)) {
     return null;
   }
   if (allPages.length !== doc.pageCount || allPages.length === 0) {
@@ -1031,6 +1038,7 @@ export async function buildIncrementalPdfUpdate(
 
   // Hydrate ONLY dirty pages
   for (let remappedIdx = 0; remappedIdx < dirtyPageIndices.length; remappedIdx++) {
+    await checkpoint();
     const origIdx = dirtyPageIndices[remappedIdx];
     origToRemapped.set(origIdx, remappedIdx);
     remappedAnnotations[remappedIdx] = annotations[origIdx] ?? [];

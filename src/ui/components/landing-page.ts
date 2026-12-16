@@ -26,7 +26,7 @@ import {
   findExistingDocByPath,
   clearAllStorage
 } from '../../io/storage';
-import { rememberFileHandle } from '../../io/save';
+import { rememberFileHandle, revealDocument } from '../../io/save';
 import { getNativePathForDroppedFile, nativePickDirectory, nativeConfirm } from '../../io/native-fs';
 import {
   getStoredLibraryFolderPath,
@@ -2287,6 +2287,12 @@ export class LandingPageComponent {
             ${getIconSvg('bookOpen', 15, 1.85)}
             <span>${tr('Open', 'باز کردن')}</span>
           </button>
+          ${isDesktop() && (doc.filePath || doc.notebook) ? `
+            <button type="button" class="shelf-pop-item" data-pop-reveal-doc="${escapeHtml(doc.id)}">
+              ${getIconSvg('folder', 15, 1.85)}
+              <span>${tr('Open in File Explorer', 'نمایش در فایل‌منیجر')}${doc.filePath ? '' : '…'}</span>
+            </button>
+          ` : ''}
           <button type="button" class="shelf-pop-item" data-pop-star-doc="${escapeHtml(doc.id)}">
             ${getIconSvg(doc.starred ? 'starFilled' : 'star', 15, 1.85)}
             <span>${doc.starred ? tr('Remove Star', 'حذف ستاره') : tr('Add to Starred', 'افزودن به ستاره‌دارها')}</span>
@@ -2450,6 +2456,13 @@ export class LandingPageComponent {
         stopBackgroundThumbnailQueue();
         await this._callbacks.onOpenRecent(docId);
       }
+    });
+
+    pop.querySelector<HTMLButtonElement>('[data-pop-reveal-doc]')?.addEventListener('click', (e) => {
+      const id = (e.currentTarget as HTMLElement).dataset.popRevealDoc;
+      const doc = this._recentDocs.find(item => item.id === id);
+      close();
+      if (doc) void revealDocument(doc.id, doc.filePath);
     });
 
     pop.querySelector<HTMLButtonElement>('[data-pop-star-doc]')?.addEventListener('click', (e) => {
