@@ -165,6 +165,7 @@ export class LandingPageComponent {
   private _thumbDocById: Map<string, RecentDocItem> = new Map();
   private _thumbScrollTimer: number | null = null;
   private _popoverCloseTimer: number | null = null;
+  private _isEmptyingTrash: boolean = false;
 
   constructor(container: HTMLElement, callbacks: LandingPageCallbacks) {
     this._container = container;
@@ -2545,12 +2546,325 @@ export class LandingPageComponent {
     const target = this._recentDocs.find(d => d.id === docId);
     if (!target) return;
     const nextStar = !target.starred;
+    const cleanName = target.name.replace(/\.pdf$/i, '');
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
     this._recentDocs = this._recentDocs.map(d =>
       d.id === docId ? { ...d, starred: nextStar } : d
     );
     this.renderSidebarContent();
-    this.renderStageBody();
     void toggleStarRecentDocument(docId, nextStar);
+
+    if (nextStar && !reducedMotion) {
+      const starTile = this._container.querySelector<HTMLElement>('.shelf-tile.is-tone-starred');
+      if (starTile) {
+        starTile.classList.remove('is-star-pulse');
+        void starTile.offsetWidth;
+        starTile.classList.add('is-star-pulse');
+        window.setTimeout(() => starTile.classList.remove('is-star-pulse'), 480);
+      }
+    }
+
+    const starBtns = Array.from(
+      this._container.querySelectorAll<HTMLButtonElement>('[data-toggle-star]')
+    ).filter(b => b.getAttribute('data-toggle-star') === docId);
+
+    // Removing a star inside the Starred view fades the card out smoothly before re-rendering.
+    if (this._activeView === 'starred' && !nextStar) {
+      for (const btn of starBtns) {
+        btn.innerHTML = getIconSvg('star', 15, 1.85);
+        btn.classList.remove('is-starred', 'is-star-animating', 'is-popping');
+        btn.classList.add('is-unstar-animating');
+        btn.setAttribute('aria-pressed', 'false');
+      }
+      if (reducedMotion) {
+        this.renderStageBody();
+        return;
+      }
+      const leavingCards = Array.from(
+        this._container.querySelectorAll<HTMLElement>('.shelf-doc-card, .shelf-list-row')
+      ).filter(el => el.getAttribute('data-recent-id') === docId);
+      for (const card of leavingCards) {
+        card.classList.add('is-leaving-starred');
+      }
+      window.setTimeout(() => {
+        if (this._container.isConnected && this._activeView === 'starred') {
+          this.renderStageBody();
+        }
+      }, 220);
+      return;
+    }
+
+    if (starBtns.length > 0) {
+      const label = nextStar
+        ? tr(`Unstar ${cleanName}`, `حذف ستاره ${cleanName}`)
+        : tr(`Star ${cleanName}`, `ستاره‌دار کردن ${cleanName}`);
+      const title = nextStar ? tr('Remove star', 'حذف ستاره') : tr('Star document', 'ستاره‌دار کردن');
+
+      for (const btn of starBtns) {
+        btn.innerHTML = getIconSvg(nextStar ? 'starFilled' : 'star', 15, 1.85);
+        btn.classList.toggle('is-starred', nextStar);
+        btn.setAttribute('title', title);
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('aria-pressed', String(nextStar));
+
+        if (!reducedMotion) {
+          btn.classList.remove('is-star-animating', 'is-unstar-animating', 'is-popping');
+          void btn.offsetWidth;
+          const animClass = nextStar ? 'is-star-animating' : 'is-unstar-animating';
+          btn.classList.add(animClass);
+          window.setTimeout(
+            () => btn.classList.remove(animClass),
+            nextStar ? 560 : 280
+          );
+          if (nextStar) {
+            this.spawnStarBurst(btn);
+          }
+        }
+      }
+      return;
+    }
+
+    this.renderStageBody();
+  }
+
+  private spawnStarBurst(anchorEl: HTMLElement): void {
+    const rect = anchorEl.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    const burst = document.createElement('div');
+    burst.className = 'shelf-star-burst';
+    burst.setAttribute('aria-hidden', 'true');
+    burst.style.left = `${rect.left + rect.width / 2}px`;
+    burst.style.top = `${rect.top + rect.height / 2}px`;
+
+    const ring = document.createElement('span');
+    ring.className = 'shelf-star-ring';
+    burst.appendChild(ring);
+
+    const angles = [0, 60, 120, 180, 240, 300];
+    angles.forEach((deg, idx) => {
+      const spark = document.createElement('span');
+      spark.className = 'shelf-star-spark';
+      spark.style.setProperty('--angle', `${deg}deg`);
+      spark.style.setProperty('--dist', idx % 2 === 0 ? '22px' : '17px');
+      spark.style.setProperty('--spark-delay', `${(idx % 3) * 22}ms`);
+      burst.appendChild(spark);
+    });
+
+    document.body.appendChild(burst);
+    window.setTimeout(() => {
+      burst.remove();
+    }, 600);
+  }
+
+  private async playEmptyTrashAnimation(bodyEl: HTMLElement): Promise<void> {
+    const itemEls = Array.from(
+      bodyEl.querySelectorAll<HTMLElement>('.shelf-doc-card.is-trashed, .shelf-list-row.is-trashed')
+    );
+
+    const vh = window.innerHeight || 800;
+    const vw = window.innerWidth || 1200;
+    const visibleItems: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+    const overflowItems: HTMLElement[] = [];
+
+    for (const el of itemEls) {
+      const r = el.getBoundingClientRect();
+      const inView =
+        r.width > 0 &&
+        r.height > 0 &&
+        r.bottom > -40 &&
+        r.top < vh + 40 &&
+        r.right > -40 &&
+        r.left < vw + 40;
+      if (inView && visibleItems.length < 14) {
+        visibleItems.push({ el, rect: r });
+      } else {
+        overflowItems.push(el);
+      }
+    }
+
+    const stage = document.createElement('div');
+    stage.className = 'trash-empty-stage';
+    stage.setAttribute('aria-hidden', 'true');
+    stage.innerHTML = `
+      <div class="trash-empty-backdrop"></div>
+      <div class="trash-bin-hero">
+        <div class="trash-bin-glow"></div>
+        <div class="trash-bin-ring"></div>
+        <div class="trash-bin-assembly">
+          <div class="trash-bin-puffs"></div>
+          <div class="trash-bin-lid">
+            <svg viewBox="0 0 120 34" width="120" height="34" fill="none" aria-hidden="true">
+              <path d="M44 12V7.5C44 5.567 45.567 4 47.5 4H72.5C74.433 4 76 5.567 76 7.5V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+              <rect x="8" y="12" width="104" height="14" rx="7" class="trash-svg-lid-bar"/>
+              <rect x="16" y="14.5" width="88" height="3" rx="1.5" class="trash-svg-highlight"/>
+            </svg>
+          </div>
+          <div class="trash-bin-body">
+            <div class="trash-bin-mouth"></div>
+            <svg viewBox="0 0 104 98" width="104" height="98" fill="none" aria-hidden="true">
+              <path d="M8 6H96L87.5 85.5C86.9 91.4 81.9 96 76 96H28C22.1 96 17.1 91.4 16.5 85.5L8 6Z" class="trash-svg-can"/>
+              <path d="M12 10H92" stroke="rgba(255,255,255,0.22)" stroke-width="2" stroke-linecap="round"/>
+              <line x1="34" y1="24" x2="36.5" y2="79" class="trash-svg-rib" stroke-width="4" stroke-linecap="round"/>
+              <line x1="52" y1="24" x2="52" y2="79" class="trash-svg-rib" stroke-width="4" stroke-linecap="round"/>
+              <line x1="70" y1="24" x2="67.5" y2="79" class="trash-svg-rib" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+          </div>
+        </div>
+        <div class="trash-bin-caption" dir="auto">${tr('Emptying Trash…', 'در حال خالی کردن سطل زباله…')}</div>
+      </div>
+    `;
+    document.body.appendChild(stage);
+
+    const timers: number[] = [];
+    const waitMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const id = window.setTimeout(resolve, ms);
+        timers.push(id);
+      });
+
+    try {
+      await new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+      stage.classList.add('is-entering', 'is-lid-open');
+
+      for (const el of overflowItems) {
+        el.style.transition = 'opacity 220ms ease, transform 220ms ease';
+        el.style.opacity = '0';
+        el.style.transform = 'scale(0.88)';
+      }
+
+      await waitMs(170);
+
+      const assembly = stage.querySelector<HTMLElement>('.trash-bin-assembly');
+      const puffsEl = stage.querySelector<HTMLElement>('.trash-bin-puffs');
+      const bodyBox = stage.querySelector<HTMLElement>('.trash-bin-body');
+      const captionEl = stage.querySelector<HTMLElement>('.trash-bin-caption');
+
+      const binRect = bodyBox?.getBoundingClientRect();
+      const mouthX = binRect && binRect.width > 0 ? binRect.left + binRect.width / 2 : vw / 2;
+      const mouthY = binRect && binRect.height > 0 ? binRect.top + 14 : vh / 2 - 20;
+
+      const triggerBinGulp = () => {
+        if (assembly && typeof assembly.animate === 'function') {
+          assembly.animate(
+            [
+              { transform: 'scale(1, 1)' },
+              { transform: 'scale(1.1, 0.91)', offset: 0.35 },
+              { transform: 'scale(0.97, 1.04)', offset: 0.72 },
+              { transform: 'scale(1, 1)' }
+            ],
+            { duration: 210, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+          );
+        }
+        if (puffsEl) {
+          for (let p = 0; p < 3; p++) {
+            const dot = document.createElement('span');
+            dot.className = 'trash-puff-dot';
+            const angle = -65 + p * 65 + (Math.random() * 18 - 9);
+            const dist = 26 + Math.random() * 16;
+            const px = Math.sin((angle * Math.PI) / 180) * dist;
+            const py = -Math.cos((angle * Math.PI) / 180) * dist;
+            dot.style.setProperty('--px', `${px.toFixed(1)}px`);
+            dot.style.setProperty('--py', `${py.toFixed(1)}px`);
+            puffsEl.appendChild(dot);
+            const rmId = window.setTimeout(() => dot.remove(), 400);
+            timers.push(rmId);
+          }
+        }
+      };
+
+      const clonePromises: Promise<unknown>[] = [];
+      const maxStagger = Math.min(280, visibleItems.length * 46);
+      const stepDelay = visibleItems.length > 1 ? maxStagger / (visibleItems.length - 1) : 0;
+
+      visibleItems.forEach(({ el, rect }, idx) => {
+        const cloneWrap = document.createElement('div');
+        cloneWrap.className = 'trash-flying-doc';
+        cloneWrap.style.left = `${rect.left}px`;
+        cloneWrap.style.top = `${rect.top}px`;
+        cloneWrap.style.width = `${rect.width}px`;
+        cloneWrap.style.height = `${rect.height}px`;
+
+        const visualSource = el.querySelector<HTMLElement>('.shelf-cover-frame') ?? el;
+        const cloneInner = visualSource.cloneNode(true) as HTMLElement;
+        cloneInner.removeAttribute('id');
+        cloneInner.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
+        cloneInner.style.margin = '0';
+        cloneWrap.appendChild(cloneInner);
+
+        el.style.visibility = 'hidden';
+        stage.appendChild(cloneWrap);
+
+        const startX = rect.left + rect.width / 2;
+        const startY = rect.top + rect.height / 2;
+        const dx = mouthX - startX;
+        const dy = mouthY - startY;
+        const dist = Math.hypot(dx, dy);
+        const arcLift = Math.min(132, Math.max(52, dist * 0.22));
+        const tilt = Math.max(-26, Math.min(26, dx * 0.045));
+        const delay = Math.round(idx * stepDelay);
+        const duration = 450 + (idx % 3) * 32;
+
+        if (typeof cloneWrap.animate === 'function') {
+          const anim = cloneWrap.animate(
+            [
+              {
+                transform: 'translate3d(0px, 0px, 0px) scale(1) rotate(0deg)',
+                opacity: 1
+              },
+              {
+                transform: `translate3d(${(dx * 0.34).toFixed(1)}px, ${(dy * 0.22 - arcLift).toFixed(1)}px, 0px) scale(0.84) rotate(${(tilt * 0.65).toFixed(1)}deg)`,
+                opacity: 1,
+                offset: 0.32
+              },
+              {
+                transform: `translate3d(${(dx * 0.94).toFixed(1)}px, ${(dy * 0.88 - 18).toFixed(1)}px, 0px) scale(0.32) rotate(${tilt.toFixed(1)}deg)`,
+                opacity: 0.92,
+                offset: 0.78
+              },
+              {
+                transform: `translate3d(${dx.toFixed(1)}px, ${(dy + 10).toFixed(1)}px, 0px) scale(0.05) rotate(${(tilt * 1.2).toFixed(1)}deg)`,
+                opacity: 0
+              }
+            ],
+            {
+              duration,
+              delay,
+              easing: 'cubic-bezier(0.32, 0.04, 0.26, 1)',
+              fill: 'forwards'
+            }
+          );
+          clonePromises.push(anim.finished.catch(() => undefined));
+        }
+
+        const gulpId = window.setTimeout(triggerBinGulp, delay + Math.round(duration * 0.76));
+        timers.push(gulpId);
+      });
+
+      if (clonePromises.length > 0) {
+        await Promise.allSettled(clonePromises);
+      } else {
+        await waitMs(180);
+      }
+
+      stage.classList.remove('is-lid-open');
+      stage.classList.add('is-done');
+      if (captionEl) {
+        captionEl.textContent = tr('All clean', 'پاک‌سازی شد');
+      }
+      await waitMs(280);
+
+      stage.classList.add('is-exiting');
+      await waitMs(220);
+    } finally {
+      for (const id of timers) {
+        window.clearTimeout(id);
+      }
+      stage.remove();
+    }
   }
 
   private handleMoveToTrash(docId: string): void {
@@ -3385,14 +3699,40 @@ export class LandingPageComponent {
       void this.openSamplePdf();
     });
 
-    bodyEl.querySelector('#shelf-empty-trash-btn')?.addEventListener('click', async () => {
+    bodyEl.querySelector('#shelf-empty-trash-btn')?.addEventListener('click', async (e) => {
+      if (this._isEmptyingTrash) return;
       const trashedCount = this._recentDocs.filter(isTrashedDoc).length;
       if (trashedCount === 0) return;
-      this._recentDocs = this._recentDocs.filter(d => !isTrashedDoc(d));
-      this.renderSidebarContent();
-      this.renderStageBody();
-      await emptyTrashDocuments();
-      showToast(tr('Trash emptied', 'سطل زباله خالی شد'), 'info');
+
+      const btn = e.currentTarget as HTMLButtonElement | null;
+      this._isEmptyingTrash = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('is-emptying');
+      }
+
+      const persistPromise = emptyTrashDocuments();
+      try {
+        const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+        if (!reducedMotion) {
+          await this.playEmptyTrashAnimation(bodyEl);
+        }
+        await persistPromise;
+        this._recentDocs = this._recentDocs.filter(d => !isTrashedDoc(d));
+        this.renderSidebarContent();
+        this.renderStageBody();
+        showToast(tr('Trash emptied', 'سطل زباله خالی شد'), 'info');
+      } catch (err) {
+        console.error('Failed to empty trash:', err);
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.classList.remove('is-emptying');
+        }
+        this.renderStageBody();
+        showToast(tr('Could not empty trash', 'خالی کردن سطل زباله انجام نشد'), 'error');
+      } finally {
+        this._isEmptyingTrash = false;
+      }
     });
 
     // Folder cards & folder list rows: open, right-click context menu, drag-reorder & drop targets
@@ -3560,7 +3900,6 @@ export class LandingPageComponent {
         e.stopPropagation();
         const docId = btn.getAttribute('data-toggle-star');
         if (docId) {
-          btn.classList.add('is-popping');
           this.handleToggleStar(docId);
         }
       });

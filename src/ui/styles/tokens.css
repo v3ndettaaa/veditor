@@ -119,6 +119,18 @@ body.theme-dark, :root {
   --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.85);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
 
+  /* Unified tactile hover language (neutral luminous lift — no harsh blue borders) */
+  --hover-surface-tint: rgba(255, 255, 255, 0.065);
+  --hover-surface-strong: rgba(255, 255, 255, 0.11);
+  --hover-rim: rgba(255, 255, 255, 0.16);
+  --hover-rim-strong: rgba(255, 255, 255, 0.24);
+  --hover-specular: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --hover-shadow-sm: 0 3px 10px -4px rgba(0, 0, 0, 0.45);
+  --hover-shadow-md: 0 8px 22px -8px rgba(0, 0, 0, 0.6);
+  --hover-danger-bg: rgba(248, 113, 113, 0.14);
+  --hover-danger-rim: rgba(248, 113, 113, 0.34);
+  --hover-danger-shadow: 0 4px 14px -4px rgba(248, 113, 113, 0.28);
+
   --pdf-canvas-bg: #09090b;
   --canvas-page-shadow: 0 12px 36px rgba(0, 0, 0, 0.9);
 
@@ -161,6 +173,18 @@ body.theme-light {
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.12);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
+
+  /* Unified tactile hover language (neutral luminous lift — no harsh blue borders) */
+  --hover-surface-tint: rgba(15, 23, 42, 0.048);
+  --hover-surface-strong: rgba(15, 23, 42, 0.085);
+  --hover-rim: rgba(15, 23, 42, 0.14);
+  --hover-rim-strong: rgba(15, 23, 42, 0.22);
+  --hover-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --hover-shadow-sm: 0 3px 10px -4px rgba(15, 23, 42, 0.12);
+  --hover-shadow-md: 0 8px 22px -8px rgba(15, 23, 42, 0.16);
+  --hover-danger-bg: rgba(220, 38, 38, 0.09);
+  --hover-danger-rim: rgba(220, 38, 38, 0.28);
+  --hover-danger-shadow: 0 4px 14px -4px rgba(220, 38, 38, 0.2);
 
   --pdf-canvas-bg: #e2e8f0;
   --canvas-page-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);

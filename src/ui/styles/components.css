@@ -66,7 +66,8 @@
 
 .primary-btn:hover {
   background: var(--accent-hover);
-  box-shadow: 0 4px 14px var(--accent-glow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 6px 18px -4px var(--accent-glow);
+  transform: translateY(-1px);
 }
 
 .secondary-btn {
@@ -76,8 +77,10 @@
 }
 
 .secondary-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 72%, var(--hover-surface-strong));
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  color: var(--text-primary);
 }
 
 /*
@@ -92,26 +95,27 @@
 }
 
 .secondary-btn.is-selected:hover {
-  background: var(--accent-subtle);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-surface-elevated));
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .danger-btn {
   background: transparent;
   color: var(--danger);
-  border: 1px solid var(--accent-border);
-  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
 .danger-btn:hover {
-  background: var(--danger-subtle);
-  border-color: var(--danger);
+  background: var(--hover-danger-bg);
+  border-color: var(--hover-danger-rim);
+  box-shadow: var(--hover-specular), var(--hover-danger-shadow);
 }
 
 .primary-btn:active,
 .secondary-btn:active,
 .danger-btn:active {
-  transform: translateY(1px);
+  transform: translateY(0) scale(0.985);
 }
 
 .primary-btn:disabled,
@@ -306,8 +310,9 @@ input[type="range"] {
 }
 
 .list-card.is-interactive:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-medium);
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   color: var(--text-primary);
 }
 
@@ -352,7 +357,7 @@ input[type="range"] {
 }
 
 .list-card.is-interactive:hover .list-card-icon {
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 /* Vertical rhythm for stacked panel content. */
@@ -661,8 +666,8 @@ input[type="range"] {
 }
 
 .bookmark-edit-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  color: var(--text-primary);
   opacity: 1;
 }
 
@@ -1722,7 +1727,12 @@ body.theme-light .sg-stage-head {
     transform var(--transition-fast);
 }
 
-.sg-search-result:hover,
+.sg-search-result:hover {
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular);
+}
+
 .sg-search-result.is-focused {
   background: color-mix(in srgb, var(--accent) 9%, transparent);
   border-color: color-mix(in srgb, var(--accent) 28%, transparent);
@@ -1747,7 +1757,11 @@ body.theme-light .sg-stage-head {
     color var(--transition-fast);
 }
 
-.sg-search-result:hover .sg-search-result-icon,
+.sg-search-result:hover .sg-search-result-icon {
+  background: var(--hover-surface-strong);
+  color: var(--text-primary);
+}
+
 .sg-search-result.is-focused .sg-search-result-icon {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent);
@@ -1804,7 +1818,11 @@ body.theme-light .sg-stage-head {
     color var(--transition-fast);
 }
 
-.sg-search-result:hover .sg-search-chevron,
+.sg-search-result:hover .sg-search-chevron {
+  color: var(--text-primary);
+  transform: translateX(2px);
+}
+
 .sg-search-result.is-focused .sg-search-chevron {
   color: var(--accent);
   transform: translateX(2px);
@@ -1884,9 +1902,11 @@ body.theme-light .sg-stage-head {
 }
 
 .sg-search-chip:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
+  color: var(--text-primary);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 /* Smooth Accent Pulse Highlight when Jumping to a Setting */
@@ -2170,8 +2190,9 @@ body.theme-light .sg-seg-btn.is-active {
 
 .sg-inline-btn:hover {
   color: var(--text-primary);
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sg-action-btn {
@@ -2276,7 +2297,10 @@ body.theme-light .sg-seg-btn.is-active {
 }
 
 .sg-theme-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-theme-card.is-selected {
@@ -2722,8 +2746,9 @@ body.theme-light .sg-icon-prev-capsule {
 }
 
 .sg-custom-color:hover {
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sg-custom-swatch {
@@ -2776,7 +2801,10 @@ body.theme-light .sg-icon-prev-capsule {
 }
 
 .sg-pattern-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-pattern-card.is-selected {
@@ -2874,7 +2902,10 @@ body.theme-light .sg-icon-prev-capsule {
 }
 
 .sg-dock-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-dock-card.is-selected {
@@ -3197,8 +3228,9 @@ body.theme-light .sg-tool-row-ghost {
 
 .sg-order-btn:hover:not(:disabled) {
   color: var(--text-primary);
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sg-order-btn:disabled {
@@ -3214,8 +3246,9 @@ body.theme-light .sg-tool-row-ghost {
 
 .sg-tool-dup-btn:hover:not(:disabled) {
   color: var(--text-primary);
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sg-tool-delete-btn:hover:not(:disabled) {
@@ -3252,9 +3285,11 @@ body.theme-light .sg-tool-row-ghost {
 }
 
 .sg-tool-picker-btn:hover {
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   color: var(--text-primary);
+  transform: translateY(-1px);
 }
 
 .sg-tool-picker-btn:active {
@@ -3339,8 +3374,9 @@ body.theme-light .sg-tool-row-ghost {
 
 .sg-profile-pill:hover {
   color: var(--text-primary);
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sg-profile-pill.is-active {
@@ -3897,8 +3933,9 @@ body.theme-light .sg-toolbar-add-btn {
 
 .sg-hidden-presets-toggle:hover {
   color: var(--text-primary);
-  border-color: var(--border-medium);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sg-hidden-presets-toggle svg {
@@ -3980,8 +4017,9 @@ body.theme-light .sg-toolbar-add-btn {
 
 .sg-secondary-btn:hover {
   color: var(--text-primary);
-  border-color: var(--border-strong);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim-strong);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 /* Custom Tool Configuration Popover Modal (Goodnotes-style card over Settings) */
@@ -4610,7 +4648,10 @@ body.theme-light .gn-link-switch-row {
 }
 
 .sg-curve-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-curve-card.is-selected {
@@ -4691,7 +4732,10 @@ body.theme-light .gn-link-switch-row {
 }
 
 .sg-taper-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-taper-card.is-selected {
@@ -4815,8 +4859,9 @@ body.theme-light .gn-link-switch-row {
 }
 
 .sc-row:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-medium);
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   transform: translateY(-1px);
 }
 
@@ -4851,7 +4896,12 @@ body.theme-light .gn-link-switch-row {
   transition: color 140ms ease, border-color 140ms ease;
 }
 
-.sc-row:hover .sc-row-icon,
+.sc-row:hover .sc-row-icon {
+  color: var(--text-primary);
+  border-color: var(--hover-rim);
+  background: var(--hover-surface-tint);
+}
+
 .sc-row.is-listening .sc-row-icon {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border-subtle));
@@ -4992,7 +5042,10 @@ body.theme-light .gn-link-switch-row {
 }
 
 .sg-viewmode-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-viewmode-card.is-selected {
@@ -5219,7 +5272,10 @@ body.theme-light .gn-link-switch-row {
 }
 
 .sg-buffer-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-buffer-card.is-selected {
@@ -5299,7 +5355,10 @@ body.theme-light .gn-link-switch-row {
 }
 
 .sg-lang-card:hover {
-  border-color: var(--border-strong);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .sg-lang-card.is-selected {
@@ -5600,8 +5659,10 @@ body.theme-light .gn-link-switch-row {
   transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
 }
 
-.nb-rail-card:hover {
-  background: color-mix(in srgb, var(--bg-elevated, var(--bg-surface)) 90%, var(--accent) 4%);
+.nb-rail-card:hover:not(.is-active) {
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .nb-rail-card.is-active {
@@ -5991,10 +6052,17 @@ body.theme-light .gn-link-switch-row {
   transition:
     border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
     background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1),
     transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.nb-pdf-empty-card:hover:not(:disabled),
+.nb-pdf-empty-card:hover:not(:disabled) {
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 88%, var(--hover-surface-strong));
+  box-shadow: var(--hover-specular), var(--hover-shadow-md);
+  transform: translateY(-1.5px);
+}
+
 .nb-pdf-section.is-drag-over .nb-pdf-empty-card {
   border-color: color-mix(in srgb, var(--accent, #2596f3) 65%, transparent);
   background: color-mix(in srgb, var(--accent, #2596f3) 7.5%, var(--bg-surface-elevated, var(--bg-surface)));
@@ -6105,7 +6173,7 @@ body.theme-light .gn-link-switch-row {
 
 .nb-pdf-empty-card:hover:not(:disabled) .nb-pdf-sheet-front {
   transform: translate(3px, -1px) rotate(1.5deg);
-  border-color: color-mix(in srgb, var(--accent, #2596f3) 60%, var(--border-medium));
+  border-color: var(--hover-rim-strong);
 }
 
 .nb-pdf-empty-card:hover:not(:disabled) .nb-pdf-sheet-badge {
@@ -6116,20 +6184,21 @@ body.theme-light .gn-link-switch-row {
   width: 46px;
   height: 54px;
   border-radius: 8px;
-  border: 1px dashed color-mix(in srgb, var(--accent, #2596f3) 48%, var(--border-medium));
-  background: color-mix(in srgb, var(--accent, #2596f3) 9%, var(--bg-surface-elevated));
-  color: var(--accent, #2596f3);
+  border: 1px dashed var(--border-medium);
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface-elevated));
+  color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: transform 180ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease;
+  transition: transform 180ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .nb-custom-cover-empty:hover:not(:disabled) .nb-custom-cover-emblem {
   transform: translateY(-1.5px) scale(1.04);
-  border-color: var(--accent, #2596f3);
-  background: color-mix(in srgb, var(--accent, #2596f3) 15%, var(--bg-surface-elevated));
+  border-color: var(--hover-rim-strong);
+  background: var(--hover-surface-strong);
+  color: var(--text-primary);
 }
 
 .nb-pdf-empty-copy {
@@ -6160,20 +6229,21 @@ body.theme-light .gn-link-switch-row {
   height: 32px;
   padding: 0 13px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--accent, #2596f3) 34%, var(--border-medium));
-  background: color-mix(in srgb, var(--accent, #2596f3) 10%, var(--bg-surface));
-  color: var(--accent, #2596f3);
+  border: 1px solid var(--border-medium);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
 
 .nb-pdf-empty-card:hover:not(:disabled) .nb-pdf-empty-cta {
-  background: var(--accent, #2596f3);
-  border-color: var(--accent, #2596f3);
-  color: var(--accent-contrast, #ffffff);
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--text-inverse);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 /* Populated PDF Template Cards */
@@ -6335,8 +6405,9 @@ body.theme-light .gn-link-switch-row {
 }
 
 .nb-pdf-add-tile:hover:not(:disabled) .nb-pdf-add-sheet {
-  border-color: color-mix(in srgb, var(--accent, #2596f3) 70%, transparent);
-  background: color-mix(in srgb, var(--accent, #2596f3) 8%, var(--bg-surface));
+  border-color: var(--hover-rim-strong);
+  background: var(--hover-surface-tint);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .nb-pdf-add-plus {
@@ -6355,13 +6426,13 @@ body.theme-light .gn-link-switch-row {
 }
 
 .nb-pdf-add-tile:hover:not(:disabled) .nb-pdf-add-plus {
-  background: var(--accent, #2596f3);
-  color: var(--accent-contrast, #ffffff);
+  background: var(--text-primary);
+  color: var(--text-inverse);
   transform: scale(1.06);
 }
 
 .nb-pdf-add-tile:hover:not(:disabled) .nb-cover-label {
-  color: var(--accent, #2596f3);
+  color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6424,8 +6495,9 @@ body.theme-light .gn-link-switch-row {
 }
 
 .nb-pdf-clear-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong, var(--border-medium));
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .nb-procedural-controls {
@@ -7112,11 +7184,13 @@ body.theme-light .about-emblem {
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
-  transition: opacity var(--transition-fast);
+  transition: filter var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .about-update-download-link:hover {
-  opacity: 0.9;
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), var(--hover-shadow-sm);
 }
 
 /* Action Index */
@@ -7642,11 +7716,11 @@ body.theme-light .about-emblem {
 }
 
 .thumbnail-add-card:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--accent-border);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  color: var(--text-primary);
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .thumbnail-add-card:active {
@@ -7737,8 +7811,9 @@ body.theme-light .about-emblem {
 }
 
 .sidebar-sel-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-medium);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular);
   color: var(--text-primary);
 }
 
@@ -8187,9 +8262,10 @@ body.theme-light .annotation-context-menu {
 }
 
 .sidebar-page-action-btn:hover {
-  background: var(--bg-surface-hover);
+  background: var(--hover-surface-strong);
   color: var(--text-primary);
-  border-color: var(--border-medium);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .sidebar-page-action-btn:active {
@@ -8604,9 +8680,10 @@ html.platform-desktop .crop-modal-backdrop {
 }
 
 .crop-preset-btn:hover {
-  background: var(--bg-surface-hover);
+  background: var(--hover-surface-strong);
   color: var(--text-primary);
-  border-color: var(--accent);
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .crop-scope-options {
@@ -10026,12 +10103,14 @@ body.theme-light .print-tint-picker {
   color: var(--text-primary);
   text-align: start;
   cursor: pointer;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast), transform var(--transition-fast);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
 }
 
 .print-theme-card:hover {
-  border-color: var(--accent);
-  background: var(--bg-surface-hover);
+  border-color: var(--hover-rim-strong);
+  background: color-mix(in srgb, var(--bg-surface-elevated) 82%, var(--hover-surface-strong));
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .print-theme-card.is-recommended {
@@ -10200,9 +10279,10 @@ body.theme-light .print-tint-picker {
 }
 
 .annot-util-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-medium);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
   color: var(--text-primary);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .annot-page-bar {
@@ -10966,6 +11046,7 @@ body:not(.theme-light) .saveas-tint-btn {
   font-weight: 600;
   justify-content: center;
   align-items: center;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
 }
 
 body.theme-light .gn-latex-chip {
@@ -10973,9 +11054,11 @@ body.theme-light .gn-latex-chip {
 }
 
 .gn-latex-chip:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  color: var(--text-primary);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .gn-latex-split-row {

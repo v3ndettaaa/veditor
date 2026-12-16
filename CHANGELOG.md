@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [9.9.3]
+
+### English
+
+- Refined button, chip, and card hover states across the app to use neutral frosted highlights instead of harsh blue borders.
+- Emptying Trash in the library now plays a centerpiece bin animation where trashed documents arc smoothly into the bin.
+- Starring or unstarring a document now animates smoothly in place with a golden sparkle burst and sidebar pulse.
+
+### فارسی
+
+- حالت هاور دکمه‌ها، چیپ‌ها و کارت‌ها در کل برنامه بازطراحی شد تا به‌جای حاشیه‌های آبی تند، از هایلایت شیشه‌ای خنثی و ظریف استفاده شود.
+- هنگام خالی کردن سطل زباله در کتابخانه، انیمیشن سطل زباله در مرکز صفحه نمایش داده می‌شود و سندها با مسیر منحنی به داخل آن می‌روند.
+- ستاره‌دار کردن یا حذف ستارهٔ سندها اکنون با انیمیشن نرم، جرقهٔ طلایی و نبض دکمهٔ ستاره‌دارها در سایدبار همراه است.
+
 ## [9.9.2]
 
 ### English

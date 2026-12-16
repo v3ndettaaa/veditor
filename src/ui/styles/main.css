@@ -212,9 +212,10 @@ body.density-compact .header-win-btn {
 }
 
 .header-win-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-subtle);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
   color: var(--text-primary);
+  box-shadow: var(--hover-specular);
 }
 
 .header-win-btn:active {
@@ -374,20 +375,19 @@ body.theme-light .header-logo-ring::before {
 }
 
 .header-logo:hover .header-logo-frame {
-  border-color: color-mix(in srgb, var(--accent) 56%, var(--border-strong));
+  border-color: var(--hover-rim-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.48),
     inset 0 -1px 0 rgba(0, 0, 0, 0.2),
-    0 6px 18px -4px var(--accent-glow),
-    0 2px 6px rgba(0, 0, 0, 0.22);
+    var(--hover-shadow-sm);
 }
 
 body.theme-light .header-logo:hover .header-logo-frame {
+  border-color: var(--hover-rim-strong);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 1),
     inset 0 -1px 0 rgba(15, 23, 42, 0.08),
-    0 6px 16px -4px var(--accent-glow),
-    0 2px 5px rgba(15, 23, 42, 0.09);
+    var(--hover-shadow-sm);
 }
 
 .header-logo:hover .header-logo-ring {
@@ -636,8 +636,13 @@ body.theme-dark .header-docs-shell.is-open {
   transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
-.header-docs-trigger.is-open .header-docs-count,
 .header-docs-trigger:hover .header-docs-count {
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
+  color: var(--text-primary);
+}
+
+.header-docs-trigger.is-open .header-docs-count {
   background: var(--accent-subtle);
   border-color: var(--accent-border);
   color: var(--accent);
@@ -676,8 +681,10 @@ body.theme-dark .header-docs-shell.is-open {
 }
 
 .doc-tab-add:hover {
-  background: var(--accent-subtle);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
+  color: var(--text-primary);
+  box-shadow: var(--hover-specular);
 }
 
 .doc-tab-add:hover svg {
@@ -983,7 +990,9 @@ body.theme-dark .doc-tab.active {
 }
 
 .doc-tab.header-tab-pill:hover {
-  border-color: var(--border-strong);
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   color: var(--text-primary);
 }
 
@@ -1049,7 +1058,12 @@ body.theme-dark .doc-tab.header-tab-pill.active {
   font-size: 12px;
 }
 
-.document-tabs-bar .header-docs-trigger:hover,
+.document-tabs-bar .header-docs-trigger:hover {
+  border-color: var(--hover-rim-strong);
+  background: var(--hover-surface-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+}
+
 .document-tabs-bar .header-docs-trigger.is-open {
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
   background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
@@ -1473,18 +1487,20 @@ body.theme-dark .header-save-group .header-save-secondary {
 }
 
 .header-save-group .header-save-secondary:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   color: var(--text-primary);
 }
 
 body.theme-dark .header-save-group .header-save-secondary:hover {
-  background: var(--bg-surface-hover);
-  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .header-save-group .header-save-secondary:hover svg {
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .header-save-group .header-save-secondary:active {
@@ -2823,8 +2839,11 @@ body.focus-mode .floating-toolbar[data-edge-bar='true'][data-dock='right'] .tool
 }
 
 .color-swatch.add-to-palette-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--hover-rim-strong);
+  background: var(--hover-surface-strong);
+  color: var(--text-primary);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: scale(1.06);
 }
 
 .color-picker-wrapper {
@@ -6149,11 +6168,14 @@ input.prop-hex-input:focus {
   font-weight: 700;
   padding: 4px 12px;
   cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
 }
 
 .toast-action:hover {
   background: var(--accent);
   color: var(--accent-contrast);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 12px -4px var(--accent-glow);
+  transform: translateY(-0.5px);
 }
 
 .toast.is-info .toast-icon { color: var(--accent); }
@@ -6708,7 +6730,7 @@ html.platform-electron .pdf-page-container {
 
 .fp-highlight-swatch:hover {
   transform: scale(1.16);
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3.5px var(--hover-rim-strong), var(--hover-shadow-sm);
 }
 
 /* ==========================================================================
@@ -7489,8 +7511,9 @@ body.theme-light .app-dialog-icon.is-info {
 }
 
 .app-dialog-close:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-subtle);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular);
   color: var(--text-primary);
 }
 
@@ -7730,8 +7753,9 @@ body.theme-light .app-dialog-btn.is-secondary {
 }
 
 .app-dialog-btn.is-secondary:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .app-dialog-btn.is-primary {
@@ -8391,9 +8415,10 @@ body:not(.theme-light) .vr-rotate-knob {
 
 .vr-rotate-handle:hover .vr-rotate-knob {
   transform: scale(1.1);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
+  color: var(--text-primary);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .vr-center-hud {
@@ -8432,8 +8457,9 @@ body:not(.theme-light) .vr-center-hud {
 }
 
 .vr-angle-pill:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
+  background: var(--hover-surface-strong);
+  color: var(--text-primary);
+  box-shadow: var(--hover-specular);
 }
 
 .vr-distance-pill {

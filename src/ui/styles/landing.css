@@ -330,7 +330,9 @@ body.theme-light .shelf-app {
 }
 
 .shelf-tile:hover:not(.is-active) {
-  border-color: var(--tile-hover-ring);
+  border-color: var(--hover-rim);
+  transform: translateY(-1.5px);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .shelf-tile:active {
@@ -703,11 +705,12 @@ body.theme-light .shelf-app {
   border-radius: 12px;
   background: var(--shelf-hover-wash);
   border: 1px solid var(--shelf-border);
-  transition: border-color 160ms ease, background-color 160ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }
 
 .shelf-library-card:hover {
-  border-color: var(--shelf-border-strong);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 
 .shelf-library-card-head {
@@ -808,8 +811,9 @@ body.theme-light .shelf-app {
 }
 
 .shelf-library-path-btn:hover {
-  border-color: var(--shelf-border-strong);
+  border-color: var(--hover-rim);
   background: var(--shelf-active-wash);
+  box-shadow: var(--hover-specular);
 }
 
 .shelf-library-card.is-unlinked .shelf-library-path-btn {
@@ -1216,13 +1220,15 @@ body.theme-light .shelf-app {
   transition:
     background-color 150ms ease,
     border-color 150ms ease,
-    box-shadow 150ms ease;
+    box-shadow 160ms ease,
+    transform 160ms var(--ease-spring);
 }
 
 .shelf-action-card:hover {
   background: var(--action-card-hover);
-  border-color: var(--shelf-border-strong);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1.5px);
 }
 
 .shelf-action-card:active {
@@ -1318,11 +1324,32 @@ body.theme-dark .shelf-action-badge.is-subfolder {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 150ms var(--ease-spring), opacity 150ms;
+  transition:
+    transform 160ms var(--ease-spring),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 170ms ease,
+    filter 160ms ease;
 }
 
-.shelf-trash-empty-btn:hover {
-  opacity: 0.88;
+.shelf-trash-empty-btn:hover:not(:disabled) {
+  background: var(--hover-danger-bg);
+  border-color: var(--hover-danger-rim);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 20px -6px rgba(239, 68, 68, 0.55);
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+
+.shelf-trash-empty-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+}
+
+.shelf-trash-empty-btn:disabled,
+.shelf-trash-empty-btn.is-emptying {
+  opacity: 0.6;
+  cursor: wait;
+  transform: none;
+  box-shadow: none;
 }
 
 /* ==========================================================================
@@ -1957,16 +1984,154 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-star-btn:hover {
-  transform: scale(1.04);
+  transform: scale(1.08);
+  background: rgba(24, 24, 30, 0.72);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
 .shelf-star-btn.is-popping {
   animation: shelfStarPop 280ms var(--ease-spring-pop);
 }
 
+.shelf-star-btn.is-star-animating,
+.shelf-list-star-btn.is-star-animating {
+  animation: shelfStarButtonGlow 480ms var(--ease-spring);
+}
+
+.shelf-star-btn.is-star-animating svg,
+.shelf-list-star-btn.is-star-animating svg {
+  animation: shelfStarCelebrate 480ms var(--ease-spring-pop);
+  transform-origin: center;
+}
+
+.shelf-star-btn.is-unstar-animating svg,
+.shelf-list-star-btn.is-unstar-animating svg {
+  animation: shelfStarRecoil 240ms var(--ease-spring);
+  transform-origin: center;
+}
+
 @keyframes shelfStarPop {
   0% { transform: scale(0.82); }
   55% { transform: scale(1.26); }
+  100% { transform: scale(1); }
+}
+
+@keyframes shelfStarButtonGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.45);
+  }
+  45% {
+    box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.14), 0 4px 14px rgba(251, 191, 36, 0.35);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+@keyframes shelfStarCelebrate {
+  0% { transform: scale(0.45) rotate(-32deg); }
+  48% { transform: scale(1.34) rotate(14deg); }
+  76% { transform: scale(0.92) rotate(-5deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes shelfStarRecoil {
+  0% { transform: scale(1) rotate(0deg); }
+  42% { transform: scale(0.72) rotate(-18deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+/* Radiating Golden Sparkle Burst (portal-mounted on document.body to avoid card clipping) */
+.shelf-star-burst {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 9995;
+}
+
+.shelf-star-ring {
+  position: absolute;
+  left: -18px;
+  top: -18px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid var(--shelf-star-gold, #fbbf24);
+  opacity: 0.9;
+  animation: shelfStarRingExpand 460ms var(--ease-spring) forwards;
+}
+
+@keyframes shelfStarRingExpand {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.shelf-star-spark {
+  position: absolute;
+  left: -2.5px;
+  top: -2.5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--shelf-star-gold, #fbbf24);
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.75);
+  animation: shelfStarSparkRay 480ms var(--ease-spring) var(--spark-delay, 0ms) forwards;
+}
+
+.shelf-star-spark:nth-child(odd) {
+  background: #fde68a;
+}
+
+@keyframes shelfStarSparkRay {
+  0% {
+    transform: rotate(var(--angle, 0deg)) translateY(0) scale(0.3);
+    opacity: 0;
+  }
+  22% {
+    opacity: 1;
+    transform: rotate(var(--angle, 0deg)) translateY(calc(-0.45 * var(--dist, 20px))) scale(1.15);
+  }
+  100% {
+    transform: rotate(var(--angle, 0deg)) translateY(calc(-1 * var(--dist, 20px))) scale(0.1);
+    opacity: 0;
+  }
+}
+
+/* Smooth fade/shrink when unstarring a document directly from the Starred view */
+.shelf-doc-card.is-leaving-starred,
+.shelf-list-row.is-leaving-starred {
+  opacity: 0 !important;
+  transform: scale(0.92) translateY(-6px) !important;
+  transition: opacity 200ms var(--ease-exit), transform 210ms var(--ease-exit) !important;
+  pointer-events: none;
+}
+
+/* Sidebar Starred tile celebratory pulse */
+.shelf-tile.is-tone-starred.is-star-pulse .shelf-tile-icon {
+  animation: shelfTileStarIconPulse 460ms var(--ease-spring-pop);
+}
+
+.shelf-tile.is-tone-starred.is-star-pulse .shelf-tile-count {
+  animation: shelfTileStarCountPulse 420ms var(--ease-spring-pop);
+}
+
+@keyframes shelfTileStarIconPulse {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.32) rotate(-10deg); }
+  75% { transform: scale(0.94) rotate(4deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes shelfTileStarCountPulse {
+  0% { transform: scale(1); }
+  50% { transform: scale(1.22); }
   100% { transform: scale(1); }
 }
 
@@ -2186,10 +2351,18 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    transform 150ms var(--ease-spring);
 }
 
 .shelf-inline-pill-btn:hover {
   background: var(--action-card-hover);
+  border-color: var(--hover-rim-strong);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
 /* ==========================================================================
@@ -3806,12 +3979,331 @@ body.theme-light .cat-icon-tile.is-selected {
   }
 }
 
+/* ==========================================================================
+   Cinematic "Empty Trash" Vortex Animation Stage
+   ========================================================================== */
+
+.trash-empty-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  pointer-events: auto;
+  overflow: hidden;
+  direction: ltr;
+}
+
+.trash-empty-backdrop {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(10, 10, 16, 0.36) 0%,
+    rgba(5, 5, 9, 0.72) 72%
+  );
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  opacity: 0;
+  transition: opacity 220ms var(--ease-spring);
+}
+
+body.theme-light .trash-empty-backdrop {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(241, 245, 249, 0.45) 0%,
+    rgba(15, 23, 42, 0.28) 78%
+  );
+}
+
+.trash-empty-stage.is-entering .trash-empty-backdrop {
+  opacity: 1;
+}
+
+.trash-empty-stage.is-exiting .trash-empty-backdrop {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-exit);
+}
+
+.trash-bin-hero {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -44%) scale(0.76);
+  opacity: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  pointer-events: none;
+  z-index: 3;
+  transition:
+    transform 280ms var(--ease-spring-pop),
+    opacity 200ms var(--ease-spring);
+}
+
+.trash-empty-stage.is-entering .trash-bin-hero {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+}
+
+.trash-empty-stage.is-exiting .trash-bin-hero {
+  transform: translate(-50%, -46%) scale(0.84);
+  opacity: 0;
+  transition:
+    transform 210ms var(--ease-exit),
+    opacity 190ms var(--ease-exit);
+}
+
+.trash-bin-glow {
+  position: absolute;
+  width: 220px;
+  height: 220px;
+  top: -32px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(248, 113, 113, 0.26) 0%,
+    rgba(251, 146, 60, 0.12) 45%,
+    transparent 72%
+  );
+  filter: blur(8px);
+  pointer-events: none;
+  transition: background 280ms ease, transform 320ms var(--ease-spring);
+}
+
+.trash-empty-stage.is-done .trash-bin-glow {
+  background: radial-gradient(
+    circle,
+    rgba(52, 211, 153, 0.28) 0%,
+    rgba(16, 185, 129, 0.1) 48%,
+    transparent 72%
+  );
+  transform: scale(1.14);
+}
+
+.trash-bin-ring {
+  position: absolute;
+  top: 4px;
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  border: 2px solid rgba(52, 211, 153, 0.72);
+  opacity: 0;
+  transform: scale(0.6);
+  pointer-events: none;
+}
+
+.trash-empty-stage.is-done .trash-bin-ring {
+  animation: trashBinDoneRing 480ms var(--ease-spring) forwards;
+}
+
+@keyframes trashBinDoneRing {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.62);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+.trash-bin-assembly {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: center 65%;
+  filter: drop-shadow(0 20px 36px rgba(0, 0, 0, 0.55));
+}
+
+body.theme-light .trash-bin-assembly {
+  filter: drop-shadow(0 18px 34px rgba(15, 23, 42, 0.24));
+}
+
+.trash-bin-puffs {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  width: 0;
+  height: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.trash-puff-dot {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fda4af;
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.8);
+  animation: trashPuffBurst 380ms var(--ease-spring) forwards;
+}
+
+@keyframes trashPuffBurst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--px, 0px), var(--py, -26px), 0) scale(0.1);
+    opacity: 0;
+  }
+}
+
+.trash-bin-lid {
+  position: relative;
+  z-index: 3;
+  height: 30px;
+  margin-bottom: -4px;
+  color: #e4e4e7;
+  transform-origin: 12px 24px;
+  transform: translateY(0) rotate(0deg);
+  transition: transform 280ms var(--ease-spring-pop);
+}
+
+body.theme-light .trash-bin-lid {
+  color: #475569;
+}
+
+.trash-empty-stage.is-lid-open .trash-bin-lid {
+  transform: translate(-6px, -10px) rotate(-42deg);
+}
+
+.trash-bin-lid svg {
+  display: block;
+}
+
+.trash-svg-lid-bar {
+  fill: #2d2d37;
+  stroke: rgba(255, 255, 255, 0.2);
+  stroke-width: 1.5;
+}
+
+.trash-svg-highlight {
+  fill: rgba(255, 255, 255, 0.16);
+}
+
+.trash-svg-can {
+  fill: #1c1c24;
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 1.75;
+}
+
+.trash-svg-rib {
+  stroke: rgba(255, 255, 255, 0.2);
+}
+
+body.theme-light .trash-svg-lid-bar {
+  fill: #cbd5e1;
+  stroke: rgba(15, 23, 42, 0.18);
+}
+
+body.theme-light .trash-svg-highlight {
+  fill: rgba(255, 255, 255, 0.72);
+}
+
+body.theme-light .trash-svg-can {
+  fill: #f1f5f9;
+  stroke: rgba(15, 23, 42, 0.2);
+}
+
+body.theme-light .trash-svg-rib {
+  stroke: rgba(15, 23, 42, 0.18);
+}
+
+.trash-bin-body {
+  position: relative;
+  z-index: 2;
+}
+
+.trash-bin-body svg {
+  display: block;
+}
+
+.trash-bin-mouth {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 82px;
+  height: 11px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, #050507 35%, rgba(248, 113, 113, 0.32) 100%);
+  opacity: 0;
+  transition: opacity 180ms ease;
+  pointer-events: none;
+}
+
+.trash-empty-stage.is-lid-open .trash-bin-mouth {
+  opacity: 1;
+}
+
+.trash-bin-caption {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(16, 16, 22, 0.86);
+  color: #f4f4f5;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  transition: border-color 200ms ease, color 200ms ease, background-color 200ms ease;
+}
+
+body.theme-light .trash-bin-caption {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+.trash-empty-stage.is-done .trash-bin-caption {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #34d399;
+}
+
+body.theme-light .trash-empty-stage.is-done .trash-bin-caption {
+  color: #059669;
+}
+
+.trash-flying-doc {
+  position: fixed;
+  z-index: 4;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform, opacity;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.32);
+}
+
+.trash-flying-doc > * {
+  width: 100%;
+  height: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .shelf-popover,
   .shelf-popover.is-closing,
   .cat-studio-dialog,
   .cat-preview-emblem.is-popping,
-  .cat-name-input.is-invalid {
+  .cat-name-input.is-invalid,
+  .shelf-star-btn.is-star-animating,
+  .shelf-star-btn.is-star-animating svg,
+  .shelf-list-star-btn.is-star-animating,
+  .shelf-list-star-btn.is-star-animating svg,
+  .shelf-star-btn.is-unstar-animating svg,
+  .shelf-list-star-btn.is-unstar-animating svg,
+  .shelf-tile.is-tone-starred.is-star-pulse .shelf-tile-icon,
+  .shelf-tile.is-tone-starred.is-star-pulse .shelf-tile-count,
+  .shelf-star-ring,
+  .shelf-star-spark,
+  .trash-puff-dot {
     animation: none;
   }
 }
