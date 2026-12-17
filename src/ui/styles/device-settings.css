@@ -85,7 +85,8 @@
 }
 .dc-panel .dc-combo:hover {
   border-color: var(--hover-rim-strong);
-  background: color-mix(in srgb, var(--bg-surface-elevated) 84%, var(--hover-surface-tint));
+  background-color: var(--hover-surface-tint);
+  background-image: var(--hover-sheen);
   box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 .dc-field > svg {

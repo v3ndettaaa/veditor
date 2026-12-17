@@ -28,9 +28,12 @@ import {
 } from '../../io/storage';
 import { rememberFileHandle, revealDocument } from '../../io/save';
 import { getNativePathForDroppedFile, nativePickDirectory, nativeConfirm } from '../../io/native-fs';
+import { canonicalizeFilePath } from '../../utils/path';
 import {
-  getStoredLibraryFolderPath,
-  setStoredLibraryFolderPath,
+  getStoredLibraryFolderPaths,
+  setStoredLibraryFolderPaths,
+  addStoredLibraryFolderPath,
+  removeStoredLibraryFolderPath,
   syncLibraryFolder,
   initLibraryWatcherAutoSync,
   stopBackgroundThumbnailQueue,
@@ -881,49 +884,110 @@ export class LandingPageComponent {
     }
     footerEl.hidden = false;
 
-    const currentPath = getStoredLibraryFolderPath();
-    const folderName = currentPath
-      ? currentPath.split(/[\\/]/).filter(Boolean).pop() || currentPath
-      : tr('Link a folder…', 'اتصال پوشه…');
+    const linkedPaths = getStoredLibraryFolderPaths();
+    const hasLinked = linkedPaths.length > 0;
+    const folderByCanonPath = new Map<string, PDFFolder>();
+    for (const folder of this._folders) {
+      const key = canonicalizeFilePath(folder.path);
+      if (key && !folderByCanonPath.has(key)) {
+        folderByCanonPath.set(key, folder);
+      }
+    }
+
+    const bodyHtml = hasLinked
+      ? `
+        <div class="shelf-library-list" role="list">
+          ${linkedPaths.map((dirPath) => {
+            const name = dirPath.split(/[\\/]/).filter(Boolean).pop() || dirPath;
+            const key = canonicalizeFilePath(dirPath);
+            const matchedFolder = key ? folderByCanonPath.get(key) : undefined;
+            const badgeColor = escapeHtml(matchedFolder?.color || 'var(--accent)');
+            const isActive = Boolean(matchedFolder && this._activeView === matchedFolder.id);
+            return `
+              <div class="shelf-library-item ${isActive ? 'is-active' : ''}" role="listitem">
+                <button
+                  type="button"
+                  class="shelf-library-item-main"
+                  data-open-linked-path="${escapeHtml(dirPath)}"
+                  title="${escapeHtml(dirPath)}"
+                >
+                  <span class="shelf-library-item-badge" style="--lib-color:${badgeColor};" aria-hidden="true">
+                    ${getIconSvg('folder', 12, 1.9)}
+                  </span>
+                  <span class="shelf-library-item-name" dir="auto">${escapeHtml(name)}</span>
+                </button>
+                <button
+                  type="button"
+                  class="shelf-library-item-remove"
+                  data-remove-linked-path="${escapeHtml(dirPath)}"
+                  title="${tr('Disconnect folder', 'قطع اتصال پوشه')}"
+                  aria-label="${escapeHtml(tr(`Disconnect ${name}`, `قطع اتصال ${name}`))}"
+                >
+                  ${getIconSvg('close', 11, 2.1)}
+                </button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `
+      : `
+        <button
+          type="button"
+          id="sidebar-choose-library-btn"
+          class="shelf-library-empty-btn"
+          title="${tr('Choose folders on disk to sync PDFs automatically', 'پوشه‌هایی روی سیستم انتخاب کنید تا PDFها خودکار همگام شوند')}"
+        >
+          <span class="shelf-library-empty-badge" aria-hidden="true">${getIconSvg('folderPlus', 15, 1.85)}</span>
+          <span class="shelf-library-empty-copy">
+            <span class="shelf-library-empty-title">${tr('Link Disk Folder', 'اتصال پوشه سیستم')}</span>
+            <span class="shelf-library-empty-sub">${tr('Auto-sync local PDFs', 'همگام‌سازی خودکار PDFها')}</span>
+          </span>
+        </button>
+      `;
 
     footerEl.innerHTML = `
-      <div class="shelf-library-card ${currentPath ? 'is-linked' : 'is-unlinked'} ${this._isLibrarySyncing ? 'is-syncing' : ''}">
-        <div class="shelf-library-card-head">
-          <span class="shelf-library-card-label">
+      <div class="shelf-library-dock ${hasLinked ? 'is-linked' : 'is-unlinked'} ${this._isLibrarySyncing ? 'is-syncing' : ''}">
+        <div class="shelf-library-head">
+          <span class="shelf-library-title-wrap">
             <span class="shelf-library-dot" aria-hidden="true"></span>
-            <span>${tr('Library Folder', 'پوشه کتابخانه')}</span>
+            <span class="shelf-library-title">${tr('Synced Folders', 'پوشه‌های متصل')}</span>
+            ${hasLinked ? `<span class="shelf-library-count tabular-nums">${linkedPaths.length}</span>` : ''}
           </span>
           <div class="shelf-library-actions">
             <button
               type="button"
-              id="sidebar-sync-library-btn"
-              class="shelf-library-icon-btn ${this._isLibrarySyncing ? 'is-spinning' : ''}"
-              title="${tr('Sync Library', 'همگام‌سازی پوشه')}"
-              aria-label="${tr('Sync Library', 'همگام‌سازی پوشه')}"
-              ${!currentPath || this._isLibrarySyncing ? 'disabled' : ''}
+              id="sidebar-add-library-btn"
+              class="shelf-library-icon-btn"
+              title="${tr('Add Folder…', 'افزودن پوشه…')}"
+              aria-label="${tr('Add Folder…', 'افزودن پوشه…')}"
+              ${this._isLibrarySyncing ? 'disabled' : ''}
             >
-              ${getIconSvg('refresh', 13, 1.9)}
+              ${getIconSvg('plus', 13, 2)}
             </button>
+            ${hasLinked ? `
+              <button
+                type="button"
+                id="sidebar-sync-library-btn"
+                class="shelf-library-icon-btn ${this._isLibrarySyncing ? 'is-spinning' : ''}"
+                title="${tr('Sync All Folders', 'همگام‌سازی همه پوشه‌ها')}"
+                aria-label="${tr('Sync All Folders', 'همگام‌سازی همه پوشه‌ها')}"
+                ${this._isLibrarySyncing ? 'disabled' : ''}
+              >
+                ${getIconSvg('refresh', 13, 1.9)}
+              </button>
+            ` : ''}
             <button
               type="button"
               id="sidebar-library-more-btn"
               class="shelf-library-icon-btn"
-              title="${tr('Library folder options', 'گزینه‌های پوشه کتابخانه')}"
-              aria-label="${tr('Library folder options', 'گزینه‌های پوشه کتابخانه')}"
+              title="${tr('Synced folders options', 'گزینه‌های پوشه‌های متصل')}"
+              aria-label="${tr('Synced folders options', 'گزینه‌های پوشه‌های متصل')}"
             >
               ${getIconSvg('moreHorizontal', 14, 1.9)}
             </button>
           </div>
         </div>
-        <button
-          type="button"
-          id="sidebar-choose-library-btn"
-          class="shelf-library-path-btn"
-          title="${escapeHtml(currentPath || tr('Choose a folder on disk to sync PDFs', 'یک پوشه روی سیستم برای همگام‌سازی PDFها انتخاب کنید'))}"
-        >
-          <span class="shelf-library-folder-icon" aria-hidden="true">${getIconSvg('folder', 14, 1.8)}</span>
-          <span class="shelf-library-path-text" dir="auto">${escapeHtml(folderName)}</span>
-        </button>
+        ${bodyHtml}
       </div>
     `;
 
@@ -931,43 +995,81 @@ export class LandingPageComponent {
       void this.pickAndSyncLibraryFolder();
     });
 
+    footerEl.querySelector<HTMLButtonElement>('#sidebar-add-library-btn')?.addEventListener('click', () => {
+      void this.pickAndSyncLibraryFolder();
+    });
+
     footerEl.querySelector<HTMLButtonElement>('#sidebar-sync-library-btn')?.addEventListener('click', () => {
       void this.syncLinkedLibraryFolder();
+    });
+
+    footerEl.querySelectorAll<HTMLButtonElement>('[data-open-linked-path]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dirPath = btn.getAttribute('data-open-linked-path');
+        if (!dirPath) return;
+        const key = canonicalizeFilePath(dirPath);
+        const match = this._folders.find(f => (canonicalizeFilePath(f.path) || f.path) === (key || dirPath));
+        if (match) {
+          this.setActiveView(match.id);
+        } else {
+          void this.syncLinkedLibraryFolder();
+        }
+      });
+    });
+
+    footerEl.querySelectorAll<HTMLButtonElement>('[data-remove-linked-path]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const dirPath = btn.getAttribute('data-remove-linked-path');
+        if (!dirPath) return;
+        const remaining = await removeStoredLibraryFolderPath(dirPath);
+        if (remaining.length === 0) {
+          stopBackgroundThumbnailQueue();
+          this._thumbObserver?.disconnect();
+          this._thumbObserver = null;
+          this._thumbDocById.clear();
+        }
+        this.renderLibraryFooter();
+        showToast(tr('Folder disconnected', 'اتصال پوشه قطع شد'), 'info');
+      });
     });
 
     footerEl.querySelector<HTMLButtonElement>('#sidebar-library-more-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       const btn = e.currentTarget as HTMLElement;
       const rect = btn.getBoundingClientRect();
+      const currentPaths = getStoredLibraryFolderPaths();
       const entries: MenuEntry[] = [
         {
           kind: 'action',
-          id: 'choose-folder',
-          label: currentPath ? tr('Change Folder…', 'تغییر پوشه…') : tr('Select Folder…', 'انتخاب پوشه…'),
-          icon: 'folder',
+          id: 'add-folder',
+          label: tr('Add Folder…', 'افزودن پوشه…'),
+          icon: 'folderPlus',
           run: () => { void this.pickAndSyncLibraryFolder(); }
         },
-        ...(currentPath ? [
+        ...(currentPaths.length > 0 ? [
           {
             kind: 'action' as const,
             id: 'sync-now',
-            label: tr('Sync Now', 'همگام‌سازی'),
+            label: tr('Sync All Folders', 'همگام‌سازی همه'),
             icon: 'refresh',
             run: () => { void this.syncLinkedLibraryFolder(); }
           },
           {
             kind: 'action' as const,
-            id: 'disconnect-folder',
-            label: tr('Disconnect Folder', 'قطع اتصال پوشه'),
+            id: 'disconnect-all-folders',
+            label: currentPaths.length > 1
+              ? tr('Disconnect All Folders', 'قطع اتصال همه پوشه‌ها')
+              : tr('Disconnect Folder', 'قطع اتصال پوشه'),
             icon: 'close',
             run: async () => {
               stopBackgroundThumbnailQueue();
               this._thumbObserver?.disconnect();
               this._thumbObserver = null;
               this._thumbDocById.clear();
-              await setStoredLibraryFolderPath(null);
+              await setStoredLibraryFolderPaths([]);
               this.renderLibraryFooter();
-              showToast(tr('Library folder disconnected', 'اتصال پوشه کتابخانه قطع شد'), 'info');
+              showToast(tr('All library folders disconnected', 'اتصال پوشه‌های کتابخانه قطع شد'), 'info');
             }
           }
         ] : []),
@@ -988,10 +1090,15 @@ export class LandingPageComponent {
   private async pickAndSyncLibraryFolder(): Promise<void> {
     const picked = await nativePickDirectory();
     if (!picked) return;
-    await setStoredLibraryFolderPath(picked);
+    const { added } = await addStoredLibraryFolderPath(picked);
     this._isLibrarySyncing = true;
     this.renderLibraryFooter();
-    showToast(tr('Library folder set. Syncing…', 'پوشه کتابخانه تنظیم شد. در حال همگام‌سازی…'), 'info');
+    showToast(
+      added
+        ? tr('Folder linked. Syncing…', 'پوشه متصل شد. در حال همگام‌سازی…')
+        : tr('Folder is already linked. Syncing…', 'این پوشه قبلاً متصل شده است. در حال همگام‌سازی…'),
+      'info'
+    );
     try {
       await syncLibraryFolder();
     } finally {
@@ -1002,8 +1109,8 @@ export class LandingPageComponent {
   }
 
   private async syncLinkedLibraryFolder(): Promise<void> {
-    const current = getStoredLibraryFolderPath();
-    if (!current) {
+    const current = getStoredLibraryFolderPaths();
+    if (current.length === 0) {
       await this.pickAndSyncLibraryFolder();
       return;
     }
@@ -1031,7 +1138,7 @@ export class LandingPageComponent {
     if (!ok) return;
     stopBackgroundThumbnailQueue();
     await clearAllStorage();
-    await setStoredLibraryFolderPath(null);
+    await setStoredLibraryFolderPaths([]);
     showToast(tr('Library cleared successfully', 'کتابخانه با موفقیت پاک شد'), 'success');
     await this.render();
   }
@@ -2329,8 +2436,11 @@ export class LandingPageComponent {
       }
     }
 
+    const reducedMotion = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+    const deferEntry = !reducedMotion && typeof requestAnimationFrame === 'function';
+
     slot.innerHTML = `
-      <div class="shelf-popover" role="menu" id="shelf-active-popover">
+      <div class="shelf-popover${deferEntry ? ' is-pre-anim' : ''}" role="menu" id="shelf-active-popover">
         ${menuHtml}
       </div>
     `;
@@ -2369,6 +2479,13 @@ export class LandingPageComponent {
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
       this.bindPopoverEvents(pop);
+      if (deferEntry) {
+        requestAnimationFrame(() => {
+          if (!pop.isConnected) return;
+          void pop.offsetWidth;
+          pop.classList.remove('is-pre-anim');
+        });
+      }
     }
   }
 

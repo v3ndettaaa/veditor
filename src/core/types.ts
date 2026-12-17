@@ -805,6 +805,7 @@ export interface AppSettings {
   defaultZoomMode: 'fitWidth' | 'fitPage' | '100%' | '125%' | '150%' | 'lastUsed';
   defaultViewMode: 'continuous' | 'single' | 'two-page';
   uiDensity: 'comfortable' | 'compact';
+  numberFont?: 'mono' | 'app';
   smoothScroll: boolean;
   invertDocumentOled: boolean;
   /** Document paper reading tint: normal, sepia, soft cream, soft dark, or OLED dark. */

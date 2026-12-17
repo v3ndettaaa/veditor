@@ -45,6 +45,7 @@
   --font-editorial-en: "Fraunces", "Vazirmatn", Georgia, "Times New Roman", serif;
   --font-editorial: var(--font-editorial-en);
   --font-mono: "JetBrains Mono", "Vazirmatn", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --font-num: var(--font-mono);
 
   /* Spacing */
   --space-1: 4px;
@@ -119,17 +120,18 @@ body.theme-dark, :root {
   --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.85);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
 
-  /* Unified tactile hover language (neutral luminous lift — no harsh blue borders) */
-  --hover-surface-tint: rgba(255, 255, 255, 0.065);
-  --hover-surface-strong: rgba(255, 255, 255, 0.11);
-  --hover-rim: rgba(255, 255, 255, 0.16);
-  --hover-rim-strong: rgba(255, 255, 255, 0.24);
-  --hover-specular: inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  --hover-shadow-sm: 0 3px 10px -4px rgba(0, 0, 0, 0.45);
-  --hover-shadow-md: 0 8px 22px -8px rgba(0, 0, 0, 0.6);
-  --hover-danger-bg: rgba(248, 113, 113, 0.14);
-  --hover-danger-rim: rgba(248, 113, 113, 0.34);
-  --hover-danger-shadow: 0 4px 14px -4px rgba(248, 113, 113, 0.28);
+  /* Unified crisp luminous hover language (no harsh blue borders, no muddy gray) */
+  --hover-surface-tint: color-mix(in srgb, var(--bg-surface-elevated) 86%, color-mix(in srgb, #ffffff 78%, var(--accent) 22%));
+  --hover-surface-strong: color-mix(in srgb, var(--bg-surface-elevated) 76%, color-mix(in srgb, #ffffff 72%, var(--accent) 28%));
+  --hover-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.015) 100%);
+  --hover-rim: color-mix(in srgb, var(--accent) 18%, rgba(255, 255, 255, 0.22));
+  --hover-rim-strong: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.3));
+  --hover-specular: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --hover-shadow-sm: 0 5px 14px -5px color-mix(in srgb, var(--accent) 24%, rgba(0, 0, 0, 0.65)), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --hover-shadow-md: 0 10px 26px -8px color-mix(in srgb, var(--accent) 28%, rgba(0, 0, 0, 0.72)), 0 2px 6px rgba(0, 0, 0, 0.38);
+  --hover-danger-bg: color-mix(in srgb, var(--bg-surface-elevated) 78%, #f87171 22%);
+  --hover-danger-rim: rgba(248, 113, 113, 0.42);
+  --hover-danger-shadow: 0 6px 18px -5px rgba(248, 113, 113, 0.34);
 
   --pdf-canvas-bg: #09090b;
   --canvas-page-shadow: 0 12px 36px rgba(0, 0, 0, 0.9);
@@ -174,17 +176,18 @@ body.theme-light {
   --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.12);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
 
-  /* Unified tactile hover language (neutral luminous lift — no harsh blue borders) */
-  --hover-surface-tint: rgba(15, 23, 42, 0.048);
-  --hover-surface-strong: rgba(15, 23, 42, 0.085);
-  --hover-rim: rgba(15, 23, 42, 0.14);
-  --hover-rim-strong: rgba(15, 23, 42, 0.22);
-  --hover-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --hover-shadow-sm: 0 3px 10px -4px rgba(15, 23, 42, 0.12);
-  --hover-shadow-md: 0 8px 22px -8px rgba(15, 23, 42, 0.16);
-  --hover-danger-bg: rgba(220, 38, 38, 0.09);
-  --hover-danger-rim: rgba(220, 38, 38, 0.28);
-  --hover-danger-shadow: 0 4px 14px -4px rgba(220, 38, 38, 0.2);
+  /* Unified crisp luminous hover language (no harsh blue borders, no muddy gray) */
+  --hover-surface-tint: color-mix(in srgb, #ffffff 94%, var(--accent) 6%);
+  --hover-surface-strong: color-mix(in srgb, #ffffff 89%, var(--accent) 11%);
+  --hover-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.35) 100%);
+  --hover-rim: color-mix(in srgb, var(--accent) 16%, rgba(15, 23, 42, 0.14));
+  --hover-rim-strong: color-mix(in srgb, var(--accent) 22%, rgba(15, 23, 42, 0.2));
+  --hover-specular: inset 0 1px 0 #ffffff;
+  --hover-shadow-sm: 0 5px 14px -5px color-mix(in srgb, var(--accent) 20%, rgba(15, 23, 42, 0.14)), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --hover-shadow-md: 0 10px 26px -8px color-mix(in srgb, var(--accent) 24%, rgba(15, 23, 42, 0.18)), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --hover-danger-bg: color-mix(in srgb, #ffffff 86%, #dc2626 14%);
+  --hover-danger-rim: rgba(220, 38, 38, 0.34);
+  --hover-danger-shadow: 0 6px 18px -5px rgba(220, 38, 38, 0.26);
 
   --pdf-canvas-bg: #e2e8f0;
   --canvas-page-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
@@ -207,6 +210,11 @@ body.density-compact {
   --font-family: var(--font-fa);
   --font-display: var(--font-display-fa);
   --font-editorial: var(--font-display-fa);
+}
+
+/* Number typography option (uses main UI font when enabled in Settings -> Appearance) */
+body.number-font-app {
+  --font-num: var(--font-family);
 }
 
 /* Respect the OS "reduce motion" preference across the whole UI */

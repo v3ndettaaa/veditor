@@ -313,7 +313,8 @@ body.theme-light .shelf-app {
     background-color 180ms var(--ease-spring),
     color 180ms var(--ease-spring),
     border-color 170ms var(--ease-spring),
-    box-shadow 180ms var(--ease-spring);
+    box-shadow 180ms var(--ease-spring),
+    filter 170ms ease;
 }
 
 .shelf-tile.is-tone-home {
@@ -331,8 +332,14 @@ body.theme-light .shelf-app {
 
 .shelf-tile:hover:not(.is-active) {
   border-color: var(--hover-rim);
+  filter: brightness(1.08);
   transform: translateY(-1.5px);
   box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+}
+
+body.theme-light .shelf-tile:hover:not(.is-active) {
+  filter: brightness(1.025);
+  box-shadow: 0 6px 16px -6px rgba(24, 23, 20, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 .shelf-tile:active {
@@ -364,7 +371,7 @@ body.theme-light .shelf-app {
 }
 
 .shelf-tile-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 13px;
   font-weight: 600;
   opacity: 0.78;
@@ -637,7 +644,9 @@ body.theme-light .shelf-app {
 }
 
 .shelf-new-category-btn:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-surface-tint);
+  box-shadow: var(--hover-specular);
+  color: var(--shelf-ink);
 }
 
 .shelf-category-row.is-active {
@@ -661,7 +670,7 @@ body.theme-light .shelf-app {
 }
 
 .shelf-category-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11.5px;
   color: var(--shelf-ink-faint);
 }
@@ -683,7 +692,7 @@ body.theme-light .shelf-app {
 }
 
 /* ==========================================================================
-   Sticky Sidebar Library Folder Card (Desktop)
+   Sticky Sidebar Synced Folders Dock (Desktop, Multi-Folder)
    ========================================================================== */
 
 .shelf-library-footer {
@@ -697,65 +706,98 @@ body.theme-light .shelf-app {
   display: none;
 }
 
-.shelf-library-card {
+.shelf-library-dock {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 10px;
-  border-radius: 12px;
-  background: var(--shelf-hover-wash);
+  gap: 8px;
+  padding: 10px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--shelf-stage-bg) 52%, var(--shelf-sidebar-bg));
   border: 1px solid var(--shelf-border);
-  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
-.shelf-library-card:hover {
-  border-color: var(--hover-rim);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+body.theme-light .shelf-library-dock {
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 8px -4px rgba(24, 23, 20, 0.08);
 }
 
-.shelf-library-card-head {
+.shelf-library-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
 
-.shelf-library-card-label {
+.shelf-library-title-wrap {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--font-display);
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--shelf-ink-faint);
+  min-width: 0;
 }
 
 .shelf-library-dot {
-  width: 6px;
-  height: 6px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: var(--shelf-ink-faint);
-  opacity: 0.5;
+  opacity: 0.55;
   flex-shrink: 0;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
 }
 
-.shelf-library-card.is-linked .shelf-library-dot {
+.shelf-library-dock.is-linked .shelf-library-dot {
   background: #10b981;
   opacity: 1;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+  box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.2);
 }
 
-.shelf-library-card.is-syncing .shelf-library-dot {
+.shelf-library-dock.is-syncing .shelf-library-dot {
   background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.shelf-library-title {
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  color: var(--shelf-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[dir="rtl"] .shelf-library-title {
+  letter-spacing: 0;
+  text-transform: none;
+  font-size: 11px;
+}
+
+.shelf-library-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--shelf-hover-wash);
+  border: 1px solid var(--shelf-border);
+  color: var(--shelf-ink-muted);
+  font-family: var(--font-num);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .shelf-library-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .shelf-library-icon-btn {
@@ -765,16 +807,18 @@ body.theme-light .shelf-app {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--shelf-ink-muted);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .shelf-library-icon-btn:hover:not(:disabled) {
-  background: var(--shelf-active-wash);
+  background-color: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular);
   color: var(--shelf-ink);
 }
 
@@ -791,54 +835,172 @@ body.theme-light .shelf-app {
   to { transform: rotate(360deg); }
 }
 
-.shelf-library-path-btn {
+.shelf-library-empty-btn {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   width: 100%;
-  min-width: 0;
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--shelf-border);
-  background: var(--shelf-sidebar-bg);
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--shelf-border-strong);
+  background: transparent;
   color: var(--shelf-ink);
-  font-family: var(--font-display);
-  font-size: 12px;
-  font-weight: 550;
   text-align: start;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 150ms var(--ease-spring);
 }
 
-.shelf-library-path-btn:hover {
+.shelf-library-empty-btn:hover {
+  background-color: var(--hover-surface-tint);
+  background-image: var(--hover-sheen);
+  border-style: solid;
   border-color: var(--hover-rim);
-  background: var(--shelf-active-wash);
-  box-shadow: var(--hover-specular);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  transform: translateY(-1px);
 }
 
-.shelf-library-card.is-unlinked .shelf-library-path-btn {
-  border-style: dashed;
-  color: var(--shelf-ink-muted);
-}
-
-.shelf-library-folder-icon {
+.shelf-library-empty-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
   flex-shrink: 0;
 }
 
-.shelf-library-card.is-unlinked .shelf-library-folder-icon {
-  color: var(--shelf-ink-faint);
+.shelf-library-empty-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
-.shelf-library-path-text {
+.shelf-library-empty-title {
+  font-family: var(--font-display);
+  font-size: 12.25px;
+  font-weight: 650;
+  color: var(--shelf-ink);
+  line-height: 1.25;
+}
+
+.shelf-library-empty-sub {
+  font-family: var(--font-family);
+  font-size: 10.75px;
+  color: var(--shelf-ink-faint);
+  line-height: 1.25;
+}
+
+.shelf-library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 136px;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+
+.shelf-library-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--shelf-hover-wash);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+body.theme-light .shelf-library-item {
+  background: rgba(243, 241, 234, 0.72);
+  border-color: rgba(24, 23, 20, 0.055);
+}
+
+.shelf-library-item:hover {
+  background-color: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular);
+}
+
+.shelf-library-item.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.shelf-library-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--shelf-ink);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 560;
+  text-align: start;
+  cursor: pointer;
+}
+
+.shelf-library-item-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--lib-color, var(--accent)) 16%, transparent);
+  color: var(--lib-color, var(--accent));
+  flex-shrink: 0;
+}
+
+.shelf-library-item-name {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.shelf-library-item-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-inline-end: 2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--shelf-ink-faint);
+  opacity: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.shelf-library-item:hover .shelf-library-item-remove,
+.shelf-library-item:focus-within .shelf-library-item-remove,
+.shelf-library-item-remove:focus-visible {
+  opacity: 1;
+}
+
+.shelf-library-item-remove:hover {
+  background: var(--hover-danger-bg);
+  color: var(--danger);
 }
 
 /* ==========================================================================
@@ -920,8 +1082,9 @@ body.theme-light .shelf-app {
 }
 
 .shelf-crumb-btn:hover {
-  background: var(--shelf-hover-wash);
+  background-color: var(--hover-surface-tint);
   color: var(--shelf-ink);
+  box-shadow: var(--hover-specular);
 }
 
 .shelf-crumb-dot {
@@ -993,7 +1156,9 @@ body.theme-light .shelf-app {
 }
 
 .shelf-back-btn:hover {
-  background: var(--shelf-hover-wash);
+  background-color: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   color: var(--shelf-ink);
 }
 
@@ -1076,7 +1241,8 @@ body.theme-light .shelf-app {
 }
 
 .shelf-icon-btn:hover {
-  background: var(--shelf-hover-wash);
+  background-color: var(--hover-surface-tint);
+  box-shadow: var(--hover-specular);
   color: var(--shelf-ink);
 }
 
@@ -1225,7 +1391,8 @@ body.theme-light .shelf-app {
 }
 
 .shelf-action-card:hover {
-  background: var(--action-card-hover);
+  background-color: var(--action-card-hover);
+  background-image: var(--hover-sheen);
   border-color: var(--hover-rim);
   box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   transform: translateY(-1.5px);
@@ -2189,7 +2356,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-caption-date {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   color: var(--shelf-ink-muted);
   line-height: 1.35;
@@ -2359,7 +2526,8 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-inline-pill-btn:hover {
-  background: var(--action-card-hover);
+  background-color: var(--hover-surface-strong);
+  background-image: var(--hover-sheen);
   border-color: var(--hover-rim-strong);
   box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   transform: translateY(-1px);
@@ -2490,6 +2658,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   gap: 1px;
   overflow: hidden;
   transform-origin: top center;
+  will-change: transform, opacity;
   animation: shelfGarageOpen 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -4288,6 +4457,10 @@ body.theme-light .trash-empty-stage.is-done .trash-bin-caption {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .shelf-popover {
+    will-change: auto;
+  }
+
   .shelf-popover,
   .shelf-popover.is-closing,
   .cat-studio-dialog,

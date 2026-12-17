@@ -31,6 +31,17 @@
 
 [dir="rtl"] .sc-keycap,
 [dir="rtl"] .shortcut-badge,
+[dir="rtl"] .kbd,
+[dir="rtl"] .annotation-context-shortcut,
+[dir="rtl"] .about-kbd,
+[dir="rtl"] .about-link-mono,
+[dir="rtl"] .sg-meta-mono,
+[dir="rtl"] .sg-esc-hint {
+  font-family: var(--font-mono);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 [dir="rtl"] .gn-num-badge,
 [dir="rtl"] .props-num-badge,
 [dir="rtl"] .view-zoom-text,
@@ -45,8 +56,6 @@
 [dir="rtl"] .sidebar-search-count,
 [dir="rtl"] .annot-page-count,
 [dir="rtl"] .badge,
-[dir="rtl"] .kbd,
-[dir="rtl"] .annotation-context-shortcut,
 [dir="rtl"] .list-card-meta,
 [dir="rtl"] .crop-dimensions-pill,
 [dir="rtl"] .folder-count,
@@ -58,14 +67,10 @@
 [dir="rtl"] .print-seg-btn,
 [dir="rtl"] .about-version-val,
 [dir="rtl"] .about-spec-figure,
-[dir="rtl"] .about-kbd,
-[dir="rtl"] .about-link-mono,
-[dir="rtl"] .sg-meta-mono,
-[dir="rtl"] .sg-esc-hint,
 [dir="rtl"] .sg-dpi-input,
 [dir="rtl"] .sg-dpi-unit,
 [dir="rtl"] .sg-taper-range {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   direction: ltr;
   unicode-bidi: isolate;
 }

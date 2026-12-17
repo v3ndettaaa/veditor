@@ -623,17 +623,29 @@ export async function nativeSetDefaultPdfOpener(): Promise<DefaultPdfOpenerResul
   }
 }
 
-export async function nativeSetLibraryWatcherPath(path: string | null): Promise<boolean> {
+export async function nativeSetLibraryWatcherPaths(paths: string[]): Promise<boolean> {
   const electron = getElectronBridge();
+  if (electron && typeof electron.setLibraryPaths === 'function') {
+    try {
+      const res = await electron.setLibraryPaths(paths);
+      return res?.ok ?? false;
+    } catch {
+      return false;
+    }
+  }
   if (electron && typeof electron.setLibraryPath === 'function') {
     try {
-      const res = await electron.setLibraryPath(path);
+      const res = await electron.setLibraryPath(paths[0] ?? null);
       return res?.ok ?? false;
     } catch {
       return false;
     }
   }
   return false;
+}
+
+export async function nativeSetLibraryWatcherPath(path: string | null): Promise<boolean> {
+  return await nativeSetLibraryWatcherPaths(path ? [path] : []);
 }
 
 export function onNativeLibraryFsEvent(callback: (payload: { eventType: string; filePath: string }) => void): () => void {

@@ -104,7 +104,9 @@ export interface ElectronBridge {
     errorMsg?: string;
   }) => void): () => void;
   setLibraryPath?(folderPath: string | null): Promise<{ ok: boolean; error?: string }>;
+  setLibraryPaths?(folderPaths: string[]): Promise<{ ok: boolean; error?: string }>;
   getLibraryPath?(): Promise<string | null>;
+  getLibraryPaths?(): Promise<string[]>;
   onLibraryFsEvent?(callback: (payload: { eventType: string; filePath: string }) => void): () => void;
   autoRecoverWrite?(docId: string, jsonText: string): Promise<{ ok: boolean; error?: string }>;
   autoRecoverList?(): Promise<unknown[]>;

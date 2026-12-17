@@ -797,6 +797,27 @@ function renderAppearanceTab(app: AppSettings): string {
             </div>
           </div>
 
+          <div class="sg-row" data-setting-key="number-font">
+            <div class="sg-row-body">
+              <div class="sg-row-title">${tr('Number Font', 'فونت اعداد')}</div>
+              <div class="sg-row-desc">${tr('Choose crisp monospace digits or match the main interface font across counters, pages, and zoom.', 'انتخاب بین اعداد تک‌عرض (مونو) یا استفاده از فونت اصلی برنامه برای شمارنده‌ها، شماره صفحات و بزرگ‌نمایی.')}</div>
+            </div>
+            <div class="sg-segmented" role="group" aria-label="${tr('Number Font', 'فونت اعداد')}">
+              <button
+                type="button"
+                class="sg-seg-btn ${app.numberFont !== 'app' ? 'is-active' : ''}"
+                data-set-number-font="mono"
+                aria-pressed="${app.numberFont !== 'app'}"
+              ><span style="font-family:var(--font-mono);opacity:.72;margin-inline-end:5px;">123</span>${tr('Monospace', 'مونو (Mono)')}</button>
+              <button
+                type="button"
+                class="sg-seg-btn ${app.numberFont === 'app' ? 'is-active' : ''}"
+                data-set-number-font="app"
+                aria-pressed="${app.numberFont === 'app'}"
+              ><span style="font-family:var(--font-family);opacity:.72;margin-inline-end:5px;">123</span>${tr('App Font', 'فونت برنامه')}</button>
+            </div>
+          </div>
+
           <div class="sg-row sg-row-stacked" data-setting-key="tab-display-mode">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Open Documents Tabs', 'نحوه نمایش تب‌های باز')}</div>

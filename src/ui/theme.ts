@@ -32,6 +32,7 @@ const OWNED_CLASSES = [
   'theme-dark',
   'theme-light',
   'density-compact',
+  'number-font-app',
   'no-page-shadows',
   'focus-mode',
   'fullscreen-autohide'
@@ -62,6 +63,7 @@ function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides =
   body.classList.remove(...OWNED_CLASSES);
   body.classList.add(`theme-${effectiveTheme}`);
   if (settings.uiDensity === 'compact') body.classList.add('density-compact');
+  if (settings.numberFont === 'app') body.classList.add('number-font-app');
   if (!settings.showPageShadows) body.classList.add('no-page-shadows');
   if (overrides.focusMode) body.classList.add('focus-mode');
   if (settings.autoHideHeaderInFullscreen !== false) {

@@ -279,22 +279,91 @@ async function buildFileTree(rootPath) {
   };
 }
 
-let libraryWatcher = null;
+const libraryWatchers = new Map();
 let libraryWatcherTimer = null;
-let currentLibraryPath = null;
+let currentLibraryPaths = [];
 
 function stopLibraryWatcher() {
   if (libraryWatcherTimer) {
     clearTimeout(libraryWatcherTimer);
     libraryWatcherTimer = null;
   }
-  if (libraryWatcher) {
-    const prevWatcher = libraryWatcher;
-    libraryWatcher = null;
+  for (const prevWatcher of libraryWatchers.values()) {
     try {
       prevWatcher.close();
     } catch (_) {}
   }
+  libraryWatchers.clear();
+}
+
+function setLibraryWatcherPaths(inputPaths) {
+  stopLibraryWatcher();
+  const rawList = Array.isArray(inputPaths)
+    ? inputPaths
+    : (typeof inputPaths === 'string' && inputPaths ? [inputPaths] : []);
+  const uniquePaths = [];
+  const seen = new Set();
+  for (const p of rawList) {
+    if (typeof p !== 'string' || !p.trim()) continue;
+    const normalized = path.resolve(p);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    uniquePaths.push(p);
+  }
+  currentLibraryPaths = uniquePaths;
+  if (uniquePaths.length === 0) {
+    return { ok: true, paths: [] };
+  }
+
+  const IGNORED_PATH_RE = /(^|[\\/])(\.|node_modules|\.git)([\\/]|$)/;
+  const emitDebouncedEvent = (eventType, filePath) => {
+    if (libraryWatcherTimer) clearTimeout(libraryWatcherTimer);
+    libraryWatcherTimer = setTimeout(() => {
+      libraryWatcherTimer = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('library:fs-event', { eventType, filePath });
+      }
+    }, 250);
+  };
+
+  let watchedCount = 0;
+  let lastError = null;
+  for (const folderPath of uniquePaths) {
+    if (!fs.existsSync(folderPath)) {
+      lastError = 'Directory does not exist';
+      continue;
+    }
+    try {
+      const onFsWatchEvent = (eventType, filename) => {
+        const rel = typeof filename === 'string' ? filename : '';
+        if (rel && IGNORED_PATH_RE.test(rel)) return;
+        const ext = rel ? path.extname(rel).toLowerCase() : '';
+        // Ignore non-PDF files; keep extensionless names (directories) and null filenames.
+        if (ext && ext !== '.pdf') return;
+        const fullPath = rel ? path.join(folderPath, rel) : folderPath;
+        emitDebouncedEvent(eventType, fullPath);
+      };
+
+      let watcher;
+      try {
+        watcher = fs.watch(folderPath, { recursive: true }, onFsWatchEvent);
+      } catch (_recursiveErr) {
+        watcher = fs.watch(folderPath, onFsWatchEvent);
+      }
+      watcher.on('error', () => {
+        // Ignore transient watch errors if the folder is unmounted/removed.
+      });
+      libraryWatchers.set(folderPath, watcher);
+      watchedCount++;
+    } catch (err) {
+      lastError = err && err.message ? err.message : String(err);
+    }
+  }
+
+  if (watchedCount === 0 && lastError) {
+    return { ok: false, error: lastError };
+  }
+  return { ok: true, paths: [...currentLibraryPaths] };
 }
 
 function registerIpcHandlers() {
@@ -338,52 +407,17 @@ function registerIpcHandlers() {
 
   ipcMain.handle('library:set-path', async (_event, folderPath) => {
     stopLibraryWatcher();
-    currentLibraryPath = folderPath || null;
+    currentLibraryPaths = folderPath ? [folderPath] : [];
     if (!folderPath) {
       return { ok: true };
     }
-    if (typeof folderPath !== 'string' || !fs.existsSync(folderPath)) {
-      return { ok: false, error: 'Directory does not exist' };
-    }
-
-    try {
-      const IGNORED_PATH_RE = /(^|[\\/])(\.|node_modules|\.git)([\\/]|$)/;
-      const emitDebouncedEvent = (eventType, filePath) => {
-        if (libraryWatcherTimer) clearTimeout(libraryWatcherTimer);
-        libraryWatcherTimer = setTimeout(() => {
-          libraryWatcherTimer = null;
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('library:fs-event', { eventType, filePath });
-          }
-        }, 250);
-      };
-
-      const onFsWatchEvent = (eventType, filename) => {
-        const rel = typeof filename === 'string' ? filename : '';
-        if (rel && IGNORED_PATH_RE.test(rel)) return;
-        const ext = rel ? path.extname(rel).toLowerCase() : '';
-        // Ignore non-PDF files; keep extensionless names (directories) and null filenames.
-        if (ext && ext !== '.pdf') return;
-        const fullPath = rel ? path.join(folderPath, rel) : folderPath;
-        emitDebouncedEvent(eventType, fullPath);
-      };
-
-      try {
-        libraryWatcher = fs.watch(folderPath, { recursive: true }, onFsWatchEvent);
-      } catch (_recursiveErr) {
-        libraryWatcher = fs.watch(folderPath, onFsWatchEvent);
-      }
-      libraryWatcher.on('error', () => {
-        // Ignore transient watch errors if the folder is unmounted/removed.
-      });
-
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err && err.message ? err.message : String(err) };
-    }
+    return setLibraryWatcherPaths([folderPath]);
   });
-
-  ipcMain.handle('library:get-path', () => currentLibraryPath);
+  ipcMain.handle('library:set-paths', async (_event, folderPaths) =>
+    setLibraryWatcherPaths(folderPaths)
+  );
+  ipcMain.handle('library:get-path', () => currentLibraryPaths[0] || null);
+  ipcMain.handle('library:get-paths', () => [...currentLibraryPaths]);
 
   ipcMain.handle('app:get-version', () => app.getVersion());
 

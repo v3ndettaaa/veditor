@@ -7,10 +7,18 @@
 ### English
 
 - The Electron app reads large PDFs faster and skips unrelated saved documents when reopening a file from Recent.
+- Upgraded button and card hover states across dark and light themes with crisp luminous highlights.
+- Redesigned the sidebar Synced Folders dock and added support for linking and watching multiple disk folders simultaneously.
+- Added a Number Font setting under Appearance to switch numbers between Monospace and the main app font.
+- Fixed first-open animation frame drops on dialogs, command palette, and context menus.
 
 ### فارسی
 
 - نسخهٔ الکترون فایل‌های PDF بزرگ را سریع‌تر می‌خواند و هنگام باز کردن دوبارهٔ فایل‌های اخیر، از خواندن اسناد ذخیره‌شدهٔ دیگر صرف‌نظر می‌کند.
+- حالت هاور دکمه‌ها و کارت‌ها در پوستهٔ تاریک و روشن با درخشش و کنتراست شفاف‌تر بازطراحی شد.
+- بخش «پوشه‌های متصل» در سایدبار از نو طراحی شد و امکان اتصال و همگام‌سازی هم‌زمان چندین پوشه روی سیستم اضافه شد.
+- گزینهٔ «فونت اعداد» در بخش ظاهر تنظیمات اضافه شد تا نمایش اعداد بین فونت مونو و فونت اصلی برنامه قابل انتخاب باشد.
+- پرش فریم و شروع از وسطِ انیمیشن‌ها در اولین باز شدن پنجره‌ها، پالت فرمان و منوهای راست‌کلیک برطرف شد.
 
 ## [9.9.5]
 

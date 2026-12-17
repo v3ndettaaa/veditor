@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { store } from '../src/core/store';
-import { resolveEffectiveTheme } from '../src/ui/theme';
+import { resolveEffectiveTheme, initAppearanceSync } from '../src/ui/theme';
 
 describe('Automatic / System theme support', () => {
   const g = globalThis as unknown as { window?: any };
@@ -43,5 +43,21 @@ describe('Automatic / System theme support', () => {
       }),
     };
     expect(resolveEffectiveTheme('system')).toBe('light');
+  });
+
+  it('defaults numberFont to mono and syncs body.number-font-app when toggled to app', () => {
+    store.resetSettingsToDefault();
+    expect(store.appSettings.numberFont).toBe('mono');
+
+    if (typeof document !== 'undefined' && document.body) {
+      initAppearanceSync();
+      expect(document.body.classList.contains('number-font-app')).toBe(false);
+
+      store.updateAppSettings({ numberFont: 'app' });
+      expect(document.body.classList.contains('number-font-app')).toBe(true);
+
+      store.resetSettingsToDefault();
+      expect(document.body.classList.contains('number-font-app')).toBe(false);
+    }
   });
 });

@@ -109,6 +109,19 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     ],
   },
   {
+    id: 'number-font',
+    tab: 'appearance',
+    icon: 'sliders',
+    titleEn: 'Number Font',
+    titleFa: 'فونت اعداد',
+    descEn: 'Switch UI numbers between monospace and the main app font',
+    descFa: 'انتخاب فونت مونو یا فونت اصلی برنامه برای نمایش اعداد',
+    keywords: [
+      'number', 'numbers', 'font', 'mono', 'monospace', 'digits', 'numeric', 'typography',
+      'فونت', 'اعداد', 'عدد', 'مونو', 'تک عرض',
+    ],
+  },
+  {
     id: 'tab-display-mode',
     tab: 'appearance',
     icon: 'fileText',

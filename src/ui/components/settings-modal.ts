@@ -515,11 +515,13 @@ export class SettingsModalComponent {
     this._lastRenderKey = renderKey;
     this._renderedLanguage = app.language;
     const isFreshOpen = !existingOverlay;
+    const reducedMotion = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+    const deferEntry = isFreshOpen && !reducedMotion && typeof requestAnimationFrame === 'function';
     const prevScroll = this._container.querySelector<HTMLElement>('.settings-content')?.scrollTop ?? 0;
     const headerMeta = getTabHeaderMeta(this._activeTab);
 
     this._container.innerHTML = `
-      <div class="modal-overlay${isFreshOpen ? ' is-entering' : ''}" id="settings-overlay">
+      <div class="modal-overlay${deferEntry ? ' is-pre-anim' : (isFreshOpen ? ' is-entering' : '')}" id="settings-overlay">
         <div class="modal-dialog settings-dialog" role="dialog" aria-modal="true" aria-label="${t('settings.title')}">
           <div class="settings-body">
             <!-- Left Navigation Rail -->
@@ -596,11 +598,25 @@ export class SettingsModalComponent {
     if (isFreshOpen) {
       const mountedOverlay = this._container.querySelector<HTMLElement>('#settings-overlay');
       if (mountedOverlay) {
-        window.setTimeout(() => {
-          if (mountedOverlay.isConnected) {
-            mountedOverlay.classList.remove('is-entering');
-          }
-        }, 700);
+        if (deferEntry) {
+          requestAnimationFrame(() => {
+            if (!mountedOverlay.isConnected) return;
+            void mountedOverlay.offsetWidth;
+            mountedOverlay.classList.remove('is-pre-anim');
+            mountedOverlay.classList.add('is-entering');
+            window.setTimeout(() => {
+              if (mountedOverlay.isConnected) {
+                mountedOverlay.classList.remove('is-entering');
+              }
+            }, 700);
+          });
+        } else {
+          window.setTimeout(() => {
+            if (mountedOverlay.isConnected) {
+              mountedOverlay.classList.remove('is-entering');
+            }
+          }, 700);
+        }
       }
     }
     const content = this._container.querySelector<HTMLElement>('.settings-content');
@@ -725,6 +741,16 @@ export class SettingsModalComponent {
       btn.addEventListener('click', () => {
         const density = btn.getAttribute('data-set-density') as 'comfortable' | 'compact' | null;
         if (density) store.updateAppSettings({ uiDensity: density });
+      });
+    });
+
+    // Number font segmented buttons (Monospace vs App Font)
+    this._container.querySelectorAll<HTMLElement>('[data-set-number-font]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const numberFont = btn.getAttribute('data-set-number-font') as AppSettings['numberFont'] | null;
+        if (numberFont === 'mono' || numberFont === 'app') {
+          store.updateAppSettings({ numberFont });
+        }
       });
     });
 

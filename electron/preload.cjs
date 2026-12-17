@@ -117,7 +117,9 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   },
 
   setLibraryPath: (folderPath) => ipcRenderer.invoke('library:set-path', folderPath),
+  setLibraryPaths: (folderPaths) => ipcRenderer.invoke('library:set-paths', folderPaths),
   getLibraryPath: () => ipcRenderer.invoke('library:get-path'),
+  getLibraryPaths: () => ipcRenderer.invoke('library:get-paths'),
   onLibraryFsEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('library:fs-event', listener);

@@ -628,7 +628,7 @@ body.theme-dark .header-docs-shell.is-open {
   background: color-mix(in srgb, var(--bg-surface-hover) 82%, transparent);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -824,7 +824,7 @@ body.theme-dark .header-docs-menu {
 }
 
 .header-docs-menu-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 500;
@@ -1234,7 +1234,7 @@ body.theme-dark .header-docs-unsaved {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   font-size: 10.8px;
   color: var(--text-muted);
@@ -1334,7 +1334,9 @@ body.theme-dark .header-docs-menu-footer {
 }
 
 .header-docs-footer-btn:hover {
-  background: var(--bg-surface-hover);
+  background-color: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular);
   color: var(--text-primary);
 }
 
@@ -1363,7 +1365,10 @@ body.theme-dark .header-docs-menu-footer {
 }
 
 .header-btn:hover {
-  background: var(--bg-surface-hover);
+  background-color: var(--hover-surface-tint);
+  background-image: var(--hover-sheen);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
   color: var(--text-primary);
 }
 
@@ -2965,7 +2970,7 @@ body.focus-mode .floating-toolbar[data-edge-bar='true'][data-dock='right'] .tool
 }
 
 .size-readout {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
   font-weight: 700;
@@ -2984,7 +2989,7 @@ input.prop-num-input {
   min-width: 0;
   padding: 0;
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -3096,7 +3101,7 @@ body.theme-light .tool-color-dot {
   background: color-mix(in srgb, var(--bg-surface-elevated) 92%, var(--bg-app));
   border: 1px solid var(--border-medium);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 8.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -3543,7 +3548,7 @@ body.theme-light .tool-hover-card.gn-popover {
 }
 
 .gn-card-meta {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -3711,7 +3716,7 @@ body.theme-light .gn-slot-name-input {
 }
 
 .gn-unit {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
@@ -3735,7 +3740,7 @@ body.theme-light .gn-slot-name-input {
   height: 25px;
   padding: 0 4px;
   border-radius: 8px;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--bg-surface-elevated) 75%, transparent);
   border: 1px solid var(--border-subtle);
@@ -4964,7 +4969,7 @@ body.theme-light .vc-tile.is-active {
   align-items: center;
   justify-content: center;
   height: 22px;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -5213,7 +5218,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   border: 1px solid var(--vc-tile-border);
   background: var(--vc-tile-bg);
   color: var(--text-primary);
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -5287,7 +5292,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   height: 20px;
   padding: 0 1px;
   margin: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11.5px;
   font-weight: 700;
   line-height: 20px;
@@ -5299,7 +5304,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
 }
 
 .view-page-slash {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
@@ -5308,7 +5313,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
 }
 
 .view-total-pages {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -5341,7 +5346,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   position: absolute;
   top: 1px;
   right: 2px;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 7px;
   font-weight: 800;
   line-height: 1;
@@ -5444,7 +5449,7 @@ body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
 }
 
 .view-expand-label {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11.5px;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -5778,7 +5783,7 @@ body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
 }
 
 .view-zoom-text {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   font-weight: 700;
@@ -5918,7 +5923,7 @@ html, body, .app-container {
 }
 
 .prop-value {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -6578,14 +6583,14 @@ body.theme-light .pdf-loading-stage {
   border-radius: var(--radius-full);
   background: var(--accent-subtle);
   color: var(--accent);
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 10.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .pdf-loading-pct {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 700;
   color: var(--text-muted);
@@ -8336,7 +8341,7 @@ body:not(.theme-light) .virtual-ruler {
   font-size: 9px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
 }
 
 /* Dual-end ruler length resize handles */
@@ -8446,7 +8451,7 @@ body:not(.theme-light) .vr-center-hud {
   border: none;
   background: transparent;
   color: inherit;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -8463,7 +8468,7 @@ body:not(.theme-light) .vr-center-hud {
 }
 
 .vr-distance-pill {
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -8554,7 +8559,7 @@ body.is-snapshot-mode .pdf-page-container {
   border-radius: 6px;
   background: rgba(15, 23, 42, 0.88);
   color: #f8fafc;
-  font-family: var(--font-mono);
+  font-family: var(--font-num);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

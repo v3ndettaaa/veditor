@@ -91,8 +91,11 @@ export function openContextMenu(x: number, y: number, entries: MenuEntry[], pare
   if (entries.length === 0) return;
   closeContextMenu();
 
+  const reducedMotion = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+  const deferEntry = !reducedMotion && typeof requestAnimationFrame === 'function';
+
   const root = document.createElement('div');
-  root.className = 'annotation-context-menu';
+  root.className = `annotation-context-menu${deferEntry ? ' is-pre-anim' : ''}`;
   root.setAttribute('role', 'menu');
   root.innerHTML = entries.map(entry => entry.kind === 'separator'
     ? '<div class="annotation-context-separator" role="separator"></div>'
@@ -129,7 +132,16 @@ export function openContextMenu(x: number, y: number, entries: MenuEntry[], pare
     root.style.top = `${top}px`;
   };
   position();
-  requestAnimationFrame(position);
+  if (deferEntry) {
+    requestAnimationFrame(() => {
+      if (!root.isConnected) return;
+      position();
+      void root.offsetWidth;
+      root.classList.remove('is-pre-anim');
+    });
+  } else if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(position);
+  }
 
   const onPointerDown = (event: PointerEvent) => {
     if (root.contains(event.target as Node)) return;

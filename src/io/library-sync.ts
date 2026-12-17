@@ -3,7 +3,7 @@ import { deduplicateRecentRecords } from './library-identity';
 export { deduplicateRecentRecords } from './library-identity';
 import { originalRevision, pdfRevision } from './pdf-revision';
 import { store } from '../core/store';
-import { nativeBuildFileTree, nativeSetLibraryWatcherPath, onNativeLibraryFsEvent, nativeReadFile, FileNode } from './native-fs';
+import { nativeBuildFileTree, nativeSetLibraryWatcherPaths, onNativeLibraryFsEvent, nativeReadFile, FileNode } from './native-fs';
 import {
   getFolders,
   saveFolders,
@@ -21,6 +21,7 @@ import { createSaveCheckpoint } from './save-scheduling';
 import { canonicalizeFilePath, extractNormalizedFilename, isPathInsideRoot } from '../utils/path';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
+const LIBRARY_PATHS_STORAGE_KEY = 'veditor_library_folder_paths';
 
 
 const FOLDER_PALETTE = [
@@ -36,22 +37,83 @@ const FOLDER_PALETTE = [
   '#eab308'  // yellow
 ];
 
-export function getStoredLibraryFolderPath(): string | null {
-  const storage = getStorageSafe();
-  if (!storage) return null;
-  return storage.getItem(LIBRARY_PATH_STORAGE_KEY) || null;
+function dedupeFolderPaths(paths: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of paths) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = canonicalizeFilePath(trimmed) || trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
 }
 
-export async function setStoredLibraryFolderPath(path: string | null): Promise<boolean> {
+export function getStoredLibraryFolderPaths(): string[] {
+  const storage = getStorageSafe();
+  if (!storage) return [];
+  const rawList = storage.getItem(LIBRARY_PATHS_STORAGE_KEY);
+  if (rawList) {
+    try {
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        return dedupeFolderPaths(parsed.filter((item): item is string => typeof item === 'string'));
+      }
+    } catch {
+      // Fall back to legacy single-folder key if corrupted.
+    }
+  }
+  const legacy = storage.getItem(LIBRARY_PATH_STORAGE_KEY);
+  return legacy ? dedupeFolderPaths([legacy]) : [];
+}
+
+export function getStoredLibraryFolderPath(): string | null {
+  return getStoredLibraryFolderPaths()[0] ?? null;
+}
+
+export async function setStoredLibraryFolderPaths(paths: string[]): Promise<boolean> {
+  const uniquePaths = dedupeFolderPaths(paths);
   stopBackgroundThumbnailQueue();
   failedThumbnailPaths.clear();
   const storage = getStorageSafe();
   if (storage) {
-    if (path) storage.setItem(LIBRARY_PATH_STORAGE_KEY, path);
-    else storage.removeItem(LIBRARY_PATH_STORAGE_KEY);
+    if (uniquePaths.length > 0) {
+      storage.setItem(LIBRARY_PATHS_STORAGE_KEY, JSON.stringify(uniquePaths));
+      storage.setItem(LIBRARY_PATH_STORAGE_KEY, uniquePaths[0]);
+    } else {
+      storage.removeItem(LIBRARY_PATHS_STORAGE_KEY);
+      storage.removeItem(LIBRARY_PATH_STORAGE_KEY);
+    }
   }
-  await nativeSetLibraryWatcherPath(path);
+  await nativeSetLibraryWatcherPaths(uniquePaths);
   return true;
+}
+
+export async function addStoredLibraryFolderPath(path: string): Promise<{ added: boolean; paths: string[] }> {
+  const trimmed = path.trim();
+  if (!trimmed) return { added: false, paths: getStoredLibraryFolderPaths() };
+  const current = getStoredLibraryFolderPaths();
+  const key = canonicalizeFilePath(trimmed) || trimmed;
+  if (current.some(p => (canonicalizeFilePath(p) || p) === key)) {
+    return { added: false, paths: current };
+  }
+  const next = [...current, trimmed];
+  await setStoredLibraryFolderPaths(next);
+  return { added: true, paths: next };
+}
+
+export async function removeStoredLibraryFolderPath(path: string): Promise<string[]> {
+  const key = canonicalizeFilePath(path) || path.trim();
+  const next = getStoredLibraryFolderPaths().filter(p => (canonicalizeFilePath(p) || p) !== key);
+  await setStoredLibraryFolderPaths(next);
+  return next;
+}
+
+export async function setStoredLibraryFolderPath(path: string | null): Promise<boolean> {
+  return await setStoredLibraryFolderPaths(path ? [path] : []);
 }
 
 export interface SyncOptions {
@@ -136,7 +198,7 @@ async function drainVisibleThumbnailQueue(): Promise<void> {
     while (visibleThumbQueue.size && !isScrollPaused) {
       await yieldFrameAndIdle(0);
       if (isScrollPaused) break;
-      if (store.activeDocument || !getStoredLibraryFolderPath()) {
+      if (store.activeDocument || getStoredLibraryFolderPaths().length === 0) {
         stopBackgroundThumbnailQueue();
         break;
       }
@@ -176,8 +238,8 @@ async function drainVisibleThumbnailQueue(): Promise<void> {
  * concurrent sync calls cleanly so repeated scans never create duplicates.
  */
 export async function syncLibraryFolder(options?: SyncOptions): Promise<{ changed: boolean }> {
-  const rootPath = getStoredLibraryFolderPath();
-  if (!rootPath) return { changed: false };
+  const rootPaths = getStoredLibraryFolderPaths();
+  if (rootPaths.length === 0) return { changed: false };
 
   if (activeSyncPromise) {
     pendingResyncRequested = true;
@@ -186,11 +248,15 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 
   const runOnce = async (): Promise<{ changed: boolean }> => {
     isSyncRunning = true;
-    options?.onStatus?.('Scanning library folder...', true);
+    options?.onStatus?.('Scanning library folders...', true);
 
     try {
-      const tree = await nativeBuildFileTree(rootPath);
-      if (!tree) {
+      const trees = await Promise.all(rootPaths.map(async (rootPath) => ({
+        rootPath,
+        tree: await nativeBuildFileTree(rootPath)
+      })));
+      const scannedRoots = trees.filter((item): item is { rootPath: string; tree: FileNode } => Boolean(item.tree));
+      if (scannedRoots.length === 0) {
         options?.onStatus?.('Library scan failed', false);
         return { changed: false };
       }
@@ -343,18 +409,21 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
         }
       };
 
-      // Add the selected library root folder itself as a Category folder,
+      // Add each selected library root folder itself as a Category folder,
       // with all its subfolders and PDFs nested inside it.
-      await processNode(tree, null);
+      for (const { tree } of scannedRoots) {
+        await processNode(tree, null);
+      }
 
-      // Reconcile moved or renamed PDFs within the library root so moving/renaming
+      // Reconcile moved or renamed PDFs within the library roots so moving/renaming
       // preserves existing annotations and never spawns duplicate notebook cards.
       if (unmatchedDiskPdfs.length > 0) {
         type Missing = { key: string; doc: RecentDocItem };
         const missingByName = new Map<string, Set<Missing>>();
         const missingBySize = new Map<number, Set<Missing>>();
         for (const [key, doc] of docMapByPath) {
-          if (seenCanonicalPaths.has(key) || !isPathInsideRoot(doc.filePath, rootPath) || doc.trashedAt) continue;
+          const inAnyRoot = scannedRoots.some(({ rootPath }) => isPathInsideRoot(doc.filePath, rootPath));
+          if (seenCanonicalPaths.has(key) || !inAnyRoot || doc.trashedAt) continue;
           const item = { key, doc };
           const name = extractNormalizedFilename(doc.filePath || '');
           const names = missingByName.get(name) ?? new Set<Missing>();
@@ -485,9 +554,9 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function initLibraryWatcherAutoSync(onTriggerSync: () => void): () => void {
-  const rootPath = getStoredLibraryFolderPath();
-  if (rootPath) {
-    void nativeSetLibraryWatcherPath(rootPath);
+  const rootPaths = getStoredLibraryFolderPaths();
+  if (rootPaths.length > 0) {
+    void nativeSetLibraryWatcherPaths(rootPaths);
   }
 
   const unlisten = onNativeLibraryFsEvent(() => {

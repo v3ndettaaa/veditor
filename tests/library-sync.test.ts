@@ -47,7 +47,11 @@ import {
 import {
   syncLibraryFolder,
   setStoredLibraryFolderPath,
-  getStoredLibraryFolderPath
+  getStoredLibraryFolderPath,
+  getStoredLibraryFolderPaths,
+  addStoredLibraryFolderPath,
+  removeStoredLibraryFolderPath,
+  setStoredLibraryFolderPaths
 } from '../src/io/library-sync';
 
 describe('Batched Library Storage & Root Category Sync', () => {
@@ -69,9 +73,10 @@ describe('Batched Library Storage & Root Category Sync', () => {
         isElectron: true,
         platform: 'linux',
         setLibraryPath: async () => ({ ok: true }),
+        setLibraryPaths: async () => ({ ok: true }),
         buildFileTree: async (rootPath: string) => ({
           id: rootPath,
-          name: 'MyBooks',
+          name: rootPath.split('/').filter(Boolean).pop() || 'Folder',
           path: rootPath,
           isDirectory: true,
           children: [
@@ -144,5 +149,39 @@ describe('Batched Library Storage & Root Category Sync', () => {
 
     await setStoredLibraryFolderPath(null);
     expect(getStoredLibraryFolderPath()).toBeNull();
+  });
+
+  it('supports adding, syncing, and removing multiple library folders simultaneously', async () => {
+    const first = await addStoredLibraryFolderPath('/home/user/MyBooks');
+    expect(first.added).toBe(true);
+    expect(first.paths).toEqual(['/home/user/MyBooks']);
+
+    const dup = await addStoredLibraryFolderPath('/home/user/MyBooks');
+    expect(dup.added).toBe(false);
+
+    const second = await addStoredLibraryFolderPath('/home/user/CourseNotes');
+    expect(second.added).toBe(true);
+    expect(second.paths).toEqual(['/home/user/MyBooks', '/home/user/CourseNotes']);
+
+    const res = await syncLibraryFolder();
+    expect(res.changed).toBe(true);
+
+    const folders = await getFolders();
+    const catA = folders.find(f => f.path === '/home/user/MyBooks');
+    const catB = folders.find(f => f.path === '/home/user/CourseNotes');
+    expect(catA?.name).toBe('MyBooks');
+    expect(catB?.name).toBe('CourseNotes');
+
+    const docs = await getRecentDocuments();
+    expect(docs.some(d => d.filePath === '/home/user/MyBooks/root-book.pdf')).toBe(true);
+    expect(docs.some(d => d.filePath === '/home/user/CourseNotes/root-book.pdf')).toBe(true);
+
+    const afterRemove = await removeStoredLibraryFolderPath('/home/user/MyBooks');
+    expect(afterRemove).toEqual(['/home/user/CourseNotes']);
+    expect(getStoredLibraryFolderPaths()).toEqual(['/home/user/CourseNotes']);
+    expect(getStoredLibraryFolderPath()).toBe('/home/user/CourseNotes');
+
+    await setStoredLibraryFolderPaths([]);
+    expect(getStoredLibraryFolderPaths()).toEqual([]);
   });
 });

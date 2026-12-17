@@ -26,6 +26,7 @@ describe('Unified tactile hover tokens & stylesheet hygiene', () => {
     for (const token of [
       '--hover-surface-tint',
       '--hover-surface-strong',
+      '--hover-sheen',
       '--hover-rim',
       '--hover-rim-strong',
       '--hover-specular',
@@ -35,6 +36,8 @@ describe('Unified tactile hover tokens & stylesheet hygiene', () => {
     ]) {
       expect(darkBlock).toContain(token);
       expect(lightBlock).toContain(token);
+      expect(darkBlock).not.toContain('rgba(255, 255, 255, 0.065)');
+      expect(lightBlock).not.toContain('rgba(15, 23, 42, 0.085)');
     }
   });
 
@@ -143,5 +146,32 @@ describe('Empty Trash & Star animations wiring', () => {
     expect(ts).toContain("btn.classList.add(animClass)");
     expect(ts).toContain("this._activeView === 'starred' && !nextStar");
     expect(ts).toContain('this.playEmptyTrashAnimation(bodyEl)');
+  });
+});
+
+describe('Number font token, Synced Folders dock, and pre-anim guard', () => {
+  it('defines --font-num and body.number-font-app in tokens.css', () => {
+    const tokens = readStyle('tokens.css');
+    expect(tokens).toContain('--font-num: var(--font-mono);');
+    expect(tokens).toContain('body.number-font-app');
+    expect(tokens).toContain('--font-num: var(--font-family);');
+  });
+
+  it('uses .shelf-library-dock in landing.css and .is-pre-anim guard across entry components', () => {
+    const landingCss = readStyle('landing.css');
+    const componentsCss = readStyle('components.css');
+    expect(landingCss).toContain('.shelf-library-dock');
+    expect(landingCss).toContain('.shelf-library-item');
+    expect(landingCss).toContain('.shelf-library-empty-btn');
+    expect(componentsCss).toContain('.is-pre-anim');
+
+    for (const rel of [
+      'src/ui/components/settings-modal.ts',
+      'src/ui/components/command-palette.ts',
+      'src/ui/components/context-menu.ts',
+      'src/ui/components/landing-page.ts'
+    ]) {
+      expect(readSource(rel)).toContain('is-pre-anim');
+    }
   });
 });

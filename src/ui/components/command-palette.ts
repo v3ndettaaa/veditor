@@ -249,9 +249,11 @@ export class CommandPaletteComponent {
     const all = this.getAllCommands();
     this._filteredCommands = all;
     this._selectedIndex = 0;
+    const reducedMotion = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+    const deferEntry = !reducedMotion && typeof requestAnimationFrame === 'function';
 
     this._container.innerHTML = `
-      <div class="modal-overlay" id="palette-overlay">
+      <div class="modal-overlay${deferEntry ? ' is-pre-anim' : ''}" id="palette-overlay">
         <div class="modal-dialog palette-dialog" role="dialog" aria-modal="true" aria-label="${tr('Command palette', 'پالت فرمان')}">
           <div class="palette-search">
             <span class="palette-search-icon">${getIconSvg('search', 17)}</span>
@@ -334,6 +336,13 @@ export class CommandPaletteComponent {
     });
 
     updateList();
+    if (deferEntry && overlay) {
+      requestAnimationFrame(() => {
+        if (!overlay.isConnected) return;
+        void overlay.offsetWidth;
+        overlay.classList.remove('is-pre-anim');
+      });
+    }
     setTimeout(() => input?.focus(), 50);
   }
 
