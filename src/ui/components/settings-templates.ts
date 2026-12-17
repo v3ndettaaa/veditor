@@ -86,6 +86,7 @@ export const TOOLBAR_ICONS: Record<string, string> = {
   'measure-distance': 'measure',
   signature: 'signature',
   snapshot: 'snapshot',
+  'finger-draw': 'fingerDraw',
   ruler: 'ruler',
   scratchpad: 'scratchpad',
 };

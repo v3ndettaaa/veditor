@@ -5,6 +5,7 @@
 
 import 'katex/dist/katex.min.css';
 import { store } from './core/store';
+import { hasPendingMarkup, placePendingMarkup } from './ui/components/markup-placement';
 import { pdfEngine } from './core/pdf-engine';
 import { getWordOrMathRangeAtPoint } from './core/pdf-text-layout';
 import {
@@ -5834,7 +5835,7 @@ class VeditorApp {
           e.preventDefault();
           return;
         }
-        if (touchAction === 'touch-pan') {
+        if (touchAction === 'touch-pan' && !hasPendingMarkup()) {
           e.preventDefault();
           try {
             canvas.setPointerCapture(e.pointerId);
@@ -5889,6 +5890,7 @@ class VeditorApp {
         return;
       }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (hasPendingMarkup() && placePendingMarkup(e, pageIndex, pointerHandler.pagePointForEvent(e, canvas), onRepaint)) return;
       // Hand tool: drag pans the page like a trackpad — never draws (except stylus eraser button/tail).
       if (store.activeTool === 'hand' && !pointerHandler.isStylusEraserEvent(e)) {
         // Double-press quick-select. Detected manually on pointerdown because

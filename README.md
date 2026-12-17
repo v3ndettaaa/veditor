@@ -86,6 +86,14 @@ Adjust the pressure curve to your pen, then map the buttons your tablet reports 
 - **Explain a diagram** with arrows, polygons, measurements, LaTeX, text boxes and sticky notes.
 - **Mark a document** with a reusable handwritten signature, a stamp or an image pasted from the clipboard.
 
+### Reuse annotations
+
+Open **Markup library** at the end of the toolbar to place a study label, marker or stamp. Click the page to place it or press Escape to cancel.
+
+Select one or more annotations on a page and choose **Add to markup library** from the context menu. Give the selection a name and an optional category. Under **My markups**, search by name or category and use the pencil button to rename, recategorize or delete a saved item.
+
+Each placement creates independent, editable annotations that you can undo together. Oversized selections shrink to fit the destination page. Your library is stored locally in the current app or browser profile. Clearing that profile’s site data removes the library. Links to pages within the original PDF and externally hosted images cannot be saved as reusable items.
+
 ### Build a notebook
 
 Choose a cover, page size, orientation and paper template. Keep your notebooks alongside PDFs in folders, star the ones you use often, and drag open tabs into the order you want. Each document has its own undo history.

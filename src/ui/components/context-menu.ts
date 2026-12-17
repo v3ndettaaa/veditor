@@ -40,6 +40,7 @@ import { pageActions } from '../../core/page-actions';
 import { t, tr } from '../i18n';
 import { cropDialog } from './crop-dialog';
 import { sidePanelsInstance } from './side-panels';
+import { addToMarkupLibrary } from './markup-library';
 import { showToast } from './toast';
 
 export interface AnnotationMenuTarget {
@@ -83,11 +84,46 @@ export function closeContextMenu(): void {
 }
 
 /**
+ * Put a transparent hit target directly behind a context menu. Removing it on
+ * pointerdown leaves the original press on a detached node, so the next click
+ * cannot activate a control or start ink underneath. Keep secondary presses
+ * native so the browser can target the next contextmenu at the exposed item.
+ */
+export function addContextMenuShield(menu: HTMLElement, dismiss: () => void): HTMLElement {
+  const shield = document.createElement('div');
+  shield.className = 'context-menu-shield';
+  shield.setAttribute('aria-hidden', 'true');
+  shield.addEventListener('pointerdown', (event) => {
+    event.stopPropagation();
+    if (event.button !== 2) event.preventDefault();
+    // Keep the hit target through touchstart. Removing it earlier lets Chromium
+    // synthesize a compatibility click on the newly exposed control.
+    if (event.pointerType === 'touch') {
+      shield.addEventListener('pointerup', dismiss, { once: true });
+      return;
+    }
+    dismiss();
+  });
+  shield.addEventListener('touchstart', (event) => {
+    event.preventDefault();
+    shield.removeEventListener('pointerup', dismiss);
+    dismiss();
+  }, { passive: false });
+  menu.before(shield);
+  return shield;
+}
+
+/**
  * Renders a themed menu of `entries` at (x, y), clamped to the viewport, and
  * dismisses it on outside pointer-down, Escape, scroll or resize. Shared by the
  * canvas context menu and the page-list context menu so both look identical.
  */
-export function openContextMenu(x: number, y: number, entries: MenuEntry[], parent: ParentNode = document.body): void {
+export function openContextMenu(
+  x: number,
+  y: number,
+  entries: MenuEntry[],
+  { parent = document.body, shieldOutside = true }: { parent?: ParentNode; shieldOutside?: boolean } = {}
+): void {
   if (entries.length === 0) return;
   closeContextMenu();
 
@@ -107,6 +143,7 @@ export function openContextMenu(x: number, y: number, entries: MenuEntry[], pare
       </button>
     `).join('');
   parent.appendChild(root);
+  const shield = shieldOutside ? addContextMenuShield(root, closeContextMenu) : null;
 
   root.querySelectorAll<HTMLButtonElement>('[data-menu-action]').forEach(button => {
     const entry = entries.find(item => item.kind === 'action' && item.id === button.dataset.menuAction) as MenuAction | undefined;
@@ -144,7 +181,7 @@ export function openContextMenu(x: number, y: number, entries: MenuEntry[], pare
   }
 
   const onPointerDown = (event: PointerEvent) => {
-    if (root.contains(event.target as Node)) return;
+    if (event.target === shield || root.contains(event.target as Node)) return;
     closeContextMenu();
   };
   const onKeyDown = (event: KeyboardEvent) => {
@@ -160,6 +197,7 @@ export function openContextMenu(x: number, y: number, entries: MenuEntry[], pare
     document.removeEventListener('keydown', onKeyDown, true);
     document.getElementById('document-scroll-container')?.removeEventListener('scroll', onViewportChange);
     window.removeEventListener('resize', onViewportChange);
+    shield?.remove();
     root.classList.add('is-closing');
     window.setTimeout(() => {
       root.remove();
@@ -284,6 +322,7 @@ export class AnnotationContextMenu {
       entries.push(
         { kind: 'action', id: 'cut', label: 'Cut', icon: 'cut', run: () => this.cutSelection(target, selection) },
         { kind: 'action', id: 'copy', label: 'Copy', icon: 'copy', run: () => this.copySelection(selection) },
+        { kind: 'action', id: 'add-markup', label: tr('Add to markup library', 'افزودن به کتابخانه نشانه‌ها'), icon: 'markups', run: () => addToMarkupLibrary(selection) },
         { kind: 'action', id: 'duplicate', label: 'Duplicate', icon: 'plus', shortcut: 'Ctrl+D', run: () => this.duplicateSelection(target, selection) },
         { kind: 'separator' },
         { kind: 'action', id: 'front', label: 'Bring to front', icon: 'arrowUp', run: () => this.reorderSelection(target, selection, 'front') },
@@ -547,6 +586,6 @@ export class AnnotationContextMenu {
   }
 
   private open(x: number, y: number, entries: MenuEntry[]): void {
-    openContextMenu(x, y, entries, this._parent);
+    openContextMenu(x, y, entries, { parent: this._parent });
   }
 }

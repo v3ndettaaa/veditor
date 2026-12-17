@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [10.0.0]
+
+### English
+
+- Open the Markup library at the end of the toolbar to place 27 built-in markers, study labels and stamps.
+- Save handwriting, shapes and text together, organize them by category and reuse independent copies across PDFs.
+- Switch between drawing and panning with one finger from the toolbar. The new button appears by default on touchscreens.
+- Clicking outside a context menu now closes it without activating the item underneath. Background hover effects pause while the menu is open.
+- The Sign Here stamp now saves its arrow in PDFs even when the font lacks that symbol.
+
+### فارسی
+
+- از کتابخانه نشانه‌ها در انتهای نوار ابزار، ۲۷ نشانه، برچسب مطالعاتی و مهر آماده را روی صفحه قرار دهید.
+- دست‌نوشته‌ها، شکل‌ها و متن‌ها را با هم ذخیره و دسته‌بندی کنید و نسخه‌های مستقل آن‌ها را در فایل‌های PDF دیگر به کار ببرید.
+- با دکمه جدید نوار ابزار، عملکرد یک انگشت را بین ترسیم و جابه‌جایی صفحه تغییر دهید. این دکمه در دستگاه‌های لمسی به‌طور پیش‌فرض نمایش داده می‌شود.
+- کلیک بیرون منوی راست‌کلیک فقط منو را می‌بندد. تا وقتی منو باز است، عناصر پشت آن به حرکت ماوس واکنش نشان نمی‌دهند.
+- اکنون پیکان مهر «SIGN HERE» حتی اگر فونت آن را نداشته باشد، در PDF ذخیره می‌شود.
+
 ## [9.9.9]
 
 ### English

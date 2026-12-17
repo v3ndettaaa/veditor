@@ -31,6 +31,7 @@ export type ToolType =
   | 'measure-area'
   | 'signature'
   | 'snapshot'
+  | 'finger-draw'
   | 'ruler'
   | 'scratchpad';
 
@@ -461,7 +462,7 @@ export const MAX_ZOOM = 8;
 /** Default toolbar button order (undo/redo stay pinned separately). */
 export const DEFAULT_TOOLBAR_ORDER: ToolType[] = [
   'select', 'lasso', 'hand',
-  'pen', 'highlighter', 'eraser',
+  'finger-draw', 'pen', 'highlighter', 'eraser',
   'rectangle', 'ellipse', 'line', 'arrow', 'polygon',
   'text', 'latex', 'sticky-note', 'link', 'stamp', 'measure-distance', 'signature', 'snapshot', 'ruler', 'scratchpad'
 ];

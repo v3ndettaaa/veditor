@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { CONFIGURABLE_CUSTOM_TOOLS, createCustomToolbarSlot } from '../src/core/toolbar-slots';
 import { store } from '../src/core/store';
-import { readToolbarProfiles, importProfile, exportProfile } from '../src/core/toolbar-profiles';
+import { initialHidden, readToolbarProfiles, importProfile, exportProfile } from '../src/core/toolbar-profiles';
 import { changeMode, modeOf, highlighterPressure } from '../src/core/pen-modes';
 import { recentOpens, recordOpen } from '../src/core/recent-opens';
 import { PenTool } from '../src/annotations/tools/pen';
@@ -31,10 +31,21 @@ describe('Tool library profiles', () => {
     )!;
     expect(profiles[0].name).toBe('Default');
     expect(profiles[0].layout.order.slice(0, 3)).toEqual(['slot_blue', 'pen', 'hand']);
-    expect(profiles[0].layout.hidden).toEqual(['eraser']);
+    expect(profiles[0].layout.hidden).toEqual(['eraser', 'finger-draw']);
     const restored = importProfile(exportProfile(profiles[0]));
     expect(restored.layout.customSlots).toEqual(profiles[0].layout.customSlots);
     expect(restored.layout.hidden).toContain('eraser');
+  });
+  it('defaults finger drawing controls to touch devices and respects explicit visibility', () => {
+    for (const maxTouchPoints of [0, 5]) {
+      vi.stubGlobal('navigator', { maxTouchPoints });
+      const hidden = (order: string[], hidden: string[]) =>
+        readToolbarProfiles(JSON.stringify({ order, hidden }))![0].layout.hidden;
+      expect(initialHidden().includes('finger-draw')).toBe(maxTouchPoints === 0);
+      expect(hidden(['hand'], []).includes('finger-draw')).toBe(maxTouchPoints === 0);
+      expect(hidden(['hand', 'finger-draw'], [])).toEqual([]);
+      expect(hidden(['hand', 'finger-draw'], ['finger-draw'])).toEqual(['finger-draw']);
+    }
   });
   it('keeps profile edits separate through clone, export, import and reload', () => {
     const data = new Map<string, string>();

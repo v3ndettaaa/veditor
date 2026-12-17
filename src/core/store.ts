@@ -594,6 +594,18 @@ class StateStore {
   }
   get appSettings() { return this._appSettings; }
   get selectedAnnotationIds() { return this._selectedAnnotationIds; }
+  /** Selected annotations in document paint order, independent of selection order. */
+  get selectedAnnotations(): Annotation[] {
+    const items: Annotation[] = [];
+    if (!this._activeDocument || !this._selectedAnnotationIds.size) return items;
+    for (const page in this._activeDocument.annotations) {
+      for (const item of this._activeDocument.annotations[page]) {
+        if (this._selectedAnnotationIds.has(item.id)) items.push(item);
+      }
+      if (items.length === this._selectedAnnotationIds.size) break;
+    }
+    return items;
+  }
   get clipboardAnnotations() { return this._clipboardAnnotations; }
   get clipboardText() { return this._clipboardText; }
   get preferInternalClipboard() { return this._preferInternalClipboard; }

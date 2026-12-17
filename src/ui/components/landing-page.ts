@@ -62,7 +62,7 @@ import { isFullscreen } from '../fullscreen';
 import { showToast } from './toast';
 import { getElectronBridge, isDesktop } from '../../core/platform';
 import { MAX_THUMBNAIL_BYTES } from '../../io/library-preview';
-import { openContextMenu, type MenuEntry } from './context-menu';
+import { addContextMenuShield, openContextMenu, type MenuEntry } from './context-menu';
 import {
   ShelfView,
   LibraryViewMode,
@@ -1083,7 +1083,7 @@ export class LandingPageComponent {
           run: () => { void this.clearAllLibraryData(); }
         }
       ];
-      openContextMenu(rect.left, rect.top - 8, entries);
+      openContextMenu(rect.left, rect.top - 8, entries, { shieldOutside: false });
     });
   }
 
@@ -2263,6 +2263,7 @@ export class LandingPageComponent {
     const slot = this._container.querySelector<HTMLElement>('#shelf-popover-slot');
     if (!slot) return;
 
+    slot.querySelector('.context-menu-shield')?.remove();
     if (!this._popover) {
       const existing = slot.querySelector<HTMLElement>('#shelf-active-popover');
       const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -2457,6 +2458,10 @@ export class LandingPageComponent {
 
       let left: number;
       if (fromContextMenu) {
+        addContextMenuShield(pop, () => {
+          this._popover = null;
+          this.renderPopoverDOM();
+        });
         left = isRtl ? this._popover.x - popRect.width : this._popover.x;
       } else {
         left = this._popover.x - popRect.width + 20;

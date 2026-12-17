@@ -12,7 +12,23 @@ export interface StampPreset {
   borderStyle: 'double' | 'solid';
 }
 
-export const STAMP_PRESETS: StampPreset[] = [
+// Separate keys keep the placed label stable when the application language changes.
+export const STUDY_LABELS = [
+  ['IMPORTANT', 'Important', 'مهم', '#d14343'],
+  ['KEY_POINT', 'Key point', 'نکته کلیدی', '#956410'],
+  ['REMEMBER', 'Remember', 'به خاطر بسپار', '#7554ce'],
+  ['EXAM_TIP', 'Exam tip', 'نکته امتحانی', '#1763bb'],
+  ['FORMULA', 'Formula', 'فرمول', '#087d82'],
+  ['MISTAKE', 'Common mistake', 'اشتباه رایج', '#c34169'],
+  ['QUESTION', 'Question', 'پرسش', '#8646c1'],
+  ['REVIEW', 'Review', 'مرور', '#ca5910'],
+  ['SOLVED', 'Solved', 'حل شده', '#078660'],
+  ['UNSOLVED', 'Unsolved', 'حل نشده', '#b73939'],
+  ['HOMEWORK', 'Homework', 'تکلیف', '#315cb4'],
+  ['TODO', 'To do', 'انجام شود', '#57657c'],
+] as const;
+
+export const CLASSIC_STAMPS: StampPreset[] = [
   { key: 'APPROVED', label: 'APPROVED', color: '#16a34a', borderStyle: 'double' },
   { key: 'CONFIDENTIAL', label: 'CONFIDENTIAL', color: '#dc2626', borderStyle: 'double' },
   { key: 'DRAFT', label: 'DRAFT', color: '#6b7280', borderStyle: 'solid' },
@@ -22,6 +38,14 @@ export const STAMP_PRESETS: StampPreset[] = [
   { key: 'VOID', label: 'VOID', color: '#e11d48', borderStyle: 'double' },
   { key: 'URGENT', label: 'URGENT', color: '#ea580c', borderStyle: 'double' },
   { key: 'PAID', label: 'PAID', color: '#10b981', borderStyle: 'solid' }
+];
+
+export const STAMP_PRESETS: StampPreset[] = [
+  ...CLASSIC_STAMPS,
+  ...STUDY_LABELS.flatMap(([key, label, fa, color]): StampPreset[] => [
+    { key, label, color, borderStyle: 'solid' },
+    { key: key + '_FA', label: fa, color, borderStyle: 'solid' },
+  ]),
 ];
 
 export class StampTool {

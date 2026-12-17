@@ -8,6 +8,7 @@
 import { inkPreview, syncInkPreview, pressureRow } from './ink-preview';
 import { penModeMarkup, bindPenModes, syncPenModes } from './pen-modes';
 import { setupToolLibrary, syncGroupFaces } from './tool-library';
+import { showToast } from './toast';
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
 import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
@@ -51,6 +52,7 @@ export const TOOL_SHORT_LABELS: Record<string, string> = {
   link: 'Link',
   stamp: 'Stamp',
   'measure-distance': 'Measure',
+  'finger-draw': 'Draw with Finger',
   ruler: 'Virtual Ruler',
   snapshot: 'Snapshot',
   signature: 'Signature',
@@ -75,6 +77,7 @@ export const TOOL_SHORT_LABELS_FA: Record<string, string> = {
   link: 'لینک',
   stamp: 'مهر و برچسب',
   'measure-distance': 'اندازه‌گیری',
+  'finger-draw': 'ترسیم با انگشت',
   ruler: 'خط‌کش مجازی',
   snapshot: 'اسنپ‌شات (برش تصویر)',
   signature: 'امضا',
@@ -107,6 +110,7 @@ const TOOL_ICON_MAP: Record<string, string> = {
   link: 'link',
   stamp: 'stamp',
   'measure-distance': 'measure',
+  'finger-draw': 'fingerDraw',
   ruler: 'ruler',
   snapshot: 'snapshot',
   signature: 'signature',
@@ -354,6 +358,7 @@ export class ToolbarComponent {
         return;
       }
       const rawTool = btn.getAttribute('data-tool');
+      if (rawTool === 'finger-draw') return;
       if (rawTool === 'ruler') {
         btn.classList.toggle('active', store.rulerOpen);
         return;
@@ -1523,6 +1528,11 @@ export class ToolbarComponent {
             ${getIconSvg('latex')}
           </button>
 
+          <button type="button" class="tool-btn ${s.touchPanEnabled === false ? 'active' : ''}" data-tool="finger-draw"
+            aria-pressed="${s.touchPanEnabled === false}" title="${getToolShortLabel('finger-draw')}">
+            ${getIconSvg('fingerDraw')}
+          </button>
+
           <!-- Virtual Drafting Ruler Overlay Toggle -->
           <button class="tool-btn ${store.rulerOpen ? 'active' : ''}" id="toolbar-ruler-btn" data-tool="ruler" title="${tr('Virtual Ruler (magnetic edge snapping)', 'خط‌کش مجازی (آهنربایی برای قلم و خط)')}">
             ${getIconSvg('ruler')}
@@ -1791,6 +1801,12 @@ export class ToolbarComponent {
   private updateIndicators(): void {
     const s = store.toolSettings;
     const builtinS = store.getBuiltinToolSettings();
+    const fingerBtn = this._container.querySelector<HTMLButtonElement>('[data-tool="finger-draw"]');
+    const drawing = s.touchPanEnabled === false;
+    if (fingerBtn && fingerBtn.getAttribute('aria-pressed') !== String(drawing)) {
+      fingerBtn.classList.toggle('active', drawing);
+      fingerBtn.setAttribute('aria-pressed', String(drawing));
+    }
     const rulerBtn = this._container.querySelector<HTMLElement>('.tool-btn[data-tool="ruler"]');
     if (rulerBtn) rulerBtn.classList.toggle('active', store.rulerOpen);
 
@@ -2757,6 +2773,16 @@ export class ToolbarComponent {
         }
 
         const slotId = btn.getAttribute('data-slot-id');
+        if (rawTool === 'finger-draw') {
+          this.unpinAll();
+          const enableDrawing = store.toolSettings.touchPanEnabled !== false;
+          store.updateToolSettings({ touchPanEnabled: !enableDrawing });
+          if (enableDrawing && (store.activeTool === 'hand' || store.activeTool === 'select')) {
+            showToast(tr('Choose a drawing tool to draw with your finger.', 'برای ترسیم با انگشت، یکی از ابزارهای رسم را انتخاب کنید.'));
+          }
+          this.triggerButtonSpring('finger-draw');
+          return;
+        }
         if (rawTool === 'ruler') {
           this.unpinAll();
           store.toggleRuler();

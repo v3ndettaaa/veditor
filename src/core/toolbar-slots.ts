@@ -58,6 +58,10 @@ export const CONFIGURABLE_CUSTOM_TOOLS: ToolType[] = [
   'measure-distance',
 ];
 
+export function hasTouchInput(): boolean {
+  return typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+}
+
 const BUILTIN_SET = new Set<string>(DEFAULT_TOOLBAR_ORDER);
 
 export function isCustomToolbarSlotId(id: string): boolean {
@@ -557,6 +561,12 @@ export function parsePersistedToolbarState(raw: string | null): PersistedToolbar
     const hidden = Array.isArray(parsed.hidden)
       ? [...new Set(parsed.hidden.filter((x): x is string => typeof x === 'string' && known.has(x)))]
       : [];
+
+    // Older profiles have no visibility preference for the finger toggle.
+    if (Array.isArray(parsed.order) && !parsed.order.includes('finger-draw') &&
+        !hasTouchInput() && !hidden.includes('finger-draw')) {
+      hidden.push('finger-draw');
+    }
 
     const builtinSnapshots: PersistedToolbarState['builtinSnapshots'] = {};
     if (parsed.builtinSnapshots && typeof parsed.builtinSnapshots === 'object') {

@@ -7851,6 +7851,20 @@ body.theme-light .about-emblem {
 }
 
 /* Themed annotation context menu shown on right-click (garage-door unroll). */
+/* Equal stacking order puts the following menu above its shield. */
+.context-menu-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 1600;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+#shelf-popover-slot > .context-menu-shield {
+  z-index: 160;
+}
+
 .annotation-context-menu {
   position: fixed;
   z-index: 1600;

@@ -594,6 +594,13 @@ function wrapLineForPdf(
   return out.length ? out : [line];
 }
 
+// The sign-here arrow is not a WinAnsi or Vazirmatn glyph. Keep the full
+// Unicode label in Contents and draw its arrow as a path in the appearance.
+function stampText(key?: string) {
+  const preset = STAMP_PRESETS.find(p => p.key === key) || STAMP_PRESETS[0];
+  return preset.label.replace(/ ➔$/, '');
+}
+
 function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, original: Entry | undefined, font?: PDFFont, fallbackFont?: PDFFont): PDFDict {
   const ctx = pdfDoc.context;
   const dict = original ? original.dict.clone(ctx) : ctx.obj({ Type: 'Annot' });
@@ -870,17 +877,26 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
     }
     if (font) {
       paint(stroke, stroke);
+      const label = stampText(ann.presetKey);
+      const hasArrow = label !== preset.label;
       let fontSize = Math.max(6, Math.min(b.height * 0.36, (b.width * 0.82) / Math.max(preset.label.length * 0.62, 1)));
-      let encoded = encodeMixedLine(preset.label, font, fallbackFont, fontSize);
-      if (encoded.width > b.width * 0.84 && encoded.width > 0) {
-        fontSize = Math.max(5, fontSize * ((b.width * 0.84) / encoded.width));
-        encoded = encodeMixedLine(preset.label, font, fallbackFont, fontSize);
+      let encoded = encodeMixedLine(label, font, fallbackFont, fontSize);
+      const width = encoded.width + (hasArrow ? fontSize * 1.2 : 0);
+      if (width > b.width * 0.84) {
+        fontSize = Math.max(5, fontSize * ((b.width * 0.84) / width));
+        encoded = encodeMixedLine(label, font, fallbackFont, fontSize);
       }
       if (encoded.usesFallback) usedFallbackFont = true;
       const ascent = font.heightAtSize(fontSize, { descender: false });
-      const tx = b.x + (b.width - encoded.width) / 2;
+      const tx = b.x + (b.width - encoded.width - (hasArrow ? fontSize * 1.2 : 0)) / 2;
       const ty = b.y + (b.height - ascent) / 2 + ascent * 0.88;
       ops.push('BT', `1 0 0 -1 ${list([tx, ty])} Tm`, ...encoded.ops, 'ET');
+      if (hasArrow) {
+        const left = tx + encoded.width + fontSize * 0.3;
+        path([[0, -.1], [.5, -.1], [.5, -.34], [.9, 0], [.5, .34], [.5, .1], [0, .1]]
+          .map(([x, y]) => ({ x: left + x * fontSize, y: cy + y * fontSize })));
+        ops.push('f');
+      }
     }
     geometry.push(...corners(b));
   } else {
@@ -1009,7 +1025,7 @@ export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPa
         let baseFont = fonts.get(fontName);
         if (!baseFont) { baseFont = await pdfDoc.embedFont(fontName); fonts.set(fontName, baseFont); }
         font = baseFont;
-        const presetLabel = ann.type === 'stamp' ? (STAMP_PRESETS.find(p => p.key === ann.presetKey) || STAMP_PRESETS[0]).label : '';
+        const presetLabel = ann.type === 'stamp' ? stampText(ann.presetKey) : '';
         const textToCheck = ann.type === 'sticky-note'
           ? `${formatStickyNoteLines(ann.text || '', ann.listStyle ?? 'none').join('\n')}\n${ann.author || ''}`
           : ann.type === 'stamp'

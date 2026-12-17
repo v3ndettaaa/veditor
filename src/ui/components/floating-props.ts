@@ -13,6 +13,7 @@ import { viewportManager } from '../../core/viewport';
 import { getIconSvg } from '../../utils/icons';
 import { Annotation, LatexAnnotation, LinkAnnotation, TextAnnotation, StickyNoteAnnotation, HighlighterAnnotation, ShapeAnnotation, ShapeToolType, isShapeTool, Point } from '../../core/types';
 import { rasterizeLatexFormula } from '../../core/latex-renderer';
+import { addToMarkupLibrary } from './markup-library';
 import { annotationEngine } from '../../annotations/engine';
 import { textTool } from '../../annotations/tools/text';
 import { STICKY_NOTE_COLORS, stickyNoteTool } from '../../annotations/tools/sticky-note';
@@ -47,7 +48,8 @@ export class FloatingPropsBarComponent {
   private bindEvents(): void {
     this._container.addEventListener('pointerenter', () => {
       this._isHoveredOverBar = true;
-      this.show();
+      // Don't replace the button under the pointer between enter and click.
+      if (!this._isVisible) this.show();
     });
 
     this._container.addEventListener('pointerleave', () => {
@@ -174,22 +176,8 @@ export class FloatingPropsBarComponent {
     }
   }
 
-  private getSelectedAnnotations(): Annotation[] {
-    const doc = store.activeDocument;
-    if (!doc) return [];
-    const res: Annotation[] = [];
-    for (const [, list] of Object.entries(doc.annotations)) {
-      for (const ann of list) {
-        if (store.selectedAnnotationIds.has(ann.id)) {
-          res.push(ann);
-        }
-      }
-    }
-    return res;
-  }
-
   public updatePosition(): void {
-    const annotations = this.getSelectedAnnotations();
+    const annotations = store.selectedAnnotations;
     const textSel = store.textSelection;
     if (annotations.length === 0 && !textSel) {
       this.hideImmediate();
@@ -235,7 +223,7 @@ export class FloatingPropsBarComponent {
   }
 
   private renderContent(): void {
-    const selected = this.getSelectedAnnotations();
+    const selected = store.selectedAnnotations;
     if (selected.length === 0) {
       if (store.textSelection) {
         this.renderTextSelectionContent();
@@ -485,6 +473,9 @@ export class FloatingPropsBarComponent {
 
         <div class="props-bar-divider"></div>
         <div class="props-bar-group">
+          <button class="props-icon-btn" id="fp-markup-btn" title="${tr('Add to markup library', 'افزودن به کتابخانه نشانه‌ها')}" aria-label="${tr('Add to markup library', 'افزودن به کتابخانه نشانه‌ها')}">
+            ${getIconSvg('markups', 16)}
+          </button>
           <button class="props-icon-btn" id="fp-duplicate-btn" title="${tr('Duplicate (Ctrl+D)', 'تکثیر (Ctrl+D)')}">
             ${getIconSvg('plus', 14)}
           </button>
@@ -546,7 +537,7 @@ export class FloatingPropsBarComponent {
         e.stopPropagation();
         const action = btn.getAttribute('data-fp-align') as MultiAlignAction | null;
         if (!action) return;
-        const currentSelected = this.getSelectedAnnotations().filter((a) => !a.locked);
+        const currentSelected = store.selectedAnnotations.filter((a) => !a.locked);
         if (currentSelected.length < 2) return;
         const deltas = computeMultiAlignDeltas(currentSelected, action);
         if (deltas.size === 0) return;
@@ -585,7 +576,7 @@ export class FloatingPropsBarComponent {
       if (opSlider && document.activeElement !== opSlider) opSlider.value = String(pct);
       if (opSlider) opSlider.style.setProperty('--slider-pct', `${Math.round(((pct - 5) / 95) * 100)}%`);
       if (opInput && document.activeElement !== opInput) opInput.value = String(pct);
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       currentSelected.forEach(ann => {
         const next = { ...ann, opacity: op, updatedAt: Date.now() };
         history.execute(new ModifyAnnotationCommand(ann.pageIndex, ann, next));
@@ -613,7 +604,7 @@ export class FloatingPropsBarComponent {
     const hlModeBtn = this._container.querySelector<HTMLButtonElement>('#fp-highlight-mode-btn');
     hlModeBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       currentSelected.forEach(ann => {
         if (ann.type !== 'rectangle' && ann.type !== 'ellipse' && ann.type !== 'polygon' && ann.type !== 'freeform-shape') {
           return;
@@ -657,7 +648,7 @@ export class FloatingPropsBarComponent {
 
     fillToggleBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       currentSelected.forEach(ann => {
         const a = ann as any;
         const shapeDefaults = isShapeTool(ann.type) ? store.getShapeToolSettings(ann.type) : store.toolSettings;
@@ -684,7 +675,7 @@ export class FloatingPropsBarComponent {
     fillColorPicker?.addEventListener('input', (e) => {
       e.stopPropagation();
       const chosenColor = (e.target as HTMLInputElement).value;
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       let appliedPct = 100;
       const touchedShapes = new Set<ShapeToolType>();
       currentSelected.forEach(ann => {
@@ -706,7 +697,7 @@ export class FloatingPropsBarComponent {
     const applyShapeFillOpacityLive = (pctRaw: number) => {
       const pct = Math.max(0, Math.min(100, Math.round(pctRaw)));
       const fillOp = pct / 100;
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       let activeFillHex = '#6366f1';
       const touchedShapes = new Set<ShapeToolType>();
       currentSelected.forEach(ann => {
@@ -761,7 +752,7 @@ export class FloatingPropsBarComponent {
       if (cornerRadSlider && document.activeElement !== cornerRadSlider) cornerRadSlider.value = String(r);
       if (cornerRadSlider) cornerRadSlider.style.setProperty('--slider-pct', `${Math.round((r / 48) * 100)}%`);
       if (cornerRadInput && document.activeElement !== cornerRadInput) cornerRadInput.value = String(r);
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       const touchedShapes = new Set<ShapeToolType>();
       currentSelected.forEach(ann => {
         if (ann.type === 'rectangle' || ann.type === 'polygon' || ann.type === 'freeform-shape') {
@@ -904,7 +895,7 @@ export class FloatingPropsBarComponent {
     this._container.querySelector<HTMLInputElement>('#fp-link-textcolor-picker')?.addEventListener('input', (e) => {
       e.stopPropagation();
       const chosen = (e.target as HTMLInputElement).value;
-      const currentSelected = this.getSelectedAnnotations();
+      const currentSelected = store.selectedAnnotations;
       const first = currentSelected[0];
       if (!first || first.type !== 'link') return;
       const next: LinkAnnotation = { ...first, textColor: chosen, updatedAt: Date.now() };
@@ -939,7 +930,7 @@ export class FloatingPropsBarComponent {
 
     this._container.querySelector<HTMLInputElement>('#fp-link-radius-input')?.addEventListener('change', (e) => {
       e.stopPropagation();
-      const first = this.getSelectedAnnotations()[0];
+      const first = store.selectedAnnotations[0];
       if (!first || first.type !== 'link') return;
       const val = Math.max(0, Math.min(24, Math.round(parseFloat((e.target as HTMLInputElement).value) || 0)));
       const next: LinkAnnotation = { ...first, cornerRadius: val, updatedAt: Date.now() };
@@ -962,6 +953,11 @@ export class FloatingPropsBarComponent {
       if (!first || first.type !== 'link') return;
       this.hideImmediate();
       void window.app?.editLinkAnnotation?.(first);
+    });
+
+    this._container.querySelector('#fp-markup-btn')?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      addToMarkupLibrary(selected);
     });
 
     // Duplicate

@@ -3,6 +3,7 @@ import { DEFAULT_TOOLBAR_ORDER } from './types';
 import {
   CONFIGURABLE_CUSTOM_TOOLS,
   getToolSettingKeys,
+  hasTouchInput,
   parsePersistedToolbarState,
   type PersistedToolbarState,
 } from './toolbar-slots';
@@ -13,7 +14,8 @@ export interface ToolbarProfile {
   groups?: string[][];
 }
 export const pinnedTools = ['hand', 'select'];
-export const initialHidden = () => DEFAULT_TOOLBAR_ORDER.filter((id) => !pinnedTools.includes(id));
+export const initialHidden = () =>
+  DEFAULT_TOOLBAR_ORDER.filter((id) => !pinnedTools.includes(id) && !(id === 'finger-draw' && hasTouchInput()));
 
 export function profileName(value: unknown) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 60)

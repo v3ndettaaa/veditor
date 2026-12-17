@@ -19,5 +19,5 @@ export function fullscreenMenu(anchor: HTMLElement) {
       icon: 'rectangle',
       run: enterWindowFullscreen,
     },
-  ]);
+  ], { shieldOutside: false });
 }

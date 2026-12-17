@@ -1,0 +1,146 @@
+.tl-markups[aria-expanded=true] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.tl-markups:disabled { opacity: .45; cursor: default; }
+
+dialog.markup-library {
+  width: min(390px, calc(100vw - 20px));
+  height: min(492px, calc(100dvh - 24px));
+  padding: 14px;
+  overflow: hidden;
+}
+.markup-library[open] { display: flex; flex-direction: column; gap: 10px; }
+.markup-tabs, .markup-search {
+  display: flex;
+  align-items: center;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+.markup-tabs { padding: 3px; }
+.markup-tabs button { flex: 1; font-size: 12px; font-weight: 650; border: 1px solid transparent; }
+.markup-library .markup-tabs [aria-pressed=true] {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-light);
+  box-shadow: 0 1px 4px #0001;
+}
+.markup-search { padding-inline: 12px 4px; color: var(--text-secondary); }
+.markup-library .markup-search input { width: 0; border: 0; background: none; font-size: 12px; }
+.markup-search:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.markup-library .markup-search input:focus-visible { outline: none; }
+.markup-results { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 3px 6px; }
+.markup-results h4 {
+  margin: 16px 2px 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.markup-results h4:first-child { margin-top: 3px; }
+.markup-results p { color: var(--text-secondary); line-height: 1.75; padding: 20px; text-align: center; }
+.markup-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.markup-grid > div { position: relative; }
+.markup-grid .markup-item {
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  min-height: 80px;
+  padding: 6px;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  font-size: 11px;
+}
+.markup-item span {
+  display: block;
+  width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.markup-item img { width: 90%; height: 40px; object-fit: contain; }
+.markup-item:has(+ .markup-edit-btn) img { width: 72%; margin-inline-end: 14px; }
+/* A paper swatch keeps dark handwritten strokes legible in the dark theme. */
+body:not(.theme-light) :is(.markup-sample, .markup-item:has(+ .markup-edit-btn)) img {
+  background: #e7e9ef;
+  border-radius: 6px;
+  padding: 4px;
+  box-sizing: border-box;
+}
+.markup-grid .markup-edit-btn {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+  min-height: 28px;
+  width: 28px;
+  color: var(--text-secondary);
+  background: var(--bg-surface-elevated);
+}
+.markup-sample {
+  display: grid;
+  place-items: center;
+  height: 92px;
+  margin-block: 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+.markup-sample img { max-height: 74px; max-width: 80%; }
+.tl-panel.markup-edit form:not([hidden]), .markup-edit label {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 100%;
+  gap: 6px;
+}
+.tl-panel.markup-edit form:not([hidden]) { gap: 14px; }
+.markup-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.tl-panel.markup-edit [data-delete] { margin-inline-end: auto; background: none; color: var(--danger, #e35b61); }
+.markup-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  opacity: .72;
+  z-index: 1100;
+  pointer-events: none;
+}
+.markup-place-hint {
+  position: fixed;
+  z-index: 1101;
+  left: 50%;
+  bottom: 12%;
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  background: var(--bg-surface-elevated);
+  border-radius: 20px;
+  box-shadow: var(--shadow-float);
+  border: 1px solid var(--border-medium);
+  font: 600 12px var(--font-family);
+  cursor: pointer;
+  color: var(--text-primary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .markup-item { transition: background-color .15s, transform .15s; }
+  .markup-item:active { transform: scale(.97); }
+  .markup-library[open], .markup-edit[open] { animation: markup-enter .15s ease-out; }
+  @keyframes markup-enter { from { opacity: 0; transform: translateY(3px); } }
+}
+.markup-search select {
+  font: 600 11px var(--font-family);
+  color: var(--text-secondary);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 4px;
+  max-width: 36%;
+  cursor: pointer;
+}
+
+.markup-library .markup-save-selection {
+  margin-top: auto;
+  flex-shrink: 0;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-weight: 600;
+}

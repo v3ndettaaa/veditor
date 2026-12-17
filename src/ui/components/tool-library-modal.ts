@@ -47,6 +47,7 @@ const TOOL_ICON_MAP: Record<ToolType, string> = {
   scratchpad: 'scratchpad',
   latex: 'latex',
   snapshot: 'snapshot',
+  'finger-draw': 'fingerDraw',
   ruler: 'ruler',
 };
 
@@ -58,7 +59,7 @@ export interface ToolLibraryCategory {
 }
 
 export const TOOL_LIBRARY_CATEGORIES: ToolLibraryCategory[] = [
-  { id: 'freeform', labelEn: 'Free-form', labelFa: 'آزاد', tools: ['pen', 'highlighter', 'eraser'] },
+  { id: 'freeform', labelEn: 'Free-form', labelFa: 'آزاد', tools: ['pen', 'highlighter', 'eraser', 'finger-draw'] },
   { id: 'shapes', labelEn: 'Shapes', labelFa: 'شکل‌ها', tools: ['line', 'arrow', 'rectangle', 'ellipse', 'polygon'] },
   { id: 'review', labelEn: 'Review', labelFa: 'بازبینی', tools: ['sticky-note', 'stamp', 'snapshot'] },
   { id: 'measure', labelEn: 'Measure', labelFa: 'اندازه‌گیری', tools: ['measure-distance', 'ruler'] },
@@ -78,6 +79,7 @@ const TOOL_DESCRIPTIONS: Partial<Record<ToolType, { en: string; fa: string }>> =
   stamp: { en: 'Quick approval & review marks', fa: 'مهر آماده بازبینی و تأیید' },
   snapshot: { en: 'Capture & copy page region', fa: 'برش و کپی بخشی از صفحه' },
   'measure-distance': { en: 'Distance, area & angle', fa: 'فاصله، مساحت و زاویه' },
+  'finger-draw': { en: 'Switch one finger between drawing and panning', fa: 'تغییر عملکرد یک انگشت بین ترسیم و جابه‌جایی صفحه' },
   ruler: { en: 'On-screen rotatable straightedge', fa: 'خط‌کش چرخان روی صفحه' },
   text: { en: 'Editable typed text box', fa: 'کادر تایپ متن قابل ویرایش' },
   latex: { en: 'Offline math formulas', fa: 'فرمول ریاضی آفلاین LaTeX' },
