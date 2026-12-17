@@ -44,7 +44,7 @@ export interface ElectronBridge {
   readPreviewRange?(path: string, offset: number, length: number, mtimeMs?: number):
     Promise<{ bytes: Uint8Array; size: number; mtimeMs: number }>;
   readPdfChunk?(path: string, id?: string): Promise<{
-    size: number; chunk: Uint8Array; id?: string; revision?: string;
+    size: number; chunk: Uint8Array; id?: string; revision?: string; stream?: boolean;
   }>;
   closePdfRead?(id: string): Promise<void>;
   savePdfDialog(suggestedName: string): Promise<string | null>;

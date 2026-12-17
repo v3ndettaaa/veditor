@@ -206,3 +206,61 @@ it('picks the path before reading and reuses the streamed revision for conflict 
     digest.mockRestore();
   }
 });
+
+it('looks up only matching shelf sessions and still ranks duplicate paths by annotations', async () => {
+  const first = await makeSession('lookup-first');
+  first.nativeFilePath = '/lookup/./notes.pdf';
+  const second = await makeSession('lookup-second');
+  second.nativeFilePath = '/lookup/notes.pdf';
+  second.annotations[0].push(dot('b'));
+  await saveDocumentSession(first, { includeBytes: true, rethrowOnError: true });
+  const cursor = vi.spyOn(IDBObjectStore.prototype, 'openCursor');
+  try {
+    expect((await findExistingDocByPath(second.nativeFilePath)).session?.id).toBe(first.id);
+    await saveDocumentSession(second, { includeBytes: true, rethrowOnError: true });
+    const result = await findExistingDocByPath(first.nativeFilePath);
+    expect(result.recent?.id).toBe(second.id);
+    expect(result.session?.fileData).toEqual(second.fileData);
+    expect(cursor).not.toHaveBeenCalled();
+  } finally {
+    cursor.mockRestore();
+  }
+});
+
+it('assembles streamed bytes between the initial and verified final IPC chunks', async () => {
+  const { readNativePdf } = await import('../src/io/native-fs');
+  const readPdfChunk = vi.fn(async (_path: string, id?: string) => id
+    ? { size: 7, chunk: Uint8Array.of(6, 7), revision: 'complete' }
+    : { size: 7, chunk: Uint8Array.of(1), id: 'opaque', stream: true });
+  const closePdfRead = vi.fn(async () => {});
+  desktop({ readPdfChunk, closePdfRead });
+  Object.assign(window, { location: { protocol: 'app:' } });
+  const fetchStream = vi.fn(async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(2, 3, 4));
+      controller.enqueue(Uint8Array.of(5));
+      controller.close();
+    }
+  })));
+  vi.stubGlobal('fetch', fetchStream);
+  const progress = vi.fn();
+  const result = await readNativePdf(path, progress);
+  expect(result).toEqual({ bytes: Uint8Array.of(1, 2, 3, 4, 5, 6, 7), revision: 'complete' });
+  expect(fetchStream).toHaveBeenCalledWith('/_pdf/stream', expect.objectContaining({
+    headers: { 'X-Veditor-Read': 'opaque' }
+  }));
+  expect(progress.mock.calls).toEqual([[1, 7], [4, 7], [5, 7], [7, 7]]);
+  expect(readPdfChunk).toHaveBeenCalledTimes(2);
+  expect(closePdfRead).not.toHaveBeenCalled();
+
+  fetchStream.mockRejectedValueOnce(new Error('Interrupted'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await readNativePdf(path)).toEqual({ bytes: null });
+    expect(closePdfRead).toHaveBeenCalledWith('opaque');
+    fetchStream.mockResolvedValueOnce(new Response(Uint8Array.of(2)));
+    expect(await readNativePdf(path)).toEqual({ bytes: null });
+  } finally {
+    warn.mockRestore();
+  }
+});

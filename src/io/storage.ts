@@ -276,19 +276,40 @@ export async function findExistingDocByPath(
   try {
     const db = await getDB();
     await idbWriteQueue;
-    const [allMetaDocs, allRecent] = await Promise.all([
-      readDocumentMetadataCursor(db),
-      db.getAll('recent')
-    ]);
+    const tx = db.transaction(['recent', 'documents'], 'readonly');
+    const candidates = (await tx.objectStore('recent').getAll())
+      .filter(row => canonicalizeFilePath(row.filePath) === targetKey);
+    const documents = tx.objectStore('documents');
+    let matchingRecent: RecentDocItem | undefined = candidates[0];
+    let matchingDoc: StoredSession | undefined;
 
-    const byId = new Map(allMetaDocs.map(doc => [doc.id, doc]));
-    const matchingRecent = deduplicateRecentRecords(allRecent, byId).keptByCanonicalPath.get(targetKey);
-    // Do not reopen an orphaned duplicate in preference to the shelf's winner.
-    const matchingId = matchingRecent
-      ? (byId.has(matchingRecent.id) ? matchingRecent.id : undefined)
-      : allMetaDocs.find(d => canonicalizeFilePath(d.nativeFilePath) === targetKey)?.id;
-
-    const matchingDoc = matchingId ? await db.get('documents', matchingId) : undefined;
+    if (matchingRecent) {
+      // A document cursor also deserializes inline PDFs, even when we only
+      // need a path. Read just the shelf entry, ranking duplicates as before.
+      if (candidates.length > 1) {
+        const byId = new Map<string, DocumentSession>();
+        for (const row of candidates) {
+          const record = await documents.get(row.id);
+          if (!record) continue;
+          const { pdfBlob: _blob, fileData: _bytes, ...metadata } = record;
+          byId.set(row.id, metadata);
+        }
+        matchingRecent = deduplicateRecentRecords(candidates, byId).keptByCanonicalPath.get(targetKey);
+      }
+      if (matchingRecent) matchingDoc = await documents.get(matchingRecent.id);
+    } else {
+      // Older sessions can exist without a recent entry. Preserve recovery
+      // for those files without keeping the rest of the library in memory.
+      let cursor = await documents.openCursor();
+      while (cursor) {
+        if (canonicalizeFilePath(cursor.value.nativeFilePath) === targetKey) {
+          matchingDoc = cursor.value;
+          break;
+        }
+        cursor = await cursor.continue();
+      }
+    }
+    await tx.done;
     let session: DocumentSession | undefined;
     if (matchingDoc) {
       const isCleanWithDiskRevision = Boolean(

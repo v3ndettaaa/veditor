@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [9.9.6]
+
+### English
+
+- The Electron app reads large PDFs faster and skips unrelated saved documents when reopening a file from Recent.
+
+### فارسی
+
+- نسخهٔ الکترون فایل‌های PDF بزرگ را سریع‌تر می‌خواند و هنگام باز کردن دوبارهٔ فایل‌های اخیر، از خواندن اسناد ذخیره‌شدهٔ دیگر صرف‌نظر می‌کند.
+
 ## [9.9.5]
 
 ### English

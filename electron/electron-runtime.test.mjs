@@ -821,3 +821,61 @@ test('preview reads are bounded, clamp at EOF and reject changes between ranges'
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('large PDF streams preserve byte order, the final revision and exclusive read ownership', async () => {
+  const { createPdfReader } = require('./pdf-reader.cjs');
+  const { createHash, randomBytes } = require('node:crypto');
+  const reader = createPdfReader();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-stream-'));
+  const file = path.join(tmp, 'book.pdf');
+  try {
+    const source = randomBytes(16 * 1024 * 1024 + 17);
+    fs.writeFileSync(file, source);
+    const first = await reader.read(file);
+    assert.equal(first.stream, true);
+    assert.equal(reader.stream(file).status, 404);
+    const response = reader.stream(first.id);
+    assert.equal(response.status, 200);
+    assert.equal(reader.stream(first.id).status, 404);
+    await assert.rejects(reader.read(file, first.id), /Expired/);
+    const parts = [first.chunk];
+    for await (const part of response.body) {
+      assert.ok(part.length <= 1024 * 1024);
+      parts.push(part);
+    }
+    const last = await reader.read(file, first.id);
+    assert.equal(Number(response.headers.get('content-length')), source.length - first.chunk.length - last.chunk.length);
+    assert.equal(last.revision, createHash('sha256').update(source).digest('hex'));
+    assert.deepEqual(Buffer.concat([...parts, last.chunk]), source);
+    assert.equal(reader.stream(first.id).status, 404);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('cancelled, interrupted or modified PDF streams cannot return a valid revision', async () => {
+  const { createPdfReader } = require('./pdf-reader.cjs');
+  const reader = createPdfReader();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-stream-'));
+  const file = path.join(tmp, 'book.pdf');
+  try {
+    fs.writeFileSync(file, Buffer.alloc(16 * 1024 * 1024));
+    const cancelled = await reader.read(file);
+    const stream = reader.stream(cancelled.id).body.getReader();
+    await stream.read();
+    await stream.cancel();
+    await assert.rejects(reader.read(file, cancelled.id), /Expired/);
+
+    const modified = await reader.read(file);
+    await reader.stream(modified.id).arrayBuffer();
+    fs.utimesSync(file, 1, 1);
+    await assert.rejects(reader.read(file, modified.id), /changed/);
+
+    const interrupted = await reader.read(file);
+    fs.truncateSync(file, 1);
+    await assert.rejects(reader.stream(interrupted.id).arrayBuffer(), /Unexpected end/);
+    await assert.rejects(reader.read(file, interrupted.id), /Expired/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

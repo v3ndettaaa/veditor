@@ -2,6 +2,8 @@
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = require('electron');
 const crypto = require('node:crypto');
+const { createPdfReader, readPreviewRange } = require('./pdf-reader.cjs');
+const pdfReader = createPdfReader();
 const { writePdfAtomically, createAtomicPdfWriteStream, writePdfIncrementally } = require('./atomic-write.cjs');
 const { createAutoRecoverStore } = require('./autorecover-store.cjs');
 const fs = require('node:fs');
@@ -180,6 +182,10 @@ function registerAppProtocol() {
   protocol.handle('app', async (request) => {
     try {
       const url = new URL(request.url);
+      // Only an opaque read ID issued over IPC can access the open descriptor.
+      if (url.host === 'veditor' && url.pathname === '/_pdf/stream' && request.method === 'GET') {
+        return pdfReader.stream(request.headers.get('X-Veditor-Read'));
+      }
       let reqPath = decodeURIComponent(url.pathname || '/');
       if (reqPath === '/' || reqPath === '') {
         reqPath = '/index.html';
@@ -473,8 +479,6 @@ function registerIpcHandlers() {
     return { path: result.filePaths[0] };
   });
 
-  const { createPdfReader, readPreviewRange } = require('./pdf-reader.cjs');
-  const pdfReader = createPdfReader();
   ipcMain.handle('fs:preview-range', (_event, path, offset, length, mtime) =>
     readPreviewRange(path, offset, length, mtime));
   ipcMain.handle('fs:read-pdf', (_event, path, id) => pdfReader.read(path, id));

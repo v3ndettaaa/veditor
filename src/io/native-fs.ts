@@ -110,6 +110,24 @@ export async function readNativePdf(
       if (bytes !== part.chunk) bytes.set(part.chunk, offset);
       offset += part.chunk.length;
       onProgress?.(offset, bytes.length);
+      if (id && part.stream && window.location.protocol === 'app:') {
+        const response = await fetch('/_pdf/stream', {
+          headers: { 'X-Veditor-Read': id }, cache: 'no-store', mode: 'same-origin'
+        });
+        if (!response.ok || !response.body) throw new Error('PDF stream unavailable');
+        const reader = response.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes.set(value, offset);
+            offset += value.byteLength;
+            onProgress?.(offset, bytes.length);
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      }
       if (!id) {
         if (offset !== bytes.length || !part.revision) throw new Error('Incomplete PDF read');
         return { bytes, revision: part.revision };
