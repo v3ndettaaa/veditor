@@ -2347,15 +2347,15 @@ export class PDFEngine {
     return canvas;
   }
 
-  public async renderThumbnail(pageIndex: number, maxWidth = 240, maxHeight = 312): Promise<HTMLCanvasElement | null> {
-    if (!this._pdfDoc) return null;
+  public async renderThumbnail(pageIndex: number, maxWidth = 240, maxHeight = 312, signal?: AbortSignal): Promise<HTMLCanvasElement | null> {
+    if (!this._pdfDoc || signal?.aborted) return null;
 
     const doc = this._pdfDoc;
     let page = this._pageCache.get(pageIndex);
     if (!page) {
       try {
         page = await doc.getPage(pageIndex + 1);
-        if (doc !== this._pdfDoc) return null;
+        if (doc !== this._pdfDoc || signal?.aborted) return null;
         if (!this._currentDocIsHeavy && this._pageCache.size < 24) {
           this._pageCache.set(pageIndex, page);
         }
@@ -2388,7 +2388,13 @@ export class PDFEngine {
         annotationMode: pdfjsLib.AnnotationMode.ENABLE
       });
       task.onContinue = this.continueDisplayRender;
-      await task.promise;
+      const cancel = () => task.cancel();
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        await task.promise;
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+      }
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
         console.error(`Error rendering thumbnail ${pageIndex}:`, err);
@@ -2403,7 +2409,7 @@ export class PDFEngine {
       }
     }
 
-    return doc === this._pdfDoc ? canvas : null;
+    return doc === this._pdfDoc && !signal?.aborted ? canvas : null;
   }
 
   /**

@@ -1,3 +1,4 @@
+import { encodeThumbnail } from '../utils/thumbnail';
 import * as pdfjs from 'pdfjs-dist';
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -77,17 +78,6 @@ async function previewSource(path: string, signal: AbortSignal, fail: () => void
   };
 }
 
-async function encode(canvas: HTMLCanvasElement): Promise<string> {
-  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88));
-  if (!blob) return '';
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
 function releaseWorkers() {
   parser?.destroy();
   parser = undefined;
@@ -131,7 +121,7 @@ export async function renderLibraryPreview(path: string, signal: AbortSignal): P
     render = page.render({ canvas, viewport, background: '#fff' });
     await render.promise;
     render = undefined;
-    return local.signal.aborted ? '' : await encode(canvas);
+    return local.signal.aborted ? '' : await encodeThumbnail(canvas, 0.88);
   };
   const timeout = setTimeout(cancel, 12000);
   try {

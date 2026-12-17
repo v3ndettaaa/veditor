@@ -7448,9 +7448,11 @@ body.theme-light .about-emblem {
 
 /* Two columns keep long documents scannable without a wide sidebar. */
 .thumbnail-list {
+  container-type: inline-size;
+  --thumb-column-gap: 14px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px 14px;
+  gap: 16px var(--thumb-column-gap);
   align-items: start;
 }
 
@@ -7468,7 +7470,8 @@ body.theme-light .about-emblem {
   user-select: none;
   transition: opacity 0.14s ease, transform 0.14s ease;
   content-visibility: auto;
-  contain-intrinsic-size: auto 240px;
+  /* Match the 122:158 frame, 5px gap and 20px footer even in skipped rows. */
+  block-size: calc((100cqi - var(--thumb-column-gap)) / 2 * 158 / 122 + 25px);
 }
 
 .thumbnail-card:focus-visible .thumbnail-frame {
@@ -7538,18 +7541,8 @@ body.theme-light .about-emblem {
   }
 }
 
-.thumbnail-frame.is-loading::after {
-  content: '';
-  position: absolute;
-  inset: 0;
+.thumbnail-frame.is-loading {
   background: linear-gradient(100deg, #eef1f6 30%, #f8fafc 50%, #eef1f6 70%);
-  background-size: 220% 100%;
-  animation: thumbShimmer 1.1s ease-in-out infinite;
-}
-
-@keyframes thumbShimmer {
-  from { background-position: 100% 0; }
-  to { background-position: -100% 0; }
 }
 
 .thumbnail-badge {

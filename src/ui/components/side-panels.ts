@@ -3,6 +3,8 @@
  * Manages Page Thumbnails, Document Outline/Bookmarks, Search, and Action History.
  */
 
+import { watchSidebarThumbnails } from '../sidebar-thumbnails';
+import { encodeThumbnail } from '../../utils/thumbnail';
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand } from '../../core/history';
 import { viewportManager } from '../../core/viewport';
@@ -59,10 +61,7 @@ export class SidePanelsComponent {
   private _structureRevision = 0;
   /** Last page whose thumbnail was scrolled into view (avoids re-scrolling). */
   private _lastActivePageIndex: number = -1;
-  /** Lazy thumbnail rasteriser for the current list generation. */
-  private _thumbObserver: IntersectionObserver | null = null;
-  /** Token to cancel stale background thumbnail warmup passes. */
-  private _thumbWarmupToken = 0;
+  private _stopThumbnails?: () => void;
   /** Monotonic token to cancel stale in-flight searches immediately. */
   private _searchToken = 0;
   private _searchDebounceTimer: number | null = null;
@@ -135,12 +134,9 @@ export class SidePanelsComponent {
         this._container.setAttribute('aria-hidden', 'true');
         (this._container as HTMLElement & { inert: boolean }).inert = true;
       }
-      if (this._thumbObserver) {
-        this._thumbObserver.disconnect();
-        this._thumbObserver = null;
-      }
+      this._stopThumbnails?.();
+      this._stopThumbnails = undefined;
       if (!doc) {
-        this._thumbWarmupToken++;
         this._lastRenderKey = '';
       }
       return;
@@ -174,25 +170,28 @@ export class SidePanelsComponent {
     this._container.removeAttribute('aria-hidden');
     (this._container as HTMLElement & { inert: boolean }).inert = false;
 
-    if (renderKey === this._lastRenderKey && this._container.innerHTML !== '') {
-      this.syncPageSelection();
-      this.syncPageBadges();
-      this.syncOutlineState();
-      this.syncAnnotationSelection();
+    if (renderKey === this._lastRenderKey && this._container.hasChildNodes()) {
+      if (activeTab === 'thumbnails') {
+        this.syncPageSelection();
+        this.syncPageBadges();
+      } else if (activeTab === 'outline') this.syncOutlineState();
+      else if (activeTab === 'annotations') this.syncAnnotationSelection();
       if (activeTab === 'search') {
         this.syncActiveSearchCard();
-      } else if (activeTab === 'thumbnails' && (wasCollapsed || !this._thumbObserver)) {
+      } else if (activeTab === 'thumbnails' && (wasCollapsed || !this._stopThumbnails)) {
         const contentArea = this._container.querySelector<HTMLElement>('#sidebar-tab-content');
         if (contentArea) {
-          this.fillThumbnails(contentArea, doc.id, doc.pages.length, this._structureRevision);
+          this.fillThumbnails(contentArea, doc.id, this._structureRevision);
         }
       }
       return;
     }
 
+    this._stopThumbnails?.();
+    this._stopThumbnails = undefined;
     // Defer sidebar DOM rebuild across a document switch to the next animation
     // frame so switching PDF tabs never pays thumbnail creation synchronously.
-    if (this._anchorDocId !== null && this._anchorDocId !== doc.id && this._container.innerHTML !== '') {
+    if (this._anchorDocId !== null && this._anchorDocId !== doc.id && this._container.hasChildNodes()) {
       this._anchorDocId = doc.id;
       this._pageAnchor = null;
       this._selectionMode = false;
@@ -235,7 +234,9 @@ export class SidePanelsComponent {
       if (hLen > 0) activeTabBadge = `<span class="badge">${hLen}</span>`;
     }
 
-    const prevThumbListScrollTop = this._container.querySelector<HTMLElement>('#thumbnail-list')?.scrollTop ?? null;
+    const previousList = this._container.querySelector<HTMLElement>('#thumbnail-list');
+    const previousTop = previousList?.dataset.docId === doc.id && this._lastActivePageIndex === store.activePageIndex
+      ? previousList.parentElement?.scrollTop : undefined;
 
     const selectModeLabel = lang === 'fa' ? 'حالت انتخاب چند صفحه' : 'Multi-select pages';
     this._container.innerHTML = `
@@ -305,12 +306,8 @@ export class SidePanelsComponent {
     if (contentArea) {
       this.renderTabContent(contentArea, activeTab);
     }
-    if (prevThumbListScrollTop !== null && prevThumbListScrollTop > 0) {
-      const nextThumbList = this._container.querySelector<HTMLElement>('#thumbnail-list');
-      if (nextThumbList) {
-        nextThumbList.scrollTop = prevThumbListScrollTop;
-      }
-      this._lastActivePageIndex = store.activePageIndex;
+    if (activeTab === 'thumbnails' && previousTop !== undefined) {
+      contentArea.scrollTop = previousTop;
     } else {
       this._lastActivePageIndex = -1;
     }
@@ -621,7 +618,7 @@ export class SidePanelsComponent {
             </button>
           </div>
         </div>
-        <div class="thumbnail-list ${this._selectionMode ? 'is-selection-mode' : ''} ${selected.size > 1 ? 'has-multi-select' : ''}" id="thumbnail-list" tabindex="0" role="listbox" aria-multiselectable="true">
+        <div class="thumbnail-list ${this._selectionMode ? 'is-selection-mode' : ''} ${selected.size > 1 ? 'has-multi-select' : ''}" id="thumbnail-list" data-doc-id="${escapeHtml(doc.id)}" tabindex="0" role="listbox" aria-multiselectable="true">
           <div class="thumbnail-drop-indicator" id="thumbnail-drop-indicator" aria-hidden="true"></div>
           ${doc.pages.map((_p, idx) => {
             const isActive = idx === store.activePageIndex;
@@ -745,7 +742,7 @@ export class SidePanelsComponent {
 
       const list = el.querySelector<HTMLElement>('#thumbnail-list');
       if (list) this.bindThumbnailList(list, doc);
-      this.fillThumbnails(el, doc.id, doc.pages.length, this._structureRevision);
+      this.fillThumbnails(el, doc.id, this._structureRevision);
     } else if (tab === 'outline') {
       const userBookmarks = doc.userBookmarks || [];
       const pdfOutline = doc.bookmarks || [];
@@ -1665,173 +1662,49 @@ export class SidePanelsComponent {
     openContextMenu(x, y, entries);
   }
 
-  /**
-   * Ultra-fast thumbnail loader:
-   * 1. Encodes thumbnails as fast JPEG (0.80) instead of heavy PNG.
-   * 2. Immediately renders the active page neighborhood (`activePageIndex ± 6`) in parallel.
-   * 3. Uses a wide 1400px IntersectionObserver lookahead for scrolling.
-   * 4. Pre-warms remaining pages in background batches of 4 so thumbnails are ready before scrolling.
-   */
-  private fillThumbnails(el: HTMLElement, docId: string, pageCount: number, revision: number): void {
-    this._thumbObserver?.disconnect();
-    const warmupToken = ++this._thumbWarmupToken;
-    const inFlight = new Set<number>();
-
-    // O(N) single-pass lookup map instead of O(N^2) el.querySelector('[data-thumb-frame="..."]')
-    const frameByIndex = new Map<number, HTMLElement>();
-    el.querySelectorAll<HTMLElement>('[data-thumb-frame]').forEach((f) => {
-      const idx = Number(f.dataset.thumbFrame);
-      if (Number.isFinite(idx)) frameByIndex.set(idx, f);
-    });
-
-    const fillFrame = async (idx: number): Promise<boolean> => {
-      if (idx < 0 || idx >= pageCount) return false;
-      const key = `${docId}:${revision}:${idx}`;
-      let src = this._thumbnailCache.get(key);
-      let didRenderAsync = false;
-
-      if (!src) {
-        if (inFlight.has(idx)) return false;
-        inFlight.add(idx);
-        try {
-          const fast = pdfEngine.thumbnailFromCache(idx);
-          const rendered = fast ?? await pdfEngine.renderThumbnail(idx);
-          didRenderAsync = !fast;
-          if (!rendered || warmupToken !== this._thumbWarmupToken || store.activeDocument?.id !== docId) return didRenderAsync;
-          src = rendered.toDataURL('image/jpeg', 0.80);
+  private fillThumbnails(el: HTMLElement, docId: string, revision: number): void {
+    this._stopThumbnails?.();
+    this._stopThumbnails = watchSidebarThumbnails(
+      el, pdfEngine.isCurrentDocHeavy, () => pdfEngine.interactionActive,
+      async (card, signal, rendered) => {
+        const idx = Number(card.dataset.page);
+        const frame = card.querySelector<HTMLElement>('[data-thumb-frame]');
+        const active = () => !signal.aborted && card.isConnected && store.sidebarOpen &&
+          store.activeDocument?.id === docId && this._structureRevision === revision;
+        if (!frame || !active()) return false;
+        const key = `${docId}:${revision}:${idx}`;
+        let src = this._thumbnailCache.get(key);
+        if (!src) {
+          const canvas = pdfEngine.thumbnailFromCache(idx) ??
+            await pdfEngine.renderThumbnail(idx, undefined, undefined, signal);
+          rendered();
+          if (!canvas || !active()) return false;
+          src = await encodeThumbnail(canvas, 0.80);
+          if (!src || !active()) return false;
           this._thumbnailCache.set(key, src);
           this._prevThumbnailByPage.set(`${docId}:${idx}`, src);
-        } finally {
-          inFlight.delete(idx);
         }
-      } else {
-        this._prevThumbnailByPage.set(`${docId}:${idx}`, src);
-      }
 
-      const frame = frameByIndex.get(idx) ?? el.querySelector<HTMLElement>(`[data-thumb-frame="${idx}"]`);
-      if (!frame || !frame.isConnected) return didRenderAsync;
-      const existingImg = frame.querySelector<HTMLImageElement>('img');
-      if (existingImg) {
-        if (existingImg.hasAttribute('data-stale')) {
-          existingImg.src = src;
-          existingImg.removeAttribute('data-stale');
-          existingImg.classList.add('thumb-img-enter');
-          const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
-          existingImg.style.transform = rot ? `rotate(${rot}deg)` : '';
+        // Keep a stale preview in place until its replacement is decoded.
+        const img = new Image();
+        img.decoding = 'async';
+        img.draggable = false;
+        img.alt = `Page ${idx + 1} preview`;
+        img.src = src;
+        const previous = frame.querySelector('img');
+        if (previous) await img.decode();
+        if (!active()) return false;
+        const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
+        if (rot) img.style.transform = `rotate(${rot}deg)`;
+        if (previous) previous.replaceWith(img);
+        else {
+          img.className = 'thumb-img-enter';
+          frame.prepend(img);
         }
         frame.classList.remove('is-loading');
-        return didRenderAsync;
+        return true;
       }
-
-      const img = document.createElement('img');
-      img.src = src;
-      img.decoding = 'async';
-      img.draggable = false;
-      img.alt = `Page ${idx + 1} preview`;
-      img.className = 'thumb-img-enter';
-      const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
-      if (rot) img.style.transform = `rotate(${rot}deg)`;
-      frame.classList.remove('is-loading');
-      frame.prepend(img);
-      return didRenderAsync;
-    };
-
-    // A thumbnail can decode an entire scan. Keep only the current sidebar
-    // window queued, and serialize misses behind interactive rendering.
-    if (pdfEngine.isCurrentDocHeavy) {
-      const pending = new Set<number>();
-      const active = () => warmupToken === this._thumbWarmupToken &&
-        store.activeDocument?.id === docId && store.sidebarOpen && el.isConnected;
-      let running = false;
-      const drain = async () => {
-        if (running) return;
-        running = true;
-        try {
-          while (active() && pending.size) {
-            if (pdfEngine.interactionActive) {
-              await new Promise(resolve => setTimeout(resolve, 80));
-              continue;
-            }
-            const idx = pending.values().next().value!;
-            pending.delete(idx);
-            await fillFrame(idx);
-            await new Promise(resolve => requestAnimationFrame(resolve));
-          }
-        } finally {
-          running = false;
-        }
-      };
-      this._thumbObserver = new IntersectionObserver(entries => {
-        if (!active()) return;
-        for (const entry of entries) {
-          const idx = Number((entry.target as HTMLElement).dataset.thumbFrame);
-          if (entry.isIntersecting) pending.add(idx);
-          else pending.delete(idx);
-        }
-        void drain();
-      }, { rootMargin: '160px' });
-      for (const frame of frameByIndex.values()) this._thumbObserver.observe(frame);
-      return;
-    }
-
-    // 1. Immediate priority batch around the current page (activePageIndex ± 6)
-    const center = store.activePageIndex;
-    const priorityIndices: number[] = [];
-    for (let radius = 0; radius <= 6; radius++) {
-      const a = center - radius;
-      const b = center + radius;
-      if (a >= 0 && a < pageCount) priorityIndices.push(a);
-      if (radius > 0 && b >= 0 && b < pageCount) priorityIndices.push(b);
-    }
-
-    // 2. Wide 1200px IntersectionObserver lookahead for instant scroll previews
-    this._thumbObserver = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        this._thumbObserver?.unobserve(entry.target);
-        const frame = entry.target as HTMLElement;
-        const idx = Number(frame.dataset.thumbFrame);
-        if (Number.isFinite(idx)) void fillFrame(idx);
-      }
-    }, { rootMargin: '1200px' });
-
-    for (const [, frame] of frameByIndex) {
-      const existingImg = frame.querySelector('img');
-      if (!existingImg || existingImg.hasAttribute('data-stale')) {
-        this._thumbObserver.observe(frame);
-      }
-    }
-
-    // 3. Yield one frame so the sidebar slide starts smoothly, then load in 4-page parallel batches without artificial pauses
-    void (async () => {
-      await new Promise<void>(r => requestAnimationFrame(() => r()));
-      const batchSize = 4;
-      for (let i = 0; i < priorityIndices.length; i += batchSize) {
-        if (warmupToken !== this._thumbWarmupToken || store.activeDocument?.id !== docId || !store.sidebarOpen) return;
-        const slice = priorityIndices.slice(i, i + batchSize);
-        const results = await Promise.all(slice.map(idx => fillFrame(idx)));
-        if (results.some(Boolean)) {
-          await new Promise(r => setTimeout(r, 0));
-        }
-      }
-
-      const maxWarmup = Math.min(pageCount, 120);
-      for (let idx = 0; idx < maxWarmup; idx += batchSize) {
-        if (warmupToken !== this._thumbWarmupToken || store.activeDocument?.id !== docId || !store.sidebarOpen) return;
-        const batch: number[] = [];
-        for (let k = idx; k < Math.min(maxWarmup, idx + batchSize); k++) {
-          if (!this._thumbnailCache.has(`${docId}:${revision}:${k}`)) {
-            batch.push(k);
-          }
-        }
-        if (batch.length > 0) {
-          const results = await Promise.all(batch.map(p => fillFrame(p)));
-          if (results.some(Boolean)) {
-            await new Promise(r => setTimeout(r, 0));
-          }
-        }
-      }
-    })();
+    );
   }
 
   private async executeConcurrentSearch(

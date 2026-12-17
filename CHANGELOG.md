@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [9.9.8]
+
+### English
+
+- The page sidebar scrolls more smoothly in long PDFs, keeps previews at the same resolution, and holds your place when you enter multi-select mode.
+
+### فارسی
+
+- پیمایش پیش‌نمایش صفحات در نوار کناری فایل‌های طولانی روان‌تر شده است. وضوح پیش‌نمایش‌ها حفظ می‌شود و با ورود به حالت انتخاب چند صفحه، جای شما در فهرست تغییر نمی‌کند.
+
 ## [9.9.7]
 
 ### English

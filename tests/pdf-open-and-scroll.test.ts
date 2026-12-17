@@ -365,3 +365,33 @@ it('returns exact bytes for worker requests across the display delta boundary', 
   range.requestDataRange(0, 2);
   expect(received).toEqual([[2, 3, 4], [4, 5], [1, 2]]);
 });
+
+it('cancels a sidebar render without touching the document render for the same page', async () => {
+  const engine = new PDFEngine();
+  const controller = new AbortController();
+  let finish!: () => void;
+  const promise = new Promise<void>(resolve => { finish = resolve; });
+  const task = { promise, cancel: vi.fn(() => finish()) };
+  const display = { cancel: vi.fn() };
+  const page = {
+    getViewport: () => ({ width: 600, height: 800 }),
+    render: vi.fn(() => task),
+    cleanup: vi.fn(),
+  };
+  Object.assign(engine, { _currentDocIsHeavy: true, _pdfDoc: { getPage: async () => page } });
+  engine['_activeRenderTasks'].set(4, display);
+  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ fillRect: vi.fn() }) }) });
+  try {
+    const preview = engine.renderThumbnail(4, undefined, undefined, controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    expect(task.cancel).toHaveBeenCalledOnce();
+    expect(await preview).toBeNull();
+    expect(display.cancel).not.toHaveBeenCalled();
+    expect(page.cleanup).not.toHaveBeenCalled();
+    expect(await engine.renderThumbnail(4, undefined, undefined, controller.signal)).toBeNull();
+    expect(page.render).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
