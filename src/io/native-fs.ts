@@ -413,6 +413,7 @@ export async function nativeBuildFileTree(rootPath: string): Promise<FileNode | 
     const nodes: FileNode[] = [];
 
     for (const entry of entries) {
+      if (!entry.name || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
       if (entry.isDirectory) {
         const children = await crawl(entry.path);
         nodes.push({

@@ -68,6 +68,35 @@ function isVisibleSibling(ann: Annotation, excludeIds: Set<string>): boolean {
   return true;
 }
 
+const MAX_SMART_GUIDE_SIBLINGS = 60;
+
+function collectClosestSiblingBoxes(
+  movingBox: BoundingBox,
+  siblings: readonly Annotation[],
+  excludeIds: Set<string>,
+  maxCount: number = MAX_SMART_GUIDE_SIBLINGS
+): BoundingBox[] {
+  const candidates: BoundingBox[] = [];
+  for (let i = 0; i < siblings.length; i++) {
+    if (isVisibleSibling(siblings[i], excludeIds)) {
+      candidates.push(siblings[i].box);
+    }
+  }
+  if (candidates.length <= maxCount) return candidates;
+
+  const mCx = movingBox.x + movingBox.width * 0.5;
+  const mCy = movingBox.y + movingBox.height * 0.5;
+  return candidates
+    .map((box) => {
+      const dx = box.x + box.width * 0.5 - mCx;
+      const dy = box.y + box.height * 0.5 - mCy;
+      return { box, distSq: dx * dx + dy * dy };
+    })
+    .sort((a, b) => a.distSq - b.distSq)
+    .slice(0, maxCount)
+    .map((item) => item.box);
+}
+
 /**
  * Computes restrained Smart Guidelines and magnetic snap offsets while moving a box.
  */
@@ -154,13 +183,7 @@ export function computeSmartMoveGuides(
     }
   }
 
-  // Filter nearby sibling boxes (cap to closest 60 for guaranteed 120fps on heavy pages)
-  const validSiblings: BoundingBox[] = [];
-  for (let i = 0; i < siblings.length; i++) {
-    if (isVisibleSibling(siblings[i], excludeIds)) {
-      validSiblings.push(siblings[i].box);
-    }
-  }
+  const validSiblings = collectClosestSiblingBoxes(movingBox, siblings, excludeIds);
 
   // 2. Sibling edge & center alignment
   if (guidesConfig.smartObjectEdges || guidesConfig.smartObjectCenters) {
@@ -433,12 +456,7 @@ export function computeSmartResizeGuides(
   const box = { ...resizedBox };
   const lines: SmartGuideLine[] = [];
 
-  const validSiblings: BoundingBox[] = [];
-  for (let i = 0; i < siblings.length; i++) {
-    if (isVisibleSibling(siblings[i], excludeIds)) {
-      validSiblings.push(siblings[i].box);
-    }
-  }
+  const validSiblings = collectClosestSiblingBoxes(resizedBox, siblings, excludeIds);
 
   // Horizontal edge snap (left or right)
   if (movesLeft || movesRight) {

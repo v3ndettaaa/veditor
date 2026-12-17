@@ -104,6 +104,7 @@ body:not(.theme-light) :is(.markup-sample, .markup-item:has(+ .markup-edit-btn))
   opacity: .72;
   z-index: 1100;
   pointer-events: none;
+  will-change: transform;
 }
 .markup-place-hint {
   position: fixed;

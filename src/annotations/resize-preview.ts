@@ -36,11 +36,13 @@ export function computeStickyResizePreview(
   options?: {
     collapsed?: boolean;
     rotation?: number;
+    minWidth?: number;
+    minHeight?: number;
   }
 ): StickyResizePreviewState {
   const safeZoom = Math.max(zoom || 1, 0.05);
-  const minW = options?.collapsed ? STICKY_COLLAPSED_MIN_SIZE : STICKY_RESIZE_MIN_W;
-  const minH = options?.collapsed ? STICKY_COLLAPSED_MIN_SIZE : STICKY_RESIZE_MIN_H;
+  const minW = options?.minWidth ?? (options?.collapsed ? STICKY_COLLAPSED_MIN_SIZE : STICKY_RESIZE_MIN_W);
+  const minH = options?.minHeight ?? (options?.collapsed ? STICKY_COLLAPSED_MIN_SIZE : STICKY_RESIZE_MIN_H);
   const rot = options?.rotation || 0;
 
   const mapPt = (x: number, y: number, sx: number, sy: number) => ({

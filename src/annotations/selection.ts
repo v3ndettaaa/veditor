@@ -200,9 +200,44 @@ export function normalizeDragBox(a: Point, b: Point, minSize = 4): BoundingBox {
   };
 }
 
-/** Plain-data deep clone for pre-drag snapshots (annotations hold no functions). */
+function clonePlainValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const el = value[i];
+      if (el !== null && typeof el === 'object' && !Array.isArray(el)) {
+        // Fast path for flat Point / StrokePoint objects (avoids Object.keys overhead across thousands of points).
+        if (
+          typeof (el as { x?: unknown }).x === 'number' &&
+          typeof (el as { y?: unknown }).y === 'number' &&
+          Object.keys(el).length <= 4
+        ) {
+          out[i] = { ...el };
+        } else {
+          out[i] = clonePlainValue(el);
+        }
+      } else {
+        out[i] = clonePlainValue(el);
+      }
+    }
+    return out as unknown as T;
+  }
+  const src = value as Record<string, unknown>;
+  const dst: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    const v = src[key];
+    if (v !== undefined) {
+      dst[key] = v !== null && typeof v === 'object' ? clonePlainValue(v) : v;
+    }
+  }
+  return dst as T;
+}
+
+/** Structural deep clone for pre-drag snapshots without JSON serialization stalls. */
 export function cloneAnnotation<T extends Annotation>(ann: T): T {
-  return JSON.parse(JSON.stringify(ann)) as T;
+  return clonePlainValue(ann);
 }
 
 /** Deep clone an annotation, then translate its page-space geometry. */

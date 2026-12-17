@@ -30,7 +30,12 @@ export function beginMarkupPlacement(items: Annotation[], preview: HTMLImageElem
   ghost.hidden = true;
   document.body.append(hint, ghost);
   const bounds = markupBounds(items);
+  let ghostRafId = 0;
   const cancel = () => {
+    if (ghostRafId) {
+      cancelAnimationFrame(ghostRafId);
+      ghostRafId = 0;
+    }
     controller.abort();
     unsubscribe();
     hint.remove();
@@ -53,18 +58,35 @@ export function beginMarkupPlacement(items: Annotation[], preview: HTMLImageElem
     if (event.button === 2 || !(event.target instanceof HTMLCanvasElement && event.target.matches('.scratchpad-canvas'))) cancel();
   }, { signal, capture: true });
   let lastZoom = 0;
-  window.addEventListener('pointermove', event => {
-    const canvas = event.target;
-    ghost.hidden = event.pointerType === 'touch' || !(canvas instanceof HTMLCanvasElement && canvas.matches('.scratchpad-canvas'));
-    if (ghost.hidden) return;
+  let lastHidden = true;
+  let pendingX = 0;
+  let pendingY = 0;
+  let pendingVisible = false;
+  const flushGhostFrame = () => {
+    ghostRafId = 0;
+    if (signal.aborted) return;
+    if (lastHidden !== !pendingVisible) {
+      lastHidden = !pendingVisible;
+      ghost.hidden = lastHidden;
+    }
+    if (!pendingVisible) return;
     const zoom = store.zoom;
     if (zoom !== lastZoom) {
       ghost.style.width = Math.max(4, bounds.width * zoom) + 'px';
       ghost.style.height = Math.max(4, bounds.height * zoom) + 'px';
       lastZoom = zoom;
     }
-    ghost.style.transform = `translate3d(${event.clientX}px,${event.clientY}px,0) translate(-50%,-50%)`;
-  }, { signal });
+    ghost.style.transform = `translate3d(${pendingX}px,${pendingY}px,0) translate(-50%,-50%)`;
+  };
+  window.addEventListener('pointermove', event => {
+    const canvas = event.target;
+    pendingVisible = event.pointerType !== 'touch' && canvas instanceof HTMLCanvasElement && canvas.matches('.scratchpad-canvas');
+    pendingX = event.clientX;
+    pendingY = event.clientY;
+    if (!ghostRafId) {
+      ghostRafId = requestAnimationFrame(flushGhostFrame);
+    }
+  }, { signal, passive: true });
 }
 
 export function hasPendingMarkup() { return !!pending; }

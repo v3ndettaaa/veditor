@@ -39,7 +39,7 @@ import {
 } from '../annotations/ink-engine';
 import { computeStickyResizePreview } from '../annotations/resize-preview';
 import { tween, easeOutCubic, type TweenHandle } from '../utils/tween';
-import { annotationEngine } from '../annotations/engine';
+import { annotationEngine, isHighlighterLayerAnnotation } from '../annotations/engine';
 import { PressureEngine } from './pressure';
 import { palmRejection } from './palm-rejection';
 import { penTool } from '../annotations/tools/pen';
@@ -93,6 +93,7 @@ import {
   drawingCursorValue,
   buildDrawingCursorSignature,
   isWritingCursorTool,
+  bumpCursorReapplyEpoch,
 } from '../ui/cursor';
 import { isElectron } from '../core/platform';
 import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
@@ -149,14 +150,17 @@ export class PointerHandler {
     pageIndex: number;
     originals: Map<string, Annotation>;
     originalsList: Annotation[];
+    excludedIds: Set<string>;
     merged: BoundingBox;
     startPt: Point;
     lastPt: Point;
+    rawLastPt?: Point;
     shiftKey: boolean;
     altKey?: boolean;
     hasLifted: boolean;
   } | null = null;
   private _smartGuides: SmartGuidesResult | null = null;
+  private _scratchHasSmartGuides: boolean = false;
   private _rulerSnapSession: {
     edge: RulerEdge;
     startAlongPx: number;
@@ -404,7 +408,7 @@ export class PointerHandler {
    */
   public getSelectDragExcludedIds(pageIndex: number): Set<string> | null {
     if (this._selectDrag && this._selectDrag.hasLifted && this._selectDrag.pageIndex === pageIndex) {
-      return new Set(this._selectDrag.originals.keys());
+      return this._selectDrag.excludedIds;
     }
     if (this._stickyItemDrag && this._stickyItemDrag.hasLifted && this._stickyItemDrag.pageIndex === pageIndex) {
       return new Set([this._stickyItemDrag.noteId]);
@@ -481,6 +485,20 @@ export class PointerHandler {
     return true;
   }
 
+  private isGpuSpriteResize(drag: NonNullable<PointerHandler['_selectDrag']>): boolean {
+    if (drag.mode !== 'resize') return false;
+    if (
+      drag.handle !== 'nw' && drag.handle !== 'n' && drag.handle !== 'ne' && drag.handle !== 'e' &&
+      drag.handle !== 'se' && drag.handle !== 's' && drag.handle !== 'sw' && drag.handle !== 'w'
+    ) {
+      return false;
+    }
+    if (drag.originalsList.length > 1) return true;
+    const orig = drag.originalsList[0];
+    if (!orig) return false;
+    return orig.type === 'pen' || orig.type === 'highlighter' || orig.type === 'stamp' || orig.type === 'latex';
+  }
+
   private createDragOverlay(
     drag: NonNullable<PointerHandler['_selectDrag']>,
     scratchCanvas: HTMLCanvasElement,
@@ -518,7 +536,19 @@ export class PointerHandler {
     const spriteScale = (pixelW / cssW) * zoom;
     ctx.save();
     ctx.translate(-spriteBox.x * spriteScale, -spriteBox.y * spriteScale);
-    annotationEngine.renderCommittedAnnotations(ctx, drag.originalsList, [], spriteScale);
+    const hlItems: Annotation[] = [];
+    const regularItems: Annotation[] = [];
+    for (let i = 0; i < drag.originalsList.length; i++) {
+      const item = drag.originalsList[i];
+      if (isHighlighterLayerAnnotation(item)) hlItems.push(item);
+      else regularItems.push(item);
+    }
+    if (hlItems.length > 0) {
+      annotationEngine.renderCommittedAnnotations(ctx, hlItems, [], spriteScale);
+    }
+    if (regularItems.length > 0) {
+      annotationEngine.renderCommittedAnnotations(ctx, regularItems, [], spriteScale);
+    }
     if (includeSelectionHandles) {
       selectionManager.render(ctx, drag.originalsList, spriteScale);
     }
@@ -2391,6 +2421,7 @@ export class PointerHandler {
 
     const originals = new Map(selected.map(a => [a.id, cloneAnnotation(a)] as [string, Annotation]));
     const originalsList = selected.map(a => a);
+    const excludedIds = new Set<string>(originals.keys());
     const isVertexHandle = typeof hit === 'string' && hit.startsWith('vertex:');
     // Resizing a rotated annotation works in its unrotated frame; vertex handles work in page space.
     const startPt =
@@ -2403,15 +2434,18 @@ export class PointerHandler {
         ? rotatePoint(pt, boxCenter(merged), -singleRot)
         : { x: pt.x, y: pt.y };
     const mode = hit === 'body' ? 'move' : hit === 'rot' ? 'rotate' : 'resize';
+    this._scratchHasSmartGuides = false;
     this._selectDrag = {
       mode,
       handle: hit,
       pageIndex,
       originals,
       originalsList,
+      excludedIds,
       merged: { ...merged },
       startPt,
       lastPt: { x: pt.x, y: pt.y },
+      rawLastPt: { x: pt.x, y: pt.y },
       shiftKey: false,
       hasLifted: false
     };
@@ -3095,77 +3129,53 @@ export class PointerHandler {
           const drag = this._selectDrag;
           drag.shiftKey = shiftKey;
           drag.altKey = e.altKey;
+          drag.rawLastPt = { x: lastPt.x, y: lastPt.y };
+          // Keep drag.lastPt fresh synchronously so a rapid pointerup (or synchronous unit tests)
+          // always observes the final pointer coordinate even before rAF flushes.
+          drag.lastPt = { x: lastPt.x, y: lastPt.y };
 
-          // Compute restrained Smart Object Guidelines during move drag
-          const pageMeta = store.activeDocument?.pages?.[pageIndex];
-          const rot = (((store.pageRotations?.[pageIndex] ?? pageMeta?.rotation ?? 0) % 360) + 360) % 360;
-          const swapped = rot === 90 || rot === 270;
-          const pageSize = pageMeta
-            ? { width: swapped ? pageMeta.height : pageMeta.width, height: swapped ? pageMeta.width : pageMeta.height }
-            : { width: 612, height: 792 };
+          const getPageSize = () => {
+            const pageMeta = store.activeDocument?.pages?.[pageIndex];
+            const rot = (((store.pageRotations?.[pageIndex] ?? pageMeta?.rotation ?? 0) % 360) + 360) % 360;
+            const swapped = rot === 90 || rot === 270;
+            return pageMeta
+              ? { width: swapped ? pageMeta.height : pageMeta.width, height: swapped ? pageMeta.width : pageMeta.height }
+              : { width: 612, height: 792 };
+          };
 
-          if (drag.mode === 'move') {
-            const rawDx = lastPt.x - drag.startPt.x;
-            const rawDy = lastPt.y - drag.startPt.y;
-            const proposedBox: BoundingBox = {
-              x: drag.merged.x + rawDx,
-              y: drag.merged.y + rawDy,
-              width: drag.merged.width,
-              height: drag.merged.height,
-            };
-            const excludeIds = new Set<string>(drag.originals.keys());
-            const pageAnnsNow = store.activeDocument?.annotations[pageIndex] || [];
-            const smart = computeSmartMoveGuides(
-              proposedBox,
-              pageAnnsNow,
-              excludeIds,
-              pageSize,
-              store.zoom || 1,
-              store.guidesSettings,
-              e.altKey
-            );
-            this._smartGuides = smart.lines.length > 0 || smart.spacing.length > 0 ? smart : null;
-            drag.lastPt = { x: lastPt.x + smart.snapDx, y: lastPt.y + smart.snapDy };
-          } else {
-            this._smartGuides = null;
-            drag.lastPt = { x: lastPt.x, y: lastPt.y };
-          }
-
-          if (
-            isElectron() &&
-            drag.hasLifted &&
-            this._dragOverlay &&
-            this._dragOverlay.pageIndex === pageIndex &&
-            (drag.mode === 'move' || drag.mode === 'rotate')
-          ) {
-            if (drag.mode === 'move') {
-              const dx = drag.lastPt.x - drag.startPt.x;
-              const dy = drag.lastPt.y - drag.startPt.y;
-              const zoom = Math.max(store.zoom || 1, 0.05);
-              this._dragOverlay.canvas.style.transform = `translate3d(${dx * zoom}px, ${dy * zoom}px, 0)`;
-              const c = this._pageScratchCtx;
-              const cv = this._pageScratchCanvas || scratchCanvas;
-              if (c && cv) {
-                const rs = store.zoom * this.renderDpr();
-                c.clearRect(0, 0, cv.width, cv.height);
-                if (this._smartGuides) {
-                  this.withScratchOffset(c, cv, () => {
-                    renderSmartGuides(c, this._smartGuides, rs, store.zoom);
-                  });
-                }
-              }
-            } else {
-              const delta = this.computeRotationDelta(drag, drag.lastPt, drag.shiftKey);
-              this._dragOverlay.canvas.style.transformOrigin = `${this._dragOverlay.centerCssX}px ${this._dragOverlay.centerCssY}px`;
-              this._dragOverlay.canvas.style.transform = `rotate(${delta}rad)`;
-            }
-            break;
-          }
           this.scheduleLiveInkPaint(() => {
             if (!this._isPointerDown || this._selectDrag !== drag) return;
             const doc = store.activeDocument;
             const pageAnns = doc?.annotations[pageIndex];
             if (!doc || !pageAnns) return;
+            const rawPt = drag.rawLastPt || drag.lastPt;
+
+            if (drag.mode === 'move') {
+              const rawDx = rawPt.x - drag.startPt.x;
+              const rawDy = rawPt.y - drag.startPt.y;
+              const proposedBox: BoundingBox = {
+                x: drag.merged.x + rawDx,
+                y: drag.merged.y + rawDy,
+                width: drag.merged.width,
+                height: drag.merged.height,
+              };
+              const pageSize = getPageSize();
+              const smart = computeSmartMoveGuides(
+                proposedBox,
+                pageAnns,
+                drag.excludedIds,
+                pageSize,
+                store.zoom || 1,
+                store.guidesSettings,
+                Boolean(drag.altKey)
+              );
+              this._smartGuides = smart.lines.length > 0 || smart.spacing.length > 0 ? smart : null;
+              drag.lastPt = { x: rawPt.x + smart.snapDx, y: rawPt.y + smart.snapDy };
+            } else {
+              this._smartGuides = null;
+              drag.lastPt = { x: rawPt.x, y: rawPt.y };
+            }
+
             if (!drag.hasLifted) {
               drag.hasLifted = true;
               if (drag.mode === 'move' || drag.mode === 'rotate') {
@@ -3177,6 +3187,8 @@ export class PointerHandler {
                 } else {
                   this.createStickyResizeContentSprite(origNote);
                 }
+              } else if (this.isGpuSpriteResize(drag)) {
+                this.createDragOverlay(drag, scratchCanvas, false, true);
               }
               if (isElectron()) {
                 onNeedRepaint(this.computeSelectionDirtyBox(drag.merged, drag.originalsList, true));
@@ -3194,7 +3206,7 @@ export class PointerHandler {
                 this._dragOverlay.canvas.style.transform = `translate3d(${dx * zoom}px, ${dy * zoom}px, 0)`;
                 const c = this._pageScratchCtx;
                 const cv = this._pageScratchCanvas || scratchCanvas;
-                if (c && cv) {
+                if (c && cv && (this._smartGuides || this._scratchHasSmartGuides)) {
                   const rs = store.zoom * this.renderDpr();
                   c.clearRect(0, 0, cv.width, cv.height);
                   if (this._smartGuides) {
@@ -3202,6 +3214,7 @@ export class PointerHandler {
                       renderSmartGuides(c, this._smartGuides, rs, store.zoom);
                     });
                   }
+                  this._scratchHasSmartGuides = Boolean(this._smartGuides);
                 }
                 return;
               }
@@ -3209,11 +3222,12 @@ export class PointerHandler {
               const cv = this._pageScratchCanvas || scratchCanvas;
               if (!c || !cv) return;
               const rs = store.zoom * this.renderDpr();
-              if (this._smartGuides) {
+              if (this._smartGuides || this._scratchHasSmartGuides) {
                 c.clearRect(0, 0, cv.width, cv.height);
               } else {
                 this.clearScratchpadDirty(c, cv);
               }
+              this._scratchHasSmartGuides = Boolean(this._smartGuides);
               this.withScratchOffset(c, cv, () => {
                 if (this._smartGuides) {
                   renderSmartGuides(c, this._smartGuides, rs, store.zoom);
@@ -3365,12 +3379,75 @@ export class PointerHandler {
                   rs
                 );
               }
+            } else if (this.isGpuSpriteResize(drag) && this._dragOverlay && this._dragOverlay.isResize && this._dragOverlay.pageIndex === pageIndex) {
+              const singleRot = drag.originalsList.length === 1 ? (drag.originalsList[0].rotation || 0) : 0;
+              const zoom = Math.max(store.zoom || 1, 0.05);
+              let effLast = drag.lastPt;
+              if (singleRot) {
+                effLast = rotatePoint(drag.lastPt, boxCenter(drag.merged), -singleRot);
+              }
+              const t = this.selectTransformFor(drag, effLast, drag.shiftKey);
+              const preview = computeStickyResizePreview(
+                drag.merged,
+                this._dragOverlay.spriteBox,
+                t,
+                zoom,
+                { rotation: singleRot, minWidth: 8, minHeight: 8 }
+              );
+              this._dragOverlay.canvas.style.transformOrigin = preview.cssTransformOrigin;
+              this._dragOverlay.canvas.style.transform = preview.cssTransform;
+
+              let resizeSmart: SmartGuidesResult | null = null;
+              if (!singleRot) {
+                const pageSize = getPageSize();
+                const snapRes = computeSmartResizeGuides(
+                  preview.nextBox,
+                  drag.handle as 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w',
+                  pageAnns,
+                  drag.excludedIds,
+                  pageSize,
+                  zoom,
+                  store.guidesSettings,
+                  Boolean(drag.altKey)
+                );
+                if (snapRes.guides.lines.length > 0) {
+                  resizeSmart = snapRes.guides;
+                }
+              }
+              this._smartGuides = resizeSmart;
+              this._activeLoupeTarget = null;
+
+              const c = this._pageScratchCtx;
+              const cv = this._pageScratchCanvas || scratchCanvas;
+              if (c && cv) {
+                const rs = store.zoom * this.renderDpr();
+                if (resizeSmart || this._scratchHasSmartGuides) {
+                  c.clearRect(0, 0, cv.width, cv.height);
+                } else {
+                  this.clearScratchpadDirty(c, cv);
+                }
+                this._scratchHasSmartGuides = Boolean(resizeSmart);
+                this.withScratchOffset(c, cv, () => {
+                  if (resizeSmart) {
+                    renderSmartGuides(c, resizeSmart, rs, store.zoom);
+                  }
+                  selectionManager.renderSelectionBox(c, preview.nextBox, rs, singleRot);
+                });
+                if (resizeSmart) {
+                  this._scratchDirtyRect = null;
+                } else {
+                  this.setScratchpadDirtyFromPageBox(
+                    this.computeSelectionDirtyBox(preview.nextBox, drag.originalsList, Boolean(singleRot)),
+                    rs
+                  );
+                }
+              }
             } else {
               const c = this._pageScratchCtx;
               const cv = this._pageScratchCanvas || scratchCanvas;
               if (!c || !cv) return;
               const rs = store.zoom * this.renderDpr();
-              if (this._smartGuides) {
+              if (this._smartGuides || this._scratchHasSmartGuides) {
                 c.clearRect(0, 0, cv.width, cv.height);
               } else {
                 this.clearScratchpadDirty(c, cv);
@@ -3385,12 +3462,12 @@ export class PointerHandler {
                 !(updatedList.length === 1 && updatedList[0].rotation)
               ) {
                 const mergedNow = mergeBoundingBoxes(updatedList.map(getAnnotationSelectionBox));
-                const excludeIds = new Set<string>(drag.originals.keys());
+                const pageSize = getPageSize();
                 const snapRes = computeSmartResizeGuides(
                   mergedNow,
                   drag.handle as 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w',
                   pageAnns,
-                  excludeIds,
+                  drag.excludedIds,
                   pageSize,
                   store.zoom || 1,
                   store.guidesSettings,
@@ -3401,6 +3478,7 @@ export class PointerHandler {
                 }
               }
               this._smartGuides = resizeSmart;
+              this._scratchHasSmartGuides = Boolean(resizeSmart);
               doc.lastModifiedAt = Date.now();
               const currentAnn = updatedList[0];
               let loupeBox: BoundingBox | null = null;
@@ -4759,12 +4837,13 @@ export class PointerHandler {
     const drag = this._selectDrag;
     this._selectDrag = null;
     this._activeLoupeTarget = null;
-    const hadSmartGuides = Boolean(this._smartGuides);
+    const hadSmartGuides = Boolean(this._smartGuides) || this._scratchHasSmartGuides;
     this._smartGuides = null;
+    this._scratchHasSmartGuides = false;
     if (this._pageScratchCtx && this._pageScratchCanvas) {
       if (hadSmartGuides) {
         this._pageScratchCtx.clearRect(0, 0, this._pageScratchCanvas.width, this._pageScratchCanvas.height);
-      } else if (isElectron() && this._scratchDirtyRect) {
+      } else if ((isElectron() || this._dragOverlay) && this._scratchDirtyRect) {
         this.clearScratchpadDirty(this._pageScratchCtx, this._pageScratchCanvas);
       }
     }
@@ -4777,6 +4856,7 @@ export class PointerHandler {
     const pageAnns = doc?.annotations[drag.pageIndex];
     if (!doc || !pageAnns) return false;
 
+    const pairs: Array<{ prev: Annotation; next: Annotation }> = [];
     if (drag.mode === 'move') {
       const dx = drag.lastPt.x - drag.startPt.x;
       const dy = drag.lastPt.y - drag.startPt.y;
@@ -4791,23 +4871,44 @@ export class PointerHandler {
         };
         for (let i = 0; i < pageAnns.length; i++) {
           const orig = drag.originals.get(pageAnns[i].id);
-          if (orig) pageAnns[i] = transformAnnotation(orig, t);
+          if (orig) {
+            const moved = transformAnnotation(orig, t);
+            pageAnns[i] = moved;
+            pairs.push({ prev: orig, next: { ...moved } });
+          }
         }
-        doc.lastModifiedAt = Date.now();
+        if (pairs.length > 0) doc.lastModifiedAt = Date.now();
       }
     } else if (drag.mode === 'rotate') {
-      this.applyRotationDrag(drag, drag.lastPt, drag.shiftKey, pageAnns);
-      doc.lastModifiedAt = Date.now();
+      const delta = this.computeRotationDelta(drag, drag.lastPt, drag.shiftKey);
+      if (delta !== 0) {
+        this.applyRotationDrag(drag, drag.lastPt, drag.shiftKey, pageAnns);
+        doc.lastModifiedAt = Date.now();
+        for (let i = 0; i < pageAnns.length; i++) {
+          const next = pageAnns[i];
+          const prev = drag.originals.get(next.id);
+          if (prev && next !== prev) {
+            pairs.push({ prev, next: { ...next } });
+          }
+        }
+      }
     } else {
       this.applyResizeOrVertexTransform(drag, drag.lastPt, drag.shiftKey, pageAnns);
       doc.lastModifiedAt = Date.now();
-    }
-
-    const pairs: Array<{ prev: Annotation; next: Annotation }> = [];
-    for (const [id, prev] of drag.originals) {
-      const next = pageAnns.find(a => a.id === id);
-      if (next && JSON.stringify(next) !== JSON.stringify(prev)) {
-        pairs.push({ prev, next: { ...next } });
+      for (let i = 0; i < pageAnns.length; i++) {
+        const next = pageAnns[i];
+        const prev = drag.originals.get(next.id);
+        if (!prev) continue;
+        const boxChanged =
+          next.box.x !== prev.box.x ||
+          next.box.y !== prev.box.y ||
+          next.box.width !== prev.box.width ||
+          next.box.height !== prev.box.height;
+        const rotChanged = (next.rotation || 0) !== (prev.rotation || 0);
+        const ptsChanged = (next as { points?: unknown }).points !== (prev as { points?: unknown }).points;
+        if (boxChanged || rotChanged || ptsChanged || JSON.stringify(next) !== JSON.stringify(prev)) {
+          pairs.push({ prev, next: { ...next } });
+        }
       }
     }
     if (pairs.length > 0) {
@@ -5161,6 +5262,7 @@ export class PointerHandler {
     }
     const prev = this._stylusEraserCursorCanvas;
     this._stylusEraserCursorCanvas = null;
+    bumpCursorReapplyEpoch();
     this.setCanvasCursor(prev, this.getCachedDrawingCursor());
   }
 

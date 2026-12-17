@@ -499,6 +499,10 @@ export class PDFEngine {
     return performance.now() < Math.max(this.scrollingActiveUntil, this.displayYieldUntil);
   }
 
+  public get isDisplayRenderBusy(): boolean {
+    return this._activeRenderTasks.size > 0 || this._activeChunkTasks.size > 0;
+  }
+
   /** Record active scrolling so PDF.js display slices yield at ~5ms frame budgets. */
   public noteUserScrolling(windowMs: number = 140): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -994,6 +998,21 @@ export class PDFEngine {
       const skipFullDimCrawl = docByteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
       const headLimit = Math.min(pageCount, skipFullDimCrawl ? 8 : 30);
       let dimsChanged = false;
+      const waitForIdleWorker = async (initialDelayMs = 0): Promise<boolean> => {
+        if (initialDelayMs > 0) {
+          await new Promise(r => setTimeout(r, initialDelayMs));
+        }
+        while (true) {
+          if (docId && !this._docSessions.has(docId)) return false;
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (now < Math.max(this.scrollingActiveUntil, this.displayYieldUntil) || this.isDisplayRenderBusy) {
+            await new Promise(r => setTimeout(r, 120));
+            continue;
+          }
+          return true;
+        }
+      };
+
       const fetchOne = async (pageNum: number): Promise<void> => {
         if (docId && !this._docSessions.has(docId)) return;
         try {
@@ -1042,30 +1061,35 @@ export class PDFEngine {
       };
 
       const batch = async (from: number, to: number) => {
-        const jobs: Promise<void>[] = [];
-        for (let n = from; n <= to; n++) jobs.push(fetchOne(n));
-        await Promise.all(jobs);
+        const CHUNK_SIZE = 4;
+        for (let start = from; start <= to; start += CHUNK_SIZE) {
+          if (!(await waitForIdleWorker(0))) return;
+          const end = Math.min(to, start + CHUNK_SIZE - 1);
+          const jobs: Promise<void>[] = [];
+          for (let n = start; n <= end; n++) jobs.push(fetchOne(n));
+          await Promise.all(jobs);
+          if (end < to) {
+            await new Promise(r => setTimeout(r, 16));
+          }
+        }
       };
 
       if (pageCount >= 2) {
+        if (!(await waitForIdleWorker(350))) return;
         await batch(2, headLimit);
-        if (dimsChanged && docId) this.emitDimensionsUpdated(docId);
+        if (dimsChanged && docId) {
+          this.emitDimensionsUpdated(docId);
+          dimsChanged = false;
+        }
       }
-      // Tail in chunks of 20 with a macrotask yield between chunks; pause while scrolling/zooming.
+      // Tail in small chunks with yields between chunks; pause while scrolling/zooming/display rendering.
       // Skip tail crawl on huge (>40 MiB) docs so ChunkedStream doesn't fault the entire file into RAM.
       if (!skipFullDimCrawl) {
         for (let start = headLimit + 1; start <= pageCount; start += 20) {
-          if (docId && !this._docSessions.has(docId)) return;
-          while (
-            (typeof performance !== 'undefined' ? performance.now() : Date.now()) <
-            Math.max(this.scrollingActiveUntil, this.displayYieldUntil)
-          ) {
-            await new Promise(r => setTimeout(r, 120));
-            if (docId && !this._docSessions.has(docId)) return;
-          }
+          if (!(await waitForIdleWorker(0))) return;
           const end = Math.min(pageCount, start + 19);
           await batch(start, end);
-          await new Promise(r => setTimeout(r, 0));
+          await new Promise(r => setTimeout(r, 16));
           if (dimsChanged && docId) {
             this.emitDimensionsUpdated(docId);
             dimsChanged = false;
@@ -1074,11 +1098,12 @@ export class PDFEngine {
       }
       if (dimsChanged && docId) this.emitDimensionsUpdated(docId);
 
-      // Outline last: never blocks paint.
+      // Outline last: never blocks initial paint or first scroll.
       try {
+        if (!(await waitForIdleWorker(0))) return;
         const outline = await doc.getOutline();
         if (outline && Array.isArray(outline)) {
-          meta.bookmarks = await this.resolveOutlineItems(doc, outline);
+          meta.bookmarks = await this.resolveOutlineItems(doc, outline, () => waitForIdleWorker(0));
           if (docId) {
             const openDoc = store.openDocuments.get(docId);
             if (openDoc) {
@@ -1099,10 +1124,18 @@ export class PDFEngine {
     }
   }
 
-  private async resolveOutlineItems(doc: pdfjsLib.PDFDocumentProxy, items: any[]): Promise<PDFBookmarkItem[]> {
+  private async resolveOutlineItems(
+    doc: pdfjsLib.PDFDocumentProxy,
+    items: any[],
+    yieldIfBusy?: () => Promise<boolean>
+  ): Promise<PDFBookmarkItem[]> {
     if (!items || !Array.isArray(items)) return [];
     const resolved: PDFBookmarkItem[] = [];
+    let count = 0;
     for (const item of items) {
+      if (yieldIfBusy && ++count % 8 === 0) {
+        if (!(await yieldIfBusy())) return resolved;
+      }
       let pageIndex: number | undefined = typeof item.pageIndex === 'number' ? item.pageIndex : undefined;
       if (pageIndex === undefined && item.dest) {
         try {
@@ -1125,7 +1158,7 @@ export class PDFEngine {
         }
       }
       const children = item.items && Array.isArray(item.items) && item.items.length > 0
-        ? await this.resolveOutlineItems(doc, item.items)
+        ? await this.resolveOutlineItems(doc, item.items, yieldIfBusy)
         : undefined;
       resolved.push({
         title: typeof item.title === 'string' ? item.title : String(item.title || ''),

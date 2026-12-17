@@ -29,6 +29,27 @@ const MIN_RING_PX = 7;
 /** Bounded cache of synchronous offscreen-canvas PNG data URLs for hardware CSS cursors. */
 const MAX_PNG_CURSOR_CACHE = 64;
 const pngCursorCache = new Map<string, string>();
+/**
+ * Alternating 1-bit cursor epoch (0 | 1). Flipping the epoch changes the cursor
+ * image's CSS `url(...)` by a single 1px almost-transparent pixel while keeping
+ * hotspot, size, and visual appearance identical, forcing Chromium/Ozone/Wayland
+ * and X11 compositors to emit a fresh OS SetCursor IPC rather than deduplicating
+ * identical cursor strings.
+ */
+let cursorReapplyEpoch: 0 | 1 = 0;
+
+export function getCursorReapplyEpoch(): 0 | 1 {
+  return cursorReapplyEpoch;
+}
+
+export function bumpCursorReapplyEpoch(): 0 | 1 {
+  cursorReapplyEpoch = cursorReapplyEpoch === 0 ? 1 : 0;
+  return cursorReapplyEpoch;
+}
+
+export function resetCursorReapplyEpoch(): void {
+  cursorReapplyEpoch = 0;
+}
 
 function setCachedPngCursor(key: string, value: string): void {
   if (pngCursorCache.size >= MAX_PNG_CURSOR_CACHE) {
@@ -47,7 +68,9 @@ function renderPngCursor(
   draw: (ctx: CanvasRenderingContext2D) => void,
   fallback: () => string
 ): string {
-  const cached = pngCursorCache.get(cacheKey);
+  const epoch = cursorReapplyEpoch;
+  const epochKey = `${cacheKey}|e${epoch}`;
+  const cached = pngCursorCache.get(epochKey);
   if (cached) return cached;
   if (typeof document === 'undefined') return fallback();
   try {
@@ -57,10 +80,14 @@ function renderPngCursor(
     const ctx = canvas.getContext('2d');
     if (!ctx) return fallback();
     draw(ctx);
+    if (epoch === 1) {
+      ctx.fillStyle = 'rgba(0,0,0,0.005)';
+      ctx.fillRect(0, 0, 1, 1);
+    }
     const dataUrl = canvas.toDataURL('image/png');
     if (!dataUrl || !dataUrl.startsWith('data:image/png')) return fallback();
     const css = `url("${dataUrl}") ${Math.round(hotspotX)} ${Math.round(hotspotY)}, crosshair`;
-    setCachedPngCursor(cacheKey, css);
+    setCachedPngCursor(epochKey, css);
     return css;
   } catch {
     return fallback();
@@ -79,9 +106,14 @@ function effectiveMaxCssCursorPx(): number {
   return Math.max(32, Math.floor(MAX_CURSOR_PX / dpr));
 }
 
+function applyEpochToSvg(svg: string): string {
+  if (cursorReapplyEpoch === 0) return svg;
+  return svg.replace('</svg>', '<rect x="0" y="0" width="1" height="1" fill="#000" fill-opacity="0.004"/></svg>');
+}
+
 function svgCursor(svg: string, size: number): string {
   const hotspot = Math.round(size / 2);
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspot} ${hotspot}, crosshair`;
+  return `url("data:image/svg+xml,${encodeURIComponent(applyEpochToSvg(svg))}") ${hotspot} ${hotspot}, crosshair`;
 }
 
 function buildRingSvg(diameter: number): { svg: string; size: number; hotspot: number } {
@@ -246,6 +278,9 @@ const CROSS_CURSOR_HOTSPOT = 7;
 export const CROSS_CURSOR_PNG_15_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA8AAAAPCAYAAAA71pVKAAAA1klEQVR42rWSsQqDMBCGC3YrGklAEScfoy62D+DS7v9lEARfpEunTi5OvlZfREEtBwm0Q1tM6S0hkC//3ZdsNv8orfUOgCYifzVMRDkR3QEcnNIBZM6tK6XKIAi8VRADURRdqqqa4ji+CiG8b3Jyu2ewbdtpGIal67qZL7AdENH+RSIRaSMnk1KWnMjgOI4Lr03TTFLKM4DUnKufk30AR9syJ3Eig33fz0mS3MIw9IzEAoB4OwbPyBdwogG3q6UppU420eWdUyfQWGU5hcvfZon1Rzm/1APFw1kNDTiCygAAAABJRU5ErkJggg==';
 
+export const CROSS_CURSOR_PNG_15_DATA_URL_ALT =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAA8AAAAPCAYAAAA71pVKAAAA2ElEQVR42mNgYGBgZKA2SEhI4I6Li0uIj4/nJVkzUJMVEN8BGuBAlu1AjYpkO11YWNiXj4+PmSRNIA1iYmLtKSkpf8XFxXv4+fmZCQWOFYwP0jhjxoy/P3/+/D937tx/IANgLgCGgyVKIAI5CdDAURQSEvIF2QjS+OvXr/8gOisr6y9QPBgoLw1Vl45sMy9QwBHmZJBNIBtBGhcvXvxPUlJykoCAADM0EO2BmB+nN0B+BBkAshGqkYXkQAOGdhDMRnLiWZosjdBQBQWOPTlpGxSI6XgDhxIAAMlSWQ4qsb/6AAAAAElFTkSuQmCC';
+
 export function getCrossCursorAssetVersion(): number {
   return 1;
 }
@@ -278,7 +313,8 @@ function buildPrecisionCrosshairSvg(): { svg: string; size: number; hotspotX: nu
 
 /** Windows Pen / Windows Ink diamond-and-dots cursor backed by the 15x15 pre-scaled PNG asset. */
 function crosshairCursor(): string {
-  return `url("${CROSS_CURSOR_PNG_15_DATA_URL}") ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
+  const url = cursorReapplyEpoch === 1 ? CROSS_CURSOR_PNG_15_DATA_URL_ALT : CROSS_CURSOR_PNG_15_DATA_URL;
+  return `url("${url}") ${CROSS_CURSOR_HOTSPOT} ${CROSS_CURSOR_HOTSPOT}, crosshair`;
 }
 
 function isCrosshairOptionSelected(tool: ToolType, style: DrawingCursorType): boolean {
@@ -509,7 +545,7 @@ function penCursor(): string {
     },
     () => {
       const { svg, hotspotX, hotspotY } = buildPenSvg();
-      return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspotX} ${hotspotY}, crosshair`;
+      return `url("data:image/svg+xml,${encodeURIComponent(applyEpochToSvg(svg))}") ${hotspotX} ${hotspotY}, crosshair`;
     }
   );
 }
@@ -555,7 +591,7 @@ function eraserIconCursor(): string {
     },
     () => {
       const { svg, hotspotX, hotspotY } = buildEraserIconSvg();
-      return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hotspotX} ${hotspotY}, crosshair`;
+      return `url("data:image/svg+xml,${encodeURIComponent(applyEpochToSvg(svg))}") ${hotspotX} ${hotspotY}, crosshair`;
     }
   );
 }
@@ -779,7 +815,7 @@ export function buildDrawingCursorSignature(
 ): string {
   const style = ts.drawingCursor || 'pen';
   const zoomKey = (Number.isFinite(zoom) && zoom > 0 ? zoom : 1).toFixed(3);
-  return `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.penColor}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${isPdfDarkModeActive() ? 'd' : 'l'}|${activeToolbarSlotId || ''}|${getCrossCursorAssetVersion()}`;
+  return `${tool}|${style}|${zoomKey}|${ts.penWidth}|${ts.penColor}|${ts.eraserWidth}|${ts.eraserCursor || 'circle'}|${ts.highlighterWidth}|${ts.highlighterCursor || 'rectangle'}|${ts.highlighterColor}|${ts.highlighterOpacity ?? 0.45}|${isPdfDarkModeActive() ? 'd' : 'l'}|${activeToolbarSlotId || ''}|${getCrossCursorAssetVersion()}|e${cursorReapplyEpoch}`;
 }
 
 export function drawingCursorValue(

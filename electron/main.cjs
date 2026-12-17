@@ -226,7 +226,24 @@ function registerAppProtocol() {
   });
 }
 
+const IGNORED_FS_DIR_NAMES = new Set(['node_modules']);
+
+function isIgnoredFsEntry(name) {
+  return !name || name.startsWith('.') || IGNORED_FS_DIR_NAMES.has(name);
+}
+
 async function buildFileTree(rootPath) {
+  const normalizedRoot = path.resolve(rootPath);
+  let rootStat;
+  try {
+    rootStat = await fsp.stat(normalizedRoot);
+  } catch {
+    return null;
+  }
+  if (!rootStat.isDirectory()) {
+    return null;
+  }
+
   async function crawl(dirPath) {
     let entries;
     try {
@@ -237,6 +254,7 @@ async function buildFileTree(rootPath) {
 
     const nodes = [];
     for (const entry of entries) {
+      if (isIgnoredFsEntry(entry.name)) continue;
       const fullPath = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
         const children = await crawl(fullPath);
@@ -248,11 +266,20 @@ async function buildFileTree(rootPath) {
           children
         });
       } else if (entry.name.toLowerCase().endsWith('.pdf')) {
+        let size;
+        try {
+          const fileStat = await fsp.stat(fullPath);
+          if (fileStat.isDirectory()) continue;
+          size = fileStat.size;
+        } catch {
+          continue;
+        }
         nodes.push({
           id: fullPath,
           name: entry.name,
           path: fullPath,
-          isDirectory: false
+          isDirectory: false,
+          ...(typeof size === 'number' ? { size } : {})
         });
       }
     }
@@ -266,7 +293,6 @@ async function buildFileTree(rootPath) {
     return nodes;
   }
 
-  const normalizedRoot = path.resolve(rootPath);
   const rootName = path.basename(normalizedRoot) || normalizedRoot;
   const children = await crawl(normalizedRoot);
 
@@ -329,7 +355,12 @@ function setLibraryWatcherPaths(inputPaths) {
   let watchedCount = 0;
   let lastError = null;
   for (const folderPath of uniquePaths) {
-    if (!fs.existsSync(folderPath)) {
+    try {
+      if (!fs.statSync(folderPath).isDirectory()) {
+        lastError = 'Path is not a directory';
+        continue;
+      }
+    } catch {
       lastError = 'Directory does not exist';
       continue;
     }

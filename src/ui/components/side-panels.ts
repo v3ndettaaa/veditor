@@ -1665,7 +1665,7 @@ export class SidePanelsComponent {
   private fillThumbnails(el: HTMLElement, docId: string, revision: number): void {
     this._stopThumbnails?.();
     this._stopThumbnails = watchSidebarThumbnails(
-      el, pdfEngine.isCurrentDocHeavy, () => pdfEngine.interactionActive,
+      el, pdfEngine.isCurrentDocHeavy, () => pdfEngine.interactionActive || pdfEngine.isDisplayRenderBusy,
       async (card, signal, rendered) => {
         const idx = Number(card.dataset.page);
         const frame = card.querySelector<HTMLElement>('[data-thumb-frame]');

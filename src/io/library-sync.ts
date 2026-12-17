@@ -37,19 +37,29 @@ const FOLDER_PALETTE = [
   '#eab308'  // yellow
 ];
 
-function dedupeFolderPaths(paths: string[]): string[] {
-  const out: string[] = [];
+function collapseNestedFolderPaths(paths: string[]): string[] {
+  const unique: Array<{ raw: string; canon: string }> = [];
   const seen = new Set<string>();
   for (const raw of paths) {
     if (typeof raw !== 'string') continue;
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const key = canonicalizeFilePath(trimmed) || trimmed;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(trimmed);
+    const canon = canonicalizeFilePath(trimmed) || trimmed;
+    if (seen.has(canon)) continue;
+    seen.add(canon);
+    unique.push({ raw: trimmed, canon });
   }
-  return out;
+  return unique
+    .filter((entry) =>
+      !unique.some((other) => other.canon !== entry.canon && isPathInsideRoot(entry.canon, other.canon))
+    )
+    .map((entry) => entry.raw);
+}
+
+const failedLibraryCanonicalPaths = new Set<string>();
+
+export function getFailedLibraryFolderPaths(): ReadonlySet<string> {
+  return failedLibraryCanonicalPaths;
 }
 
 export function getStoredLibraryFolderPaths(): string[] {
@@ -60,14 +70,14 @@ export function getStoredLibraryFolderPaths(): string[] {
     try {
       const parsed = JSON.parse(rawList);
       if (Array.isArray(parsed)) {
-        return dedupeFolderPaths(parsed.filter((item): item is string => typeof item === 'string'));
+        return collapseNestedFolderPaths(parsed.filter((item): item is string => typeof item === 'string'));
       }
     } catch {
       // Fall back to legacy single-folder key if corrupted.
     }
   }
   const legacy = storage.getItem(LIBRARY_PATH_STORAGE_KEY);
-  return legacy ? dedupeFolderPaths([legacy]) : [];
+  return legacy ? collapseNestedFolderPaths([legacy]) : [];
 }
 
 export function getStoredLibraryFolderPath(): string | null {
@@ -75,9 +85,19 @@ export function getStoredLibraryFolderPath(): string | null {
 }
 
 export async function setStoredLibraryFolderPaths(paths: string[]): Promise<boolean> {
-  const uniquePaths = dedupeFolderPaths(paths);
-  stopBackgroundThumbnailQueue();
-  failedThumbnailPaths.clear();
+  const uniquePaths = collapseNestedFolderPaths(paths);
+  if (uniquePaths.length === 0) {
+    stopBackgroundThumbnailQueue();
+    failedThumbnailPaths.clear();
+    failedLibraryCanonicalPaths.clear();
+  } else {
+    const activeCanons = new Set(uniquePaths.map((p) => canonicalizeFilePath(p) || p));
+    for (const canon of Array.from(failedLibraryCanonicalPaths)) {
+      if (!activeCanons.has(canon)) {
+        failedLibraryCanonicalPaths.delete(canon);
+      }
+    }
+  }
   const storage = getStorageSafe();
   if (storage) {
     if (uniquePaths.length > 0) {
@@ -92,22 +112,71 @@ export async function setStoredLibraryFolderPaths(paths: string[]): Promise<bool
   return true;
 }
 
-export async function addStoredLibraryFolderPath(path: string): Promise<{ added: boolean; paths: string[] }> {
+export type AddLibraryFolderStatus = 'added' | 'duplicate' | 'covered-by-parent' | 'replaced-children';
+
+export async function addStoredLibraryFolderPath(path: string): Promise<{
+  added: boolean;
+  paths: string[];
+  status: AddLibraryFolderStatus;
+  coveredBy?: string;
+  replacedPaths?: string[];
+}> {
   const trimmed = path.trim();
-  if (!trimmed) return { added: false, paths: getStoredLibraryFolderPaths() };
   const current = getStoredLibraryFolderPaths();
-  const key = canonicalizeFilePath(trimmed) || trimmed;
-  if (current.some(p => (canonicalizeFilePath(p) || p) === key)) {
-    return { added: false, paths: current };
+  if (!trimmed) {
+    return { added: false, paths: current, status: 'duplicate' };
   }
-  const next = [...current, trimmed];
+  const key = canonicalizeFilePath(trimmed) || trimmed;
+  const exactMatch = current.find((p) => (canonicalizeFilePath(p) || p) === key);
+  if (exactMatch) {
+    return { added: false, paths: current, status: 'duplicate' };
+  }
+  const coveringParent = current.find((p) => isPathInsideRoot(trimmed, p));
+  if (coveringParent) {
+    return {
+      added: false,
+      paths: current,
+      status: 'covered-by-parent',
+      coveredBy: coveringParent
+    };
+  }
+  const coveredChildren = current.filter((p) => isPathInsideRoot(p, trimmed));
+  const next = coveredChildren.length > 0
+    ? [...current.filter((p) => !isPathInsideRoot(p, trimmed)), trimmed]
+    : [...current, trimmed];
   await setStoredLibraryFolderPaths(next);
-  return { added: true, paths: next };
+  if (coveredChildren.length > 0) {
+    return {
+      added: true,
+      paths: next,
+      status: 'replaced-children',
+      replacedPaths: coveredChildren
+    };
+  }
+  return { added: true, paths: next, status: 'added' };
+}
+
+function cancelThumbnailsForRoot(rootPath: string): void {
+  if (activeCover && isPathInsideRoot(activeCover.job.filePath, rootPath)) {
+    activeCover.controller.abort();
+  }
+  for (const [docId, job] of Array.from(visibleThumbQueue.entries())) {
+    if (isPathInsideRoot(job.filePath, rootPath)) {
+      visibleThumbQueue.delete(docId);
+    }
+  }
+  for (const fp of Array.from(failedThumbnailPaths)) {
+    if (isPathInsideRoot(fp, rootPath)) {
+      failedThumbnailPaths.delete(fp);
+    }
+  }
 }
 
 export async function removeStoredLibraryFolderPath(path: string): Promise<string[]> {
   const key = canonicalizeFilePath(path) || path.trim();
   const next = getStoredLibraryFolderPaths().filter(p => (canonicalizeFilePath(p) || p) !== key);
+  cancelThumbnailsForRoot(path);
+  failedLibraryCanonicalPaths.delete(key);
   await setStoredLibraryFolderPaths(next);
   return next;
 }
@@ -126,8 +195,14 @@ interface VisibleThumbJob {
   onReady: (docId: string, thumb: string) => void;
 }
 
+export interface SyncLibraryResult {
+  changed: boolean;
+  failedPaths: string[];
+  error?: string;
+}
+
 let isSyncRunning = false;
-let activeSyncPromise: Promise<{ changed: boolean }> | null = null;
+let activeSyncPromise: Promise<SyncLibraryResult> | null = null;
 let pendingResyncRequested = false;
 let activeCover: { job: VisibleThumbJob; controller: AbortController } | undefined;
 let isThumbnailQueueRunning = false;
@@ -237,16 +312,16 @@ async function drainVisibleThumbnailQueue(): Promise<void> {
  * relinks moved/renamed PDFs inside the library root, and coalesces
  * concurrent sync calls cleanly so repeated scans never create duplicates.
  */
-export async function syncLibraryFolder(options?: SyncOptions): Promise<{ changed: boolean }> {
+export async function syncLibraryFolder(options?: SyncOptions): Promise<SyncLibraryResult> {
   const rootPaths = getStoredLibraryFolderPaths();
-  if (rootPaths.length === 0) return { changed: false };
+  if (rootPaths.length === 0) return { changed: false, failedPaths: [] };
 
   if (activeSyncPromise) {
     pendingResyncRequested = true;
     return await activeSyncPromise;
   }
 
-  const runOnce = async (): Promise<{ changed: boolean }> => {
+  const runOnce = async (): Promise<SyncLibraryResult> => {
     isSyncRunning = true;
     options?.onStatus?.('Scanning library folders...', true);
 
@@ -255,10 +330,21 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
         rootPath,
         tree: await nativeBuildFileTree(rootPath)
       })));
-      const scannedRoots = trees.filter((item): item is { rootPath: string; tree: FileNode } => Boolean(item.tree));
+      const scannedRoots: Array<{ rootPath: string; tree: FileNode }> = [];
+      const failedPaths: string[] = [];
+      for (const item of trees) {
+        const canon = canonicalizeFilePath(item.rootPath) || item.rootPath;
+        if (item.tree) {
+          failedLibraryCanonicalPaths.delete(canon);
+          scannedRoots.push({ rootPath: item.rootPath, tree: item.tree });
+        } else {
+          failedLibraryCanonicalPaths.add(canon);
+          failedPaths.push(item.rootPath);
+        }
+      }
       if (scannedRoots.length === 0) {
         options?.onStatus?.('Library scan failed', false);
-        return { changed: false };
+        return { changed: false, failedPaths, error: 'Library scan failed' };
       }
 
       const [existingFolders, existingDocs, allSessions] = await Promise.all([
@@ -329,6 +415,7 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
       }
       const unmatchedDiskPdfs: ScannedPdfEntry[] = [];
       const seenCanonicalPaths = new Set<string>();
+      const seenFolderCanonicalPaths = new Set<string>();
 
       const checkpoint = createSaveCheckpoint();
       let visited = 0;
@@ -336,6 +423,7 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
         if (++visited % 128 === 0) await checkpoint();
         if (node.isDirectory) {
           const folderKey = canonicalizeFilePath(node.path);
+          if (folderKey) seenFolderCanonicalPaths.add(folderKey);
           let folder = folderKey ? folderMapByPath.get(folderKey) : undefined;
           if (!folder) {
             const colorIndex = updatedFolders.length % FOLDER_PALETTE.length;
@@ -506,9 +594,66 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
         }
       }
 
-      if (duplicateIdsToDelete.length > 0) {
-        await deleteDuplicateRecentIds(duplicateIdsToDelete);
+      // Safely remove ghost cards for deleted unannotated PDFs inside successfully scanned roots,
+      // while preserving anything starred, trashed, annotated (with a saved session), notebook, or open.
+      const staleIdsToDelete: string[] = [];
+      for (const [key, doc] of Array.from(docMapByPath.entries())) {
+        if (seenCanonicalPaths.has(key)) continue;
+        const inScannedRoot = scannedRoots.some(({ rootPath }) => isPathInsideRoot(doc.filePath, rootPath));
+        if (!inScannedRoot) continue;
+        if (
+          sessionsById.has(doc.id) ||
+          doc.starred ||
+          doc.trashedAt ||
+          doc.notebook ||
+          store.openDocuments.has(doc.id)
+        ) {
+          continue;
+        }
+        staleIdsToDelete.push(doc.id);
+        docMapByPath.delete(key);
+        dirtyDocsMap.delete(doc.id);
       }
+
+      const allIdsToDelete = duplicateIdsToDelete.concat(staleIdsToDelete);
+      if (allIdsToDelete.length > 0) {
+        await deleteDuplicateRecentIds(allIdsToDelete);
+      }
+
+      // Prune deleted empty subfolders strictly inside successfully scanned roots.
+      const deletedIdSet = new Set(allIdsToDelete);
+      const referencedFolderIds = new Set<string>();
+      for (const doc of docMapByPath.values()) {
+        if (doc.folderId) referencedFolderIds.add(doc.folderId);
+      }
+      for (const doc of existingDocs) {
+        if (deletedIdSet.has(doc.id)) continue;
+        if (doc.folderId) referencedFolderIds.add(doc.folderId);
+      }
+      const scannedRootCanons = scannedRoots.map(({ rootPath }) => canonicalizeFilePath(rootPath) || rootPath);
+      let prunedAnyFolder = false;
+      do {
+        prunedAnyFolder = false;
+        const parentIdsInUse = new Set<string>();
+        for (const f of updatedFolders) {
+          if (f.parentId) parentIdsInUse.add(f.parentId);
+        }
+        for (let i = updatedFolders.length - 1; i >= 0; i--) {
+          const folder = updatedFolders[i];
+          if (!folder.path) continue;
+          const folderKey = canonicalizeFilePath(folder.path);
+          if (!folderKey || seenFolderCanonicalPaths.has(folderKey)) continue;
+          const strictlyInsideScannedRoot = scannedRootCanons.some(
+            (rootCanon) => folderKey !== rootCanon && isPathInsideRoot(folderKey, rootCanon)
+          );
+          if (!strictlyInsideScannedRoot) continue;
+          if (referencedFolderIds.has(folder.id) || parentIdsInUse.has(folder.id)) continue;
+          updatedFolders.splice(i, 1);
+          prunedAnyFolder = true;
+          foldersChanged = true;
+        }
+      } while (prunedAnyFolder);
+
       if (foldersChanged) {
         await saveFolders(updatedFolders);
       }
@@ -521,27 +666,37 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
         }
       }
 
-      const changed = foldersChanged || dirtyDocs.length > 0 || duplicateIdsToDelete.length > 0;
-      options?.onStatus?.('Library synced successfully', false);
-      return { changed };
+      const changed = foldersChanged || dirtyDocs.length > 0 || allIdsToDelete.length > 0;
+      options?.onStatus?.(
+        failedPaths.length > 0 ? 'Library synced with unavailable folder(s)' : 'Library synced successfully',
+        false
+      );
+      return { changed, failedPaths };
     } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
       console.error('Library synchronization error:', err);
-      options?.onStatus?.('Sync failed: ' + (err instanceof Error ? err.message : String(err)), false);
-      return { changed: false };
+      options?.onStatus?.('Sync failed: ' + errorMsg, false);
+      return { changed: false, failedPaths: [...rootPaths], error: errorMsg };
     } finally {
       isSyncRunning = false;
     }
   };
 
   let overallChanged = false;
+  let lastResult: SyncLibraryResult = { changed: false, failedPaths: [] };
   activeSyncPromise = (async () => {
     try {
       do {
         pendingResyncRequested = false;
         const res = await runOnce();
         if (res.changed) overallChanged = true;
+        lastResult = {
+          changed: overallChanged,
+          failedPaths: res.failedPaths,
+          ...(res.error ? { error: res.error } : {})
+        };
       } while (pendingResyncRequested);
-      return { changed: overallChanged };
+      return lastResult;
     } finally {
       activeSyncPromise = null;
       pendingResyncRequested = false;

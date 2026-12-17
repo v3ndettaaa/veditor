@@ -122,7 +122,11 @@ export function openContextMenu(
   x: number,
   y: number,
   entries: MenuEntry[],
-  { parent = document.body, shieldOutside = true }: { parent?: ParentNode; shieldOutside?: boolean } = {}
+  {
+    parent = document.body,
+    shieldOutside = true,
+    preferAbove = false
+  }: { parent?: ParentNode; shieldOutside?: boolean; preferAbove?: boolean } = {}
 ): void {
   if (entries.length === 0) return;
   closeContextMenu();
@@ -164,7 +168,10 @@ export function openContextMenu(
     const width = root.offsetWidth || 220;
     const height = root.offsetHeight || entries.length * 34;
     const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
-    const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
+    const desiredTop = preferAbove ? y - height : y;
+    const top = preferAbove && desiredTop >= 8
+      ? desiredTop
+      : Math.max(8, Math.min(y, window.innerHeight - height - 8));
     root.style.left = `${left}px`;
     root.style.top = `${top}px`;
   };

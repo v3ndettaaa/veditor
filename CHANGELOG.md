@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [10.1.0]
+
+### English
+
+- Fixed multi-folder syncing, file watching, renaming and removal for Library Folders on the Home screen, and refined the folder library layout and actions.
+- Opening a PDF now scrolls smoothly right away by deferring heavy sidebar thumbnail warmup until scrolling stops.
+- Dragging and resizing complex annotations and saved handwriting from the Markup Library is much smoother with offscreen caching and reduced hit-testing overhead.
+- Fixed the writing and stylus cursor randomly reverting to the system arrow while writing or returning to the canvas, while preserving normal cursors on buttons, menus and outside areas.
+
+### فارسی
+
+- همگام‌سازی چندپوشه‌ای، پایش خودکار فایل‌ها، تغییر نام و حذف در بخش پوشه‌های کتابخانه صفحه خانه اصلاح و ظاهر و دکمه‌های آن بهبود داده شد.
+- با به تعویق انداختن پیش‌بارگذاری سنگین پیش‌نمایش‌های نوار کناری تا زمان توقف اسکرول، بلافاصله پس از باز کردن PDF اسکرول کاملاً روان عمل می‌کند.
+- جابه‌جایی و تغییر اندازه دست‌نوشته‌های پیچیده و نشانه‌های ذخیره‌شده از کتابخانه نشانه‌ها با کشِ offscreen و کاهش پردازش تشخیص برخورد بسیار روان‌تر شد.
+- مشکل پریدن تصادفی کرسر قلم و ابزار نوشتن به کرسر سیستم هنگام نوشتن یا بازگشت به بوم برطرف شد، در حالی که کرسر دکمه‌ها، منوها و بیرون از صفحه بدون تغییر باقی می‌ماند.
+
 ## [10.0.0]
 
 ### English

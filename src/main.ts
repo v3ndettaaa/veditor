@@ -54,6 +54,7 @@ import {
 import { updateNotificationController } from './ui/components/update-banner';
 import { resolveNativeOpen, reconcileAnnotations } from './io/pdf-revision';
 import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, setPersistenceErrorHandler, getRecentDocument, getRecentDocuments } from './io/storage';
+import { encodeThumbnail } from './utils/thumbnail';
 import { stopBackgroundThumbnailQueue } from './io/library-sync';
 import { canonicalizeFilePath } from './utils/path';
 import {
@@ -106,7 +107,8 @@ import {
   buildDrawingCursorSignature,
   shouldUseFloatingToolCursor,
   isWritingCursorTool,
-  onCrossCursorAssetReady
+  onCrossCursorAssetReady,
+  bumpCursorReapplyEpoch
 } from './ui/cursor';
 import { showUnsavedCloseDialog, showAutoRecoverDialog } from './ui/components/app-dialog';
 import { history, AddAnnotationCommand, BulkAddAnnotationsCommand, DeleteAnnotationsCommand, ModifyAnnotationCommand, BulkModifyCommand } from './core/history';
@@ -189,6 +191,7 @@ class VeditorApp {
   private _shellLayout?: ReturnType<typeof viewportManager.getAllLayouts>;
   private _shellCenter = -1;
   private _pageShells: Map<number, HTMLElement> = new Map();
+  private _placeholderShellTemplate: HTMLElement | null = null;
   /**
    * Detached rendered-page DOM per inactive tab (LRU, max 4 docs). Switching
    * away detaches the outgoing document's containers/canvases WITHOUT
@@ -496,10 +499,16 @@ class VeditorApp {
   private _annotationMenu = new AnnotationContextMenu();
   /** Timestamp of recent primary stylus pen activity to suppress OS press-and-hold contextmenu. */
   private _lastPrimaryPenAt: number = 0;
-  /** Set when pointer leaves window or window blurs so re-entry forces fresh OS cursor IPC. */
+  /** Set when pointer leaves window/writing area or window blurs so re-entry forces fresh OS cursor IPC. */
   private _cursorNeedsReapply: boolean = false;
   private _cursorReapplyRafId: number | null = null;
   private _cursorReapplyTimerId: number | null = null;
+  /** Tracks last pointerType seen inside the writing area to detect mouse/pen/eraser switches. */
+  private _lastWritingPointerType: string = '';
+  /** Timestamp of the most recent stylus pointer event inside the writing area. */
+  private _lastPenHoverAt: number = 0;
+  /** Timestamp of last forceReapplyCanvasCursors call to coalesce rapid re-entry events. */
+  private _lastCursorReapplyAt: number = 0;
   /** Generation counter to cancel stale deferred text/link/Tier-2 preload work. */
   private _visibleRenderGen: number = 0;
 
@@ -562,6 +571,8 @@ class VeditorApp {
       this.hideFloatingToolCursor();
       if (clearLastPos) {
         this._floatingCursorLastClient = null;
+        this._lastWritingPointerType = '';
+        this._lastPenHoverAt = 0;
       }
     };
 
@@ -619,6 +630,8 @@ class VeditorApp {
     });
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') {
+        this._cursorNeedsReapply = true;
+        this._lastWritingPointerType = 'touch';
         this.hideFloatingToolCursor();
         return;
       }
@@ -628,17 +641,27 @@ class VeditorApp {
         return;
       }
       if (this.isTargetInPdfWritingArea(e.target, e.clientX, e.clientY)) {
-        if (
-          (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
-          store.toolSettings.palmRejectionEnabled
-        ) {
-          palmRejection.registerPointer(e);
+        const now = performance.now();
+        const isStylusPointer = e.pointerType === 'pen' || e.pointerType === 'eraser';
+        const pointerTypeSwitched =
+          Boolean(this._lastWritingPointerType) &&
+          this._lastWritingPointerType !== e.pointerType;
+        const stylusProximityGap =
+          isStylusPointer &&
+          this._lastPenHoverAt > 0 &&
+          now - this._lastPenHoverAt > 300;
+        this._lastWritingPointerType = e.pointerType;
+        if (isStylusPointer) {
+          this._lastPenHoverAt = now;
+          if (store.toolSettings.palmRejectionEnabled) {
+            palmRejection.registerPointer(e);
+          }
         }
         const scratchTarget =
           e.target instanceof HTMLCanvasElement && e.target.classList.contains('scratchpad-canvas')
             ? e.target
             : undefined;
-        if (this._cursorNeedsReapply) {
+        if (this._cursorNeedsReapply || pointerTypeSwitched || stylusProximityGap) {
           this.forceReapplyCanvasCursors(true);
         }
         const isStylusEraser = pointerHandler.isStylusEraserEvent(e);
@@ -652,8 +675,11 @@ class VeditorApp {
           }
         }
         this.updateFloatingToolCursor(e.clientX, e.clientY, true, isStylusEraser, scratchTarget);
-      } else if (this._floatingCursorVisible && !pointerHandler.isPointerDown) {
-        this.hideFloatingToolCursor();
+      } else {
+        this._cursorNeedsReapply = true;
+        if (this._floatingCursorVisible && !pointerHandler.isPointerDown) {
+          this.hideFloatingToolCursor();
+        }
       }
     }, { passive: true, capture: true });
 
@@ -1805,16 +1831,24 @@ class VeditorApp {
         ...(initialState?.fromLibrary || existingSession?.fromLibrary || matchedRecent ? { fromLibrary: true } : {}),
         ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
-      // Single atomic serialized write to IndexedDB (eliminates openDocumentSession vs
-      // saveDocumentSession race that could wipe nativeFilePath, pageCount, and annotations).
+      // Single atomic serialized write to IndexedDB, deferred briefly off the critical
+      // initial-paint + first-scroll path so massive PDFs don't stall on open.
       if (!isReadOnly) {
         captureSavedSnapshot(session);
-        void saveDocumentSession(session, {
+        const persistFolderId = targetFolderId ?? matchedRecent?.folderId;
+        const persistSessionPayload = {
           includeBytes: !resolvedExistingDocId || !(existingSession?.fileData && existingSession.fileData.byteLength > 0),
           fileSize: masterBytes.byteLength,
           openedFromDisk: initialState?.openedFromDisk,
-          ...((targetFolderId ?? matchedRecent?.folderId) ? { folderId: targetFolderId ?? matchedRecent?.folderId } : {})
-        }).catch(() => {});
+          ...(persistFolderId ? { folderId: persistFolderId } : {})
+        };
+        this.schedulePostOpenIdleWork(
+          () => {
+            void saveDocumentSession(session, persistSessionPayload).catch(() => {});
+          },
+          650,
+          2400
+        );
       }
 
       this.showPdfLoading(
@@ -1862,20 +1896,26 @@ class VeditorApp {
         '3 / 3'
       );
 
-      // Capture crisp HiDPI first-page cover thumbnail off the critical path for the Library gallery.
+      // Capture crisp HiDPI first-page cover thumbnail off the critical initial-scroll path.
       if (!isReadOnly) {
-        window.setTimeout(async () => {
-          try {
-            if (store.activeDocument?.id !== docId) return;
-            const thumbCanvas =
-              pdfEngine.thumbnailFromCache(0, 540, 720) ??
-              await pdfEngine.renderThumbnail(0, 540, 720);
-            if (thumbCanvas) {
-              const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.92);
-              await updateRecentThumbnail(docId, dataUrl);
-            }
-          } catch (_) {}
-        }, 280);
+        this.schedulePostOpenIdleWork(
+          async () => {
+            try {
+              if (store.activeDocument?.id !== docId) return;
+              const thumbCanvas =
+                pdfEngine.thumbnailFromCache(0, 540, 720) ??
+                await pdfEngine.renderThumbnail(0, 540, 720);
+              if (thumbCanvas) {
+                const dataUrl = await encodeThumbnail(thumbCanvas, 0.88);
+                if (dataUrl) {
+                  await updateRecentThumbnail(docId, dataUrl);
+                }
+              }
+            } catch (_) {}
+          },
+          1100,
+          4000
+        );
       }
 
       showToast(
@@ -1899,37 +1939,61 @@ class VeditorApp {
     }
   }
 
+  private schedulePostOpenIdleWork(fn: () => void | Promise<void>, delayMs: number, maxWaitMs: number): void {
+    const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const poll = () => {
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startAt;
+      const busy =
+        this._isScrollingActive ||
+        this._isFastScrolling ||
+        this._isZoomGestureActive ||
+        pointerHandler.isPointerDown ||
+        pdfEngine.isDisplayRenderBusy;
+      if (busy && elapsed < maxWaitMs) {
+        window.setTimeout(poll, 220);
+        return;
+      }
+      void fn();
+    };
+    window.setTimeout(poll, delayMs);
+  }
+
   private createPlaceholderShell(pageIndex: number, docId: string): HTMLElement {
-    const container = document.createElement('div');
-    container.className = 'pdf-page-container';
+    if (!this._placeholderShellTemplate) {
+      const template = document.createElement('div');
+      template.className = 'pdf-page-container';
+      const placeholder = document.createElement('div');
+      placeholder.className = 'pdf-page-placeholder';
+      placeholder.setAttribute('aria-hidden', 'true');
+      placeholder.innerHTML =
+        '<div class="pdf-ph-sheet">' +
+          '<div class="pdf-ph-header">' +
+            '<div class="pdf-ph-kicker"></div>' +
+            '<div class="pdf-ph-title"></div>' +
+          '</div>' +
+          '<div class="pdf-ph-lines">' +
+            '<div class="pdf-ph-line"></div>' +
+            '<div class="pdf-ph-line pdf-ph-line-md"></div>' +
+            '<div class="pdf-ph-line pdf-ph-line-lg"></div>' +
+            '<div class="pdf-ph-line pdf-ph-line-sm"></div>' +
+          '</div>' +
+          '<div class="pdf-ph-block"></div>' +
+          '<div class="pdf-ph-lines">' +
+            '<div class="pdf-ph-line pdf-ph-line-lg"></div>' +
+            '<div class="pdf-ph-line"></div>' +
+            '<div class="pdf-ph-line pdf-ph-line-sm"></div>' +
+          '</div>' +
+          '<span class="pdf-ph-num"></span>' +
+        '</div>';
+      template.appendChild(placeholder);
+      this._placeholderShellTemplate = template;
+    }
+
+    const container = this._placeholderShellTemplate.cloneNode(true) as HTMLElement;
     container.dataset.pageIndex = String(pageIndex);
     container.dataset.docId = docId;
-
-    const placeholder = document.createElement('div');
-    placeholder.className = 'pdf-page-placeholder';
-    placeholder.setAttribute('aria-hidden', 'true');
-    placeholder.innerHTML =
-      '<div class="pdf-ph-sheet">' +
-        '<div class="pdf-ph-header">' +
-          '<div class="pdf-ph-kicker"></div>' +
-          '<div class="pdf-ph-title"></div>' +
-        '</div>' +
-        '<div class="pdf-ph-lines">' +
-          '<div class="pdf-ph-line"></div>' +
-          '<div class="pdf-ph-line pdf-ph-line-md"></div>' +
-          '<div class="pdf-ph-line pdf-ph-line-lg"></div>' +
-          '<div class="pdf-ph-line pdf-ph-line-sm"></div>' +
-        '</div>' +
-        '<div class="pdf-ph-block"></div>' +
-        '<div class="pdf-ph-lines">' +
-          '<div class="pdf-ph-line pdf-ph-line-lg"></div>' +
-          '<div class="pdf-ph-line"></div>' +
-          '<div class="pdf-ph-line pdf-ph-line-sm"></div>' +
-        '</div>' +
-        `<span class="pdf-ph-num">${pageIndex + 1}</span>` +
-      '</div>';
-
-    container.appendChild(placeholder);
+    const numEl = container.querySelector('.pdf-ph-num');
+    if (numEl) numEl.textContent = String(pageIndex + 1);
     return container;
   }
 
@@ -5810,8 +5874,18 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (this._cursorNeedsReapply && e.pointerType !== 'touch') {
-        this.forceReapplyCanvasCursors(true);
+      if (e.pointerType !== 'touch') {
+        const now = performance.now();
+        const isStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
+        const typeChanged =
+          Boolean(this._lastWritingPointerType) &&
+          this._lastWritingPointerType !== e.pointerType;
+        const penGap = isStylus && this._lastPenHoverAt > 0 && now - this._lastPenHoverAt > 300;
+        this._lastWritingPointerType = e.pointerType;
+        if (isStylus) this._lastPenHoverAt = now;
+        if (this._cursorNeedsReapply || typeChanged || penGap) {
+          this.forceReapplyCanvasCursors(true);
+        }
       }
       if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
         this._lastPrimaryPenAt = performance.now();
@@ -5963,11 +6037,19 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointerenter', (e) => {
-      if (this._cursorNeedsReapply || e.relatedTarget === null) {
-        this.forceReapplyCanvasCursors(true);
-      }
       if (e.pointerType !== 'touch') {
+        const isStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
+        const typeChanged =
+          Boolean(this._lastWritingPointerType) &&
+          this._lastWritingPointerType !== e.pointerType;
+        if (this._cursorNeedsReapply || typeChanged || e.relatedTarget === null) {
+          this.forceReapplyCanvasCursors(true);
+        }
+        this._lastWritingPointerType = e.pointerType;
+        if (isStylus) this._lastPenHoverAt = performance.now();
         this.updateFloatingToolCursor(e.clientX, e.clientY, true, pointerHandler.isStylusEraserEvent(e), canvas);
+      } else {
+        this._cursorNeedsReapply = true;
       }
     });
 
@@ -6070,6 +6152,7 @@ class VeditorApp {
     canvas.addEventListener('pointerleave', (e) => {
       this.cancelPendingHover();
       if (!this.isTargetInPdfWritingArea(e.relatedTarget, e.clientX, e.clientY)) {
+        this._cursorNeedsReapply = true;
         this.hideFloatingToolCursor();
       }
       if (this._lastCanvasPointer?.pageIndex === pageIndex) {
@@ -6159,6 +6242,7 @@ class VeditorApp {
           this._lastPrimaryPenAt = performance.now();
         }
       }
+      this._cursorNeedsReapply = true;
       this.cancelPendingHover();
       this.hideFloatingToolCursor();
       if (e.pointerType === 'touch' && gestureEngine.isGestureActive) {
@@ -6519,7 +6603,8 @@ class VeditorApp {
       }
       return;
     }
-    this.updateCanvasCursors();
+    this._cursorNeedsReapply = true;
+    this.forceReapplyCanvasCursors(true);
   }
 
   /**
@@ -6676,35 +6761,30 @@ class VeditorApp {
 
   private invalidateAndReapplyCanvasCursors(): void {
     if (this._handPan) return;
-    // Blink/Ozone-Wayland deduplicates identical inline cursor strings and skips
-    // sending SetCursor IPC when returning from another workspace (especially for
-    // zwp_tablet_tool_v2 stylus proximity_in). Briefly toggling to a distinct
-    // non-arrow cursor + forcing a style flush guarantees a fresh OS SetCursor IPC.
-    const writing = Boolean(store.activeDocument && isWritingCursorTool(store.activeTool));
-    const nudgeCursor = writing ? 'crosshair' : '';
-    if (writing) {
-      if (this._pagesWrapper.style.cursor && this._pagesWrapper.style.cursor !== nudgeCursor) {
-        this._pagesWrapper.style.cursor = nudgeCursor;
-      }
-      for (const [, p] of this._renderedPages) {
-        if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;
-        if (p.scratchCanvas.style.cursor && p.scratchCanvas.style.cursor !== nudgeCursor) {
-          p.scratchCanvas.style.cursor = nudgeCursor;
-        }
-      }
-      void this._pagesWrapper.offsetWidth;
+    // Blink/Ozone-Wayland deduplicates identical inline cursor strings at frame
+    // commit, so toggling briefly to another string and back in the same JS turn
+    // emits zero OS SetCursor IPCs. Flipping the 1px-imperceptible cursor epoch
+    // produces a genuinely distinct CSS `url(...)` value so Chromium/Wayland/X11
+    // always sends a fresh SetCursor IPC (notably on zwp_tablet_tool_v2 proximity_in).
+    if (store.activeDocument && isWritingCursorTool(store.activeTool)) {
+      bumpCursorReapplyEpoch();
     }
     this.updateCanvasCursors(true);
   }
 
   private forceReapplyCanvasCursors(clearNeedsReapply = true): void {
     if (this._handPan) return;
+    const now = performance.now();
+    const wasDirty = this._cursorNeedsReapply;
     if (clearNeedsReapply) this._cursorNeedsReapply = false;
+    if (now - this._lastCursorReapplyAt < 16) return;
+    if (!wasDirty && now - this._lastCursorReapplyAt < 60) return;
+    this._lastCursorReapplyAt = now;
     if (this._cursorReapplyRafId !== null) window.cancelAnimationFrame(this._cursorReapplyRafId);
     if (this._cursorReapplyTimerId !== null) window.clearTimeout(this._cursorReapplyTimerId);
-    // A hidden workspace may suspend rAF. Never leave a blank cursor waiting
-    // for the next frame. Reassert synchronously, on the next compositor frame,
-    // and after a short Wayland surface/tablet-tool remap settle window.
+    // A hidden workspace may suspend rAF. Reassert synchronously, on the next
+    // compositor frame, and once more after Wayland surface/tablet-tool remap
+    // settles so no stale arrow cursor ever survives proximity_in or workspace switch.
     this.invalidateAndReapplyCanvasCursors();
     this._cursorReapplyRafId = window.requestAnimationFrame(() => {
       this._cursorReapplyRafId = null;
@@ -6739,8 +6819,9 @@ class VeditorApp {
       );
     }
     const cursor = this._lastCursorValue;
-    // Keep the tool visible across gaps and virtualized pages during remount.
+    // Keep the tool visible across scroll-container margins, gaps, and virtualized pages.
     const surfaceCursor = store.activeDocument && isWritingCursorTool(store.activeTool) ? cursor : '';
+    if (this._scrollContainer.style.cursor !== surfaceCursor) this._scrollContainer.style.cursor = surfaceCursor;
     if (this._pagesWrapper.style.cursor !== surfaceCursor) this._pagesWrapper.style.cursor = surfaceCursor;
     for (const [, p] of this._renderedPages) {
       if (pointerHandler.isStylusEraserCursorCanvas(p.scratchCanvas)) continue;

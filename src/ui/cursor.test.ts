@@ -1,10 +1,18 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
 import { computeWheelZoomFactor } from '../core/viewport';
 import {
   shouldUseFloatingToolCursor,
   buildFloatingToolCursorSpec,
   drawingCursorValue,
-  CROSS_CURSOR_PNG_15_DATA_URL
+  buildDrawingCursorSignature,
+  getCursorReapplyEpoch,
+  bumpCursorReapplyEpoch,
+  resetCursorReapplyEpoch,
+  CROSS_CURSOR_PNG_15_DATA_URL,
+  CROSS_CURSOR_PNG_15_DATA_URL_ALT
 } from './cursor';
 import { store } from '../core/store';
 
@@ -239,5 +247,101 @@ describe('computeWheelZoomFactor & floating tool cursors', () => {
       store.toolSettings.highlighterOpacity = prevHlOpacity;
       store.toolSettings.highlighterWidth = prevHlWidth;
     }
+  });
+
+  it('alternates cursor reapply epoch 0 <-> 1 with valid distinct CSS cursor URLs and signatures', () => {
+    const prevHlCursor = store.toolSettings.highlighterCursor;
+    const prevEraserCursor = store.toolSettings.eraserCursor;
+    try {
+      resetCursorReapplyEpoch();
+      expect(getCursorReapplyEpoch()).toBe(0);
+
+      // Verify CROSS_CURSOR_PNG_15_DATA_URL_ALT is a valid 15x15 RGBA PNG differing only at pixel (0,0) alpha=1
+      const decodePng = (dataUrl: string) => {
+        const b64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+        const buf = Buffer.from(b64, 'base64');
+        let pos = 8;
+        let w = 0;
+        let h = 0;
+        const idats: Buffer[] = [];
+        while (pos < buf.length) {
+          const len = buf.readUInt32BE(pos);
+          const type = buf.toString('ascii', pos + 4, pos + 8);
+          const data = buf.subarray(pos + 8, pos + 8 + len);
+          if (type === 'IHDR') {
+            w = data.readUInt32BE(0);
+            h = data.readUInt32BE(4);
+          } else if (type === 'IDAT') {
+            idats.push(data);
+          }
+          pos += 12 + len;
+        }
+        return { w, h, raw: zlib.inflateSync(Buffer.concat(idats)) };
+      };
+      const origPng = decodePng(CROSS_CURSOR_PNG_15_DATA_URL);
+      const altPng = decodePng(CROSS_CURSOR_PNG_15_DATA_URL_ALT);
+      expect(altPng.w).toBe(15);
+      expect(altPng.h).toBe(15);
+      expect(altPng.raw.length).toBe(origPng.raw.length);
+      let diffCount = 0;
+      for (let i = 0; i < origPng.raw.length; i++) {
+        if (origPng.raw[i] !== altPng.raw[i]) {
+          diffCount++;
+          expect(i).toBe(4); // row 0 filter byte + R(1)G(2)B(3)A(4) -> pixel (0,0) alpha
+          expect(altPng.raw[i]).toBe(1);
+        }
+      }
+      expect(diffCount).toBe(1);
+
+      store.toolSettings.highlighterCursor = 'rectangle';
+      store.toolSettings.eraserCursor = 'circle';
+
+      const sig0 = buildDrawingCursorSignature('pen', 1.0, store.toolSettings, 'slot-1');
+      const pen0 = drawingCursorValue('pen', 'pen', 1.0);
+      const cross0 = drawingCursorValue('pen', 'crosshair', 1.0);
+      const ring0 = drawingCursorValue('pen', 'circle', 1.0);
+      const dot0 = drawingCursorValue('pen', 'dot', 1.0);
+      const hl0 = drawingCursorValue('highlighter', 'pen', 1.0);
+      const er0 = drawingCursorValue('eraser', 'pen', 1.0);
+
+      expect(bumpCursorReapplyEpoch()).toBe(1);
+      expect(getCursorReapplyEpoch()).toBe(1);
+
+      const sig1 = buildDrawingCursorSignature('pen', 1.0, store.toolSettings, 'slot-1');
+      const pen1 = drawingCursorValue('pen', 'pen', 1.0);
+      const cross1 = drawingCursorValue('pen', 'crosshair', 1.0);
+      const ring1 = drawingCursorValue('pen', 'circle', 1.0);
+      const dot1 = drawingCursorValue('pen', 'dot', 1.0);
+      const hl1 = drawingCursorValue('highlighter', 'pen', 1.0);
+      const er1 = drawingCursorValue('eraser', 'pen', 1.0);
+
+      expect(sig1).not.toBe(sig0);
+      expect(pen1).not.toBe(pen0);
+      expect(cross1).not.toBe(cross0);
+      expect(cross1).toBe(`url("${CROSS_CURSOR_PNG_15_DATA_URL_ALT}") 7 7, crosshair`);
+      expect(ring1).not.toBe(ring0);
+      expect(dot1).not.toBe(dot0);
+      expect(hl1).not.toBe(hl0);
+      expect(er1).not.toBe(er0);
+
+      // Next bump wraps cleanly back to epoch 0 and exact original cursor values
+      expect(bumpCursorReapplyEpoch()).toBe(0);
+      expect(drawingCursorValue('pen', 'crosshair', 1.0)).toBe(cross0);
+      expect(drawingCursorValue('pen', 'pen', 1.0)).toBe(pen0);
+    } finally {
+      resetCursorReapplyEpoch();
+      store.toolSettings.highlighterCursor = prevHlCursor;
+      store.toolSettings.eraserCursor = prevEraserCursor;
+    }
+  });
+
+  it('wires sticky writing cursor reapplication cleanly in main.ts and pointer-handler.ts', () => {
+    const mainSrc = fs.readFileSync(path.resolve(__dirname, '../main.ts'), 'utf8');
+    const phSrc = fs.readFileSync(path.resolve(__dirname, '../input/pointer-handler.ts'), 'utf8');
+    expect(mainSrc).toContain('bumpCursorReapplyEpoch()');
+    expect(mainSrc).toContain('this._scrollContainer.style.cursor !== surfaceCursor');
+    expect(mainSrc).toContain('pointerTypeSwitched || stylusProximityGap');
+    expect(mainSrc).toContain('this._lastWritingPointerType');
+    expect(phSrc).toContain('bumpCursorReapplyEpoch()');
   });
 });

@@ -163,6 +163,9 @@ describe('Number font token, Synced Folders dock, and pre-anim guard', () => {
     expect(landingCss).toContain('.shelf-library-dock');
     expect(landingCss).toContain('.shelf-library-item');
     expect(landingCss).toContain('.shelf-library-empty-btn');
+    expect(landingCss).toContain('.shelf-library-item.is-unavailable');
+    expect(landingCss).toContain('.shelf-library-dock.is-has-warning .shelf-library-dot');
+    expect(landingCss).toContain('.shelf-library-icon-btn:focus-visible');
     expect(componentsCss).toContain('.is-pre-anim');
 
     for (const rel of [

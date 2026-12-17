@@ -1,37 +1,59 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const mockRecentStore = new Map<string, any>();
+const mockDocumentStore = new Map<string, any>();
+const mockHandleStore = new Map<string, any>();
 let transactionCount = 0;
+
+function getMockStore(name: string): Map<string, any> {
+  if (name === 'documents') return mockDocumentStore;
+  if (name === 'fileHandles') return mockHandleStore;
+  return mockRecentStore;
+}
 
 vi.mock('idb', () => ({
   openDB: async () => ({
     async getAll(storeName: string) {
-      if (storeName === 'recent') return Array.from(mockRecentStore.values());
-      return [];
+      return Array.from(getMockStore(storeName).values());
     },
     async get(storeName: string, key: string) {
-      if (storeName === 'recent') return mockRecentStore.get(key);
-      return undefined;
+      return getMockStore(storeName).get(key);
     },
     async put(storeName: string, val: any) {
-      if (storeName === 'recent') mockRecentStore.set(val.id, val);
+      getMockStore(storeName).set(val.id, val);
     },
     async clear(storeName: string) {
-      if (storeName === 'recent') mockRecentStore.clear();
+      getMockStore(storeName).clear();
     },
-    transaction(storeName: string, mode?: string) {
+    transaction(storeName: string | string[], mode?: string) {
       if (mode !== 'readonly') {
         transactionCount++;
       }
-      return {
-        store: {
-          async put(val: any) {
-            if (storeName === 'recent') mockRecentStore.set(val.id, val);
-          },
-          async openCursor() {
-            return null;
-          }
+      const makeObjectStore = (name: string) => ({
+        async get(key: string) {
+          return getMockStore(name).get(key);
         },
+        async put(val: any) {
+          getMockStore(name).set(val.id, val);
+        },
+        async delete(key: string) {
+          getMockStore(name).delete(key);
+        },
+        async openCursor() {
+          const values = Array.from(getMockStore(name).values());
+          let index = 0;
+          const nextCursor = async (): Promise<any> => {
+            if (index >= values.length) return null;
+            const value = values[index++];
+            return { value, continue: nextCursor };
+          };
+          return await nextCursor();
+        }
+      });
+      const defaultName = Array.isArray(storeName) ? storeName[0] : storeName;
+      return {
+        store: makeObjectStore(defaultName),
+        objectStore: (name: string) => makeObjectStore(name),
         done: Promise.resolve()
       };
     }
@@ -41,7 +63,9 @@ vi.mock('idb', () => ({
 import {
   getFolders,
   getRecentDocuments,
+  saveDocumentSession,
   saveRecentDocumentsBatch,
+  toggleStarRecentDocument,
   resetFoldersCache
 } from '../src/io/storage';
 import {
@@ -49,6 +73,7 @@ import {
   setStoredLibraryFolderPath,
   getStoredLibraryFolderPath,
   getStoredLibraryFolderPaths,
+  getFailedLibraryFolderPaths,
   addStoredLibraryFolderPath,
   removeStoredLibraryFolderPath,
   setStoredLibraryFolderPaths
@@ -56,11 +81,15 @@ import {
 
 describe('Batched Library Storage & Root Category Sync', () => {
   const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalIndexedDb = (globalThis as { indexedDB?: unknown }).indexedDB;
 
   beforeEach(() => {
     mockRecentStore.clear();
+    mockDocumentStore.clear();
+    mockHandleStore.clear();
     transactionCount = 0;
     resetFoldersCache();
+    (globalThis as Record<string, unknown>).indexedDB = {};
 
     const memStorage = new Map<string, string>();
     (globalThis as Record<string, unknown>).window = {
@@ -107,6 +136,11 @@ describe('Batched Library Storage & Root Category Sync', () => {
   });
 
   afterEach(() => {
+    if (originalIndexedDb === undefined) {
+      delete (globalThis as { indexedDB?: unknown }).indexedDB;
+    } else {
+      (globalThis as { indexedDB?: unknown }).indexedDB = originalIndexedDb;
+    }
     if (originalWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;
     } else {
@@ -183,5 +217,168 @@ describe('Batched Library Storage & Root Category Sync', () => {
 
     await setStoredLibraryFolderPaths([]);
     expect(getStoredLibraryFolderPaths()).toEqual([]);
+  });
+
+  it('prevents overlapping parent/child library paths cleanly', async () => {
+    const parentAdd = await addStoredLibraryFolderPath('/home/user/Books');
+    expect(parentAdd.added).toBe(true);
+    expect(parentAdd.status).toBe('added');
+
+    const childAdd = await addStoredLibraryFolderPath('/home/user/Books/Physics');
+    expect(childAdd.added).toBe(false);
+    expect(childAdd.status).toBe('covered-by-parent');
+    expect(childAdd.coveredBy).toBe('/home/user/Books');
+    expect(getStoredLibraryFolderPaths()).toEqual(['/home/user/Books']);
+
+    await setStoredLibraryFolderPaths(['/home/user/Library/Math', '/home/user/Notes']);
+    expect(getStoredLibraryFolderPaths()).toEqual(['/home/user/Library/Math', '/home/user/Notes']);
+
+    const upgradeParent = await addStoredLibraryFolderPath('/home/user/Library');
+    expect(upgradeParent.added).toBe(true);
+    expect(upgradeParent.status).toBe('replaced-children');
+    expect(upgradeParent.replacedPaths).toEqual(['/home/user/Library/Math']);
+    expect(getStoredLibraryFolderPaths()).toEqual(['/home/user/Notes', '/home/user/Library']);
+
+    await setStoredLibraryFolderPaths([]);
+  });
+
+  it('tracks unavailable folders on sync failure and clears them once restored or disconnected', async () => {
+    let available = false;
+    (window as any).__VEDITOR_ELECTRON__.buildFileTree = async (rootPath: string) => {
+      if (rootPath === '/mnt/external' && !available) return null;
+      return {
+        id: rootPath,
+        name: rootPath.split('/').filter(Boolean).pop() || 'Folder',
+        path: rootPath,
+        isDirectory: true,
+        children: []
+      };
+    };
+
+    await setStoredLibraryFolderPaths(['/mnt/external', '/home/user/Local']);
+    const partialRes = await syncLibraryFolder();
+    expect(partialRes.failedPaths).toEqual(['/mnt/external']);
+    expect(getFailedLibraryFolderPaths().has('/mnt/external')).toBe(true);
+    expect(getFailedLibraryFolderPaths().has('/home/user/Local')).toBe(false);
+
+    available = true;
+    const recoveredRes = await syncLibraryFolder();
+    expect(recoveredRes.failedPaths).toEqual([]);
+    expect(getFailedLibraryFolderPaths().size).toBe(0);
+
+    await setStoredLibraryFolderPaths([]);
+  });
+
+  it('prunes deleted unannotated disk PDFs and empty deleted subfolders while preserving starred and annotated docs', async () => {
+    let includeDeleted = true;
+    (window as any).__VEDITOR_ELECTRON__.buildFileTree = async (rootPath: string) => ({
+      id: rootPath,
+      name: 'Books',
+      path: rootPath,
+      isDirectory: true,
+      children: [
+        {
+          id: `${rootPath}/keep.pdf`,
+          name: 'keep.pdf',
+          path: `${rootPath}/keep.pdf`,
+          isDirectory: false,
+          size: 100
+        },
+        ...(includeDeleted
+          ? [
+              {
+                id: `${rootPath}/TempDir`,
+                name: 'TempDir',
+                path: `${rootPath}/TempDir`,
+                isDirectory: true,
+                children: [
+                  {
+                    id: `${rootPath}/TempDir/ephemeral.pdf`,
+                    name: 'ephemeral.pdf',
+                    path: `${rootPath}/TempDir/ephemeral.pdf`,
+                    isDirectory: false,
+                    size: 200
+                  },
+                  {
+                    id: `${rootPath}/TempDir/starred.pdf`,
+                    name: 'starred.pdf',
+                    path: `${rootPath}/TempDir/starred.pdf`,
+                    isDirectory: false,
+                    size: 300
+                  },
+                  {
+                    id: `${rootPath}/TempDir/annotated.pdf`,
+                    name: 'annotated.pdf',
+                    path: `${rootPath}/TempDir/annotated.pdf`,
+                    isDirectory: false,
+                    size: 400
+                  }
+                ]
+              },
+              {
+                id: `${rootPath}/EmptySoon`,
+                name: 'EmptySoon',
+                path: `${rootPath}/EmptySoon`,
+                isDirectory: true,
+                children: [
+                  {
+                    id: `${rootPath}/EmptySoon/gone.pdf`,
+                    name: 'gone.pdf',
+                    path: `${rootPath}/EmptySoon/gone.pdf`,
+                    isDirectory: false,
+                    size: 500
+                  }
+                ]
+              }
+            ]
+          : [])
+      ]
+    });
+
+    await setStoredLibraryFolderPath('/home/user/Books');
+    await syncLibraryFolder();
+
+    let docs = await getRecentDocuments();
+    const starredDoc = docs.find((d) => d.filePath === '/home/user/Books/TempDir/starred.pdf')!;
+    const annotatedDoc = docs.find((d) => d.filePath === '/home/user/Books/TempDir/annotated.pdf')!;
+    expect(starredDoc).toBeDefined();
+    expect(annotatedDoc).toBeDefined();
+
+    await toggleStarRecentDocument(starredDoc.id, true);
+    await saveDocumentSession(
+      {
+        id: annotatedDoc.id,
+        name: 'annotated.pdf',
+        pageCount: 1,
+        pages: [],
+        bookmarks: [],
+        annotations: {},
+        layers: {},
+        activePageIndex: 0,
+        createdAt: 1,
+        lastSavedAt: 1,
+        lastModifiedAt: 2,
+        nativeFilePath: annotatedDoc.filePath,
+        fromLibrary: true
+      },
+      { includeBytes: false }
+    );
+
+    includeDeleted = false;
+    const afterDeleteRes = await syncLibraryFolder();
+    expect(afterDeleteRes.changed).toBe(true);
+
+    docs = await getRecentDocuments();
+    expect(docs.some((d) => d.filePath === '/home/user/Books/keep.pdf')).toBe(true);
+    expect(docs.some((d) => d.filePath === '/home/user/Books/TempDir/ephemeral.pdf')).toBe(false);
+    expect(docs.some((d) => d.filePath === '/home/user/Books/EmptySoon/gone.pdf')).toBe(false);
+    expect(docs.some((d) => d.id === starredDoc.id)).toBe(true);
+    expect(docs.some((d) => d.id === annotatedDoc.id)).toBe(true);
+
+    const folders = await getFolders();
+    expect(folders.some((f) => f.path === '/home/user/Books/EmptySoon')).toBe(false);
+    expect(folders.some((f) => f.path === '/home/user/Books/TempDir')).toBe(true);
+
+    await setStoredLibraryFolderPath(null);
   });
 });
