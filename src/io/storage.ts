@@ -352,7 +352,7 @@ function hasAnyAnnotations(annotations?: DocumentSession['annotations']): boolea
 
 export async function saveDocumentSession(
   session: DocumentSession,
-  opts?: { includeBytes?: boolean; folderId?: string | null; fileSize?: number; rethrowOnError?: boolean }
+  opts?: { includeBytes?: boolean; openedFromDisk?: boolean; folderId?: string | null; fileSize?: number; rethrowOnError?: boolean }
 ): Promise<void> {
   if (session.readOnly) return;
   if (typeof indexedDB === 'undefined') return;
@@ -403,7 +403,7 @@ export async function saveDocumentSession(
           ? opts.folderId
           : (existingRecent?.folderId || null);
       const resolvedTrashedAt =
-        opts?.folderId ? null : (existingRecent?.trashedAt ?? null);
+        opts?.openedFromDisk || opts?.folderId ? null : (existingRecent?.trashedAt ?? null);
       const resolvedRecentFilePath = resolvedNativeFilePath ?? existingRecent?.filePath;
       const resolvedFileSize =
         opts?.fileSize ??
@@ -425,11 +425,22 @@ export async function saveDocumentSession(
         ...(typeof resolvedFileSize === 'number' && resolvedFileSize > 0 ? { fileSize: resolvedFileSize } : {})
       };
       const tx = db.transaction(['documents', 'recent'], 'readwrite');
-      await Promise.all([
-        tx.done,
-        tx.objectStore('documents').put(cleanSession),
-        tx.objectStore('recent').put(recent)
-      ]);
+      try {
+        await Promise.all([
+          tx.done,
+          tx.objectStore('documents').put(cleanSession),
+          tx.objectStore('recent').put(recent)
+        ]);
+      } catch (error) {
+        // A disk-backed card remains usable even if the full session exceeds
+        // storage limits. Never claim the draft was saved or replace it.
+        try { tx.abort(); } catch { /* already finished */ }
+        await tx.done.catch(() => {});
+        if (opts?.openedFromDisk && resolvedRecentFilePath && !existingRecent) {
+          await db.add('recent', recent).catch(() => {});
+        }
+        throw error;
+      }
     } catch (err) {
       reportPersistenceFailure('Could not auto-save document to IndexedDB', err);
       if (opts?.rethrowOnError) {
@@ -541,6 +552,7 @@ export async function deleteCustomCover(id: string): Promise<void> {
 
 export async function updateRecentThumbnail(docId: string, thumbnailDataUrl: string): Promise<void> {
   try {
+    await idbWriteQueue;
     const db = await getDB();
     const existing = await db.get('recent', docId);
     if (existing) {
@@ -579,6 +591,7 @@ export async function renameRecentDocument(docId: string, newName: string): Prom
 
 export async function getRecentDocument(id: string): Promise<RecentDocItem | undefined> {
   try {
+    await idbWriteQueue;
     const db = await getDB();
     return await db.get('recent', id);
   } catch (err) {
@@ -588,6 +601,7 @@ export async function getRecentDocument(id: string): Promise<RecentDocItem | und
 
 export async function getRecentDocuments(): Promise<RecentDocItem[]> {
   try {
+    await idbWriteQueue;
     const db = await getDB();
     const all = await db.getAll('recent');
     return all.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);

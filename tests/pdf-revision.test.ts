@@ -179,3 +179,30 @@ it('moves tabs without changing the active document or dropping edits', async ()
   expect(store.activeDocument).toBe(second);
   expect(store.openDocuments.get('first')).toBe(first);
 });
+
+it('picks the path before reading and reuses the streamed revision for conflict detection', async () => {
+  const { nativePickPdfPath, readNativePdf } = await import('../src/io/native-fs');
+  const session = await makeSession('streamed');
+  const disk = session.fileData!.slice();
+  disk[7] ^= 1;
+  const revision = await pdfRevision(disk);
+  const readPdfChunk = vi.fn(async (_path: string, id?: string) => id
+    ? { size: disk.length, chunk: disk.subarray(4), revision }
+    : { size: disk.length, chunk: disk.subarray(0, 4), id: 'second' });
+  desktop({ openPdfDialog: async () => ({ path }), readPdfChunk });
+  expect(await nativePickPdfPath()).toBe(path);
+  expect(readPdfChunk).not.toHaveBeenCalled();
+  const progress = vi.fn();
+  const file = await readNativePdf(path, progress);
+  expect(file.bytes).toEqual(disk);
+  expect(progress.mock.calls).toEqual([[4, disk.length], [disk.length, disk.length]]);
+  const digest = vi.spyOn(crypto.subtle, 'digest');
+  try {
+    const result = await resolveNativeOpen(file.bytes, session, file.revision);
+    expect(result.recovery?.annotations).toEqual(session.annotations);
+    expect(result.resume).toBeUndefined();
+    expect(digest).not.toHaveBeenCalled();
+  } finally {
+    digest.mockRestore();
+  }
+});

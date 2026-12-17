@@ -528,9 +528,11 @@ f
 }
 
 /** Legacy cleanup for raw raster stripping. */
-export function stripNativeInkAnnotations(pdfDoc: PDFDocument, knownIds?: ReadonlySet<string>): boolean {
+export function stripNativeInkAnnotations(
+  pdfDoc: PDFDocument, knownIds?: ReadonlySet<string>, strippedPageIndices?: number[]
+): boolean {
   let changed = false;
-  for (const page of pdfDoc.getPages()) {
+  for (const [index, page] of pdfDoc.getPages().entries()) {
     const annots = page.node.Annots();
     if (!annots) continue;
     const kept: any[] = [];
@@ -548,6 +550,7 @@ export function stripNativeInkAnnotations(pdfDoc: PDFDocument, knownIds?: Readon
       kept.push(annots.get(i));
     }
     if (pageChanged) {
+      strippedPageIndices?.push(index);
       changed = true;
       page.node.set(PDFName.of('Annots'), pdfDoc.context.obj(kept));
     }

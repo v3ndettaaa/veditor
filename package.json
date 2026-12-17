@@ -1,6 +1,6 @@
 {
   "name": "veditor",
-  "version": "9.9.3",
+  "version": "9.9.4",
   "description": "a simple extention for pdf annotation!",
   "main": "index.js",
   "scripts": {

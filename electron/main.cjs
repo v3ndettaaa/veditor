@@ -470,15 +470,12 @@ function registerIpcHandlers() {
       filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
     });
     if (result.canceled || !result.filePaths.length) return null;
-    const filePath = result.filePaths[0];
-    try {
-      const buf = await fsp.readFile(filePath);
-      return { path: filePath, bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
-    } catch (err) {
-      console.warn('dialog:open-pdf read failed:', err);
-      return null;
-    }
+    return { path: result.filePaths[0] };
   });
+
+  const pdfReader = require('./pdf-reader.cjs').createPdfReader();
+  ipcMain.handle('fs:read-pdf', (_event, path, id) => pdfReader.read(path, id));
+  ipcMain.handle('fs:close-pdf', (_event, id) => pdfReader.close(id));
 
   ipcMain.handle('dialog:save-pdf', async (_event, suggestedName) => {
     const win = BrowserWindow.getFocusedWindow() || mainWindow;
@@ -512,9 +509,10 @@ function registerIpcHandlers() {
     return result.filePaths[0];
   });
 
-  ipcMain.handle('fs:read-file', async (_event, filePath) => {
+  ipcMain.handle('fs:read-file', async (_event, filePath, maxBytes) => {
     if (typeof filePath !== 'string' || !filePath) return null;
     try {
+      if (maxBytes && (await fsp.stat(filePath)).size > maxBytes) return null;
       const buf = await fsp.readFile(filePath);
       return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     } catch (err) {

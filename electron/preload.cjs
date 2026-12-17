@@ -33,7 +33,9 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   confirmDialog: (message, title) => ipcRenderer.invoke('dialog:confirm', message, title),
   pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
 
-  readFile: (filePath) => ipcRenderer.invoke('fs:read-file', filePath),
+  readPdfChunk: (path, id) => ipcRenderer.invoke('fs:read-pdf', path, id),
+  closePdfRead: (id) => ipcRenderer.invoke('fs:close-pdf', id),
+  readFile: (filePath, maxBytes) => ipcRenderer.invoke('fs:read-file', filePath, maxBytes),
   writeFile: (filePath, bytes, expectedRevision) => ipcRenderer.invoke('fs:write-file', filePath, bytes, expectedRevision),
   writeFileBegin: (filePath, expectedRevision) => ipcRenderer.invoke('fs:write-begin', filePath, expectedRevision),
   writeFileChunk: (writeId, chunk) => ipcRenderer.invoke('fs:write-chunk', writeId, chunk),

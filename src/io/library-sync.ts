@@ -20,7 +20,7 @@ import { renderPdfTemplateThumbnail } from './pdf-templates';
 import { canonicalizeFilePath, extractNormalizedFilename, isPathInsideRoot } from '../utils/path';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
-const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
+export const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
 
 const FOLDER_PALETTE = [
   '#3b82f6', // blue
@@ -168,7 +168,7 @@ async function drainVisibleThumbnailQueue(): Promise<void> {
       }
 
       try {
-        const bytes = await nativeReadFile(nextJob.filePath);
+        const bytes = await nativeReadFile(nextJob.filePath, MAX_THUMBNAIL_BYTES);
         if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) break;
 
         if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_THUMBNAIL_BYTES) {

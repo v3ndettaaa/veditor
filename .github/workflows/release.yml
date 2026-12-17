@@ -88,7 +88,22 @@ jobs:
         run: npm --prefix electron install
 
       - name: Install zsync for AppImage delta updates
-        run: sudo apt-get update && sudo apt-get install -y zsync
+        shell: bash
+        run: |
+          if command -v zsyncmake >/dev/null; then
+            exit 0
+          fi
+
+          # Only Ubuntu's archive is needed. Ignore unrelated runner PPAs.
+          apt_options=(-o Acquire::Retries=3 -o DPkg::Lock::Timeout=60)
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            apt_options+=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          elif grep -q '^deb ' /etc/apt/sources.list; then
+            apt_options+=(-o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get update "${apt_options[@]}"
+          sudo apt-get install -y zsync "${apt_options[@]}"
+          command -v zsyncmake
 
       - name: Build Electron Linux packages (AppImage, zsync & deb)
         env:

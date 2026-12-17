@@ -35,6 +35,7 @@ import {
   initLibraryWatcherAutoSync,
   stopBackgroundThumbnailQueue,
   enqueueVisibleThumbnail,
+  MAX_THUMBNAIL_BYTES,
   dequeueHiddenThumbnail,
   setThumbnailScrollPaused
 } from '../../io/library-sync';
@@ -96,15 +97,14 @@ import {
 } from '../category-icons';
 
 export interface LandingPageCallbacks {
+  onOpenDroppedFile: (file: File, handle: FileSystemFileHandle | null, folder?: string | null) => Promise<void>;
   onOpenFile: (targetFolderId?: string | null) => void;
   /** `notebook` marks the bytes as a generated notebook that can be restyled. */
   onOpenBytes: (
     name: string,
     bytes: Uint8Array,
     notebook?: NotebookSpec,
-    targetFolderId?: string | null,
-    fileHandle?: FileSystemFileHandle | null,
-    nativeFilePath?: string
+    targetFolderId?: string | null
   ) => Promise<void>;
   onOpenRecent: (docId: string) => Promise<void>;
 }
@@ -2115,7 +2115,7 @@ export class LandingPageComponent {
 
     const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
     for (const d of this._recentDocs) {
-      if (d.filePath && !d.thumbnailDataUrl) {
+      if (d.filePath && !d.thumbnailDataUrl && (d.fileSize ?? 0) <= MAX_THUMBNAIL_BYTES) {
         this._thumbDocById.set(d.id, d);
       }
     }
@@ -3175,9 +3175,7 @@ export class LandingPageComponent {
     // Dropping a single PDF onto the open shelf stage (not onto a specific folder) opens it right away
     if (openIfSingle && pdfEntries.length === 1) {
       const { file, handle } = pdfEntries[0];
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const nativePath = getNativePathForDroppedFile(file);
-      await this._callbacks.onOpenBytes(file.name, bytes, undefined, targetFolderId, handle, nativePath);
+      await this._callbacks.onOpenDroppedFile(file, handle, targetFolderId);
       return;
     }
 

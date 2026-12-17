@@ -40,11 +40,15 @@ export interface ElectronBridge {
   takeStartupFile(): Promise<string | null>;
   setDefaultPdfOpener?(): Promise<DefaultPdfOpenerResult>;
   isTilingWM?(): Promise<boolean>;
-  openPdfDialog(): Promise<{ path: string; bytes: Uint8Array } | null>;
+  openPdfDialog(): Promise<{ path: string } | null>;
+  readPdfChunk?(path: string, id?: string): Promise<{
+    size: number; chunk: Uint8Array; id?: string; revision?: string;
+  }>;
+  closePdfRead?(id: string): Promise<void>;
   savePdfDialog(suggestedName: string): Promise<string | null>;
   confirmDialog(message: string, title?: string): Promise<boolean>;
   pickDirectory(): Promise<string | null>;
-  readFile(filePath: string): Promise<Uint8Array | null>;
+  readFile(filePath: string, maxBytes?: number): Promise<Uint8Array | null>;
   writeFile(filePath: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean>;
   writeFileBegin?(filePath: string, expectedRevision?: string): Promise<{ ok: boolean; writeId?: string; error?: string }>;
   writeFileChunk?(writeId: string, chunk: Uint8Array): Promise<boolean>;

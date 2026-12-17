@@ -772,3 +772,34 @@ test('electron-builder.yml packages every local Electron runtime module required
 
 
 
+
+test('native PDF reader bounds IPC payloads and hashes the exact file, including a short tail', async () => {
+  const { createPdfReader } = require('./pdf-reader.cjs');
+  const { createHash } = require('node:crypto');
+  const reader = createPdfReader();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-read-'));
+  const file = path.join(tmp, 'book.pdf');
+  try {
+    const source = Buffer.alloc(8 * 1024 * 1024 + 5, 7);
+    source.write('%%EOF', source.length - 5);
+    fs.writeFileSync(file, source);
+    const parts = [];
+    let part;
+    do {
+      part = await reader.read(file, part?.id);
+      assert.ok(part.chunk.length <= 4 * 1024 * 1024);
+      assert.equal(part.size, source.length);
+      parts.push(part.chunk);
+    } while (part.id);
+    assert.deepEqual(Buffer.concat(parts), source);
+    assert.equal(part.revision, createHash('sha256').update(source).digest('hex'));
+    const abandoned = await reader.read(file);
+    await reader.close(abandoned.id);
+    await assert.rejects(reader.read(file, abandoned.id), /Expired/);
+    const changed = await reader.read(file);
+    fs.truncateSync(file, 1);
+    await assert.rejects(reader.read(file, changed.id), /Unexpected end/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

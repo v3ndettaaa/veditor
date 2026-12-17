@@ -45,13 +45,14 @@ export function needsRecovery(session: DocumentSession): boolean {
 export async function resolveNativeOpen(
   disk: Uint8Array | null,
   session?: DocumentSession,
+  diskRevision?: string,
 ) {
   const cached = session?.fileData;
   if (!disk) {
     if (!session || !cached?.length) throw new Error('PDF unavailable');
     return { bytes: cached, resume: session, revision: await originalRevision(session), recovery: undefined };
   }
-  const revision = await pdfRevision(disk);
+  const revision = diskRevision ?? await pdfRevision(disk);
   if (!session || revision === await originalRevision(session)) {
     // Structural edits (for example deleting a page) may exist only in the draft.
     const dirty = session && session.lastModifiedAt > (session.lastSavedAt ?? session.createdAt);

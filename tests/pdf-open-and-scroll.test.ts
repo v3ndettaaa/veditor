@@ -232,3 +232,83 @@ it('releases thumbnail-only scan resources without expanding the heavy viewport 
     vi.unstubAllGlobals();
   }
 });
+
+it('publishes the native card on immediate shelf reads and restores it only on explicit reopen', async () => {
+  const { getRecentDocuments, trashRecentDocument } = await import('../src/io/storage');
+  const { recentOpens, recordOpen } = await import('../src/core/recent-opens');
+  const { filterAndSortShelfDocs } = await import('../src/ui/library-state');
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key)
+  });
+  try {
+    const id = 'large-book';
+    const session = {
+      id, name: 'book.pdf', nativeFilePath: '/books/book.pdf', diskRevision: 'sha',
+      fileData: new Uint8Array(41 * 1024 * 1024), pageCount: 700,
+      pages: [], bookmarks: [], annotations: {}, layers: {}, activePageIndex: 0,
+      createdAt: 1, lastModifiedAt: 1, lastSavedAt: 1
+    };
+    const saving = saveDocumentSession(session, { openedFromDisk: true, rethrowOnError: true });
+    recordOpen(id);
+    const docs = await getRecentDocuments();
+    await saving;
+    expect(recentOpens(docs)[0]).toMatchObject({ id, pageCount: 700, filePath: session.nativeFilePath });
+    expect((await getDocumentSession(id))?.fileData?.length).toBe(0);
+    await trashRecentDocument(id);
+    await saveDocumentSession(session);
+    expect(recentOpens(await getRecentDocuments())).toEqual([]);
+    await saveDocumentSession(session, { openedFromDisk: true });
+    const restored = await getRecentDocuments();
+    expect(recentOpens(restored)[0].id).toBe(id);
+    expect(filterAndSortShelfDocs(restored, [], 'home', '', 'recent').filter(d => d.id === id)).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('imports ink from its original sparse page without visiting every page in PDF.js', async () => {
+  const { PDFName, PDFString } = await import('pdf-lib');
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 12; i++) pdf.addPage();
+  // Exercise range-based ink extraction on a large, stripped render copy.
+  pdf.context.register(pdf.context.stream(new Uint8Array(HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES)));
+  const ink = pdf.context.obj({
+    Type: 'Annot', Subtype: 'Ink', NM: PDFString.of('last-ink'),
+    InkList: [[10, 12, 24, 26]], Rect: [0, 0, 40, 40],
+  });
+  pdf.getPage(11).node.set(PDFName.of('Annots'), pdf.context.obj([pdf.context.register(ink)]));
+  const bytes = await pdf.save({ useObjectStreams: false });
+  const engine = new PDFEngine();
+  try {
+    await engine.loadFromBytes(bytes, 'sparse-ink');
+    const spy = vi.spyOn(engine, 'extractNativeInkStrokes');
+    const result = await engine.extractNativeAnnotations(bytes, undefined, true);
+    expect(bytes.length).toBeGreaterThan(HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES);
+    expect(spy.mock.calls[0][6]).toEqual([11]);
+    expect(result).toMatchObject([{ pageIndex: 11, annotation: { id: 'last-ink', type: 'pen' } }]);
+  } finally {
+    engine.destroy();
+  }
+});
+
+it('keeps a disk-backed card when a session cannot be persisted and reports the failed draft', async () => {
+  const { getRecentDocument } = await import('../src/io/storage');
+  const id = 'failed-session';
+  const session = {
+    id, name: 'on-disk.pdf', nativeFilePath: '/books/on-disk.pdf', pageCount: 700,
+    fileData: new Uint8Array(10), pages: [], bookmarks: [], annotations: {},
+    layers: {}, activePageIndex: 0, createdAt: 1, lastModifiedAt: 1,
+    uncloneable: () => {}
+  };
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await expect(saveDocumentSession(session, { openedFromDisk: true, rethrowOnError: true })).rejects.toThrow();
+    expect(await getDocumentSession(id)).toBeUndefined();
+    expect(await getRecentDocument(id)).toMatchObject({ filePath: session.nativeFilePath, id });
+  } finally {
+    warn.mockRestore();
+  }
+});

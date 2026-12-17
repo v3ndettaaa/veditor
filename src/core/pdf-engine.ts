@@ -109,20 +109,26 @@ const EDITABLE_PDFLIB_SLASH_TOKENS = [
   '/Caret'
 ] as const;
 
+const editableByInitial: string[][] = [];
+for (const token of EDITABLE_PDFLIB_SLASH_TOKENS) {
+  (editableByInitial[token.charCodeAt(1)] ??= []).push(token);
+}
+
 /**
  * Fast zero-allocation scan for actual editable annotation/form/VEditor state.
  * Unlike `classifyPdfAnnotationScan`, ignores generic `/Annots` (such as internal
  * TOC `/Link`s) so multi-hundred-MB textbooks skip full-file `pdf-lib` parsing.
  */
 export function bytesMayContainEditablePdfLibState(bytes: Uint8Array): boolean {
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
-    if (b === 0x2f /* '/' */) {
-      for (const token of EDITABLE_PDFLIB_SLASH_TOKENS) {
-        if (bytesMatchAsciiAt(bytes, i, token)) return true;
-      }
-    } else if (b === 0x56 /* 'V' */) {
-      if (bytesMatchAsciiAt(bytes, i, 'VEditor')) return true;
+  // Let the runtime skip runs of binary image data in native code.
+  for (let i = bytes.indexOf(0x56); i !== -1; i = bytes.indexOf(0x56, i + 1)) {
+    if (bytes[i + 1] === 0x45 && bytesMatchAsciiAt(bytes, i, 'VEditor')) return true;
+  }
+  for (let i = bytes.indexOf(0x2f); i !== -1; i = bytes.indexOf(0x2f, i + 1)) {
+    const candidates = editableByInitial[bytes[i + 1]];
+    if (!candidates) continue;
+    for (const token of candidates) {
+      if (bytesMatchAsciiAt(bytes, i, token)) return true;
     }
   }
   return false;
@@ -133,8 +139,12 @@ export function bytesMayContainEditablePdfLibState(bytes: Uint8Array): boolean {
 export async function scanLargePdf(bytes: Uint8Array): Promise<boolean> {
   const block = 4 * 1024 * 1024;
   const overlap = Math.max(...EDITABLE_PDFLIB_SLASH_TOKENS.map(token => token.length));
+  let lastYield = performance.now();
   for (let offset = 0; offset < bytes.length; offset += block) {
-    if (offset) await new Promise(resolve => setTimeout(resolve, 0));
+    if (performance.now() - lastYield >= 6) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      lastYield = performance.now();
+    }
     if (bytesMayContainEditablePdfLibState(bytes.subarray(offset, offset + block + overlap))) return true;
   }
   return false;
@@ -209,6 +219,35 @@ export class MemoryPDFDataRangeTransport extends BasePDFDataRangeTransport {
   public abort(): void {
     this._data = null;
     super.abort();
+  }
+}
+
+// Both the main viewer and ink import must leave the editor's source bytes
+// intact. Fall back to a transferable copy for PDFs that reject range loading.
+async function openPdfSource(data: Uint8Array, options: ReturnType<typeof pdfResourceOptions> & {
+  password?: string; verbosity: number;
+}) {
+  if (data.byteLength > HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES && resolveBasePdfDataRangeTransport()) {
+    const range = new MemoryPDFDataRangeTransport(data);
+    const task = pdfjsLib.getDocument({
+      range, rangeChunkSize: RANGE_TRANSPORT_CHUNK_SIZE,
+      disableAutoFetch: true, disableStream: true, ...options
+    });
+    try {
+      return { doc: await task.promise, task };
+    } catch (error: any) {
+      range.abort();
+      try { await task.destroy(); } catch {}
+      if (error?.name === 'PasswordException') throw error;
+      console.warn('Range transport PDF load failed, falling back to full buffer:', error);
+    }
+  }
+  const task = pdfjsLib.getDocument({ data: data.slice(), ...options });
+  try {
+    return { doc: await task.promise, task };
+  } catch (error) {
+    try { await task.destroy(); } catch {}
+    throw error;
   }
 }
 
@@ -517,6 +556,7 @@ export class PDFEngine {
     toolMap?: Map<string, 'pen' | 'highlighter'>;
     metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }>;
     inkNames: ReadonlyMap<string, string>;
+    inkPages: number[];
   } | null = null;
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
@@ -713,7 +753,6 @@ export class PDFEngine {
     // MemoryPDFDataRangeTransport instead of transferring a full second copy to the worker.
     this._prefetchedPdfLibExtraction = null;
     let strippedRenderBytes: Uint8Array | null = null;
-    let wasStrippedForRender = false;
     const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
     const scanKind = large ? 'none' : classifyPdfAnnotationScan(data);
     const shouldParsePdfLib =
@@ -731,13 +770,13 @@ export class PDFEngine {
           let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
           let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }> | undefined;
           let inkNames: ReadonlyMap<string, string> = new Map();
-          if (bytesMayContainInkAnnotations(data)) {
-            try {
-              toolMap = extractNativeInkToolMap(renderDocument);
-              metaMap = extractNativeInkMetaMap(renderDocument);
-              inkNames = inkNamesByReference(renderDocument);
-            } catch (_) {}
-          }
+          const inkPages: number[] = [];
+          try {
+            toolMap = extractNativeInkToolMap(renderDocument);
+            metaMap = extractNativeInkMetaMap(renderDocument);
+            inkNames = inkNamesByReference(renderDocument);
+          } catch (_) {}
+          const inkStripped = stripNativeInkAnnotations(renderDocument, undefined, inkPages);
           this._prefetchedPdfLibExtraction = {
             bytesRef: data,
             userBookmarks: parsedState.userBookmarks,
@@ -746,18 +785,17 @@ export class PDFEngine {
             importedNative,
             toolMap,
             metaMap,
-            inkNames
+            inkNames,
+            inkPages
           };
 
-          const inkStripped = stripNativeInkAnnotations(renderDocument);
           const nativeStripped = stripImportedNativeAnnotations(renderDocument);
           let formulasStripped = false;
           for (const page of renderDocument.getPages()) {
             if (removeFormulaStreams(renderDocument, page, true)) formulasStripped = true;
           }
           if (inkStripped || nativeStripped || formulasStripped) {
-            strippedRenderBytes = new Uint8Array(await renderDocument.save({ useObjectStreams: false }));
-            wasStrippedForRender = true;
+            strippedRenderBytes = await renderDocument.save({ useObjectStreams: false });
           }
         }
       } catch (e) {
@@ -779,39 +817,11 @@ export class PDFEngine {
       verbosity: 0
     };
 
-    let newPdfDoc: pdfjsLib.PDFDocumentProxy;
-    if (!wasStrippedForRender && preHeavyByBytes && resolveBasePdfDataRangeTransport() !== null) {
-      const range = new MemoryPDFDataRangeTransport(data);
-      const loadingTask = pdfjsLib.getDocument({
-        range,
-        rangeChunkSize: RANGE_TRANSPORT_CHUNK_SIZE,
-        disableAutoFetch: true,
-        disableStream: true,
-        ...commonPdfOptions
-      });
-      try {
-        newPdfDoc = await loadingTask.promise;
-      } catch (err: any) {
-        range.abort();
-        try { await loadingTask.destroy(); } catch (_) {}
-        if (err?.name === 'PasswordException') {
-          throw err;
-        }
-        console.warn('Range transport PDF load failed, falling back to full buffer:', err);
-        const fallbackTask = pdfjsLib.getDocument({
-          data: data.slice(0),
-          ...commonPdfOptions
-        });
-        newPdfDoc = await fallbackTask.promise;
-      }
-    } else {
-      const loadingTask = pdfjsLib.getDocument({
-        data: wasStrippedForRender && strippedRenderBytes ? strippedRenderBytes : data.slice(0),
-        ...commonPdfOptions
-      });
-      newPdfDoc = await loadingTask.promise;
-    }
-    if (wasStrippedForRender) {
+    // Stripped bytes are disposable, so PDF.js can take ownership directly.
+    const newPdfDoc = strippedRenderBytes
+      ? await pdfjsLib.getDocument({ data: strippedRenderBytes, ...commonPdfOptions }).promise
+      : (await openPdfSource(data, commonPdfOptions)).doc;
+    if (strippedRenderBytes) {
       this._strippedPdfDocs.add(newPdfDoc);
     }
     const newPageCache = new Map<number, pdfjsLib.PDFPageProxy>();
@@ -1198,7 +1208,8 @@ export class PDFEngine {
         prefetched.metaMap,
         password,
         reuseLoadedDoc,
-        prefetched.inkNames
+        prefetched.inkNames,
+        prefetched.inkPages
       );
       return [...inkStrokes, ...prefetched.importedNative, ...prefetched.compositeAnnotations];
     }
@@ -1236,9 +1247,10 @@ export class PDFEngine {
     metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }>,
     password?: string,
     reuseLoadedDoc: boolean = false,
-    inkNames?: ReadonlyMap<string, string>
+    inkNames?: ReadonlyMap<string, string>,
+    inkPages?: readonly number[]
   ): Promise<Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }>> {
-    if (!bytesMayContainInkAnnotations(bytes)) return [];
+    if (inkPages ? !inkPages.length : !bytesMayContainInkAnnotations(bytes)) return [];
     const results: Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }> = [];
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
@@ -1248,16 +1260,17 @@ export class PDFEngine {
         doc = this._pdfDoc;
       } else {
         await ensurePdfWorkerReady();
-        loadingTask = pdfjsLib.getDocument({
-          data: bytes.slice(0),
+        const source = await openPdfSource(bytes, {
           ...(password ? { password } : {}),
           ...pdfResourceOptions(),
           verbosity: 0
         });
-        doc = await loadingTask.promise;
+        loadingTask = source.task;
+        doc = source.doc;
       }
 
-      for (let n = 1; n <= doc.numPages; n++) {
+      for (let i = 0; i < (inkPages?.length ?? doc.numPages); i++) {
+        const n = (inkPages?.[i] ?? i) + 1;
         const page = await doc.getPage(n);
         const annotations = await page.getAnnotations({ intent: 'display' }).catch(() => []);
         const inkAnnotations = annotations.filter((a: any) => a.subtype === 'Ink' && Array.isArray(a.inkLists) && a.inkLists.length > 0);

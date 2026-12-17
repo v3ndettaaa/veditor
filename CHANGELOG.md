@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [9.9.4]
+
+### English
+
+- The desktop loading screen now appears as soon as you select a PDF. Electron shows progress while reading the file in chunks.
+- Large PDFs open faster with fewer memory copies. Ink import now focuses on pages with handwriting.
+- Fixed cases where a document was missing from Recents and the home screen. Reopening a PDF from disk also restores its library card from Trash.
+
+### فارسی
+
+- در نسخهٔ دسکتاپ، صفحهٔ بارگذاری بلافاصله پس از انتخاب PDF ظاهر می‌شود. نسخهٔ الکترون هنگام خواندن تدریجی فایل، پیشرفت را نشان می‌دهد.
+- فایل‌های PDF بزرگ با کپی‌های کمتر در حافظه سریع‌تر باز می‌شوند. برای بازیابی دست‌نوشته‌ها فقط صفحه‌های دارای دست‌نوشته بررسی می‌شوند.
+- مشکلی که گاهی باعث می‌شد سند در فهرست اخیر و صفحهٔ اصلی نمایش داده نشود برطرف شد. باز کردن دوبارهٔ PDF از روی دیسک، کارت آن را هم از سطل زبالهٔ کتابخانه برمی‌گرداند.
+
 ## [9.9.3]
 
 ### English

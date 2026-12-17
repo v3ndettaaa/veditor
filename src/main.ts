@@ -77,7 +77,7 @@ import { dataExporter } from './io/export-data';
 import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
 import { openPrintDialog } from './ui/components/print-dialog';
 import { promptPdfPassword } from './ui/components/password-dialog';
-import { pdfBytesMayBeEncrypted, isPdfPasswordError } from './core/print-utils';
+import { isPdfPasswordError } from './core/print-utils';
 import { getPageFormFields, mountPageFormFields, clearFormFieldsCache } from './core/pdf-forms';
 import {
   selectionManager,
@@ -135,7 +135,8 @@ import {
 } from './input/shortcuts';
 import { getElectronBridge, isDesktop, isElectron, isTauri, openExternalUrl, isAllowedExternalUrl } from './core/platform';
 import {
-  nativeOpenPdfDialog,
+  nativePickPdfPath,
+  readNativePdf,
   nativeReadFile,
   onNativeOpenFilePath,
   onWindowCloseRequested,
@@ -366,10 +367,7 @@ class VeditorApp {
     }
 
     if (!docId && snapshot.nativeFilePath && isDesktop()) {
-      const diskBytes = await nativeReadFile(snapshot.nativeFilePath);
-      if (diskBytes && diskBytes.byteLength >= 8) {
-        docId = await this.openNativeFile(snapshot.nativeFilePath, diskBytes);
-      }
+      docId = await this.openNativeFile(snapshot.nativeFilePath);
     }
 
     if (!docId) {
@@ -1008,34 +1006,11 @@ class VeditorApp {
         onOpenFile: (targetFolderId?: string | null) => {
           void this.requestOpenFile(targetFolderId);
         },
-        onOpenBytes: async (
-          name: string,
-          bytes: Uint8Array,
-          notebook?: NotebookSpec,
-          targetFolderId?: string | null,
-          fileHandle?: FileSystemFileHandle | null,
-          nativeFilePath?: string
-        ) => {
-          if (nativeFilePath) {
-            const docId = await this.openNativeFile(nativeFilePath, bytes, targetFolderId);
-            if (docId && fileHandle) {
-              rememberFileHandle(docId, fileHandle);
-            }
-            return;
-          }
-          const isWelcomeSample = !nativeFilePath && !fileHandle && (Boolean(notebook) || name === 'Welcome to veditor.pdf');
-          const docId = await this.loadPDF(
-            name,
-            bytes,
-            undefined,
-            notebook,
-            isWelcomeSample ? { fromLibrary: true } : undefined,
-            nativeFilePath,
-            targetFolderId
-          );
-          if (docId && fileHandle) {
-            rememberFileHandle(docId, fileHandle);
-          }
+        onOpenDroppedFile: async (file, handle, folder) => {
+          await this.openDroppedPdf(file, handle, folder);
+        },
+        onOpenBytes: async (name, bytes, notebook, folder) => {
+          await this.loadPDF(name, bytes, undefined, notebook, { fromLibrary: true }, undefined, folder);
         },
         onOpenRecent: async (docId: string) => {
           await this.openRecentById(docId);
@@ -1091,19 +1066,15 @@ class VeditorApp {
       return;
     }
 
+    const libraryStatus = tr('Loading PDF from library…', 'در حال خواندن فایل از حافظه…');
+    this.showPdfLoading('…', libraryStatus, 8);
     const recentDoc = await getRecentDocument(docId);
     if (recentDoc?.filePath && isDesktop()) {
       await this.openNativeFile(recentDoc.filePath);
       return;
     }
 
-    const isFa = store.appSettings.language === 'fa';
-    this.showPdfLoading(
-      recentDoc?.name || 'Document.pdf',
-      isFa ? 'در حال خواندن فایل از حافظه…' : 'Loading PDF from library…',
-      10,
-      '1 / 3'
-    );
+    this.showPdfLoading(recentDoc?.name || 'Document.pdf', libraryStatus, 10);
     await this.waitForNextPaint();
 
     let session: DocumentSession | undefined;
@@ -1333,35 +1304,13 @@ class VeditorApp {
       onOpenFile: (targetFolderId?: string | null) => {
         void this.requestOpenFile(targetFolderId);
       },
-      onOpenBytes: async (
-        name: string,
-        bytes: Uint8Array,
-        notebook?: NotebookSpec,
-        targetFolderId?: string | null,
-        fileHandle?: FileSystemFileHandle | null,
-        nativeFilePath?: string
-      ) => {
+      onOpenDroppedFile: async (file, handle, folder) => {
         close();
-        if (nativeFilePath) {
-          const docId = await this.openNativeFile(nativeFilePath, bytes, targetFolderId);
-          if (docId && fileHandle) {
-            rememberFileHandle(docId, fileHandle);
-          }
-          return;
-        }
-        const isWelcomeSample = !nativeFilePath && !fileHandle && (Boolean(notebook) || name === 'Welcome to veditor.pdf');
-        const docId = await this.loadPDF(
-          name,
-          bytes,
-          undefined,
-          notebook,
-          isWelcomeSample ? { fromLibrary: true } : undefined,
-          nativeFilePath,
-          targetFolderId
-        );
-        if (docId && fileHandle) {
-          rememberFileHandle(docId, fileHandle);
-        }
+        await this.openDroppedPdf(file, handle, folder);
+      },
+      onOpenBytes: async (name, bytes, notebook, folder) => {
+        close();
+        await this.loadPDF(name, bytes, undefined, notebook, { fromLibrary: true }, undefined, folder);
       },
       onOpenRecent: async (docId: string) => {
         close();
@@ -1374,10 +1323,10 @@ class VeditorApp {
   public async requestOpenFile(targetFolderId?: string | null): Promise<void> {
     const resolvedFolderId = targetFolderId ?? null;
     if (isDesktop()) {
-      const picked = await nativeOpenPdfDialog();
+      const picked = await nativePickPdfPath();
       if (picked) {
         (document.getElementById('close-add-tab-btn') as HTMLButtonElement | null)?.click();
-        await this.openNativeFile(picked.path, picked.bytes, resolvedFolderId);
+        await this.openNativeFile(picked, resolvedFolderId);
       }
       return;
     }
@@ -1444,13 +1393,12 @@ class VeditorApp {
    */
   private async openNativeFile(
     path: string,
-    preloadedBytes?: Uint8Array,
     targetFolderId?: string | null
   ): Promise<string | null> {
     const canonTarget = canonicalizeFilePath(path);
     const pending = this.nativeOpens.get(canonTarget);
     if (pending) return pending;
-    const opening = this.loadNativePath(path, canonTarget, preloadedBytes, targetFolderId).catch(error => {
+    const opening = this.loadNativePath(path, canonTarget, targetFolderId).catch(error => {
       console.error('Could not open native PDF safely', error);
       showToast(tr('Could not open the PDF safely. Check the file and available storage.',
         'باز کردن امن فایل ممکن نشد. فایل و فضای ذخیره‌سازی را بررسی کنید.'), 'error');
@@ -1461,7 +1409,7 @@ class VeditorApp {
   }
 
   private async loadNativePath(
-    path: string, canonTarget: string, preloadedBytes?: Uint8Array, targetFolderId?: string | null
+    path: string, canonTarget: string, targetFolderId?: string | null
   ): Promise<string | null> {
     for (const doc of store.openDocuments.values()) {
       if (!doc.readOnly && canonicalizeFilePath(doc.nativeFilePath) === canonTarget && canonTarget) {
@@ -1478,16 +1426,24 @@ class VeditorApp {
       12,
       '1 / 3'
     );
+    stopBackgroundThumbnailQueue();
     await this.waitForNextPaint();
+    let progress = 12;
     try {
-      await flushPendingSessionSave();
-      const { session: stored, recent: existingRecent } = await findExistingDocByPath(path, { omitCleanPdfBytes: true });
-      const disk = preloadedBytes ?? await nativeReadFile(path);
+      const [{ session: stored, recent: existingRecent }, { bytes: disk, revision: diskRevision }] = await Promise.all([
+        flushPendingSessionSave().then(() => findExistingDocByPath(path, { omitCleanPdfBytes: true })),
+        readNativePdf(path, (loaded, total) => {
+          const next = 12 + Math.floor(15 * loaded / total);
+          if (next <= progress) return;
+          progress = next;
+          this.showPdfLoading(name, isFa ? 'در حال خواندن فایل پی‌دی‌اف…' : 'Reading PDF file…', next);
+        })
+      ]);
       let effectiveStored = stored;
       if (!disk && stored && (!stored.fileData || stored.fileData.byteLength === 0)) {
         effectiveStored = (await getDocumentSession(stored.id)) ?? stored;
       }
-      const { bytes, resume: existing, recovery, revision } = await resolveNativeOpen(disk, effectiveStored);
+      const { bytes, resume: existing, recovery, revision } = await resolveNativeOpen(disk, effectiveStored, diskRevision);
       if (recovery) {
         const label = tr('Recovered', 'بازیابی‌شده');
         await saveDocumentSession({
@@ -1500,6 +1456,7 @@ class VeditorApp {
         name, bytes, resolvedDocId, existing?.notebook ?? (!effectiveStored ? existingRecent?.notebook : undefined),
         {
           diskRevision: revision,
+          openedFromDisk: Boolean(disk),
           activePageIndex: existing?.activePageIndex,
           savedScrollTop: existing?.savedScrollTop,
           savedScrollLeft: existing?.savedScrollLeft,
@@ -1522,9 +1479,29 @@ class VeditorApp {
       }
       return loadedId;
     } catch (err) {
+      progress = 100;
       this.hidePdfLoading();
       throw err;
     }
+  }
+
+  private async openDroppedPdf(file: File, handle: FileSystemFileHandle | null, folder?: string | null) {
+    const path = getNativePathForDroppedFile(file);
+    let id: string | null;
+    if (path && isDesktop()) {
+      id = await this.openNativeFile(path, folder);
+    } else {
+      this.showPdfLoading(file.name, tr('Reading PDF file…', 'در حال خواندن فایل پی‌دی‌اف…'), 12);
+      await this.waitForNextPaint();
+      try {
+        id = await this.loadPDF(file.name, new Uint8Array(await file.arrayBuffer()), undefined, undefined, undefined, undefined, folder);
+      } catch (error) {
+        this.hidePdfLoading();
+        showToast(`Error opening PDF: ${error}`, 'error');
+        return;
+      }
+    }
+    if (id && handle) rememberFileHandle(id, handle);
   }
 
   private setupFileHandling() {
@@ -1600,29 +1577,7 @@ class VeditorApp {
       if (e.dataTransfer?.files && e.dataTransfer.files[0]) {
         const file = e.dataTransfer.files[0];
         if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-          const isFa = store.appSettings.language === 'fa';
-          this.showPdfLoading(
-            file.name,
-            isFa ? 'در حال خواندن فایل پی‌دی‌اف…' : 'Reading PDF file…',
-            12,
-            '1 / 3'
-          );
-          await this.waitForNextPaint();
-          let bytes: Uint8Array;
-          try {
-            bytes = new Uint8Array(await file.arrayBuffer());
-          } catch (readErr: any) {
-            this.hidePdfLoading();
-            showToast(`Error opening PDF: ${readErr?.message || readErr}`, 'error');
-            return;
-          }
-          const droppedPath = getNativePathForDroppedFile(file);
-          const docId = droppedPath
-            ? await this.openNativeFile(droppedPath, bytes)
-            : await this.loadPDF(file.name, bytes);
-          if (docId && fileHandle) {
-            rememberFileHandle(docId, fileHandle);
-          }
+          await this.openDroppedPdf(file, fileHandle);
         } else if (
           store.activeDocument &&
           (file.type.startsWith('image/') || /\.(png|jpe?g|webp|svg|gif)$/i.test(file.name))
@@ -1640,6 +1595,8 @@ class VeditorApp {
     });
   }
 
+  private loadingHideTimer?: number;
+
   private showPdfLoading(
     filename: string,
     statusText: string = 'Parsing document structure…',
@@ -1647,6 +1604,7 @@ class VeditorApp {
     stepLabel: string = '1 / 3'
   ): void {
     const overlay = document.getElementById('pdf-loading-overlay');
+    window.clearTimeout(this.loadingHideTimer);
     const titleEl = document.getElementById('pdf-loading-filename');
     const statusEl = document.getElementById('pdf-loading-status');
     const barEl = document.getElementById('pdf-loading-progress-bar');
@@ -1690,6 +1648,7 @@ class VeditorApp {
     notebook?: NotebookSpec,
     initialState?: {
       diskRevision?: string;
+      openedFromDisk?: boolean;
       lastModifiedAt?: number;
       lastSavedAt?: number;
       activePageIndex?: number;
@@ -1720,26 +1679,22 @@ class VeditorApp {
         );
       }
 
-      const mightBeEncrypted = pdfBytesMayBeEncrypted(masterBytes);
-      if (mightBeEncrypted) {
-        this.hidePdfLoading();
-      } else {
-        loadingOverlayActive = true;
-        this.showPdfLoading(
-          name,
-          isFa ? 'در حال بررسی و خواندن ساختار پی‌دی‌اف…' : 'Reading & validating PDF structure…',
-          28,
-          '1 / 3'
-        );
-        showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
-        await this.waitForNextPaint();
-      }
+      // Keep the overlay visible until PDF.js actually requests a password.
+      loadingOverlayActive = true;
+      this.showPdfLoading(
+        name,
+        isFa ? 'در حال بررسی و خواندن ساختار پی‌دی‌اف…' : 'Reading & validating PDF structure…',
+        28,
+        '1 / 3'
+      );
+      showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
+      await this.waitForNextPaint();
 
       const isReadOnly = Boolean(initialState?.readOnly);
       let resolvedExistingDocId = existingDocId;
       let matchedSession: DocumentSession | undefined;
       let matchedRecent: RecentDocItem | undefined;
-      if (!resolvedExistingDocId && nativeFilePath && !isReadOnly) {
+      if (!resolvedExistingDocId && nativeFilePath && initialState?.openedFromDisk === undefined && !isReadOnly) {
         const match = await findExistingDocByPath(nativeFilePath);
         matchedSession = match.session;
         matchedRecent = match.recent;
@@ -1856,6 +1811,7 @@ class VeditorApp {
         void saveDocumentSession(session, {
           includeBytes: !resolvedExistingDocId || !(existingSession?.fileData && existingSession.fileData.byteLength > 0),
           fileSize: masterBytes.byteLength,
+          openedFromDisk: initialState?.openedFromDisk,
           ...((targetFolderId ?? matchedRecent?.folderId) ? { folderId: targetFolderId ?? matchedRecent?.folderId } : {})
         }).catch(() => {});
       }
@@ -1935,8 +1891,8 @@ class VeditorApp {
       showToast(`Error opening PDF: ${err.message}`, 'error');
       return null;
     } finally {
-      // Smooth fade out of the loading overlay
-      window.setTimeout(() => {
+      // A subsequent open cancels this delayed fade.
+      this.loadingHideTimer = window.setTimeout(() => {
         this.hidePdfLoading();
       }, 150);
     }

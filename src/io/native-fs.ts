@@ -52,21 +52,21 @@ function toUint8Array(raw: unknown): Uint8Array | null {
   return null;
 }
 
-export async function nativeOpenPdfDialog(): Promise<{ path: string; bytes: Uint8Array } | null> {
+export async function nativePickPdfPath(): Promise<string | null> {
   const electron = getElectronBridge();
-  if (electron) {
-    const picked = await electron.openPdfDialog();
-    if (!picked) return null;
-    const bytes = toUint8Array(picked.bytes);
-    return bytes ? { path: picked.path, bytes } : null;
-  }
+  if (electron) return (await electron.openPdfDialog())?.path ?? null;
   if (!isDesktop()) return null;
   const { open } = await import('@tauri-apps/plugin-dialog');
   const path = await open({
     multiple: false,
     filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
   });
-  if (!path || Array.isArray(path)) return null;
+  return typeof path === 'string' ? path : null;
+}
+
+export async function nativeOpenPdfDialog(): Promise<{ path: string; bytes: Uint8Array } | null> {
+  const path = await nativePickPdfPath();
+  if (!path) return null;
   const bytes = await nativeReadFile(path);
   if (!bytes) return null;
   return { path, bytes };
@@ -94,11 +94,40 @@ export function getNativePathForDroppedFile(file: File | null | undefined): stri
   return undefined;
 }
 
-export async function nativeReadFile(path: string): Promise<Uint8Array | null> {
+export async function readNativePdf(
+  path: string, onProgress?: (loaded: number, total: number) => void
+): Promise<{ bytes: Uint8Array | null; revision?: string }> {
+  const electron = getElectronBridge();
+  if (!electron?.readPdfChunk) return { bytes: await nativeReadFile(path) };
+  let id: string | undefined;
+  let offset = 0;
+  let bytes: Uint8Array | undefined;
+  try {
+    while (true) {
+      const part = await electron.readPdfChunk(path, id);
+      id = part.id;
+      bytes ??= part.size === part.chunk.length ? part.chunk : new Uint8Array(part.size);
+      if (bytes !== part.chunk) bytes.set(part.chunk, offset);
+      offset += part.chunk.length;
+      onProgress?.(offset, bytes.length);
+      if (!id) {
+        if (offset !== bytes.length || !part.revision) throw new Error('Incomplete PDF read');
+        return { bytes, revision: part.revision };
+      }
+    }
+  } catch (error) {
+    console.warn('Electron PDF read failed:', error);
+    return { bytes: null };
+  } finally {
+    if (id) await electron.closePdfRead?.(id).catch(() => {});
+  }
+}
+
+export async function nativeReadFile(path: string, maxBytes?: number): Promise<Uint8Array | null> {
   const electron = getElectronBridge();
   if (electron) {
     try {
-      const raw = await electron.readFile(path);
+      const raw = await electron.readFile(path, maxBytes);
       return toUint8Array(raw);
     } catch (e) {
       console.warn('Electron read failed:', e);
