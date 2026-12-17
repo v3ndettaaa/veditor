@@ -1,14 +1,14 @@
-/**
- * Bound sidebar work to separate visibility and prefetch windows.
- * Observe cards rather than their contents: content-visibility may skip
- * layout of the latter until a row is close to the viewport.
- */
+/** The two-column grid has fixed-size rows, even under content-visibility.
+ * Measure only on resize and keep a small window of pending cards. */
 export function watchSidebarThumbnails(
   root: HTMLElement,
   heavy: boolean,
   busy: () => boolean,
   fill: (card: HTMLElement, signal: AbortSignal, rendered: () => void) => Promise<boolean>
 ): () => void {
+  const cards = root.querySelectorAll<HTMLElement>('.thumbnail-card[data-page]');
+  if (!cards.length) return () => {};
+  const ready = new WeakSet<HTMLElement>();
   const visible = new Set<HTMLElement>();
   const nearby = new Set<HTMLElement>();
   // Let asynchronous JPEG encoding and decoding of a finished canvas
@@ -63,10 +63,7 @@ export function watchSidebarThumbnails(
       schedule();
     };
     try {
-      if (await fill(card, controller.signal, rendered)) {
-        viewport.unobserve(card);
-        lookahead.unobserve(card);
-      }
+      if (await fill(card, controller.signal, rendered)) ready.add(card);
     } catch (error) {
       if (!controller.signal.aborted) console.warn('Sidebar preview failed:', error);
     } finally {
@@ -80,27 +77,53 @@ export function watchSidebarThumbnails(
     }
   }
 
-  function observe(set: Set<HTMLElement>, margin: number) {
-    return new IntersectionObserver(entries => {
-      if (stopped) return;
-      for (const entry of entries) {
-        const card = entry.target as HTMLElement;
-        if (entry.isIntersecting) set.add(card);
-        else {
-          set.delete(card);
-          if (set === nearby) jobs.get(card)?.abort();
-        }
+  let origin = 0;
+  let stride = 0;
+  let height = 0;
+  let first = -1;
+  let end = -1;
+  function updateWindow(top: number) {
+    if (stopped || stride <= 0 || !height) return;
+    const startRow = Math.max(0, Math.floor((top - origin) / stride));
+    const endRow = Math.ceil((top - origin + height) / stride);
+    if (first === startRow && end === endRow) return;
+    first = startRow;
+    end = endRow;
+    const buffer = Math.ceil((heavy ? 420 : 840) / stride);
+    visible.clear();
+    nearby.clear();
+    const from = Math.max(0, first - buffer) * 2;
+    const to = Math.min(cards.length, (end + buffer) * 2);
+    for (let i = from; i < to; i++) {
+      const card = cards[i];
+      if (ready.has(card)) continue;
+      if (card.querySelector('img:not([data-stale])')) {
+        ready.add(card);
+        continue;
       }
-      schedule();
-    }, { root, rootMargin: `${margin}px 0px` });
+      const queue = i >= first * 2 && i < end * 2 ? visible : nearby;
+      queue.add(card);
+    }
+    for (const [card, job] of jobs) {
+      if (!visible.has(card) && !nearby.has(card)) job.abort();
+    }
   }
-  const viewport = observe(visible, 0);
-  const lookahead = observe(nearby, heavy ? 420 : 840);
-  for (const card of root.querySelectorAll<HTMLElement>('.thumbnail-card[data-page]')) {
-    if (card.querySelector('img:not([data-stale])')) continue;
-    viewport.observe(card);
-    lookahead.observe(card);
-  }
+
+  // Track the toolbar and selection bar too: they shift the grid's origin.
+  const resize = new ResizeObserver(() => {
+    if (stopped) return;
+    const rect = cards[0].getBoundingClientRect();
+    const top = root.scrollTop;
+    origin = rect.top - root.getBoundingClientRect().top + top;
+    stride = cards.length > 2 ? cards[2].getBoundingClientRect().top - rect.top : rect.height;
+    height = root.clientHeight;
+    first = -1;
+    updateWindow(top);
+    schedule();
+  });
+  resize.observe(root);
+  resize.observe(cards[0]);
+  for (const child of root.children) resize.observe(child);
 
   function onScroll() {
     const now = performance.now();
@@ -111,10 +134,13 @@ export function watchSidebarThumbnails(
     fast = Math.abs(top - lastTop) > 2 * elapsed;
     lastTop = top;
     lastTime = now;
+    updateWindow(top);
+    if (!settle) root.classList.add('is-scrolling');
     clearTimeout(settle);
     settle = window.setTimeout(() => {
       fast = false;
       settle = 0;
+      root.classList.remove('is-scrolling');
       schedule();
     }, 75);
     schedule();
@@ -122,8 +148,8 @@ export function watchSidebarThumbnails(
   root.addEventListener('scroll', onScroll, { passive: true });
   return () => {
     stopped = true;
-    viewport.disconnect();
-    lookahead.disconnect();
+    root.classList.remove('is-scrolling');
+    resize.disconnect();
     root.removeEventListener('scroll', onScroll);
     clearTimeout(settle);
     clearTimeout(retry);

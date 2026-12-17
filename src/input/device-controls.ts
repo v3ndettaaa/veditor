@@ -411,26 +411,21 @@ class DeviceControls {
       }
     }
     if (this.monitor || this.bindings.has('wheel:up') || this.bindings.has('wheel:down')) {
-      window.addEventListener(
-        'wheel',
-        (e) => {
-          if (
-            !e.deltaY ||
-            e.ctrlKey ||
-            e.metaKey ||
-            e.shiftKey ||
-            e.altKey ||
-            !(onCanvas(e) || (this.monitor && e.target instanceof Element && e.target.closest('.dc-stage')))
-          )
-            return;
-          const source = e.deltaY < 0 ? 'wheel:up' : 'wheel:down';
-          if (this.press(source)) {
-            consume(e);
-            this.gestures.up(source);
-          }
-        },
-        { ...opts, passive: false }
-      );
+      // Only device setup needs to capture outside the document and scratchpad.
+      const onWheel = (e: WheelEvent) => {
+        if (
+          !e.deltaY || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey ||
+          !(onCanvas(e) || (this.monitor && e.target instanceof Element && e.target.closest('.dc-stage')))
+        ) return;
+        const source = e.deltaY < 0 ? 'wheel:up' : 'wheel:down';
+        if (this.press(source)) {
+          consume(e);
+          this.gestures.up(source);
+        }
+      };
+      const wheelOptions = { ...opts, passive: false };
+      if (this.monitor) window.addEventListener('wheel', onWheel, wheelOptions);
+      else document.getElementById('app-viewport-container')?.addEventListener('wheel', onWheel, wheelOptions);
     }
   }
 }

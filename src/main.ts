@@ -4078,7 +4078,7 @@ class VeditorApp {
   private setupZoomAndNavigation() {
     // Wheel zoom: Ctrl + Wheel (or trackpad pinch to zoom). Feeds the lag-free
     // preview; the real zoom commits once the gesture pauses.
-    const handleDocumentWheel = (e: WheelEvent) => {
+    const processDocumentWheel = (e: WheelEvent): boolean => {
       // A missed touch release can leave a stale pan anchored at page one.
       // A new wheel sequence owns the viewport from its current offset.
       if (this._handPan?.isTouchPan) {
@@ -4088,11 +4088,10 @@ class VeditorApp {
       }
       this.cancelTouchKineticScroll();
       if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
         this._singlePageEdgeScroller.reset();
         const factor = computeWheelZoomFactor(e.deltaY, e.deltaMode);
         this.previewZoomBy(factor, { x: e.clientX, y: e.clientY });
-        return;
+        return true;
       }
       if (this._isZoomGestureActive) {
         this.commitZoomPreview();
@@ -4116,7 +4115,7 @@ class VeditorApp {
       ) {
         const targetEl = e.target instanceof Element ? e.target : null;
         if (targetEl?.closest('.modal-overlay, .sticky-note-editor, .inline-text-editor, textarea, select')) {
-          return;
+          return false;
         }
         const decision = this._singlePageEdgeScroller.evaluateWheel({
           now: performance.now(),
@@ -4129,36 +4128,48 @@ class VeditorApp {
           activePageIndex: store.activePageIndex,
           pageCount: doc.pageCount
         });
-        if (decision.action === 'swallow') {
-          e.preventDefault();
-        } else if (decision.action === 'flip' && typeof decision.targetPage === 'number') {
-          e.preventDefault();
+        if (decision.action === 'swallow') return true;
+        if (decision.action === 'flip' && typeof decision.targetPage === 'number') {
           window.dispatchEvent(new CustomEvent('veditor:cancel-kinetic-scroll'));
           viewportManager.scrollToPage(decision.targetPage, {
             behavior: 'auto',
             scrollToBottom: decision.direction === -1
           });
+          return true;
         }
       }
+      return false;
+    };
+    const handleDocumentWheel = (e: WheelEvent) => {
+      if (processDocumentWheel(e)) e.preventDefault();
     };
     this._scrollContainer.addEventListener('wheel', handleDocumentWheel, { passive: false });
-    // Tablet drivers can deliver wheel input to the window or floating
-    // controls after focus changes, before a mouse has moved over the page.
-    window.addEventListener('wheel', e => {
+
+    // A tablet can send wheel input to the window after focus changes. The
+    // page root never scrolls, so this fallback doesn't need to block native
+    // scrolling in unrelated descendants (especially the thumbnail sidebar).
+    const forwardWheel = (e: WheelEvent) => {
       if (!store.activeDocument || store.isDocSwitching || store.settingsModalOpen ||
-          e.defaultPrevented || !e.cancelable || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+          e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
           !e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-      const target = e.target;
-      if (target instanceof Element && target.closest('input,textarea,select,[contenteditable],.context-menu,.modal-overlay')) return;
-      if (target !== window && target !== document && target !== document.body && target !== document.documentElement &&
-          !(target instanceof Element && (target.id === 'app-viewport-container' ||
-            target.closest('#app-view-controls,#app-history-controls')))) return;
       if (document.querySelector('.modal-overlay,.latex-modal-backdrop')) return;
-      handleDocumentWheel(e);
-      if (e.defaultPrevented) return;
-      e.preventDefault();
+      if (e.currentTarget !== window && e.cancelable) e.preventDefault();
+      if (processDocumentWheel(e)) return;
       const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? this._scrollContainer.clientHeight : 1;
       this._scrollContainer.scrollBy({ top: e.deltaY * unit, behavior: 'instant' });
+    };
+    window.addEventListener('wheel', e => {
+      const target = e.target;
+      if (target === window || target === document || target === document.body || target === document.documentElement) {
+        forwardWheel(e);
+      }
+    }, { passive: true });
+    document.getElementById('app-viewport-container')?.addEventListener('wheel', e => {
+      const target = e.target;
+      if (!(target instanceof Element) || !e.cancelable ||
+          (target !== e.currentTarget && !target.closest('#app-view-controls,#app-history-controls')) ||
+          target.closest('input,textarea,select,[contenteditable],.context-menu,.modal-overlay')) return;
+      forwardWheel(e);
     }, { passive: false });
     document.getElementById('app-floating-toolbar')?.addEventListener('wheel', (event) => {
       if (store.activeDocument && !store.isDocSwitching) {

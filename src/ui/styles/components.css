@@ -7446,6 +7446,13 @@ body.theme-light .about-emblem {
 
 /* --------------------------------------------------------- Page thumbnails */
 
+/* An opaque scroll surface lets Chromium composite the sidebar independently. */
+.sidebar-content:has(> .thumbnail-list) {
+  background-color: var(--bg-surface);
+  overscroll-behavior-y: contain;
+  contain: layout paint;
+}
+
 /* Two columns keep long documents scannable without a wide sidebar. */
 .thumbnail-list {
   container-type: inline-size;
@@ -7478,7 +7485,8 @@ body.theme-light .about-emblem {
   box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-subtle);
 }
 
-.thumbnail-card:hover .thumbnail-frame {
+/* Keep cards clickable while the pointer crosses rows during momentum scrolling. */
+:where(.sidebar-content:not(.is-scrolling)) .thumbnail-card:hover .thumbnail-frame {
   transform: translateY(-1px);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28), 0 0 0 1.5px var(--border-strong);
 }
@@ -7583,12 +7591,12 @@ body.theme-light .about-emblem {
   transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 190ms var(--ease-spring-pop);
 }
 
-.thumbnail-card:hover .thumbnail-bookmark-btn,
+:where(.sidebar-content:not(.is-scrolling)) .thumbnail-card:hover .thumbnail-bookmark-btn,
 .thumbnail-bookmark-btn:focus-visible {
   opacity: 1;
 }
 
-.thumbnail-bookmark-btn:hover {
+:where(.sidebar-content:not(.is-scrolling)) .thumbnail-bookmark-btn:hover {
   background: rgba(15, 23, 42, 0.68);
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.38);
@@ -7685,7 +7693,7 @@ body.theme-light .about-emblem {
   transition: background-color 0.13s ease, color 0.13s ease;
 }
 
-.thumbnail-more-btn:hover,
+:where(.sidebar-content:not(.is-scrolling)) .thumbnail-more-btn:hover,
 .thumbnail-more-btn:focus-visible {
   background: var(--bg-surface-hover);
   color: var(--text-primary);

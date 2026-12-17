@@ -1698,7 +1698,8 @@ export class SidePanelsComponent {
         if (rot) img.style.transform = `rotate(${rot}deg)`;
         if (previous) previous.replaceWith(img);
         else {
-          img.className = 'thumb-img-enter';
+          // Avoid starting a separate opacity animation for every passing row.
+          if (!el.classList.contains('is-scrolling')) img.className = 'thumb-img-enter';
           frame.prepend(img);
         }
         frame.classList.remove('is-loading');

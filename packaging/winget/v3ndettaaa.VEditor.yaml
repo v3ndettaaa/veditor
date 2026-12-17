@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: v3ndettaaa.VEditor
-PackageVersion: 9.9.8
+PackageVersion: 9.9.9
 PackageLocale: en-US
 Publisher: v3ndettaaa
 PublisherUrl: https://github.com/v3ndettaaa
@@ -19,7 +19,7 @@ Tags:
 Installers:
   - Architecture: x64
     InstallerType: nullsoft
-    InstallerUrl: https://github.com/v3ndettaaa/veditor/releases/download/v9.9.8/veditor_9.9.8_x64-setup.exe
+    InstallerUrl: https://github.com/v3ndettaaa/veditor/releases/download/v9.9.9/veditor_9.9.9_x64-setup.exe
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: singleton
 ManifestVersion: 1.6.0

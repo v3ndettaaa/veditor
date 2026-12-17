@@ -235,3 +235,29 @@ it('routes native frame keys through discovered HID bindings and cancels holds o
   pad(0, false);
   expect(release).toHaveBeenCalledOnce();
 });
+
+it('captures assigned wheel actions in the viewport without blocking sidebar input', () => {
+  const win = new EventTarget();
+  const viewport = new EventTarget();
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('document', {
+    getElementById: (id: string) => id === 'app-viewport-container' ? viewport : null,
+    querySelector: () => null,
+  });
+  class Canvas {
+    closest(selector: string) {
+      return selector.includes('.pdf-page-container') ? this : null;
+    }
+  }
+  vi.stubGlobal('Element', Canvas);
+  const listen = vi.spyOn(win, 'addEventListener');
+  deviceControls.prefs.profiles[deviceControls.prefs.active.mouse].bindings.down = { tap: 'undo' };
+  vi.mocked(performAction).mockClear();
+  deviceControls.watch();
+  expect(listen.mock.calls.some(([type]) => type === 'wheel')).toBe(false);
+  const event = Object.assign(new Event('wheel', { cancelable: true }), { deltaY: 10 });
+  Object.defineProperty(event, 'target', { value: new Canvas() });
+  viewport.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(performAction).toHaveBeenCalledExactlyOnceWith('undo', false);
+});

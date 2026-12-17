@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [9.9.9]
+
+### English
+
+- Trackpad scrolling in the page sidebar stutters less, especially in long PDFs. Hover effects resume when scrolling stops.
+
+### فارسی
+
+- مکث‌های ریز هنگام پیمایش نوار کناری صفحات با ترک‌پد، به‌ویژه در فایل‌های طولانی، کمتر شده است. افکت‌های هاور بعد از توقف پیمایش برمی‌گردند.
+
 ## [9.9.8]
 
 ### English
