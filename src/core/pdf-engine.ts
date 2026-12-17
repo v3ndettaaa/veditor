@@ -5,6 +5,7 @@
 
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import { indexPdfForDisplay } from '../io/pdf-incremental';
 import { removeFormulaStreams } from './pdf-formula';
 import { importNativeAnnotations, stripImportedNativeAnnotations } from './native-annotations';
 import { Annotation, PageInfo, PDFBookmarkItem, PDFLinkItem, PenAnnotation, HighlighterAnnotation, StrokePoint, UserBookmarkItem } from './types';
@@ -200,17 +201,24 @@ export class MemoryPDFDataRangeTransport extends BasePDFDataRangeTransport {
   public rangeRequests = 0;
   public totalBytesServed = 0;
 
-  constructor(data: Uint8Array) {
-    super(data.byteLength, null);
+  constructor(data: Uint8Array, private delta?: Uint8Array) {
+    super(data.byteLength + (delta?.length ?? 0), null);
     this._data = data;
   }
 
   public requestDataRange(begin: number, end: number): void {
     if (!this._data) return;
-    const len = this._data.byteLength;
+    const len = this.length;
     const safeBegin = Math.max(0, Math.min(begin, len));
     const safeEnd = Math.max(safeBegin, Math.min(end, len));
-    const chunk = this._data.slice(safeBegin, safeEnd);
+    // PDF.js transfers each response to its worker. Never detach the master
+    // or delta buffers, including when a request straddles their boundary.
+    const split = this._data.length;
+    const chunk = new Uint8Array(safeEnd - safeBegin);
+    if (safeBegin < split) chunk.set(this._data.subarray(safeBegin, safeEnd));
+    if (this.delta && safeEnd > split) {
+      chunk.set(this.delta.subarray(Math.max(0, safeBegin - split), safeEnd - split), Math.max(0, split - safeBegin));
+    }
     this.rangeRequests++;
     this.totalBytesServed += chunk.byteLength;
     this.onDataRange(safeBegin, chunk);
@@ -218,6 +226,7 @@ export class MemoryPDFDataRangeTransport extends BasePDFDataRangeTransport {
 
   public abort(): void {
     this._data = null;
+    this.delta = undefined;
     super.abort();
   }
 }
@@ -226,9 +235,9 @@ export class MemoryPDFDataRangeTransport extends BasePDFDataRangeTransport {
 // intact. Fall back to a transferable copy for PDFs that reject range loading.
 async function openPdfSource(data: Uint8Array, options: ReturnType<typeof pdfResourceOptions> & {
   password?: string; verbosity: number;
-}) {
+}, delta?: Uint8Array) {
   if (data.byteLength > HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES && resolveBasePdfDataRangeTransport()) {
-    const range = new MemoryPDFDataRangeTransport(data);
+    const range = new MemoryPDFDataRangeTransport(data, delta);
     const task = pdfjsLib.getDocument({
       range, rangeChunkSize: RANGE_TRANSPORT_CHUNK_SIZE,
       disableAutoFetch: true, disableStream: true, ...options
@@ -242,7 +251,10 @@ async function openPdfSource(data: Uint8Array, options: ReturnType<typeof pdfRes
       console.warn('Range transport PDF load failed, falling back to full buffer:', error);
     }
   }
-  const task = pdfjsLib.getDocument({ data: data.slice(), ...options });
+  const copy = new Uint8Array(data.length + (delta?.length ?? 0));
+  copy.set(data);
+  if (delta) copy.set(delta, data.length);
+  const task = pdfjsLib.getDocument({ data: copy, ...options });
   try {
     return { doc: await task.promise, task };
   } catch (error) {
@@ -746,60 +758,67 @@ export class PDFEngine {
       this.trimInactiveSessionCaches(prev);
     }
 
-    // Strip native /Ink + VEditor annotations only when present so PDF.js does not
-    // bake them into the base raster underneath our editable vector strokes.
-    // Scan and parse read-only on `data` without cloning the whole buffer upfront;
-    // for heavy unstripped PDFs (>25 MiB) we stream byte ranges via
-    // MemoryPDFDataRangeTransport instead of transferring a full second copy to the worker.
+    // On large files read the page tree and annotation objects directly.
+    // An in-memory incremental update hides editable marks in the base raster.
     this._prefetchedPdfLibExtraction = null;
     let strippedRenderBytes: Uint8Array | null = null;
     const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
-    const scanKind = large ? 'none' : classifyPdfAnnotationScan(data);
-    const shouldParsePdfLib =
-      large
-        ? await scanLargePdf(data)
-        : scanKind === 'direct' ||
-          (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
-    if (large && !shouldParsePdfLib) this.cleanScans.add(data);
-    if (shouldParsePdfLib) {
+    let renderDelta: Uint8Array | undefined;
+    const prepare = async (indexed: Awaited<ReturnType<typeof indexPdfForDisplay>>): Promise<void> => {
+      const doc = indexed?.doc ?? await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
+      if (doc.isEncrypted) return;
+      const state = this.parseVEditorStateFromDoc(doc);
+      if (indexed && state.compositeAnnotations.some(item => item.annotation.type === 'latex')) {
+        // Formula visuals also require rewriting page content streams.
+        return prepare(null);
+      }
+      const importedNative = importNativeAnnotations(doc);
+      const inkPages: number[] = [];
+      let toolMap, metaMap;
+      let inkNames = new Map<string, string>();
       try {
-        const renderDocument = await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
-        if (!renderDocument.isEncrypted) {
-          const parsedState = this.parseVEditorStateFromDoc(renderDocument);
-          const importedNative = importNativeAnnotations(renderDocument);
-          let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
-          let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }> | undefined;
-          let inkNames: ReadonlyMap<string, string> = new Map();
-          const inkPages: number[] = [];
-          try {
-            toolMap = extractNativeInkToolMap(renderDocument);
-            metaMap = extractNativeInkMetaMap(renderDocument);
-            inkNames = inkNamesByReference(renderDocument);
-          } catch (_) {}
-          const inkStripped = stripNativeInkAnnotations(renderDocument, undefined, inkPages);
-          this._prefetchedPdfLibExtraction = {
-            bytesRef: data,
-            userBookmarks: parsedState.userBookmarks,
-            compositeAnnotations: parsedState.compositeAnnotations,
-            formValues: parsedState.formValues,
-            importedNative,
-            toolMap,
-            metaMap,
-            inkNames,
-            inkPages
-          };
-
-          const nativeStripped = stripImportedNativeAnnotations(renderDocument);
-          let formulasStripped = false;
-          for (const page of renderDocument.getPages()) {
-            if (removeFormulaStreams(renderDocument, page, true)) formulasStripped = true;
-          }
-          if (inkStripped || nativeStripped || formulasStripped) {
-            strippedRenderBytes = await renderDocument.save({ useObjectStreams: false });
-          }
+        toolMap = extractNativeInkToolMap(doc);
+        metaMap = extractNativeInkMetaMap(doc);
+        inkNames = inkNamesByReference(doc);
+      } catch { /* Malformed tool hints should not block ink import. */ }
+      const inkStripped = stripNativeInkAnnotations(doc, undefined, inkPages);
+      const nativeStripped = stripImportedNativeAnnotations(doc);
+      if (indexed) {
+        if (inkStripped || nativeStripped) renderDelta = indexed.renderDelta();
+      } else {
+        let formulasStripped = false;
+        for (const page of doc.getPages()) {
+          if (removeFormulaStreams(doc, page, true)) formulasStripped = true;
         }
-      } catch (e) {
-        console.warn('Could not strip native annotations for rendering:', e);
+        if (inkStripped || nativeStripped || formulasStripped) {
+          strippedRenderBytes = await doc.save({ useObjectStreams: false });
+        }
+      }
+      this._prefetchedPdfLibExtraction = {
+        bytesRef: data, ...state, importedNative, toolMap, metaMap, inkNames, inkPages
+      };
+    };
+
+    let prepared = false;
+    if (large) {
+      try {
+        const index = await indexPdfForDisplay(data);
+        if (index) {
+          await prepare(index);
+          prepared = true;
+        }
+      } catch {
+        // Malformed or unsupported indexes still get the original scan and parser.
+      }
+    }
+    if (!prepared) {
+      const scanKind = large ? 'none' : classifyPdfAnnotationScan(data);
+      const parse = large ? await scanLargePdf(data) : scanKind === 'direct' ||
+        (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
+      if (large && !parse) this.cleanScans.add(data);
+      if (parse) {
+        try { await prepare(null); }
+        catch (error) { console.warn('Could not strip native annotations for rendering:', error); }
       }
     }
 
@@ -820,8 +839,8 @@ export class PDFEngine {
     // Stripped bytes are disposable, so PDF.js can take ownership directly.
     const newPdfDoc = strippedRenderBytes
       ? await pdfjsLib.getDocument({ data: strippedRenderBytes, ...commonPdfOptions }).promise
-      : (await openPdfSource(data, commonPdfOptions)).doc;
-    if (strippedRenderBytes) {
+      : (await openPdfSource(data, commonPdfOptions, renderDelta)).doc;
+    if (strippedRenderBytes || renderDelta?.length) {
       this._strippedPdfDocs.add(newPdfDoc);
     }
     const newPageCache = new Map<number, pdfjsLib.PDFPageProxy>();

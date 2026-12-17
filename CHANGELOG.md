@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [9.9.5]
+
+### English
+
+- Large PDFs with handwritten notes can now open faster and use less memory.
+- Home generates sharper PDF previews in the background, pauses while you scroll, and cancels pending previews when you leave a folder.
+- Large libraries sync more smoothly and display folders and documents in batches.
+
+### فارسی
+
+- فایل‌های PDF بزرگ دارای دست‌نوشته در بسیاری از موارد سریع‌تر و با مصرف حافظهٔ کمتر باز می‌شوند.
+- صفحهٔ اصلی پیش‌نمایش‌های واضح‌تری در پس‌زمینه می‌سازد. هنگام پیمایش، ساخت پیش‌نمایش‌ها متوقف می‌شود و با خروج از پوشه، کارهای باقی‌مانده لغو می‌شوند.
+- همگام‌سازی کتابخانه‌های بزرگ روان‌تر شده و پوشه‌ها و سندها به‌تدریج نمایش داده می‌شوند.
+
 ## [9.9.4]
 
 ### English

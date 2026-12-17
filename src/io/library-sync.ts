@@ -16,11 +16,12 @@ import {
   updateRecentThumbnail,
   getStorageSafe
 } from './storage';
-import { renderPdfTemplateThumbnail } from './pdf-templates';
+import { renderLibraryPreview } from './library-preview';
+import { createSaveCheckpoint } from './save-scheduling';
 import { canonicalizeFilePath, extractNormalizedFilename, isPathInsideRoot } from '../utils/path';
 
 const LIBRARY_PATH_STORAGE_KEY = 'veditor_library_folder_path';
-export const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
+
 
 const FOLDER_PALETTE = [
   '#3b82f6', // blue
@@ -42,6 +43,8 @@ export function getStoredLibraryFolderPath(): string | null {
 }
 
 export async function setStoredLibraryFolderPath(path: string | null): Promise<boolean> {
+  stopBackgroundThumbnailQueue();
+  failedThumbnailPaths.clear();
   const storage = getStorageSafe();
   if (storage) {
     if (path) storage.setItem(LIBRARY_PATH_STORAGE_KEY, path);
@@ -64,14 +67,14 @@ interface VisibleThumbJob {
 let isSyncRunning = false;
 let activeSyncPromise: Promise<{ changed: boolean }> | null = null;
 let pendingResyncRequested = false;
-let stopThumbnailQueue = false;
+let activeCover: { job: VisibleThumbJob; controller: AbortController } | undefined;
 let isThumbnailQueueRunning = false;
 let isScrollPaused = false;
 const failedThumbnailPaths = new Set<string>();
 const visibleThumbQueue = new Map<string, VisibleThumbJob>();
 
 export function stopBackgroundThumbnailQueue(): void {
-  stopThumbnailQueue = true;
+  activeCover?.controller.abort();
   visibleThumbQueue.clear();
 }
 
@@ -81,6 +84,10 @@ export function isLibrarySyncRunning(): boolean {
 
 export function setThumbnailScrollPaused(paused: boolean): void {
   isScrollPaused = paused;
+  if (paused && activeCover && !activeCover.controller.signal.aborted) {
+    visibleThumbQueue.set(activeCover.job.docId, activeCover.job);
+    activeCover.controller.abort();
+  }
   if (!paused && visibleThumbQueue.size > 0 && !isThumbnailQueueRunning) {
     void drainVisibleThumbnailQueue();
   }
@@ -93,8 +100,7 @@ export function enqueueVisibleThumbnail(
 ): void {
   if (!docId || !filePath || failedThumbnailPaths.has(filePath)) return;
   if (store.activeDocument !== null) return;
-  // Re-insert so most recently visible items sit at the tail (LIFO priority).
-  visibleThumbQueue.delete(docId);
+  if (activeCover?.job.docId === docId && !activeCover.controller.signal.aborted) return;
   visibleThumbQueue.set(docId, { docId, filePath, onReady });
   if (!isThumbnailQueueRunning && !isScrollPaused) {
     void drainVisibleThumbnailQueue();
@@ -102,6 +108,7 @@ export function enqueueVisibleThumbnail(
 }
 
 export function dequeueHiddenThumbnail(docId: string): void {
+  if (activeCover?.job.docId === docId) activeCover.controller.abort();
   visibleThumbQueue.delete(docId);
 }
 
@@ -120,73 +127,41 @@ function yieldFrameAndIdle(delayMs: number): Promise<void> {
   });
 }
 
-/**
- * Viewport-first serial thumbnail worker:
- * Decodes strictly 1 visible book cover at a time (most recently visible first),
- * pauses while the user is actively scrolling, stops when a PDF opens, and
- * skips oversized/broken files so large libraries stay 100% responsive.
- */
+// Keep queued jobs cancelable until the idle callback actually runs. A new
+// shelf may enqueue work while the previous cover is still shutting down.
 async function drainVisibleThumbnailQueue(): Promise<void> {
-  if (isThumbnailQueueRunning) return;
-  if (store.activeDocument !== null) return;
-
-  stopThumbnailQueue = false;
+  if (isThumbnailQueueRunning || isScrollPaused) return;
   isThumbnailQueueRunning = true;
-
   try {
-    while (visibleThumbQueue.size > 0) {
-      if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) {
-        if (!getStoredLibraryFolderPath()) stopBackgroundThumbnailQueue();
+    while (visibleThumbQueue.size && !isScrollPaused) {
+      await yieldFrameAndIdle(0);
+      if (isScrollPaused) break;
+      if (store.activeDocument || !getStoredLibraryFolderPath()) {
+        stopBackgroundThumbnailQueue();
         break;
       }
-
-      while (isScrollPaused && !stopThumbnailQueue && store.activeDocument === null && getStoredLibraryFolderPath()) {
-        await new Promise(r => setTimeout(r, 90));
-      }
-      if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) {
-        if (!getStoredLibraryFolderPath()) stopBackgroundThumbnailQueue();
-        break;
-      }
-
-      // Pop the most recently intersected card (tail of insertion-ordered Map).
-      let nextJob: VisibleThumbJob | undefined;
-      for (const job of visibleThumbQueue.values()) {
-        nextJob = job;
-      }
-      if (!nextJob) break;
-      visibleThumbQueue.delete(nextJob.docId);
-
-      if (failedThumbnailPaths.has(nextJob.filePath)) continue;
-
-      await yieldFrameAndIdle(40);
-      if (stopThumbnailQueue || store.activeDocument !== null || isScrollPaused) {
-        if (isScrollPaused && !stopThumbnailQueue && store.activeDocument === null) {
-          visibleThumbQueue.set(nextJob.docId, nextJob);
-          continue;
-        }
-        break;
-      }
-
+      const job = visibleThumbQueue.values().next().value;
+      if (!job) break;
+      visibleThumbQueue.delete(job.docId);
+      const controller = new AbortController();
+      const { signal } = controller;
+      activeCover = { job, controller };
       try {
-        const bytes = await nativeReadFile(nextJob.filePath, MAX_THUMBNAIL_BYTES);
-        if (stopThumbnailQueue || store.activeDocument !== null || !getStoredLibraryFolderPath()) break;
-
-        if (!bytes || bytes.byteLength === 0 || bytes.byteLength > MAX_THUMBNAIL_BYTES) {
-          failedThumbnailPaths.add(nextJob.filePath);
+        const thumb = await renderLibraryPreview(job.filePath, signal);
+        if (signal.aborted || store.activeDocument) continue;
+        if (!thumb) {
+          failedThumbnailPaths.add(job.filePath);
           continue;
         }
-
-        const thumb = await renderPdfTemplateThumbnail(bytes, 200, {
-          quality: 0.78,
-          skipClone: true
-        });
-        if (thumb && !stopThumbnailQueue) {
-          await updateRecentThumbnail(nextJob.docId, thumb);
-          nextJob.onReady(nextJob.docId, thumb);
-        }
+        await updateRecentThumbnail(job.docId, thumb);
+        if (!signal.aborted && !store.activeDocument) job.onReady(job.docId, thumb);
       } catch (err) {
-        failedThumbnailPaths.add(nextJob.filePath);
-        console.warn('Could not generate cover thumbnail for:', nextJob.filePath, err);
+        if (!signal.aborted) {
+          failedThumbnailPaths.add(job.filePath);
+          console.warn('Could not generate cover thumbnail:', job.filePath, err);
+        }
+      } finally {
+        activeCover = undefined;
       }
     }
   } finally {
@@ -271,6 +246,11 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
       }
 
       const updatedFolders: PDFFolder[] = [...existingFolders];
+      const siblingCounts = new Map<string | null, number>();
+      function adjustSiblings(parent: string | null, delta: number) {
+        siblingCounts.set(parent, (siblingCounts.get(parent) ?? 0) + delta);
+      }
+      for (const folder of existingFolders) adjustSiblings(folder.parentId ?? null, 1);
       for (const d of mergedDirtyDocs) {
         dirtyDocsMap.set(d.id, d);
       }
@@ -284,7 +264,10 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
       const unmatchedDiskPdfs: ScannedPdfEntry[] = [];
       const seenCanonicalPaths = new Set<string>();
 
-      const processNode = (node: FileNode, parentFolderId: string | null) => {
+      const checkpoint = createSaveCheckpoint();
+      let visited = 0;
+      const processNode = async (node: FileNode, parentFolderId: string | null): Promise<void> => {
+        if (++visited % 128 === 0) await checkpoint();
         if (node.isDirectory) {
           const folderKey = canonicalizeFilePath(node.path);
           let folder = folderKey ? folderMapByPath.get(folderKey) : undefined;
@@ -297,9 +280,10 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
               icon: 'folder',
               createdAt: Date.now(),
               parentId: parentFolderId,
-              order: updatedFolders.filter(f => f.parentId === parentFolderId).length,
+              order: siblingCounts.get(parentFolderId) ?? 0,
               path: node.path
             };
+            adjustSiblings(parentFolderId, 1);
             updatedFolders.push(folder);
             if (folderKey) folderMapByPath.set(folderKey, folder);
             foldersChanged = true;
@@ -309,6 +293,8 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
               foldersChanged = true;
             }
             if (folder.parentId !== parentFolderId) {
+              adjustSiblings(folder.parentId ?? null, -1);
+              adjustSiblings(parentFolderId, 1);
               folder.parentId = parentFolderId;
               foldersChanged = true;
             }
@@ -320,7 +306,7 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 
           if (node.children && folder) {
             for (const child of node.children) {
-              processNode(child, folder.id);
+              await processNode(child, folder.id);
             }
           }
         } else if (node.name.toLowerCase().endsWith('.pdf')) {
@@ -359,56 +345,49 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
 
       // Add the selected library root folder itself as a Category folder,
       // with all its subfolders and PDFs nested inside it.
-      processNode(tree, null);
+      await processNode(tree, null);
 
       // Reconcile moved or renamed PDFs within the library root so moving/renaming
       // preserves existing annotations and never spawns duplicate notebook cards.
       if (unmatchedDiskPdfs.length > 0) {
-        const missingExistingDocs: Array<{ key: string; doc: RecentDocItem }> = [];
-        for (const [canonKey, doc] of docMapByPath.entries()) {
-          if (!seenCanonicalPaths.has(canonKey) && isPathInsideRoot(doc.filePath, rootPath) && !doc.trashedAt) {
-            missingExistingDocs.push({ key: canonKey, doc });
+        type Missing = { key: string; doc: RecentDocItem };
+        const missingByName = new Map<string, Set<Missing>>();
+        const missingBySize = new Map<number, Set<Missing>>();
+        for (const [key, doc] of docMapByPath) {
+          if (seenCanonicalPaths.has(key) || !isPathInsideRoot(doc.filePath, rootPath) || doc.trashedAt) continue;
+          const item = { key, doc };
+          const name = extractNormalizedFilename(doc.filePath || '');
+          const names = missingByName.get(name) ?? new Set<Missing>();
+          missingByName.set(name, names.add(item));
+          if (doc.fileSize) {
+            const sizes = missingBySize.get(doc.fileSize) ?? new Set<Missing>();
+            missingBySize.set(doc.fileSize, sizes.add(item));
           }
         }
 
-        const matchedOldKeys = new Set<string>();
         const pathUpdates: Array<Promise<void>> = [];
-
-        const diskByFilename = new Map<string, ScannedPdfEntry[]>();
-        for (const entry of unmatchedDiskPdfs) {
-          const fname = extractNormalizedFilename(entry.node.path);
-          const arr = diskByFilename.get(fname) ?? [];
-          arr.push(entry);
-          diskByFilename.set(fname, arr);
+        const diskNames = new Map<string, number>();
+        const diskSizes = new Map<number, number>();
+        for (const { node } of unmatchedDiskPdfs) {
+          const name = extractNormalizedFilename(node.path);
+          diskNames.set(name, (diskNames.get(name) ?? 0) + 1);
+          if (node.size) diskSizes.set(node.size, (diskSizes.get(node.size) ?? 0) + 1);
         }
 
         for (const entry of unmatchedDiskPdfs) {
+          if (++visited % 128 === 0) await checkpoint();
           const entryFileName = extractNormalizedFilename(entry.node.path);
           const entrySize = entry.node.size;
 
-          let candidateMatch: { key: string; doc: RecentDocItem } | undefined;
-
-          // 1. Unique normalized filename (+ optional size match) -> likely moved to another subfolder
-          const missingWithSameName = missingExistingDocs.filter(
-            (m) => !matchedOldKeys.has(m.key) && extractNormalizedFilename(m.doc.filePath || '') === entryFileName
-          );
-          if (
-            missingWithSameName.length === 1 &&
-            (diskByFilename.get(entryFileName)?.length ?? 0) === 1 &&
-            (!entrySize || !missingWithSameName[0].doc.fileSize || missingWithSameName[0].doc.fileSize === entrySize)
-          ) {
-            candidateMatch = missingWithSameName[0];
+          let candidateMatch: Missing | undefined;
+          const names = missingByName.get(entryFileName);
+          if (names?.size === 1 && diskNames.get(entryFileName) === 1) {
+            const match = names.values().next().value!;
+            if (!entrySize || !match.doc.fileSize || match.doc.fileSize === entrySize) candidateMatch = match;
           }
-
-          // 2. Exact unique byte size match inside library -> likely renamed file
-          if (!candidateMatch && typeof entrySize === 'number' && entrySize > 0) {
-            const diskSameSizeCount = unmatchedDiskPdfs.filter((u) => u.node.size === entrySize).length;
-            const missingSameSize = missingExistingDocs.filter(
-              (m) => !matchedOldKeys.has(m.key) && m.doc.fileSize === entrySize
-            );
-            if (diskSameSizeCount === 1 && missingSameSize.length === 1) {
-              candidateMatch = missingSameSize[0];
-            }
+          if (!candidateMatch && entrySize && entrySize > 0 && diskSizes.get(entrySize) === 1) {
+            const sizes = missingBySize.get(entrySize);
+            if (sizes?.size === 1) candidateMatch = sizes.values().next().value;
           }
 
           // A filename or byte count alone cannot identify an annotated PDF.
@@ -421,8 +400,9 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
             if (!bytes || await pdfRevision(bytes) !== previous) candidateMatch = undefined;
           }
           if (candidateMatch) {
-            matchedOldKeys.add(candidateMatch.key);
             const movedDoc = candidateMatch.doc;
+            missingByName.get(extractNormalizedFilename(movedDoc.filePath || ''))?.delete(candidateMatch);
+            if (movedDoc.fileSize) missingBySize.get(movedDoc.fileSize)?.delete(candidateMatch);
             docMapByPath.delete(candidateMatch.key);
             movedDoc.filePath = entry.node.path;
             movedDoc.folderId = entry.parentFolderId;
@@ -465,7 +445,11 @@ export async function syncLibraryFolder(options?: SyncOptions): Promise<{ change
       }
       const dirtyDocs = Array.from(dirtyDocsMap.values());
       if (dirtyDocs.length > 0) {
-        await saveRecentDocumentsBatch(dirtyDocs);
+        // Yield between transactions without leaving a live IDB transaction idle.
+        for (let start = 0; start < dirtyDocs.length; start += 256) {
+          await saveRecentDocumentsBatch(dirtyDocs.slice(start, start + 256));
+          await checkpoint();
+        }
       }
 
       const changed = foldersChanged || dirtyDocs.length > 0 || duplicateIdsToDelete.length > 0;

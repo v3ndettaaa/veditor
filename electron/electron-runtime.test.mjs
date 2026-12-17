@@ -803,3 +803,21 @@ test('native PDF reader bounds IPC payloads and hashes the exact file, including
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('preview reads are bounded, clamp at EOF and reject changes between ranges', async () => {
+  const { readPreviewRange } = require('./pdf-reader.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-preview-'));
+  const file = path.join(tmp, 'preview.pdf');
+  try {
+    fs.writeFileSync(file, '0123456789');
+    const start = await readPreviewRange(file, 0, 3);
+    assert.equal(start.size, 10);
+    const end = await readPreviewRange(file, 8, 32, start.mtimeMs);
+    assert.equal(Buffer.from(end.bytes).toString(), '89');
+    await assert.rejects(readPreviewRange(file, -1, 1), /Invalid/);
+    await assert.rejects(readPreviewRange(file, 0, 1024 * 1024), /Invalid/);
+    await assert.rejects(readPreviewRange(file, 0, 1, start.mtimeMs + 5), /changed/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

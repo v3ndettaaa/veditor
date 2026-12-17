@@ -41,6 +41,8 @@ export interface ElectronBridge {
   setDefaultPdfOpener?(): Promise<DefaultPdfOpenerResult>;
   isTilingWM?(): Promise<boolean>;
   openPdfDialog(): Promise<{ path: string } | null>;
+  readPreviewRange?(path: string, offset: number, length: number, mtimeMs?: number):
+    Promise<{ bytes: Uint8Array; size: number; mtimeMs: number }>;
   readPdfChunk?(path: string, id?: string): Promise<{
     size: number; chunk: Uint8Array; id?: string; revision?: string;
   }>;

@@ -61,3 +61,31 @@ function createPdfReader() {
 }
 
 module.exports = { createPdfReader };
+
+// Stateless, bounded reads for cover previews. No descriptor survives a
+// canceled job. Reject changes between requests instead of mixing revisions.
+async function readPreviewRange(path, offset, length, expectedMtime) {
+  if (typeof path !== 'string' || !Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isSafeInteger(length) || length < 1 || length > 512 * 1024) {
+    throw new Error('Invalid preview range');
+  }
+  const file = await open(path, 'r');
+  try {
+    const { size, mtimeMs } = await file.stat();
+    if (!size || offset >= size || (expectedMtime !== undefined && mtimeMs !== expectedMtime)) {
+      throw new Error('Preview source unavailable or changed');
+    }
+    const bytes = new Uint8Array(Math.min(size - offset, length));
+    let filled = 0;
+    while (filled < bytes.length) {
+      const { bytesRead } = await file.read(bytes, filled, bytes.length - filled, offset + filled);
+      if (!bytesRead) throw new Error('Incomplete preview read');
+      filled += bytesRead;
+    }
+    return { bytes, size, mtimeMs };
+  } finally {
+    await file.close();
+  }
+}
+
+module.exports.readPreviewRange = readPreviewRange;

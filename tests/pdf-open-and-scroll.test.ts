@@ -312,3 +312,56 @@ it('keeps a disk-backed card when a session cannot be persisted and reports the 
     warn.mockRestore();
   }
 });
+
+it.each([true, false])('uses an in-memory display delta without rewriting a large PDF (object streams %s)', async useObjectStreams => {
+  const { PDFName, PDFString } = await import('pdf-lib');
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage();
+  page.drawText('Original page content');
+  const ink = pdf.context.register(pdf.context.obj({
+    Type: 'Annot', Subtype: 'Ink', NM: PDFString.of('ink-1'),
+    InkList: [[10, 12, 24, 26]], Rect: [0, 0, 40, 40],
+  }));
+  const link = pdf.context.register(pdf.context.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [12, 15, 20, 25],
+    A: { S: 'URI', URI: PDFString.of('https://example.org') }
+  }));
+  page.node.set(PDFName.of('Annots'), pdf.context.register(pdf.context.obj([ink, link])));
+  pdf.catalog.set(PDFName.of('VEditorState'), PDFString.of(JSON.stringify({
+    userBookmarks: [{ id: 'mark', title: 'First', pageIndex: 0 }]
+  })));
+  pdf.context.register(pdf.context.stream(new Uint8Array(41 * 1024 * 1024)));
+  const data = await pdf.save({ useObjectStreams });
+  const original = await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>);
+  const load = vi.spyOn(PDFDocument, 'load');
+  const save = vi.spyOn(PDFDocument.prototype, 'save');
+  const engine = new PDFEngine();
+  try {
+    await engine.loadFromBytes(data, 'indexed');
+    const annotations = await engine.extractNativeAnnotations(data, undefined, true);
+    expect(load).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(annotations).toMatchObject([{ pageIndex: 0, annotation: { id: 'ink-1' } }]);
+    expect(engine.getLastExtractedUserBookmarks()[0].id).toBe('mark');
+    const displayed = await engine['_pdfDoc']!.getPage(1);
+    expect((await displayed.getAnnotations()).map(a => a.subtype)).toEqual(['Link']);
+    expect((await displayed.getTextContent()).items).toMatchObject([{ str: 'Original page content' }]);
+    expect(await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>)).toEqual(original);
+  } finally {
+    engine.destroy();
+    load.mockRestore();
+    save.mockRestore();
+  }
+});
+
+it('returns exact bytes for worker requests across the display delta boundary', () => {
+  const original = new Uint8Array([1, 2, 3]);
+  const delta = new Uint8Array([4, 5]);
+  const range = new MemoryPDFDataRangeTransport(original, delta);
+  const received: number[][] = [];
+  range.onDataRange = (_, bytes) => received.push(Array.from(bytes!));
+  range.requestDataRange(1, 4);
+  range.requestDataRange(3, 7);
+  range.requestDataRange(0, 2);
+  expect(received).toEqual([[2, 3, 4], [4, 5], [1, 2]]);
+});

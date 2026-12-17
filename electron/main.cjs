@@ -473,7 +473,10 @@ function registerIpcHandlers() {
     return { path: result.filePaths[0] };
   });
 
-  const pdfReader = require('./pdf-reader.cjs').createPdfReader();
+  const { createPdfReader, readPreviewRange } = require('./pdf-reader.cjs');
+  const pdfReader = createPdfReader();
+  ipcMain.handle('fs:preview-range', (_event, path, offset, length, mtime) =>
+    readPreviewRange(path, offset, length, mtime));
   ipcMain.handle('fs:read-pdf', (_event, path, id) => pdfReader.read(path, id));
   ipcMain.handle('fs:close-pdf', (_event, id) => pdfReader.close(id));
 

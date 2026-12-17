@@ -35,7 +35,6 @@ import {
   initLibraryWatcherAutoSync,
   stopBackgroundThumbnailQueue,
   enqueueVisibleThumbnail,
-  MAX_THUMBNAIL_BYTES,
   dequeueHiddenThumbnail,
   setThumbnailScrollPaused
 } from '../../io/library-sync';
@@ -58,7 +57,8 @@ import { t, tr } from '../i18n';
 import { resolveEffectiveTheme } from '../theme';
 import { isFullscreen } from '../fullscreen';
 import { showToast } from './toast';
-import { isDesktop } from '../../core/platform';
+import { getElectronBridge, isDesktop } from '../../core/platform';
+import { MAX_THUMBNAIL_BYTES } from '../../io/library-preview';
 import { openContextMenu, type MenuEntry } from './context-menu';
 import {
   ShelfView,
@@ -72,7 +72,7 @@ import {
   isExternalFileDragTypes,
   isPdfFileNameOrType,
   computeShelfCounts,
-  computeRecursiveFolderCount,
+  folderStatistics,
   filterAndSortShelfDocs,
   filterVisibleFolders,
   resolveTargetFolderId,
@@ -476,6 +476,7 @@ export class LandingPageComponent {
     if (!dynamicEl) return;
 
     const counts = computeShelfCounts(this._recentDocs, this._folders);
+    const stats = folderStatistics(this._folders, counts.byFolder);
 
     const tiles: Array<{ id: ShelfView; label: string; icon: string; count: number; tone: string }> = [
       { id: 'home', label: tr('Home', 'خانه'), icon: 'home', count: counts.home, tone: 'home' },
@@ -544,7 +545,7 @@ export class LandingPageComponent {
           ${treeNodes.map(node => {
             const { folder, depth, hasChildren, isCollapsed } = node;
             const active = this._activeView === folder.id;
-            const totalCount = computeRecursiveFolderCount(folder.id, this._folders, counts.byFolder);
+            const totalCount = stats.totals.get(folder.id) ?? 0;
             const cappedDepth = Math.min(depth, 4);
             return `
               <div
@@ -1818,6 +1819,7 @@ export class LandingPageComponent {
     this._renderChunkObserver = null;
 
     const counts = computeShelfCounts(this._recentDocs, this._folders);
+    const stats = folderStatistics(this._folders, counts.byFolder);
     const docs = filterAndSortShelfDocs(
       this._recentDocs,
       this._folders,
@@ -1843,74 +1845,65 @@ export class LandingPageComponent {
       `
       : this.renderQuickActionsStrip();
 
-    const DOC_RENDER_BATCH_SIZE = 48;
-    const initialDocs = docs.length > DOC_RENDER_BATCH_SIZE ? docs.slice(0, DOC_RENDER_BATCH_SIZE) : docs;
-    let renderedDocCount = initialDocs.length;
-
-    let contentHtml = '';
-    const hasFolders = visibleFolders.length > 0;
-    const hasDocs = docs.length > 0;
-
-    if (!hasFolders && !hasDocs) {
-      contentHtml = this.renderEmptyState();
-    } else if (this._viewMode === 'list') {
-      const folderRows = visibleFolders.map(folder => {
-        const count = computeRecursiveFolderCount(folder.id, this._folders, counts.byFolder);
-        const childFolderCount = this._folders.filter(f => f.parentId === folder.id).length;
-        const metaParts: string[] = [tr('Category', 'دسته‌بندی')];
-        if (childFolderCount > 0) {
-          metaParts.push(tr(`${childFolderCount} ${childFolderCount === 1 ? 'folder' : 'folders'}`, `${childFolderCount} پوشه`));
-        }
-        metaParts.push(count === 0 ? tr('Empty', 'خالی') : tr(`${count} ${count === 1 ? 'item' : 'items'}`, `${count} مورد`));
-        return `
-          <div class="shelf-list-row is-folder-row" data-open-folder="${escapeHtml(folder.id)}" draggable="true" role="listitem">
-            <div class="shelf-list-folder-badge" style="--folder-color:${escapeHtml(folder.color)};">
-              ${getIconSvg(folder.icon || 'folder', 18, 1.75)}
-            </div>
-            <div class="shelf-list-main">
-              <div class="shelf-list-title" dir="auto">${escapeHtml(folder.name)}</div>
-              <div class="shelf-list-meta tabular-nums">
-                ${metaParts.join(' &middot; ')}
-              </div>
-            </div>
-            <div class="shelf-list-actions">
-              <button
-                type="button"
-                class="shelf-icon-btn is-sm"
-                data-folder-menu="${escapeHtml(folder.id)}"
-                aria-label="${escapeHtml(tr(`Options for ${folder.name}`, `گزینه‌های ${folder.name}`))}"
-              >
-                ${getIconSvg('moreHorizontal', 16)}
-              </button>
+    const totalItems = visibleFolders.length + docs.length;
+    const batchSize = typeof IntersectionObserver === 'undefined' ? totalItems : 48;
+    let rendered = 0;
+    const renderFolderRow = (folder: PDFFolder) => {
+      const count = stats.totals.get(folder.id) ?? 0;
+      const childFolderCount = stats.children.get(folder.id) ?? 0;
+      const metaParts: string[] = [tr('Category', 'دسته‌بندی')];
+      if (childFolderCount > 0) {
+        metaParts.push(tr(`${childFolderCount} ${childFolderCount === 1 ? 'folder' : 'folders'}`, `${childFolderCount} پوشه`));
+      }
+      metaParts.push(count === 0 ? tr('Empty', 'خالی') : tr(`${count} ${count === 1 ? 'item' : 'items'}`, `${count} مورد`));
+      return `
+        <div class="shelf-list-row is-folder-row" data-open-folder="${escapeHtml(folder.id)}" draggable="true" role="listitem">
+          <div class="shelf-list-folder-badge" style="--folder-color:${escapeHtml(folder.color)};">
+            ${getIconSvg(folder.icon || 'folder', 18, 1.75)}
+          </div>
+          <div class="shelf-list-main">
+            <div class="shelf-list-title" dir="auto">${escapeHtml(folder.name)}</div>
+            <div class="shelf-list-meta tabular-nums">
+              ${metaParts.join(' &middot; ')}
             </div>
           </div>
-        `;
-      }).join('');
-
-      contentHtml = `
-        <div class="shelf-list" role="list">
-          ${folderRows}
-          ${initialDocs.map(doc => this.renderDocumentListRow(doc)).join('')}
+          <div class="shelf-list-actions">
+            <button
+              type="button"
+              class="shelf-icon-btn is-sm"
+              data-folder-menu="${escapeHtml(folder.id)}"
+              aria-label="${escapeHtml(tr(`Options for ${folder.name}`, `گزینه‌های ${folder.name}`))}"
+            >
+              ${getIconSvg('moreHorizontal', 16)}
+            </button>
+          </div>
         </div>
-        ${docs.length > renderedDocCount ? '<div class="shelf-load-sentinel" aria-hidden="true"></div>' : ''}
       `;
-    } else {
-      const folderCards = visibleFolders.map((folder, idx) => {
-        const totalCount = computeRecursiveFolderCount(folder.id, this._folders, counts.byFolder);
-        const childFolderCount = this._folders.filter(f => f.parentId === folder.id).length;
-        return this.renderFolderCard(folder, totalCount, childFolderCount, idx);
-      }).join('');
-      const docCards = initialDocs.map((doc, idx) =>
-        this.renderDocumentCard(doc, visibleFolders.length + idx)
-      ).join('');
+    };
+    // Bound DOM creation for folder-heavy libraries as well as PDF lists.
+    const nextBatch = () => {
+      const end = Math.min(totalItems, rendered + batchSize);
+      const html: string[] = [];
+      for (; rendered < end; rendered++) {
+        if (rendered < visibleFolders.length) {
+          const folder = visibleFolders[rendered];
+          html.push(this._viewMode === 'list'
+            ? renderFolderRow(folder)
+            : this.renderFolderCard(folder, stats.totals.get(folder.id) ?? 0, stats.children.get(folder.id) ?? 0, rendered));
+        } else {
+          const doc = docs[rendered - visibleFolders.length];
+          html.push(this._viewMode === 'list' ? this.renderDocumentListRow(doc) : this.renderDocumentCard(doc, rendered));
+        }
+      }
+      return html.join('');
+    };
 
-      contentHtml = `
-        <div class="shelf-grid">
-          ${folderCards}
-          ${docCards}
+    const contentHtml = !totalItems ? this.renderEmptyState() : `
+        <div ${this._viewMode === 'list' ? 'class="shelf-list" role="list"' : 'class="shelf-grid"'}>
+          ${nextBatch()}
         </div>
-        ${docs.length > renderedDocCount ? '<div class="shelf-load-sentinel" aria-hidden="true"></div>' : ''}
-        ${!hasDocs && hasFolders && !this._searchQuery.trim() ? `
+        ${rendered < totalItems ? '<div class="shelf-load-sentinel" aria-hidden="true"></div>' : ''}
+        ${this._viewMode === 'grid' && !docs.length && visibleFolders.length && !this._searchQuery.trim() ? `
           <div class="shelf-subtle-footer-hint">
             <span>${tr('Drop a PDF anywhere on the shelf, or', 'فایل PDF را اینجا رها کنید، یا')}</span>
             <button type="button" class="shelf-text-link-btn" id="empty-sample-pdf-btn">
@@ -1919,7 +1912,6 @@ export class LandingPageComponent {
           </div>
         ` : ''}
       `;
-    }
 
     const showRecent = this._activeView === 'home' && !this._searchQuery.trim();
     const recent = showRecent ? recentOpens(this._recentDocs) : [];
@@ -2045,7 +2037,7 @@ export class LandingPageComponent {
     this.bindStageBodyEvents(bodyEl);
     this.observeVisibleThumbnails(bodyEl);
 
-    if (docs.length > renderedDocCount) {
+    if (rendered < totalItems) {
       const listOrGridEl = bodyEl.querySelector<HTMLElement>('.shelf-grid, .shelf-list');
       const sentinelEl = bodyEl.querySelector<HTMLElement>('.shelf-load-sentinel');
       const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
@@ -2056,22 +2048,9 @@ export class LandingPageComponent {
             this._renderChunkObserver = null;
             return;
           }
-          const nextBatch = docs.slice(renderedDocCount, renderedDocCount + DOC_RENDER_BATCH_SIZE);
-          if (nextBatch.length === 0) {
-            sentinelEl.remove();
-            this._renderChunkObserver?.disconnect();
-            this._renderChunkObserver = null;
-            return;
-          }
-          const startIdx = visibleFolders.length + renderedDocCount;
-          renderedDocCount += nextBatch.length;
-
           const tempContainer = document.createElement('div');
-          tempContainer.innerHTML = this._viewMode === 'list'
-            ? nextBatch.map(doc => this.renderDocumentListRow(doc)).join('')
-            : nextBatch.map((doc, i) => this.renderDocumentCard(doc, startIdx + i)).join('');
-
-          this.bindDocItemsEvents(tempContainer);
+          tempContainer.innerHTML = nextBatch();
+          this.bindShelfItems(tempContainer);
           this.observeThumbnailElements(tempContainer);
 
           const frag = document.createDocumentFragment();
@@ -2080,7 +2059,7 @@ export class LandingPageComponent {
           }
           listOrGridEl.appendChild(frag);
 
-          if (renderedDocCount >= docs.length) {
+          if (rendered >= totalItems) {
             sentinelEl.remove();
             this._renderChunkObserver?.disconnect();
             this._renderChunkObserver = null;
@@ -2088,7 +2067,8 @@ export class LandingPageComponent {
         };
 
         this._renderChunkObserver = new IntersectionObserver(
-          (entries) => {
+          (entries, observer) => {
+            if (observer !== this._renderChunkObserver) return;
             for (const entry of entries) {
               if (entry.isIntersecting) {
                 appendNextBatch();
@@ -2108,23 +2088,27 @@ export class LandingPageComponent {
   }
 
   private observeVisibleThumbnails(bodyEl: HTMLElement): void {
+    stopBackgroundThumbnailQueue();
     this._thumbObserver?.disconnect();
     this._thumbObserver = null;
     this._thumbDocById.clear();
     if (typeof IntersectionObserver === 'undefined' || !isDesktop()) return;
 
     const scrollEl = this._container.querySelector<HTMLElement>('#shelf-scroll');
+    const supportsRanges = Boolean(getElectronBridge()?.readPreviewRange);
     for (const d of this._recentDocs) {
-      if (d.filePath && !d.thumbnailDataUrl && (d.fileSize ?? 0) <= MAX_THUMBNAIL_BYTES) {
+      if (d.filePath && !d.thumbnailDataUrl && (supportsRanges || (d.fileSize ?? 0) <= MAX_THUMBNAIL_BYTES)) {
         this._thumbDocById.set(d.id, d);
       }
     }
     if (this._thumbDocById.size === 0) return;
 
+    const visible = new Map<string, Set<Element>>();
     this._thumbObserver = new IntersectionObserver(
-      (entries) => {
+      (entries, observer) => {
+        if (this._thumbObserver !== observer) return;
         for (const entry of entries) {
-          const docId = (entry.target as HTMLElement).getAttribute('data-recent-id');
+          const docId = entry.target.getAttribute('data-recent-id') || entry.target.getAttribute('data-open-recent');
           if (!docId) continue;
           const doc = this._thumbDocById.get(docId);
           if (!doc?.filePath || doc.thumbnailDataUrl) {
@@ -2132,11 +2116,19 @@ export class LandingPageComponent {
             continue;
           }
           if (entry.isIntersecting) {
+            const targets = visible.get(docId) ?? new Set<Element>();
+            targets.add(entry.target);
+            visible.set(docId, targets);
             enqueueVisibleThumbnail(docId, doc.filePath, (id, thumb) => {
               this.applyThumbnailUpdate(id, thumb);
             });
           } else {
-            dequeueHiddenThumbnail(docId);
+            const targets = visible.get(docId);
+            targets?.delete(entry.target);
+            if (!targets?.size) {
+              visible.delete(docId);
+              dequeueHiddenThumbnail(docId);
+            }
           }
         }
       },
@@ -2152,8 +2144,8 @@ export class LandingPageComponent {
 
   private observeThumbnailElements(root: ParentNode): void {
     if (!this._thumbObserver || this._thumbDocById.size === 0) return;
-    root.querySelectorAll<HTMLElement>('[data-recent-id]').forEach((el) => {
-      const id = el.getAttribute('data-recent-id');
+    root.querySelectorAll<HTMLElement>('[data-recent-id], [data-open-recent]').forEach((el) => {
+      const id = el.dataset.recentId || el.dataset.openRecent;
       if (id && this._thumbDocById.has(id)) {
         this._thumbObserver!.observe(el);
       }
@@ -3733,6 +3725,10 @@ export class LandingPageComponent {
       }
     });
 
+    this.bindShelfItems(bodyEl);
+  }
+
+  private bindShelfItems(bodyEl: HTMLElement): void {
     // Folder cards & folder list rows: open, right-click context menu, drag-reorder & drop targets
     const folderDropAxis = this._viewMode === 'list' ? 'vertical' : 'horizontal';
     bodyEl.querySelectorAll<HTMLElement>('[data-open-folder]').forEach(el => {

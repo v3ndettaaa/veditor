@@ -587,14 +587,30 @@ async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveChec
 class PdfByteObjectReader {
   private readonly rawCache = new Map<number, PDFObject>();
   private readonly objStmCache = new Map<number, Map<number, PDFObject>>();
-  private readonly scratchParseCtx = PDFContext.create();
+  private readonly scratchParseCtx: PDFContext;
 
   constructor(
     private readonly source: ChunkedByteSource,
-    private readonly xref: XRefIndex
-  ) {}
+    private readonly xref: XRefIndex,
+    private readonly target?: PDFContext
+  ) {
+    this.scratchParseCtx = target ?? PDFContext.create();
+  }
 
   public loadIndirect(ref: PDFRef): PDFObject | undefined {
+    if (this.target) {
+      const entry = this.xref.entries.get(ref.objectNumber);
+      if (!entry || entry.kind === 'free' ||
+          ref.generationNumber !== (entry.kind === 'uncompressed' ? entry.gen : 0)) {
+        throw new Error('Invalid indirect reference');
+      }
+      if (entry.kind === 'uncompressed') {
+        const header = decodeLatin1(this.source.readSlice(entry.offset, 64)).match(/^\s*(\d+)\s+(\d+)\s+obj\b/);
+        if (!header || Number(header[1]) !== ref.objectNumber || Number(header[2]) !== ref.generationNumber) {
+          throw new Error('Invalid object offset');
+        }
+      }
+    }
     const cached = this.rawCache.get(ref.objectNumber);
     if (cached !== undefined) return cached;
 
@@ -603,14 +619,19 @@ class PdfByteObjectReader {
 
     if (entry.kind === 'uncompressed') {
       const obj = this.parseUncompressedAt(entry.offset);
-      if (obj) this.rawCache.set(ref.objectNumber, obj);
+      if (obj) this.cache(ref, obj);
       return obj;
     }
 
     const streamObjs = this.loadObjectStream(entry.objStmNum);
     const obj = streamObjs?.get(ref.objectNumber);
-    if (obj) this.rawCache.set(ref.objectNumber, obj);
+    if (obj) this.cache(ref, obj);
     return obj;
+  }
+
+  private cache(ref: PDFRef, obj: PDFObject) {
+    this.rawCache.set(ref.objectNumber, obj);
+    this.target?.assign(ref, obj);
   }
 
   public resolve<T extends PDFObject>(
@@ -762,6 +783,77 @@ async function collectPagesFromTree(
   }
 
   return false;
+}
+
+/**
+ * Build an annotation-only view. The original page dictionaries retain all
+ * resource and content references. Only the Annots arrays may be replaced.
+ * Unsupported structures use the full parser instead of guessing at metadata.
+ */
+export async function indexPdfForDisplay(bytes: Uint8Array) {
+  const source = new ChunkedByteSource([bytes]);
+  const checkpoint = createSaveCheckpoint();
+  const xref = await parsePdfXRefIndex(source, checkpoint);
+  if (!xref) return null;
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const ctx = doc.context;
+  for (const [ref] of ctx.enumerateIndirectObjects()) ctx.delete(ref);
+  ctx.largestObjectNumber = xref.size - 1;
+  const reader = new PdfByteObjectReader(source, xref, ctx);
+  const catalog = reader.resolve(xref.rootRef, PDFDict);
+  const root = catalog?.get(PDFName.of('Pages'));
+  if (!catalog || !(root instanceof PDFRef)) return null;
+  doc.catalog.set(PDFName.of('Pages'), root);
+  const stateKey = PDFName.of('VEditorState');
+  if (catalog.has(stateKey)) {
+    const state = reader.resolve(catalog.get(stateKey));
+    if (!(state instanceof PDFString || state instanceof PDFHexString)) return null;
+    doc.catalog.set(stateKey, state);
+  }
+
+  const pages: CollectedPageMeta[] = [];
+  if (!await collectPagesFromTree(reader, root, undefined, undefined, undefined, undefined,
+      pages, new Set(), checkpoint)) return null;
+  const count = reader.resolve(reader.resolve(root, PDFDict)?.get(PDFName.of('Count')), PDFNumber);
+  if (!pages.length || pages.length !== count?.asNumber()) return null;
+  const annotsKey = PDFName.of('Annots');
+  const originals = new Map<CollectedPageMeta, PDFObject>();
+  for (const page of pages) {
+    if (page.pageIndex % 32 === 0) await checkpoint();
+    if (page.rawDict.get(PDFName.of('Parent')) !== page.parentRef) return null;
+    if (page.rawDict.get(PDFName.of('UserUnit')) instanceof PDFRef) return null;
+    const raw = page.rawDict.get(annotsKey);
+    if (!raw) continue;
+    const list = reader.resolve(raw, PDFArray);
+    if (!list) return null;
+    originals.set(page, raw);
+    for (let i = 0; i < list.size(); i++) {
+      if (i % 64 === 0) await checkpoint();
+      const dict = reader.resolve(list.get(i), PDFDict);
+      const subtype = dict?.get(PDFName.of('Subtype'));
+      if (!dict || !(subtype instanceof PDFName)) return null;
+      if (subtype === PDFName.of('Link')) continue;
+      // Text appearance streams and external stamps require font/resources.
+      if (!dict.has(PDFName.of('VEditorData')) &&
+          (subtype === PDFName.of('FreeText') ||
+           (subtype === PDFName.of('Stamp') && !dict.has(PDFName.of('VEditorComposite'))))) return null;
+      for (const [key, value] of dict.entries()) {
+        if (value instanceof PDFRef && !['P', 'AP', 'Parent', 'Popup'].includes(key.decodeText())) return null;
+      }
+    }
+  }
+  const leaves = doc.getPages();
+  if (leaves.length !== pages.length || leaves.some((p, i) => p.node !== pages[i].rawDict)) return null;
+  return {
+    doc,
+    renderDelta(): Uint8Array {
+      const changed: Array<[PDFRef, PDFObject]> = [];
+      for (const [page, original] of originals) {
+        if (page.rawDict.get(annotsKey) !== original) changed.push([page.ref, page.rawDict]);
+      }
+      return serializeIncrement(source.length, xref, doc, changed).deltaBytes;
+    }
+  };
 }
 
 /** Recursively clones non-stream PDF objects into `ctx`, resolving indirect sub-refs except skipped keys (like `/AP` streams). */
@@ -1304,10 +1396,15 @@ export async function buildIncrementalPdfUpdate(
     }
   }
 
+  return serializeIncrement(source.length, xref, stagingDoc, objectsToWrite);
+}
+
+function serializeIncrement(
+  baseOffset: number, xref: XRefIndex, stagingDoc: PDFDocument, objectsToWrite: Array<[PDFRef, PDFObject]>
+) {
   // Sort strictly ascending by objectNumber as required by both PDFCrossRefSection and PDFCrossRefStream
   objectsToWrite.sort((a, b) => a[0].objectNumber - b[0].objectNumber);
 
-  const baseOffset = source.length;
   if (objectsToWrite.length === 0) {
     return {
       deltaBytes: new Uint8Array(0),

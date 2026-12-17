@@ -468,3 +468,26 @@ export function isPdfFileNameOrType(name: string, mimeType?: string): boolean {
   return name.trim().toLowerCase().endsWith('.pdf');
 }
 
+
+// Accumulate counts from leaves to roots once per shelf render. A malformed
+// cycle cannot keep the traversal running because only leaves are queued.
+export function folderStatistics(folders: readonly PDFFolder[], direct: Record<string, number>) {
+  const parents = new Map(folders.map(f => [f.id, f.parentId]));
+  const totals = new Map(folders.map(f => [f.id, direct[f.id] ?? 0]));
+  const children = new Map<string, number>();
+  for (const parent of parents.values()) {
+    if (parent) children.set(parent, (children.get(parent) ?? 0) + 1);
+  }
+  const remaining = new Map(children);
+  const ready = [...parents.keys()].filter(id => !children.has(id));
+  while (ready.length) {
+    const id = ready.pop()!;
+    const parent = parents.get(id);
+    if (!parent || !parents.has(parent)) continue;
+    totals.set(parent, totals.get(parent)! + totals.get(id)!);
+    const left = remaining.get(parent)! - 1;
+    remaining.set(parent, left);
+    if (!left) ready.push(parent);
+  }
+  return { totals, children };
+}

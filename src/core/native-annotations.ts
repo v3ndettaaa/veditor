@@ -436,6 +436,7 @@ function entries(pdfDoc: PDFDocument): Entry[] {
         const raw = annots.get(index);
         const dict = pdfDoc.context.lookup(raw);
         if (!(dict instanceof PDFDict)) continue;
+        if (!subtypes.has(pdfName(get(dict, 'Subtype')) ?? '')) continue;
         if (number(dict, 'VEditorComposite', 0) === 1) continue;
         const fallback = `native-${pageIndex}-${raw instanceof PDFRef ? `${raw.objectNumber}-${raw.generationNumber}` : directId(dict)}`;
         const nm = text(get(dict, 'NM'));
@@ -458,8 +459,14 @@ export function importNativeAnnotations(pdfDoc: PDFDocument): Array<{ pageIndex:
 export function stripImportedNativeAnnotations(pdfDoc: PDFDocument, knownIds?: ReadonlySet<string>): boolean {
   const imported = entries(pdfDoc).filter(e => !knownIds || knownIds.has(e.annotation.id));
   let anyChanged = imported.length > 0;
+  const byPage = new Map<number, Set<number>>();
+  for (const entry of imported) {
+    const indices = byPage.get(entry.pageIndex) ?? new Set<number>();
+    indices.add(entry.index);
+    byPage.set(entry.pageIndex, indices);
+  }
   pdfDoc.getPages().forEach((page, pageIndex) => {
-    const removed = new Set(imported.filter(e => e.pageIndex === pageIndex).map(e => e.index));
+    const removed = byPage.get(pageIndex) ?? new Set<number>();
     let annots: PDFObject | undefined;
     try { annots = get(page.node, 'Annots'); } catch { return; }
     if (!(annots instanceof PDFArray)) return;
