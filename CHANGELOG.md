@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### English
+
+- Fixed an issue where Draw with Finger ignored strokes on touchscreens that reported a large fingertip contact area.
+
+### فارسی
+
+- مشکل ثبت نشدن خطوط در حالت «ترسیم با انگشت» روی نمایشگرهایی که سطح تماس انگشت را بزرگ گزارش می‌کردند، برطرف شد.
+
 ## [10.1.0]
 
 ### English

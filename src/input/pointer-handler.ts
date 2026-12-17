@@ -1314,8 +1314,8 @@ export class PointerHandler {
       return;
     }
 
-    // Check palm rejection
-    if (tSettings.palmRejectionEnabled && palmRejection.registerPointer(e)) {
+    // The scroll container classified the contact in capture phase, before gesture handling.
+    if (e.pointerType === 'touch' && tSettings.palmRejectionEnabled && palmRejection.isTouchRejected(e.pointerId)) {
       return;
     }
 
@@ -2645,15 +2645,8 @@ export class PointerHandler {
 
     if (!this._isPointerDown || this._activePageIndex !== pageIndex) return;
 
-    // Only the owning pointer may extend the stroke. A palm/other-finger
-    // move arriving mid-stroke is rejected (and latched) instead of
-    // injecting its points into the stylus stroke.
-    if (!this.isStrokeOwnerEvent(e)) {
-      if (e.pointerType === 'touch' && store.toolSettings.palmRejectionEnabled) {
-        palmRejection.registerPointer(e);
-      }
-      return;
-    }
+    // Only the owning pointer may extend the stroke.
+    if (!this.isStrokeOwnerEvent(e)) return;
 
     if (this.penContact && (e.buttons & 1)) this.penContact[0] = e;
     const tool = this._strokeTool ?? store.activeTool;

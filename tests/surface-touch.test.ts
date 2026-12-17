@@ -41,6 +41,38 @@ describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
     expect(palm.registerPointer(makePointer({ pointerId: 5, pointerType: 'touch', width: 32, height: 56 }))).toBe(true);
   });
 
+  it.each([30, 42, 44, 52])('accepts a %i px fingertip in Draw with Finger mode', (size) => {
+    const palm = new PalmRejectionEngine();
+    const touch = makePointer({ pointerId: 1, pointerType: 'touch', width: size, height: size });
+    expect(palm.registerPointer(touch, 'draw')).toBe(false);
+    expect(palm.isTouchRejected(1)).toBe(false);
+  });
+
+  it('keeps a rejected pan contact blocked until lift even if finger drawing is enabled', () => {
+    const palm = new PalmRejectionEngine();
+    const touch = makePointer({ pointerId: 1, pointerType: 'touch', width: 52, height: 52 });
+    expect(palm.registerPointer(touch, 'pan')).toBe(true);
+    expect(palm.registerPointer(makePointer({ ...touch, type: 'pointermove' }), 'draw')).toBe(true);
+    palm.registerPointer(makePointer({ ...touch, type: 'pointercancel' }));
+    expect(palm.registerPointer(touch, 'draw')).toBe(false);
+  });
+
+  it('preserves pen priority and cooldown for large touches in Draw with Finger mode', () => {
+    const palm = new PalmRejectionEngine();
+    const pen = makePointer({ pointerId: 1, pointerType: 'pen' });
+    const touch = (pointerId: number) => makePointer({ pointerId, pointerType: 'touch', width: 52, height: 52 });
+    palm.registerPointer(makePointer({ ...pen, type: 'pointermove', buttons: 0 }));
+    expect(palm.registerPointer(touch(2), 'draw')).toBe(true);
+    palm.registerPointer(pen);
+    vi.advanceTimersByTime(2500);
+    expect(palm.registerPointer(touch(3), 'draw')).toBe(true);
+    palm.registerPointer(makePointer({ ...pen, type: 'pointerup', buttons: 0 }));
+    expect(palm.registerPointer(touch(4), 'draw')).toBe(true);
+    vi.advanceTimersByTime(700);
+    expect(palm.isTouchRejected(4)).toBe(true);
+    expect(palm.registerPointer(touch(5), 'draw')).toBe(false);
+  });
+
   it('recovers from missed pen-up and proximity-out without releasing a resting palm', () => {
     const palm = new PalmRejectionEngine();
     palm.registerPointer(makePointer({ pointerId: 10, pointerType: 'pen', type: 'pointerdown', buttons: 1 }));

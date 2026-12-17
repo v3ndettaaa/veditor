@@ -4326,7 +4326,7 @@ class VeditorApp {
       const palmRejected =
         store.toolSettings.palmRejectionEnabled &&
         !gestureEngine.isGestureActive &&
-        palmRejection.registerPointer(e);
+        palmRejection.registerPointer(e, store.toolSettings.touchPanEnabled === false ? 'draw' : 'pan');
 
       if (palmRejected) {
         e.preventDefault();
@@ -5900,7 +5900,7 @@ class VeditorApp {
       // - Single-finger touch pans the page when `touchPanEnabled` is on (while stylus & mouse draw).
       if (e.pointerType === 'touch') {
         const touchAction = classifyTouchPointerDown({
-          palmRejected: store.toolSettings.palmRejectionEnabled && palmRejection.registerPointer(e),
+          palmRejected: store.toolSettings.palmRejectionEnabled && palmRejection.isTouchRejected(e.pointerId),
           gestureStarted: false,
           gestureActive: gestureEngine.isGestureActive,
           touchPanEnabled: store.toolSettings.touchPanEnabled !== false

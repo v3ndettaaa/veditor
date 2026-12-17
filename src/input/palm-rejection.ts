@@ -23,13 +23,12 @@ export class PalmRejectionEngine {
   private _rejectedTouchIds: Set<number> = new Set();
   private _penActiveThresholdMs: number = 650; // Reject touches within 650ms of active pen stroke
   private _penHoverThresholdMs: number = 320;  // Reject resting palm while pen hovers above PDF
-  // Windows HID / Surface touchscreens commonly report normal adult fingertips at
-  // ~18–42 CSS px across depending on DPI scaling; real palm/wrist contacts are >= 48px
-  // or cover a wide contact area (> 1800 px^2).
+  // Conservative wrist filter for touch panning. Reported contact sizes in
+  // CSS pixels vary by driver and display scaling, even for a single finger.
   private _maxTouchContactSize: number = 48;
   private _maxTouchContactArea: number = 1800;
 
-  public registerPointer(e: PointerEvent): boolean {
+  public registerPointer(e: PointerEvent, touchMode: 'pan' | 'draw' = 'pan'): boolean {
     const isStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
     const pointerId = typeof e.pointerId === 'number' ? e.pointerId : -1;
 
@@ -98,8 +97,8 @@ export class PalmRejectionEngine {
         now - this._lastPenHoverTime < this._penHoverThresholdMs
       ) {
         rejected = true; // Palm rejected!
-      // Rule 2: Large contact geometry rejection (palm/wrist width, height, or area)
-      } else {
+      } else if (touchMode === 'pan') {
+        // In Draw with Finger mode, size alone cannot disqualify a touch.
         const hasW = typeof e.width === 'number' && Number.isFinite(e.width) && e.width > 0;
         const hasH = typeof e.height === 'number' && Number.isFinite(e.height) && e.height > 0;
         if (
