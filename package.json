@@ -14,7 +14,10 @@
     "build:app": "tauri build",
     "build:electron:linux": "npm run build:desktop && npm --prefix electron run build:linux",
     "package": "npm run build && python3 scripts/package-extensions.py",
-    "test": "vitest run"
+    "test": "vitest run && npm run test:node",
+    "test:node": "node --import tsx --test --test-concurrency=2 \"tests/**/*.node-test.*\" \"src/**/*.node-test.ts\"",
+    "test:e2e": "playwright test --project=desktop",
+    "test:perf": "playwright test --project=performance"
   },
   "repository": {
     "type": "git",
@@ -27,9 +30,11 @@
   },
   "homepage": "https://github.com/v3ndettaaa/veditor#readme",
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.1.0",
     "@types/node": "^26.4.1",
     "fake-indexeddb": "^6.2.9",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.2.2",
     "vitest": "^4.1.11"

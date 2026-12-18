@@ -28,7 +28,13 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  quality:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   prepare-release:
+    needs: quality
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -79,13 +85,13 @@ jobs:
           node-version: 22
 
       - name: Install frontend dependencies
-        run: npm ci || npm install --legacy-peer-deps
+        run: npm ci
 
       - name: Build desktop frontend bundle
         run: npm run build:desktop
 
       - name: Install Electron packaging dependencies
-        run: npm --prefix electron install
+        run: npm --prefix electron ci
 
       - name: Install zsync for AppImage delta updates
         shell: bash
@@ -181,7 +187,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Install frontend dependencies
-        run: npm ci || npm install --legacy-peer-deps
+        run: npm ci
 
       - name: Build Tauri Desktop Application (Apple Silicon)
         uses: tauri-apps/tauri-action@v1
@@ -191,7 +197,7 @@ jobs:
           NO_STRIP: "true"
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          args: '--target aarch64-apple-darwin'
+          args: '--target aarch64-apple-darwin -- --locked'
 
       - name: Build Tauri Desktop Application (Intel)
         uses: tauri-apps/tauri-action@v1
@@ -201,7 +207,7 @@ jobs:
           NO_STRIP: "true"
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          args: '--target x86_64-apple-darwin'
+          args: '--target x86_64-apple-darwin -- --locked'
 
   build-tauri-windows:
     needs: prepare-release
@@ -223,7 +229,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install frontend dependencies
-        run: npm ci || npm install --legacy-peer-deps
+        run: npm ci
 
       - name: Build Tauri Desktop Application (Windows)
         uses: tauri-apps/tauri-action@v1
@@ -233,7 +239,7 @@ jobs:
           NO_STRIP: "true"
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          args: ''
+          args: '-- --locked'
 
   package-extensions:
     needs: prepare-release
@@ -252,7 +258,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm ci || npm install --legacy-peer-deps
+        run: npm ci
 
       - name: Package browser extensions
         run: npm run package

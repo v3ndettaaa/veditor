@@ -154,7 +154,7 @@ Use **Node.js 26** and npm for the full test suite. Start the development server
 ```bash
 git clone https://github.com/v3ndettaaa/veditor.git
 cd veditor
-npm install
+npm ci
 npm run dev
 ```
 
@@ -163,7 +163,9 @@ Run checks from the repository root in a second terminal.
 ```bash
 npm run lint
 npm test
-node --test tests/atomic-write.node-test.cjs
+npm run build:desktop
+npx playwright install --with-deps --only-shell chromium
+npm run test:e2e
 ```
 
 <details>
@@ -174,7 +176,7 @@ node --test tests/atomic-write.node-test.cjs
 Install the Electron dependencies and the `zsync` package used to generate AppImage update metadata.
 
 ```bash
-npm --prefix electron install
+npm --prefix electron ci
 npm run build:electron:linux
 ```
 

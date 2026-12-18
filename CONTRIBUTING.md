@@ -7,6 +7,27 @@
 - Run `npm run lint` and `npm test` before committing. For desktop changes, also run `npm run build:desktop`. See [Development](README.md#development) for setup.
 - Use a short commit subject that describes what changed. Include the version in release commits.
 
+## Quality checks
+
+Use Node.js 26 and `npm ci`. Keep both npm lockfiles and `src-tauri/Cargo.lock` in sync with their manifests, including release version changes. Avoid regenerating unrelated dependencies. Release packaging uses locked installs.
+
+`npm test` runs Vitest and the Node test suites. CI also type-checks, builds the desktop frontend, packages both extensions and runs Playwright before creating or updating a release. The same checks run on pull requests and other branch pushes.
+
+For browser tests, follow [Development](README.md#development). Set `CHROMIUM_PATH` to use a local Chromium executable instead of the Playwright download. Tests serve the built desktop frontend on localhost port 5371. Rebuild after editing the app. The file picker returns an isolated browser file so save tests never write to user documents.
+
+### Performance comparisons
+
+After building the desktop frontend and installing Chromium, run:
+
+```bash
+npm run test:perf -- --repeat-each=3
+node scripts/performance-report.mjs
+```
+
+Save `test-results/summary.json` outside `test-results` before running Playwright again. Pass the saved path to the report script to compare runs. Use the same hardware and browser. The PDF performance workflow compares with the last successful main push when a matching Chromium version is available. It warns on median increases above 30% and a metric-specific noise floor. These warnings do not block releases.
+
+The benchmark uses synthetic 700-page text and 256-page grayscale image PDFs. It measures the browser path, including automation overhead and a 300 ms settling interval after wheel input. Frame gaps measure animation callbacks, not hardware input latency. JS heap samples exclude native and GPU memory. Check native saves, stylus input and longer sessions on the target platform separately.
+
 ## Before committing or pushing
 
 Review the changes since the last release. Record each user-visible change under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) in the same commit. Describe what users can do or what problem was fixed. Skip internal housekeeping and duplicate entries.

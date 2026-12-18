@@ -137,7 +137,8 @@ test('parsePersistedToolbarState round-trips custom slots and handles legacy lay
   assert.ok(legacy);
   assert.equal(legacy.customSlots.length, 0);
   assert.equal(legacy.order[0], 'pen');
-  assert.deepEqual(legacy.hidden, ['lasso']);
+  // Legacy desktop layouts keep the newer touch-only control hidden.
+  assert.deepEqual(legacy.hidden, ['lasso', 'finger-draw']);
 });
 
 test('store isolates settings across multiple custom slots and built-in tools, and cleans up on delete', () => {

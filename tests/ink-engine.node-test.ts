@@ -26,6 +26,7 @@ class MockCanvasPath {
 
 /** Minimal Canvas2D mock for testing O(1) incremental live streaming without a DOM. */
 function createMockCanvasAndCtx(width = 1200, height = 1600) {
+  let strokeCalls = 0;
   let fillCalls = 0;
   let clearCalls = 0;
   let arcCalls = 0;
@@ -39,6 +40,8 @@ function createMockCanvasAndCtx(width = 1200, height = 1600) {
     beginPath() {},
     moveTo() {},
     lineTo() {},
+    quadraticCurveTo() {},
+    stroke() { strokeCalls++; },
     arc() { arcCalls++; },
     closePath() {},
     fill() { fillCalls++; },
@@ -56,8 +59,8 @@ function createMockCanvasAndCtx(width = 1200, height = 1600) {
   return {
     ctx,
     canvas,
-    getStats: () => ({ fillCalls, clearCalls, arcCalls }),
-    resetStats: () => { fillCalls = 0; clearCalls = 0; arcCalls = 0; }
+    getStats: () => ({ strokeCalls, fillCalls, clearCalls, arcCalls }),
+    resetStats: () => { strokeCalls = 0; fillCalls = 0; clearCalls = 0; arcCalls = 0; }
   };
 }
 
@@ -235,9 +238,12 @@ test('StreamingHighlighterRenderer clears tight dirty rect per frame and paints 
   renderer.render(ctx, canvas, pts.slice(0, 1), 'rgba(250, 204, 21, 0.35)', 18, 2.0, 0, 0);
   assert.equal(canvas.style.opacity, '');
   assert.ok(String(ctx.fillStyle).startsWith('rgba('));
+  const tapColor = ctx.fillStyle;
   assert.equal(getStats().clearCalls, 0);
 
   renderer.render(ctx, canvas, pts, 'rgba(250, 204, 21, 0.35)', 18, 2.0, 0, 0);
+  assert.equal(getStats().strokeCalls, 1);
+  assert.equal(ctx.strokeStyle, tapColor, 'Taps and continuous strokes use the same adjusted color');
   assert.equal(getStats().clearCalls, 1, 'Updating live stroke must clear tight prior dirty rect for unified single-pass redraw');
 
   renderer.clearDirtyOnCanvas(ctx, canvas);

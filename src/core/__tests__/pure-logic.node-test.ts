@@ -211,13 +211,15 @@ describe('Pure Logic Verification (node:test)', () => {
   it('scales sticky note internal layout metrics and fits viewport placement cleanly when zoomed', () => {
     const full = getStickyNoteLayoutMetrics({ x: 0, y: 0, width: 220, height: 220 });
     assert.equal(full.uiScale, 1);
-    assert.equal(full.headerHeight, 36);
+    assert.equal(full.headerHeight, 32);
     assert.equal(full.btnSize, 22);
 
     const small = getStickyNoteLayoutMetrics({ x: 0, y: 0, width: 84, height: 84 });
-    assert.ok(Math.abs(small.uiScale - 0.4) < 1e-6);
-    assert.ok(small.headerHeight < 20);
-    assert.ok(small.btnSize < 12);
+    // Compact notes keep a usable button and reserve space for the text.
+    assert.equal(small.headerHeight, 25.8);
+    assert.equal(small.uiScale, small.headerHeight / full.headerHeight);
+    assert.equal(small.btnSize, 17.7);
+    assert.ok(small.headerHeight <= 84 * 0.42);
     assert.ok(small.padX < full.padX);
 
     // Shrinking a sticky note via transformAnnotation preserves ratio & scales fontSize

@@ -1,0 +1,48 @@
+name: PDF performance
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run build:desktop
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:perf -- --repeat-each=3
+      - name: Get previous successful main benchmark if available
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh run list --workflow performance.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$previous" ]; then
+            gh run download "$previous" --name pdf-performance --dir previous || echo "::notice::Previous results unavailable"
+          fi
+      - run: node scripts/performance-report.mjs previous/summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-performance
+          path: |
+            test-results/summary.json
+            test-results/**/metrics.json
+          retention-days: 30

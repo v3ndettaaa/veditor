@@ -5,10 +5,12 @@
 ### English
 
 - In Persian, the library sidebar and its toggle now appear on the right. On narrow screens, the sidebar slides in from the right.
+- Before each release, automated checks now verify that pen strokes survive saving and reopening a PDF and that undo and redo work.
 
 ### فارسی
 
 - در رابط فارسی، نوار کناری کتابخانه و دکمهٔ آن به سمت راست منتقل شدند. در پنجره‌های باریک هم نوار کناری از سمت راست باز می‌شود.
+- پیش از هر انتشار، آزمون‌های خودکار بررسی می‌کنند که نوشته‌های قلم پس از ذخیره و باز کردن دوبارهٔ PDF باقی بمانند و واگرد و انجام دوباره درست کار کنند.
 
 ## [10.2.0]
 

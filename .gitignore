@@ -7,3 +7,5 @@ src-tauri/gen/
 bun.lock
 .aistudio/
 public/assets/aistudio/
+/test-results/
+/playwright-report/
