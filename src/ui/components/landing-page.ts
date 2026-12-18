@@ -44,6 +44,7 @@ import {
   SyncLibraryResult
 } from '../../io/library-sync';
 import { generateSamplePDF } from '../../io/sample-pdf';
+import { inscriptionSvg } from '../../io/cover-inscription';
 import { buildNotebookPdf, PAPER_PRESETS } from '../../io/notebook';
 import {
   hasNotebookCover,
@@ -1797,6 +1798,8 @@ export class LandingPageComponent {
       const cover = doc.notebook.cover;
       const isLand = doc.notebook.orientation === 'landscape';
       if (cover.pattern === 'custom-image' && cover.customImageDataUrl) {
+        // Keep the photo lazy-loaded even on personalized covers.
+        const lettering = inscriptionSvg(cover.inscription, 120, 160);
         return `
           <div class="shelf-cover-art is-book-cover is-custom-photo ${isLand ? 'is-landscape' : ''}">
             <img
@@ -1807,6 +1810,7 @@ export class LandingPageComponent {
               loading="lazy"
               decoding="async"
             />
+            ${lettering ? `<svg viewBox="0 0 120 160" aria-hidden="true">${lettering}</svg>` : ''}
           </div>
         `;
       }

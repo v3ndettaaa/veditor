@@ -28,6 +28,7 @@ import {
   NotebookSpec,
   UserBookmarkItem
 } from '../core/types';
+import { drawInscription, inscriptionSvg } from './cover-inscription';
 
 export const NO_COVER_SPEC: NotebookCoverSpec = {
   id: 'none',
@@ -592,7 +593,7 @@ export function renderNotebookCoverSvg(
     `;
   }
 
-  const cleanTitle = opts?.title?.trim();
+  const cleanTitle = cover.inscription ? undefined : opts?.title?.trim();
   const titleMarkup = cleanTitle && !opts?.compact && cover.pattern !== 'custom-image'
     ? `<text x="${spineW + (bodyW - spineW) * 0.5}" y="${Math.round(vh * 0.21)}"
              text-anchor="middle" fill="${ink}" fill-opacity="0.92"
@@ -626,6 +627,7 @@ export function renderNotebookCoverSvg(
         ${detailSvg}
         ${cover.pattern !== 'custom-image' ? `<rect x="0" y="0" width="${bodyW}" height="${vh}" fill="url(#${safeLightId})" />` : ''}
         ${titleMarkup}
+        <g data-cover-inscription="">${inscriptionSvg(cover.inscription, vw, vh)}</g>
         <!-- Subtle top highlight & right board bevel -->
         <rect x="0" y="0" width="${bodyW}" height="1.2" fill="#ffffff" fill-opacity="0.16" />
         <rect x="${bodyW - 1}" y="0" width="1" height="${vh}" fill="#000000" fill-opacity="0.2" />
@@ -861,10 +863,11 @@ export async function drawNotebookCoverPageAsync(
     const spineW = Math.max(12, Math.round(width * 0.032));
     page.drawRectangle({ x: 0, y: 0, width: spineW, height, color: rgb(0, 0, 0), opacity: 0.16 });
     page.drawRectangle({ x: spineW, y: 0, width: 1.2, height, color: rgb(1, 1, 1), opacity: 0.16 });
-    return;
+  } else {
+    drawNotebookCoverPage(page, cover, width, height);
   }
 
-  drawNotebookCoverPage(page, cover, width, height);
+  if (cover.inscription) await drawInscription(pdfDoc, page, cover.inscription);
 }
 
 export interface PageRemapInput {

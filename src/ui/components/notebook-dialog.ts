@@ -13,6 +13,8 @@
  * - Footer: Cancel & Create Notebook / Save Changes
  */
 
+import { bindCoverSymbolPicker, coverSymbolPicker } from './cover-symbol-picker';
+import { DEFAULT_INSCRIPTION, inscriptionSvg } from '../../io/cover-inscription';
 import { getIconSvg } from '../../utils/icons';
 import {
   PaperStyle,
@@ -20,6 +22,7 @@ import {
   PageSizeName,
   NotebookOrientation,
   NotebookCoverSpec,
+  CoverInscription,
   CustomNotebookCover,
   CustomPdfTemplate,
   PAGE_SIZES,
@@ -40,6 +43,7 @@ import {
 } from '../../io/notebook';
 import {
   NO_COVER_SPEC,
+  hasNotebookCover,
   getCommonCovers,
   getCoversByCategory,
   getDefaultNotebookCover,
@@ -121,6 +125,7 @@ export class NotebookDialogComponent {
   private _opts: NotebookDialogOptions;
   private _title: string;
   private _cover: NotebookCoverSpec;
+  private _inscription: CoverInscription;
   private _paper: PaperStyle;
   private _paperTone: PaperToneId;
   private _activeTemplateId: string | null;
@@ -146,6 +151,7 @@ export class NotebookDialogComponent {
     this._container = container;
     this._opts = opts;
     this._title = (opts.title ?? '').replace(/\.pdf$/i, '');
+    this._inscription = { ...DEFAULT_INSCRIPTION, ...opts.cover?.inscription };
     if (opts.cover !== undefined) {
       if (!opts.cover) {
         this._cover = NO_COVER_SPEC;
@@ -155,6 +161,7 @@ export class NotebookDialogComponent {
         Boolean(opts.cover.customImageDataUrl)
       ) {
         this._cover = { ...opts.cover };
+        delete this._cover.inscription;
       } else {
         this._cover = getNotebookCoverById(opts.cover.id);
       }
@@ -276,7 +283,7 @@ export class NotebookDialogComponent {
                         data-nb-tab="cover"
                         aria-pressed="${this._activeTab === 'cover'}">
                   <span class="nb-rail-art nb-rail-cover-art" id="nb-rail-cover-art">
-                    ${renderNotebookCoverSvg(this._cover, { landscape: this._orientation === 'landscape', compact: true })}
+                    ${renderNotebookCoverSvg(this.selectedCover(), { landscape: this._orientation === 'landscape', compact: true })}
                   </span>
                   <span class="nb-rail-card-label" id="nb-rail-cover-name">
                     ${escapeAttr(getCoverDisplayName(this._cover, lang))}
@@ -368,6 +375,46 @@ export class NotebookDialogComponent {
               <div class="nb-studio-scroll">
                 <!-- Cover Gallery Pane -->
                 <div class="nb-pane nb-pane-cover" id="nb-pane-cover" ${this._activeTab === 'cover' ? '' : 'hidden'}>
+                  <section id="nb-lettering" class="nb-cover-section" aria-labelledby="nb-lettering-label">
+                    <label class="nb-rail-heading" id="nb-lettering-label" for="nb-cover-text">
+                      ${fa ? 'طرح جلد' : 'Cover design'}
+                    </label>
+                    <div class="nb-lettering-row">
+                      <div class="nb-lettering-field">
+                        <input id="nb-cover-text" class="field nb-title-input" type="text" dir="auto"
+                               maxlength="48" autocomplete="off" value="${escapeAttr(this._inscription.text)}"
+                               placeholder="${fa ? 'نوشتهٔ روی جلد (اختیاری)' : 'Cover text (optional)'}" />
+                        <button type="button" class="icon-btn is-small" id="nb-clear-text"
+                                aria-label="${fa ? 'پاک کردن نوشته' : 'Clear cover text'}">${getIconSvg('close', 14)}</button>
+                      </div>
+                    </div>
+                    ${coverSymbolPicker(fa)}
+                    <div class="nb-lettering-row" id="nb-lettering-options" hidden>
+                      <label class="nb-size-select-wrap">
+                        <select id="nb-text-position" class="nb-topbar-select" aria-label="${fa ? 'جای طرح' : 'Position'}">
+                          <option value="top">${fa ? 'بالا' : 'Top'}</option>
+                          <option value="middle">${fa ? 'وسط' : 'Middle'}</option>
+                          <option value="bottom">${fa ? 'پایین' : 'Bottom'}</option>
+                        </select>
+                      </label>
+                      <label class="nb-size-select-wrap">
+                        <select id="nb-text-size" class="nb-topbar-select" aria-label="${fa ? 'اندازهٔ طرح' : 'Size'}">
+                          <option value="small">${fa ? 'کوچک' : 'Small'}</option>
+                          <option value="medium">${fa ? 'متوسط' : 'Medium'}</option>
+                          <option value="large">${fa ? 'بزرگ' : 'Large'}</option>
+                        </select>
+                      </label>
+                      <label class="nb-text-color">
+                        <input type="color" id="nb-text-color" />
+                        ${fa ? 'رنگ' : 'Color'}
+                      </label>
+                      <label class="notebook-check">
+                        <input type="checkbox" id="nb-text-backdrop" />
+                        ${fa ? 'پس‌زمینه' : 'Background'}
+                      </label>
+                    </div>
+                  </section>
+
                   <!-- Custom Image Covers Section -->
                   <section class="nb-cover-section nb-pdf-section nb-custom-cover-section" id="nb-custom-cover-section" data-nb-section="cover-custom">
                     <div class="nb-pdf-section-header">
@@ -1212,7 +1259,7 @@ export class NotebookDialogComponent {
 
     const railArt = this._container.querySelector<HTMLElement>('#nb-rail-cover-art');
     if (railArt) {
-      railArt.innerHTML = renderNotebookCoverSvg(this._cover, { landscape: isLand, compact: true });
+      railArt.innerHTML = renderNotebookCoverSvg(this.selectedCover(), { landscape: isLand, compact: true });
     }
     const railName = this._container.querySelector<HTMLElement>('#nb-rail-cover-name');
     if (railName) {
@@ -1283,6 +1330,8 @@ export class NotebookDialogComponent {
       btn.setAttribute('aria-pressed', String(active));
     });
 
+    const lettering = q('#nb-lettering');
+    if (lettering) lettering.hidden = !hasNotebookCover(this._cover);
     // Cover highlight & SVG sync
     const lang: 'en' | 'fa' = fa ? 'fa' : 'en';
     this._container.querySelectorAll<HTMLElement>('[data-nb-cover]').forEach(btn => {
@@ -1295,7 +1344,7 @@ export class NotebookDialogComponent {
     });
     const railArt = q('#nb-rail-cover-art');
     if (railArt) {
-      railArt.innerHTML = renderNotebookCoverSvg(this._cover, {
+      railArt.innerHTML = renderNotebookCoverSvg(this.selectedCover(), {
         landscape: this._orientation === 'landscape',
         compact: true
       });
@@ -1425,7 +1474,65 @@ export class NotebookDialogComponent {
     this._opts.onClose?.();
   }
 
+  // Keep the draft independent of the selected catalog entry, including while
+  // switching covers or loading custom images asynchronously.
+  private selectedCover(): NotebookCoverSpec {
+    const cover = { ...this._cover };
+    const text = this._inscription.text.trim();
+    if ((text || this._inscription.symbol) && hasNotebookCover(cover)) cover.inscription = { ...this._inscription, text };
+    else delete cover.inscription;
+    return cover;
+  }
+
+  private bindInscription(): void {
+    const q = <T extends HTMLElement>(id: string) => this._container.querySelector<T>(id)!;
+    const input = q<HTMLInputElement>('#nb-cover-text');
+    const clear = q<HTMLButtonElement>('#nb-clear-text');
+    const options = q('#nb-lettering-options');
+    const position = q<HTMLSelectElement>('#nb-text-position');
+    const size = q<HTMLSelectElement>('#nb-text-size');
+    const color = q<HTMLInputElement>('#nb-text-color');
+    const backdrop = q<HTMLInputElement>('#nb-text-backdrop');
+    const draft = this._inscription;
+    position.value = draft.position;
+    size.value = draft.size;
+    color.value = draft.color;
+    backdrop.checked = draft.backdrop;
+
+    const update = () => {
+      draft.text = input.value;
+      draft.size = size.value as CoverInscription['size'];
+      draft.position = position.value as CoverInscription['position'];
+      draft.color = color.value;
+      draft.backdrop = backdrop.checked;
+      options.hidden = !draft.text.trim() && !draft.symbol;
+      color.closest('label')!.hidden = !draft.text.trim() && draft.symbol?.kind === 'emoji';
+      clear.hidden = !draft.text;
+      // Only repaint the lettering, keeping any large custom image intact.
+      const svg = q<HTMLElement>('#nb-rail-cover-art').querySelector('svg');
+      const layer = svg?.querySelector('[data-cover-inscription]');
+      if (svg && layer) {
+        const { width, height } = svg.viewBox.baseVal;
+        layer.innerHTML = inscriptionSvg(draft, width, height);
+      }
+    };
+    q('#nb-lettering').addEventListener('input', update);
+    input.addEventListener('keydown', e => e.stopPropagation());
+    clear.addEventListener('click', () => {
+      input.value = '';
+      update();
+      input.focus();
+    });
+    bindCoverSymbolPicker(q('#notebook-overlay'), draft.symbol, symbol => {
+      if (symbol) draft.symbol = symbol;
+      else delete draft.symbol;
+      update();
+    });
+    update();
+  }
+
   private bind(): void {
+    this.bindInscription();
     const q = <T extends HTMLElement>(sel: string) => this._container.querySelector<T>(sel);
 
     q('#nb-close')?.addEventListener('click', () => this.close());
@@ -1666,7 +1773,7 @@ export class NotebookDialogComponent {
         const activePdf = this.getActivePdfTemplate();
         await this._opts.onSubmit({
           title: this._title.trim(),
-          cover: { ...this._cover },
+          cover: this.selectedCover(),
           paper: { ...this._paper },
           pageSize: this._pageSize,
           orientation: this._orientation,

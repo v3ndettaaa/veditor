@@ -4,7 +4,7 @@
  * without falsely rejecting normal human fingertip touches on Surface/tablet screens.
  *
  * Classification is LATCHED per contact: once a touch pointerId is judged a
- * palm (pen active/hovering/recent, or oversized contact geometry), it stays
+ * palm (pen active, hovering or recently used), it stays
  * rejected for its entire lifetime until pointerup/cancel. Previously the
  * verdict was recomputed per event, so a palm resting through the post-stroke
  * cooldown could flip to "accepted" mid-contact and start panning/drawing
@@ -23,12 +23,10 @@ export class PalmRejectionEngine {
   private _rejectedTouchIds: Set<number> = new Set();
   private _penActiveThresholdMs: number = 650; // Reject touches within 650ms of active pen stroke
   private _penHoverThresholdMs: number = 320;  // Reject resting palm while pen hovers above PDF
-  // Conservative wrist filter for touch panning. Reported contact sizes in
-  // CSS pixels vary by driver and display scaling, even for a single finger.
-  private _maxTouchContactSize: number = 48;
-  private _maxTouchContactArea: number = 1800;
 
-  public registerPointer(e: PointerEvent, touchMode: 'pan' | 'draw' = 'pan'): boolean {
+  // Contact dimensions depend on the driver and display scale. A single
+  // fingertip can fill a "palm" rectangle in either drawing or navigation mode.
+  public registerPointer(e: PointerEvent): boolean {
     const isStylus = e.pointerType === 'pen' || e.pointerType === 'eraser';
     const pointerId = typeof e.pointerId === 'number' ? e.pointerId : -1;
 
@@ -86,29 +84,9 @@ export class PalmRejectionEngine {
       if (!this._activeStylusPointerIds.size && now - this._lastPenHoverTime > 2000) {
         this._penPresentIds.clear();
       }
-      let rejected = false;
-
-      // Rule 1a: Reject any touch while the stylus is actively pressed OR hovering above the digitizer
-      if (this._activeStylusPointerIds.size > 0 || this._penPresentIds.size > 0) {
-        rejected = true;
-      // Rule 1b: Reject touch if pen was recently active or hovering over the writing area
-      } else if (
+      const rejected = this.hasActivePen() ||
         now - this._lastPenActivityTime < this._penActiveThresholdMs ||
-        now - this._lastPenHoverTime < this._penHoverThresholdMs
-      ) {
-        rejected = true; // Palm rejected!
-      } else if (touchMode === 'pan') {
-        // In Draw with Finger mode, size alone cannot disqualify a touch.
-        const hasW = typeof e.width === 'number' && Number.isFinite(e.width) && e.width > 0;
-        const hasH = typeof e.height === 'number' && Number.isFinite(e.height) && e.height > 0;
-        if (
-          (hasW && e.width > this._maxTouchContactSize) ||
-          (hasH && e.height > this._maxTouchContactSize) ||
-          (hasW && hasH && e.width * e.height > this._maxTouchContactArea)
-        ) {
-          rejected = true; // Palm rejected!
-        }
-      }
+        now - this._lastPenHoverTime < this._penHoverThresholdMs;
 
       if (rejected && pointerId >= 0) {
         this._rejectedTouchIds.add(pointerId);

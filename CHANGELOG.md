@@ -2,13 +2,19 @@
 
 ## [Unreleased]
 
+## [10.2.0]
+
 ### English
 
-- Fixed an issue where Draw with Finger ignored strokes on touchscreens that reported a large fingertip contact area.
+- Personalize a notebook cover with text, an icon or an emoji. Adjust the size, position, color and background, then see the design in your library and PDF.
+- Fixed missed finger strokes, one-finger pans and pinch gestures on touchscreens that report a large contact area. With Draw with Finger off, you can still write with a pen.
+- New notebooks are saved before the editor opens so reloading right away keeps the notebook and its cover.
 
 ### فارسی
 
-- مشکل ثبت نشدن خطوط در حالت «ترسیم با انگشت» روی نمایشگرهایی که سطح تماس انگشت را بزرگ گزارش می‌کردند، برطرف شد.
+- روی جلد دفترچه متن، آیکون یا ایموجی بگذارید و اندازه، جای طرح، رنگ و پس‌زمینه را تنظیم کنید. طرح جلد در کتابخانه و فایل PDF هم دیده می‌شود.
+- روی نمایشگرهایی که سطح تماس انگشت را بزرگ گزارش می‌کردند، مشکل ترسیم با انگشت، جابه‌جایی صفحه با یک انگشت و تغییر بزرگ‌نمایی با دو انگشت برطرف شد. وقتی «ترسیم با انگشت» خاموش است، همچنان می‌توانید با قلم بنویسید.
+- دفترچهٔ جدید پیش از باز شدن ویرایشگر ذخیره می‌شود تا اگر بلافاصله صفحه را دوباره بارگذاری کردید، دفترچه و طرح جلد آن حفظ شوند.
 
 ## [10.1.0]
 

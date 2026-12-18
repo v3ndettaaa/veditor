@@ -1831,8 +1831,6 @@ class VeditorApp {
         ...(initialState?.fromLibrary || existingSession?.fromLibrary || matchedRecent ? { fromLibrary: true } : {}),
         ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
-      // Single atomic serialized write to IndexedDB, deferred briefly off the critical
-      // initial-paint + first-scroll path so massive PDFs don't stall on open.
       if (!isReadOnly) {
         captureSavedSnapshot(session);
         const persistFolderId = targetFolderId ?? matchedRecent?.folderId;
@@ -1842,13 +1840,18 @@ class VeditorApp {
           openedFromDisk: initialState?.openedFromDisk,
           ...(persistFolderId ? { folderId: persistFolderId } : {})
         };
-        this.schedulePostOpenIdleWork(
-          () => {
-            void saveDocumentSession(session, persistSessionPayload).catch(() => {});
-          },
-          650,
-          2400
-        );
+        if (notebook && !resolvedExistingDocId) {
+          // A new notebook has no other copy. Persist its cover and PDF before
+          // exposing the editor so an immediate reload cannot lose the notebook.
+          await saveDocumentSession(session, persistSessionPayload);
+        } else {
+          // Keep the existing deferred write for large PDFs and reopened documents.
+          this.schedulePostOpenIdleWork(
+            () => saveDocumentSession(session, persistSessionPayload),
+            650,
+            2400
+          );
+        }
       }
 
       this.showPdfLoading(
@@ -4326,7 +4329,7 @@ class VeditorApp {
       const palmRejected =
         store.toolSettings.palmRejectionEnabled &&
         !gestureEngine.isGestureActive &&
-        palmRejection.registerPointer(e, store.toolSettings.touchPanEnabled === false ? 'draw' : 'pan');
+        palmRejection.registerPointer(e);
 
       if (palmRejected) {
         e.preventDefault();

@@ -2126,6 +2126,12 @@ body.theme-dark .shelf-folder-emblem {
   background: #181a20;
 }
 
+.shelf-cover-art.is-custom-photo > svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .shelf-cover-art.is-custom-photo::after {
   content: '';
   position: absolute;

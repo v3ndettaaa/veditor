@@ -97,7 +97,7 @@ export type TouchPointerAction = 'ignore-palm' | 'pinch-gesture' | 'touch-pan' |
  * Classifies how a single or multi-finger `touch` pointerdown on the PDF canvas
  * should be handled on Surface / tablet touchscreens:
  * 1. Two-finger gesture always takes precedence for pinch-to-zoom & 2-finger pan.
- * 2. Palm/wrist touches (near recent stylus input or oversized contact geometry)
+ * 2. Palm/wrist touches (active or recent stylus input)
  *    are ignored completely so they neither draw ink nor jerk the scroll position.
  * 3. With `touchPanEnabled` on, a single finger pans the page smoothly while the
  *    stylus draws; when disabled, single-finger touch draws with the active tool.

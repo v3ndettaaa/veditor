@@ -164,7 +164,7 @@ test('GestureEngine performs continuous smooth pinch-to-zoom without 4px per-fra
   assert.equal(engine.isGestureActive, false);
 });
 
-test('PalmRejectionEngine allows Surface fingertips, rejects palm geometry, and tracks stylus press/hover', () => {
+test('PalmRejectionEngine allows Surface fingertips across driver scales and tracks stylus press/hover', () => {
   const palm = new PalmRejectionEngine();
 
   // Normal human fingertip contacts (including 32px–44px Surface HID sizes) allowed when no stylus activity
@@ -172,8 +172,8 @@ test('PalmRejectionEngine allows Surface fingertips, rejects palm geometry, and 
   assert.equal(palm.registerPointer(makeTouchPointer(2, 50, 50, { width: 32, height: 32 })), false);
   assert.equal(palm.registerPointer(makeTouchPointer(3, 50, 50, { width: 44, height: 42 })), false);
 
-  // Oversized palm / wrist contact geometry rejected (> 56px)
-  assert.equal(palm.registerPointer(makeTouchPointer(4, 50, 50, { width: 64, height: 64 })), true);
+  // Large contact geometry alone cannot distinguish a fingertip from a palm.
+  assert.equal(palm.registerPointer(makeTouchPointer(4, 50, 50, { width: 64, height: 64 })), false);
 
   // Stylus hover (buttons === 0) rejects resting palm touch
   assert.equal(

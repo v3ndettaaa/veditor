@@ -2,6 +2,7 @@
  * Core Type Definitions for veditor
  */
 
+import type { CoverSymbol } from './cover-symbols';
 import type { ReadingTintMode } from './reading-tint';
 import type { GuidesSettings } from './guides-config';
 
@@ -509,7 +510,18 @@ export type NotebookCoverPattern =
   | 'terrazzo'
   | 'custom-image';
 
+export interface CoverInscription {
+  symbol?: CoverSymbol;
+  text: string;
+  position: 'top' | 'middle' | 'bottom';
+  size: 'small' | 'medium' | 'large';
+  color: string;
+  backdrop: boolean;
+}
+
 export interface NotebookCoverSpec {
+  /** Personal lettering belongs to this notebook, never to the shared cover catalog. */
+  inscription?: CoverInscription;
   id: string;
   category: NotebookCoverCategory;
   label: string;
