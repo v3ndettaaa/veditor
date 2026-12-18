@@ -7,6 +7,7 @@
 /* Full-bleed viewport takeover when no document is active */
 .document-scroll-container:has(.empty-state-view[style*="flex"]) {
   overflow: hidden;
+  scrollbar-gutter: auto;
   padding: 0;
 }
 
@@ -593,6 +594,7 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
   transform: rotate(-90deg);
 }
 
+[dir="rtl"] .shelf-categories-header:not(.is-expanded) .shelf-categories-chevron,
 [dir="rtl"] .shelf-tree-toggle.is-collapsed svg {
   transform: rotate(90deg);
 }
@@ -3032,7 +3034,6 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
     transform: translateX(-104%);
     opacity: 1 !important;
     pointer-events: auto !important;
-    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.25);
   }
 
   [dir="rtl"] .shelf-sidebar {
@@ -3041,6 +3042,11 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 
   .shelf-app.is-drawer-open .shelf-sidebar {
     transform: translateX(0);
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.25);
+  }
+
+  [dir="rtl"] .shelf-app.is-drawer-open .shelf-sidebar {
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.25);
   }
 
   .shelf-drawer-backdrop {
@@ -3112,7 +3118,12 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
   gap: 24px 18px;
 }
 
-/* RTL Book Spine Mirror */
+/* Mirror only the artwork, keeping labels, emblems and cover images intact. */
+[dir="rtl"] .shelf-folder-svg,
+[dir="rtl"] .shelf-action-badge.is-notebook svg {
+  transform: scaleX(-1);
+}
+
 [dir="rtl"] .shelf-book-spine {
   background: linear-gradient(
     to left,

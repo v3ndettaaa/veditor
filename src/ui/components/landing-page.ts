@@ -407,7 +407,7 @@ export class LandingPageComponent {
           ${getIconSvg('sidebar', 18, 1.75)}
         </button>
 
-        <!-- Left Editorial Navigation Sidebar -->
+        <!-- Library Navigation Sidebar -->
         <aside class="shelf-sidebar" id="shelf-sidebar" aria-label="${tr('Library navigation', 'ناوبری کتابخانه')}">
           <div class="shelf-sidebar-top" aria-hidden="true"></div>
 
@@ -3220,11 +3220,8 @@ export class LandingPageComponent {
   }
 
   private isNarrowViewport(): boolean {
-    const appEl = this._container.querySelector<HTMLElement>('#shelf-app');
-    if (appEl) {
-      return appEl.clientWidth < 860;
-    }
-    return window.innerWidth < 860;
+    // Match the drawer media query even when the shelf is inside the add-tab dialog.
+    return window.matchMedia('(max-width: 860px)').matches;
   }
 
   private openCreateFolderModal(parentId: string | null): void {

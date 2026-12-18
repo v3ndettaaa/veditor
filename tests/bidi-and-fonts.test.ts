@@ -37,6 +37,13 @@ describe('BiDi isolation and bundled Vazirmatn font fallback', () => {
     expect(rtlCss).not.toMatch(/\[dir="rtl"\]\s*\.header-left\s*\{[^}]*row-reverse/s);
   });
 
+  it('restores RTL on the library without reversing PDF scroll coordinates', () => {
+    const main = readFileSync(resolve(process.cwd(), 'src/ui/styles/main.css'), 'utf8');
+    const rtl = readFileSync(resolve(process.cwd(), 'src/ui/styles/rtl.css'), 'utf8');
+    expect(main).toMatch(/^\.document-scroll-container\s*\{[^}]*direction:\s*ltr;/m);
+    expect(rtl).toMatch(/\[dir="rtl"\] \.shelf-app\s*\{[^}]*direction:\s*rtl;/);
+  });
+
   it('preloadBundledPersianFonts resolves cleanly when document.fonts is unavailable', async () => {
     await expect(preloadBundledPersianFonts()).resolves.toBeUndefined();
   });

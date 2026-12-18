@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### English
+
+- In Persian, the library sidebar and its toggle now appear on the right. On narrow screens, the sidebar slides in from the right.
+
+### فارسی
+
+- در رابط فارسی، نوار کناری کتابخانه و دکمهٔ آن به سمت راست منتقل شدند. در پنجره‌های باریک هم نوار کناری از سمت راست باز می‌شود.
+
 ## [10.2.0]
 
 ### English

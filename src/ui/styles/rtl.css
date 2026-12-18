@@ -105,6 +105,17 @@
   transform-origin: top right;
 }
 
+/* Home is nested inside the LTR document scroller. Restore the UI direction
+   here without changing PDF scroll coordinates. */
+[dir="rtl"] .shelf-app {
+  direction: rtl;
+}
+
+[dir="rtl"] .shelf-sidebar-toggle-btn svg,
+[dir="rtl"] #header-sidebar-btn svg {
+  transform: scaleX(-1);
+}
+
 [dir="rtl"] .app-sidebar {
   border-right: none;
   border-left: 1px solid var(--border-subtle);
