@@ -31,6 +31,8 @@ export {
   buildAnnotationsMarkdownSummary
 };
 
+export const VIRTUAL_THUMBNAIL_THRESHOLD = 40;
+
 export let sidePanelsInstance: SidePanelsComponent | null = null;
 
 export class SidePanelsComponent {
@@ -68,17 +70,53 @@ export class SidePanelsComponent {
   private _annotationFilter: AnnotationFilterCategory = 'all';
   private _selectionMode = false;
   private _docSwitchRenderRafId: number | null = null;
+  private _isVirtualized = false;
+  private _mountedCards: Map<number, HTMLElement> = new Map();
+  private _virtualStride = 0;
+  private _virtualOrigin = 0;
+  private _virtualRowGap = 16;
+  private _pinnedDragCard: HTMLElement | null = null;
+  private _pinnedDragIdx: number | null = null;
 
   constructor(container: HTMLElement) {
     sidePanelsInstance = this;
     this._container = container;
     store.subscribe(() => this.render());
+    store.onTabClosed((tabId) => this.clearDocumentResources(tabId));
     onPageStructureChanged(() => {
       this._thumbnailCache.clear();
       this._structureRevision++;
       this._lastRenderKey = '';
     });
     this.render();
+  }
+
+  private resetVirtualState(): void {
+    this._isVirtualized = false;
+    this._mountedCards.clear();
+    this._virtualStride = 0;
+    this._virtualOrigin = 0;
+    this._pinnedDragCard = null;
+    this._pinnedDragIdx = null;
+  }
+
+  /**
+   * Releases cached thumbnail data URLs and selection anchor state for a closed document.
+   */
+  public clearDocumentResources(docId: string): void {
+    const prefix = `${docId}:`;
+    for (const key of this._thumbnailCache.keys()) {
+      if (key.startsWith(prefix)) this._thumbnailCache.delete(key);
+    }
+    for (const key of this._prevThumbnailByPage.keys()) {
+      if (key.startsWith(prefix)) this._prevThumbnailByPage.delete(key);
+    }
+    if (this._anchorDocId === docId) {
+      this._anchorDocId = null;
+      this._pageAnchor = null;
+      this._selectionMode = false;
+      this.resetVirtualState();
+    }
   }
 
   /**
@@ -137,7 +175,25 @@ export class SidePanelsComponent {
       this._stopThumbnails?.();
       this._stopThumbnails = undefined;
       if (!doc) {
+        if (this._docSwitchRenderRafId !== null) {
+          window.cancelAnimationFrame(this._docSwitchRenderRafId);
+          this._docSwitchRenderRafId = null;
+        }
+        this._searchToken++;
+        if (this._searchDebounceTimer !== null) {
+          window.clearTimeout(this._searchDebounceTimer);
+          this._searchDebounceTimer = null;
+        }
+        this._thumbnailCache.clear();
+        this._prevThumbnailByPage.clear();
+        this.resetVirtualState();
+        this._container.replaceChildren();
         this._lastRenderKey = '';
+        this._lastRenderedTab = '';
+        this._lastActivePageIndex = -1;
+        this._anchorDocId = null;
+        this._pageAnchor = null;
+        this._selectionMode = false;
       }
       return;
     }
@@ -430,8 +486,24 @@ export class SidePanelsComponent {
       thumbList.classList.toggle('has-multi-select', selected.size > 1);
     }
 
-    if (activeCard && this._lastActivePageIndex !== active) {
-      (activeCard as HTMLElement).scrollIntoView({ block: 'nearest' });
+    if (this._lastActivePageIndex !== active) {
+      if (activeCard) {
+        (activeCard as HTMLElement).scrollIntoView({ block: 'nearest' });
+      } else if (this._isVirtualized && this._virtualStride > 0 && active >= 0) {
+        const contentArea = this._container.querySelector<HTMLElement>('#sidebar-tab-content');
+        if (contentArea && contentArea.clientHeight > 0) {
+          const targetRow = Math.floor(active / 2);
+          const rowTop = this._virtualOrigin + targetRow * this._virtualStride;
+          const rowBottom = rowTop + this._virtualStride;
+          const viewTop = contentArea.scrollTop;
+          const viewBottom = viewTop + contentArea.clientHeight;
+          if (rowTop < viewTop) {
+            contentArea.scrollTop = Math.max(0, rowTop);
+          } else if (rowBottom > viewBottom) {
+            contentArea.scrollTop = Math.max(0, rowBottom - contentArea.clientHeight);
+          }
+        }
+      }
     }
     this._lastActivePageIndex = active;
   }
@@ -583,6 +655,9 @@ export class SidePanelsComponent {
       const showSelectionBar = this._selectionMode || selected.size > 1;
       const selCount = selected.size > 0 ? selected.size : (this._selectionMode ? 0 : effective.length);
 
+      this.resetVirtualState();
+      this._isVirtualized = doc.pageCount > VIRTUAL_THUMBNAIL_THRESHOLD;
+
       el.innerHTML = `
         <div class="sidebar-pages-toolbar">
           <button type="button" class="sidebar-page-action-btn" id="sidebar-merge-pdf-btn" ${isNotebook ? 'disabled' : ''} title="${escapeHtml(tr('Merge external PDF file(s) into this document (or drag & drop PDF here)', 'ادغام فایل پی‌دی‌اف خارجی در این سند (یا رها کردن فایل در اینجا)'))}">
@@ -618,62 +693,11 @@ export class SidePanelsComponent {
             </button>
           </div>
         </div>
-        <div class="thumbnail-list ${this._selectionMode ? 'is-selection-mode' : ''} ${selected.size > 1 ? 'has-multi-select' : ''}" id="thumbnail-list" data-doc-id="${escapeHtml(doc.id)}" tabindex="0" role="listbox" aria-multiselectable="true">
+        <div class="thumbnail-list ${this._selectionMode ? 'is-selection-mode' : ''} ${selected.size > 1 ? 'has-multi-select' : ''}" id="thumbnail-list" data-doc-id="${escapeHtml(doc.id)}" data-total-pages="${doc.pageCount}" tabindex="0" role="listbox" aria-multiselectable="true">
           <div class="thumbnail-drop-indicator" id="thumbnail-drop-indicator" aria-hidden="true"></div>
-          ${doc.pages.map((_p, idx) => {
-            const isActive = idx === store.activePageIndex;
-            const isSelected = selected.has(idx);
-            const annotCount = doc.annotations[idx]?.length || 0;
-            const isBookmarked = bookmarkedPages.has(idx);
-            const cachedSrc = this._thumbnailCache.get(`${doc.id}:${this._structureRevision}:${idx}`);
-            const fallbackSrc = cachedSrc || this._prevThumbnailByPage.get(`${doc.id}:${idx}`);
-            const isStale = !cachedSrc && Boolean(fallbackSrc);
-            const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
-            const rotStyle = rot ? ` style="transform: rotate(${rot}deg);"` : '';
-            const bmTitle = isBookmarked
-              ? (lang === 'fa' ? 'حذف نشانک صفحه' : 'Remove page bookmark')
-              : (lang === 'fa' ? 'نشانه‌گذاری صفحه' : 'Bookmark this page');
-            const moreTitle = lang === 'fa' ? 'عملیات صفحه' : 'Page options';
-            return `
-              <div class="thumbnail-card ${isActive ? 'is-active' : ''} ${isSelected ? 'is-selected' : ''}"
-                   data-page="${idx}" role="option" tabindex="0" draggable="true"
-                   aria-current="${isActive ? 'true' : 'false'}"
-                   aria-selected="${isSelected ? 'true' : 'false'}"
-                   title="${escapeHtml(t('sidebar.pages.goTo', { page: idx + 1 }))}">
-                <div class="thumbnail-frame ${fallbackSrc ? '' : 'is-loading'}" data-thumb-frame="${idx}">
-                  ${fallbackSrc ? `<img src="${fallbackSrc}" ${isStale ? 'data-stale="true"' : ''} decoding="async" draggable="false" alt="Page ${idx + 1} preview"${rotStyle}>` : ''}
-                  ${annotCount > 0 ? `<span class="thumbnail-badge">${annotCount}</span>` : ''}
-                  <button type="button"
-                          class="thumbnail-bookmark-btn ${isBookmarked ? 'is-bookmarked' : ''}"
-                          data-thumb-bookmark="${idx}"
-                          aria-pressed="${isBookmarked ? 'true' : 'false'}"
-                          title="${escapeHtml(bmTitle)}"
-                          aria-label="${escapeHtml(bmTitle)}">
-                    ${getIconSvg(isBookmarked ? 'bookmarkFilled' : 'bookmark', 14, 1.85)}
-                  </button>
-                  <span class="thumbnail-check-indicator" aria-hidden="true">${getIconSvg('check', 11, 2.8)}</span>
-                </div>
-                <div class="thumbnail-footer">
-                  <span class="thumbnail-label">${idx + 1}</span>
-                  <button type="button"
-                          class="thumbnail-more-btn"
-                          data-thumb-more="${idx}"
-                          title="${escapeHtml(moreTitle)}"
-                          aria-label="${escapeHtml(moreTitle)}">
-                    ${getIconSvg('moreHorizontal', 15)}
-                  </button>
-                </div>
-              </div>
-            `;
-          }).join('')}
-          <div class="thumbnail-add-slot">
-            <button type="button" class="thumbnail-add-card" id="thumbnail-add-page-btn"
-                    title="${escapeHtml(tr('Add blank page at end', 'افزودن صفحه خالی در انتها'))}"
-                    aria-label="${escapeHtml(tr('Add page', 'افزودن صفحه'))}">
-              <span class="thumbnail-add-icon">${getIconSvg('plus', 18, 1.8)}</span>
-              <span class="thumbnail-add-text">${tr('Add page', 'افزودن صفحه')}</span>
-            </button>
-          </div>
+          ${this._isVirtualized
+            ? ''
+            : doc.pages.map((_p, idx) => this.buildThumbnailCardHtml(doc, idx, bookmarkedPages, selected, lang)).join('') + this.buildAddPageSlotHtml()}
         </div>
       `;
 
@@ -730,14 +754,6 @@ export class SidePanelsComponent {
         store.setSelectedPageIndices([]);
         this._lastRenderKey = '';
         this.render();
-      });
-
-      el.querySelector('#thumbnail-add-page-btn')?.addEventListener('click', () => {
-        void this.runPageAction(async () => {
-          const ok = await pageActions.insertBlankPages(doc.pageCount, 1);
-          if (ok) showToast(t('sidebar.pages.blankInserted'), 'success');
-          return ok;
-        });
       });
 
       const list = el.querySelector<HTMLElement>('#thumbnail-list');
@@ -1190,6 +1206,148 @@ export class SidePanelsComponent {
     }
   }
 
+  private buildThumbnailCardHtml(
+    doc: DocumentSession,
+    idx: number,
+    bookmarkedPages: Set<number>,
+    selected: Set<number>,
+    lang: string
+  ): string {
+    const isActive = idx === store.activePageIndex;
+    const isSelected = selected.has(idx);
+    const annotCount = doc.annotations[idx]?.length || 0;
+    const isBookmarked = bookmarkedPages.has(idx);
+    const cachedSrc = this._thumbnailCache.get(`${doc.id}:${this._structureRevision}:${idx}`);
+    const fallbackSrc = cachedSrc || this._prevThumbnailByPage.get(`${doc.id}:${idx}`);
+    const isStale = !cachedSrc && Boolean(fallbackSrc);
+    const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
+    const rotStyle = rot ? ` style="transform: rotate(${rot}deg);"` : '';
+    const bmTitle = isBookmarked
+      ? (lang === 'fa' ? 'حذف نشانک صفحه' : 'Remove page bookmark')
+      : (lang === 'fa' ? 'نشانه‌گذاری صفحه' : 'Bookmark this page');
+    const moreTitle = lang === 'fa' ? 'عملیات صفحه' : 'Page options';
+    return `
+      <div class="thumbnail-card ${isActive ? 'is-active' : ''} ${isSelected ? 'is-selected' : ''}"
+           data-page="${idx}" role="option" tabindex="0" draggable="true"
+           aria-current="${isActive ? 'true' : 'false'}"
+           aria-selected="${isSelected ? 'true' : 'false'}"
+           title="${escapeHtml(t('sidebar.pages.goTo', { page: idx + 1 }))}">
+        <div class="thumbnail-frame ${fallbackSrc ? '' : 'is-loading'}" data-thumb-frame="${idx}">
+          ${fallbackSrc ? `<img src="${fallbackSrc}" ${isStale ? 'data-stale="true"' : ''} decoding="async" draggable="false" alt="Page ${idx + 1} preview"${rotStyle}>` : ''}
+          ${annotCount > 0 ? `<span class="thumbnail-badge">${annotCount}</span>` : ''}
+          <button type="button"
+                  class="thumbnail-bookmark-btn ${isBookmarked ? 'is-bookmarked' : ''}"
+                  data-thumb-bookmark="${idx}"
+                  aria-pressed="${isBookmarked ? 'true' : 'false'}"
+                  title="${escapeHtml(bmTitle)}"
+                  aria-label="${escapeHtml(bmTitle)}">
+            ${getIconSvg(isBookmarked ? 'bookmarkFilled' : 'bookmark', 14, 1.85)}
+          </button>
+          <span class="thumbnail-check-indicator" aria-hidden="true">${getIconSvg('check', 11, 2.8)}</span>
+        </div>
+        <div class="thumbnail-footer">
+          <span class="thumbnail-label">${idx + 1}</span>
+          <button type="button"
+                  class="thumbnail-more-btn"
+                  data-thumb-more="${idx}"
+                  title="${escapeHtml(moreTitle)}"
+                  aria-label="${escapeHtml(moreTitle)}">
+            ${getIconSvg('moreHorizontal', 15)}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private buildAddPageSlotHtml(): string {
+    return `
+      <div class="thumbnail-add-slot">
+        <button type="button" class="thumbnail-add-card" id="thumbnail-add-page-btn"
+                title="${escapeHtml(tr('Add blank page at end', 'افزودن صفحه خالی در انتها'))}"
+                aria-label="${escapeHtml(tr('Add page', 'افزودن صفحه'))}">
+          <span class="thumbnail-add-icon">${getIconSvg('plus', 18, 1.8)}</span>
+          <span class="thumbnail-add-text">${tr('Add page', 'افزودن صفحه')}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private syncVirtualThumbnailRange(
+    list: HTMLElement,
+    doc: DocumentSession,
+    startRow: number,
+    endRow: number,
+    stride: number,
+    _rowGap: number
+  ): Map<number, HTMLElement> {
+    const totalRows = Math.ceil((doc.pageCount + 1) / 2);
+    const clampedStart = Math.max(0, Math.min(totalRows, startRow));
+    const clampedEnd = Math.max(clampedStart, Math.min(totalRows, endRow));
+    const fromPage = clampedStart * 2;
+    const toPage = Math.min(doc.pageCount, clampedEnd * 2);
+
+    list.style.paddingTop = `${Math.round(clampedStart * stride)}px`;
+    list.style.paddingBottom = `${Math.round(Math.max(0, totalRows - clampedEnd) * stride)}px`;
+
+    // Remove cards that left the virtual window, keeping any active HTML5 drag source pinned.
+    for (const [idx, card] of this._mountedCards) {
+      if (idx < fromPage || idx >= toPage) {
+        if (this._pinnedDragIdx === idx && this._pinnedDragCard === card) {
+          card.classList.add('is-drag-pinned');
+          this._mountedCards.delete(idx);
+        } else {
+          card.remove();
+          this._mountedCards.delete(idx);
+        }
+      }
+    }
+
+    const bookmarkedPages = new Set((doc.userBookmarks || []).map(b => b.pageIndex));
+    const selected = store.selectedPageIndices;
+    const lang = store.appSettings.language;
+    const indicator = list.querySelector<HTMLElement>('#thumbnail-drop-indicator');
+    let anchor: Element | null = indicator;
+
+    for (let idx = fromPage; idx < toPage; idx++) {
+      let card = this._mountedCards.get(idx);
+      if (!card && this._pinnedDragIdx === idx && this._pinnedDragCard) {
+        card = this._pinnedDragCard;
+        card.classList.remove('is-drag-pinned');
+        this._mountedCards.set(idx, card);
+      }
+      if (!card) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = this.buildThumbnailCardHtml(doc, idx, bookmarkedPages, selected, lang).trim();
+        card = tpl.content.firstElementChild as HTMLElement;
+        this._mountedCards.set(idx, card);
+      }
+      const expectedNext = anchor ? anchor.nextElementSibling : list.firstElementChild;
+      if (expectedNext !== card) {
+        if (anchor && typeof (anchor as Element).after === 'function') {
+          anchor.after(card);
+        } else if (expectedNext) {
+          list.insertBefore(card, expectedNext);
+        } else {
+          list.appendChild(card);
+        }
+      }
+      anchor = card;
+    }
+
+    const shouldShowAddSlot = clampedEnd * 2 > doc.pageCount;
+    const existingAddSlot = list.querySelector<HTMLElement>('.thumbnail-add-slot');
+    if (shouldShowAddSlot && !existingAddSlot) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = this.buildAddPageSlotHtml().trim();
+      const slot = tpl.content.firstElementChild as HTMLElement;
+      list.appendChild(slot);
+    } else if (!shouldShowAddSlot && existingAddSlot) {
+      existingAddSlot.remove();
+    }
+
+    return this._mountedCards;
+  }
+
   private bindThumbnailList(list: HTMLElement, doc: DocumentSession): void {
     let dragging: number[] = [];
     let dropInsertIndex: number | null = null;
@@ -1199,13 +1357,26 @@ export class SidePanelsComponent {
     let lastClientX = 0;
     let lastClientY = 0;
 
-    const cards = Array.from(list.querySelectorAll<HTMLElement>('.thumbnail-card[data-page]'));
     const indicator = list.querySelector<HTMLElement>('#thumbnail-drop-indicator');
     const scrollParent = list.closest<HTMLElement>('#sidebar-tab-content') || list.parentElement;
+
+    const getVisibleCards = (): HTMLElement[] =>
+      Array.from(list.querySelectorAll<HTMLElement>('.thumbnail-card[data-page]:not(.is-drag-pinned)'));
 
     const selectionFor = (idx: number): number[] => {
       const effective = store.effectivePageSelection(idx);
       return effective.includes(idx) && effective.length > 0 ? effective : [idx];
+    };
+
+    const cleanupPinnedDragCard = () => {
+      if (this._pinnedDragCard && this._pinnedDragIdx !== null) {
+        this._pinnedDragCard.classList.remove('is-drag-pinned');
+        if (!this._mountedCards.has(this._pinnedDragIdx)) {
+          this._pinnedDragCard.remove();
+        }
+      }
+      this._pinnedDragCard = null;
+      this._pinnedDragIdx = null;
     };
 
     const stopAutoScroll = () => {
@@ -1224,43 +1395,44 @@ export class SidePanelsComponent {
       }
       dropInsertIndex = null;
       list.classList.remove('is-external-file-drag');
-      for (const c of cards) c.classList.remove('is-drop-target');
+      for (const c of list.querySelectorAll<HTMLElement>('.thumbnail-card.is-drop-target')) {
+        c.classList.remove('is-drop-target');
+      }
       if (indicator) {
         indicator.classList.remove('is-visible');
       }
     };
 
     const updateIndicatorPosition = (clientX: number, clientY: number) => {
+      const cards = getVisibleCards();
       if (!indicator || cards.length === 0) return;
       const listRect = list.getBoundingClientRect();
       const isRtl = document.documentElement.dir === 'rtl';
 
-      // Find the card in the 2-column grid closest to (clientX, clientY)
-      let bestCardIdx = 0;
+      // Find the mounted card in the 2-column grid closest to (clientX, clientY)
+      let bestCard = cards[0];
       let bestScore = Infinity;
       for (let i = 0; i < cards.length; i++) {
         const r = cards[i].getBoundingClientRect();
         const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
         const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
-        // Weight vertical row matching higher so pointer stays within the hovered row
         const score = dy * 4 + dx;
         if (score < bestScore) {
           bestScore = score;
-          bestCardIdx = i;
+          bestCard = cards[i];
         }
       }
 
-      const targetCard = cards[bestCardIdx];
-      const rect = targetCard.getBoundingClientRect();
+      const rect = bestCard.getBoundingClientRect();
       const midX = rect.left + rect.width / 2;
+      const targetPageIdx = parseInt(bestCard.dataset.page || '0', 10);
 
-      // Determine whether insertion is BEFORE or AFTER `targetCard`
+      // Determine whether insertion is BEFORE or AFTER `targetPageIdx`
       const insertBefore = isRtl ? clientX > midX : clientX < midX;
-      const bestInsertIdx = insertBefore ? bestCardIdx : bestCardIdx + 1;
-      dropInsertIndex = bestInsertIdx;
+      dropInsertIndex = insertBefore ? targetPageIdx : targetPageIdx + 1;
 
       for (let i = 0; i < cards.length; i++) {
-        cards[i].classList.toggle('is-drop-target', i === bestCardIdx);
+        cards[i].classList.toggle('is-drop-target', cards[i] === bestCard);
       }
 
       // Position the vertical insertion bar on the single target card's left or right edge
@@ -1273,7 +1445,7 @@ export class SidePanelsComponent {
 
       indicator.style.height = `${Math.round(rect.height)}px`;
       indicator.style.transform = `translate3d(${Math.round(edgeX)}px, ${Math.round(cardTop)}px, 0)`;
-      indicator.dataset.dropSlot = String(bestInsertIdx + 1);
+      indicator.dataset.dropSlot = String(dropInsertIndex + 1);
       if (!indicator.classList.contains('is-visible')) {
         indicator.classList.add('is-visible');
       }
@@ -1295,31 +1467,63 @@ export class SidePanelsComponent {
       return types.includes('Files');
     };
 
-    for (const card of cards) {
-      const idx = parseInt(card.dataset.page || '0', 10);
+    const selectCard = (idx: number, e: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }) => {
+      if (e.shiftKey) {
+        const anchor = this._pageAnchor ?? store.activePageIndex;
+        const from = Math.min(anchor, idx);
+        const to = Math.max(anchor, idx);
+        const range: number[] = [];
+        for (let i = from; i <= to; i++) range.push(i);
+        store.setSelectedPageIndices(range);
+        return;
+      }
+      if (this._selectionMode || e.ctrlKey || e.metaKey) {
+        this._pageAnchor = idx;
+        store.togglePageIndex(idx);
+        return;
+      }
+      this._pageAnchor = idx;
+      store.setSelectedPageIndices([idx]);
+      viewportManager.scrollToPage(idx);
+    };
 
-      const bookmarkBtn = card.querySelector<HTMLButtonElement>('[data-thumb-bookmark]');
-      bookmarkBtn?.addEventListener('click', (e) => {
+    // Delegated click handler (works seamlessly for both static and virtualized cards + add button).
+    list.addEventListener('click', (e) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (!targetEl) return;
+
+      if (targetEl.closest('#thumbnail-add-page-btn')) {
+        void this.runPageAction(async () => {
+          const ok = await pageActions.insertBlankPages(doc.pageCount, 1);
+          if (ok) showToast(t('sidebar.pages.blankInserted'), 'success');
+          return ok;
+        });
+        return;
+      }
+
+      const bookmarkBtn = targetEl.closest<HTMLButtonElement>('[data-thumb-bookmark]');
+      if (bookmarkBtn) {
         e.preventDefault();
         e.stopPropagation();
+        const idx = parseInt(bookmarkBtn.dataset.thumbBookmark || '0', 10);
         const lang = store.appSettings.language;
         const existing = (doc.userBookmarks || []).filter(b => b.pageIndex === idx);
         if (existing.length > 0) {
-          for (const bm of existing) {
-            store.removeUserBookmark(bm.id);
-          }
+          for (const bm of existing) store.removeUserBookmark(bm.id);
           showToast(lang === 'fa' ? `نشانک صفحه ${idx + 1} حذف شد` : `Bookmark removed from Page ${idx + 1}`, 'info');
         } else {
           const title = lang === 'fa' ? `صفحه ${idx + 1}` : `Page ${idx + 1}`;
           store.addUserBookmark(idx, title);
           showToast(lang === 'fa' ? `صفحه ${idx + 1} نشانه‌گذاری شد` : `Bookmarked Page ${idx + 1}`, 'success');
         }
-      });
+        return;
+      }
 
-      const moreBtn = card.querySelector<HTMLButtonElement>('[data-thumb-more]');
-      moreBtn?.addEventListener('click', (e) => {
+      const moreBtn = targetEl.closest<HTMLButtonElement>('[data-thumb-more]');
+      if (moreBtn) {
         e.preventDefault();
         e.stopPropagation();
+        const idx = parseInt(moreBtn.dataset.thumbMore || '0', 10);
         const effective = store.effectivePageSelection();
         if (!effective.includes(idx)) {
           this._pageAnchor = idx;
@@ -1329,71 +1533,58 @@ export class SidePanelsComponent {
         }
         const rect = moreBtn.getBoundingClientRect();
         this.openPageMenu(rect.left + rect.width / 2, rect.bottom + 4, idx);
-      });
+        return;
+      }
 
-      card.addEventListener('click', (e) => {
-        const targetEl = e.target as HTMLElement | null;
-        if (targetEl?.closest('[data-thumb-bookmark]') || targetEl?.closest('[data-thumb-more]')) {
-          return;
-        }
-        if (e.shiftKey) {
-          const anchor = this._pageAnchor ?? store.activePageIndex;
-          const from = Math.min(anchor, idx);
-          const to = Math.max(anchor, idx);
-          const range: number[] = [];
-          for (let i = from; i <= to; i++) range.push(i);
-          store.setSelectedPageIndices(range);
-          return;
-        }
-        if (this._selectionMode || e.ctrlKey || e.metaKey) {
-          this._pageAnchor = idx;
-          store.togglePageIndex(idx);
-          return;
-        }
+      const card = targetEl.closest<HTMLElement>('.thumbnail-card[data-page]');
+      if (!card) return;
+      const idx = parseInt(card.dataset.page || '0', 10);
+      selectCard(idx, e);
+    });
+
+    list.addEventListener('contextmenu', (e) => {
+      const card = (e.target as HTMLElement | null)?.closest<HTMLElement>('.thumbnail-card[data-page]');
+      if (!card) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = parseInt(card.dataset.page || '0', 10);
+      const effective = store.effectivePageSelection();
+      if (!effective.includes(idx)) {
         this._pageAnchor = idx;
         store.setSelectedPageIndices([idx]);
-        viewportManager.scrollToPage(idx);
-      });
+      } else if (store.selectedPageIndices.size === 0) {
+        store.setSelectedPageIndices([idx]);
+      }
+      this.openPageMenu(e.clientX, e.clientY, idx);
+    });
 
-      card.addEventListener('keydown', (e) => {
-        if (e.target !== card) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          e.stopPropagation();
-          card.click();
+    list.addEventListener('dragstart', (e) => {
+      const card = (e.target as HTMLElement | null)?.closest<HTMLElement>('.thumbnail-card[data-page]');
+      if (!card) return;
+      const idx = parseInt(card.dataset.page || '0', 10);
+      dragging = selectionFor(idx);
+      this._pinnedDragIdx = idx;
+      this._pinnedDragCard = card;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(idx));
+      }
+      const dragSet = new Set(dragging);
+      for (const c of list.querySelectorAll<HTMLElement>('.thumbnail-card[data-page]')) {
+        if (dragSet.has(parseInt(c.dataset.page || '-1', 10))) {
+          c.classList.add('is-dragging');
         }
-      });
+      }
+    });
 
-      card.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const effective = store.effectivePageSelection();
-        if (!effective.includes(idx)) {
-          this._pageAnchor = idx;
-          store.setSelectedPageIndices([idx]);
-        } else if (store.selectedPageIndices.size === 0) {
-          store.setSelectedPageIndices([idx]);
-        }
-        this.openPageMenu(e.clientX, e.clientY, idx);
-      });
-
-      card.addEventListener('dragstart', (e) => {
-        dragging = selectionFor(idx);
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', String(idx));
-        }
-        for (const selIdx of dragging) {
-          cards[selIdx]?.classList.add('is-dragging');
-        }
-      });
-
-      card.addEventListener('dragend', () => {
-        for (const c of cards) c.classList.remove('is-dragging');
-        dragging = [];
-        hideDropIndicator();
-      });
-    }
+    list.addEventListener('dragend', () => {
+      for (const c of list.querySelectorAll<HTMLElement>('.thumbnail-card.is-dragging')) {
+        c.classList.remove('is-dragging');
+      }
+      dragging = [];
+      cleanupPinnedDragCard();
+      hideDropIndicator();
+    });
 
     list.addEventListener('dragover', (e) => {
       const isExternal = hasExternalFiles(e.dataTransfer);
@@ -1452,7 +1643,10 @@ export class SidePanelsComponent {
       const targetIndex = dropInsertIndex ?? doc.pageCount;
       const moving = dragging;
       dragging = [];
-      for (const c of cards) c.classList.remove('is-dragging');
+      for (const c of list.querySelectorAll<HTMLElement>('.thumbnail-card.is-dragging')) {
+        c.classList.remove('is-dragging');
+      }
+      cleanupPinnedDragCard();
       hideDropIndicator();
 
       if (isExternal && e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
@@ -1475,6 +1669,13 @@ export class SidePanelsComponent {
     list.addEventListener('keydown', (e) => {
       const target = e.target as HTMLElement | null;
       if (target && target.tagName === 'INPUT') return;
+      if (target && target.classList.contains('thumbnail-card') && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = parseInt(target.dataset.page || '0', 10);
+        selectCard(idx, e);
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       const current = store.effectivePageSelection();
 
@@ -1664,6 +1865,22 @@ export class SidePanelsComponent {
 
   private fillThumbnails(el: HTMLElement, docId: string, revision: number): void {
     this._stopThumbnails?.();
+    const doc = store.activeDocument;
+    const list = el.querySelector<HTMLElement>('#thumbnail-list');
+    const virtual = this._isVirtualized && doc && doc.id === docId && list
+      ? {
+          list,
+          totalPages: doc.pageCount,
+          syncRange: (startRow: number, endRow: number, stride: number, rowGap: number) =>
+            this.syncVirtualThumbnailRange(list, doc, startRow, endRow, stride, rowGap),
+          onMetrics: (origin: number, stride: number, rowGap: number) => {
+            this._virtualOrigin = origin;
+            this._virtualStride = stride;
+            this._virtualRowGap = rowGap;
+          },
+        }
+      : undefined;
+
     this._stopThumbnails = watchSidebarThumbnails(
       el, pdfEngine.isCurrentDocHeavy, () => pdfEngine.interactionActive || pdfEngine.isDisplayRenderBusy,
       async (card, signal, rendered) => {
@@ -1692,7 +1909,9 @@ export class SidePanelsComponent {
         img.alt = `Page ${idx + 1} preview`;
         img.src = src;
         const previous = frame.querySelector('img');
-        if (previous) await img.decode();
+        if (typeof img.decode === 'function') {
+          await img.decode().catch(() => {});
+        }
         if (!active()) return false;
         const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
         if (rot) img.style.transform = `rotate(${rot}deg)`;
@@ -1704,7 +1923,8 @@ export class SidePanelsComponent {
         }
         frame.classList.remove('is-loading');
         return true;
-      }
+      },
+      virtual
     );
   }
 

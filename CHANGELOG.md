@@ -2,13 +2,19 @@
 
 ## [Unreleased]
 
+## [10.3.0]
+
 ### English
 
+- Opening and scrolling the page thumbnail sidebar in long PDFs is much faster and smoother, while preserving preview quality, drag-and-drop reordering, multi-page selection, bookmarks and RTL layouts.
+- Closing PDF documents now clears sidebar thumbnails and caches so memory is released immediately.
 - In Persian, the library sidebar and its toggle now appear on the right. On narrow screens, the sidebar slides in from the right.
 - Before each release, automated checks now verify that pen strokes survive saving and reopening a PDF and that undo and redo work.
 
 ### فارسی
 
+- باز شدن و پیمایش نوار کناری پیش‌نمایش صفحات در فایل‌های PDF طولانی بسیار سریع‌تر و روان‌تر شده است، با حفظ کامل کیفیت پیش‌نمایش‌ها، کشیدن و رها کردن، انتخاب چندصفحه‌ای، نشانک‌ها و چیدمان راست‌به‌چپ.
+- با بستن اسناد PDF، پیش‌نمایش‌ها و کش نوار کناری به‌طور کامل پاک می‌شوند تا حافظه بلافاصله آزاد شود.
 - در رابط فارسی، نوار کناری کتابخانه و دکمهٔ آن به سمت راست منتقل شدند. در پنجره‌های باریک هم نوار کناری از سمت راست باز می‌شود.
 - پیش از هر انتشار، آزمون‌های خودکار بررسی می‌کنند که نوشته‌های قلم پس از ذخیره و باز کردن دوبارهٔ PDF باقی بمانند و واگرد و انجام دوباره درست کار کنند.
 

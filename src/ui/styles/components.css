@@ -7702,6 +7702,7 @@ body.theme-light .about-emblem {
   user-select: none;
   transition: opacity 0.14s ease, transform 0.14s ease;
   content-visibility: auto;
+  contain: layout style;
   /* Match the 122:158 frame, 5px gap and 20px footer even in skipped rows. */
   block-size: calc((100cqi - var(--thumb-column-gap)) / 2 * 158 / 122 + 25px);
 }
@@ -7729,6 +7730,22 @@ body.theme-light .about-emblem {
   opacity: 0.42;
 }
 
+/* Keep an active HTML5 drag source connected when scrolled out of the virtual window. */
+.thumbnail-card.is-drag-pinned {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  contain: strict;
+}
+
 .thumbnail-card.is-drop-target .thumbnail-frame {
   box-shadow: 0 0 0 2px var(--accent);
 }
@@ -7748,6 +7765,7 @@ body.theme-light .about-emblem {
   width: 100%;
   aspect-ratio: 122 / 158;
   overflow: hidden;
+  contain: layout style paint;
   background: #ffffff;
   border-radius: 8px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--border-subtle);

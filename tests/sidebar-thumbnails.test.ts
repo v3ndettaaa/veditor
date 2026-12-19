@@ -110,3 +110,22 @@ it('remeasures when the selection bar shifts the grid and renders a partial last
   expect(fill.mock.calls[0][0]).toBe(cards[100]);
   stop();
 });
+
+it('aborts in-flight off-screen nearby prefetch jobs when fast scrolling starts', async () => {
+  const { root, cards, cached, layout, scroll } = sidebar(40);
+  // Mark rows 0 and 1 as already cached so idle prefetch picks off-screen card 4.
+  for (let i = 0; i < 4; i++) cached.add(i);
+  const fill = vi.fn((_card: HTMLElement, signal: AbortSignal) =>
+    new Promise<boolean>(resolve => signal.addEventListener('abort', () => resolve(false))));
+  const stop = watchSidebarThumbnails(root, true, () => false, fill);
+  layout();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(fill).toHaveBeenCalledOnce();
+  expect(fill.mock.calls[0][0]).toBe(cards[4]);
+  expect(fill.mock.calls[0][1].aborted).toBe(false);
+
+  // Fast scroll (100px / 32ms > 2 px/ms) keeping card 4 off-screen must abort speculative nearby work.
+  scroll(100);
+  expect(fill.mock.calls[0][1].aborted).toBe(true);
+  stop();
+});
