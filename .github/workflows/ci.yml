@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-  # Main and release tags run these same checks inside Release.
+  # Run on all branch pushes (including main); release tags run CI via Release's workflow_call.
   push:
-    branches-ignore: [main]
+    branches: ['**']
   workflow_call:
 
 permissions:

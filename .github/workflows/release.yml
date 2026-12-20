@@ -2,8 +2,6 @@ name: Release
 
 on:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -56,6 +54,13 @@ jobs:
         run: |
           VERSION=$(node -e "const fs = require('fs'); console.log(JSON.parse(fs.readFileSync('./package.json', 'utf8')).version);")
           TAG="v${VERSION}"
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            REF_TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "$REF_TAG" != "$TAG" ]]; then
+              echo "::error::Release tag '${REF_TAG}' does not match package.json version '${VERSION}' (expected '${TAG}')."
+              exit 1
+            fi
+          fi
           echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "TAG=${TAG}" >> "$GITHUB_OUTPUT"
           NOTES="$RUNNER_TEMP/release-notes.md"
