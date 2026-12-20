@@ -43,7 +43,10 @@ require('./main.cjs');
     tag = f'<script src="./benchmark-startup.js" data-root="{html.escape(root.as_posix())}"></script>'
     index.write_text(index.read_text(encoding="utf8").replace("<head>", "<head>" + tag, 1), encoding="utf8")
     config = root / "tauri.conf.json"
+    # Exercise binary IPC in WKWebView with the exact native protocol origin.
+    policy = json.loads(Path("src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
     config.write_text(json.dumps({
+        "app": {"security": {"csp": policy.replace("connect-src ", "connect-src ipc://localhost ")}},
         "identifier": "com.v3ndettaaa.veditor.benchmark",
         "build": {"beforeBuildCommand": "node --version", "frontendDist": str(root / "dist/desktop")}
     }))
@@ -64,7 +67,10 @@ def tree_rss(proc):
 
 
 def sample(command, trial, timeout):
-    proc = psutil.Popen(command)
+    env = os.environ.copy()
+    if platform.system() == "Windows":
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(trial / "profile")
+    proc = psutil.Popen(command, env=env)
     try:
         deadline = time.monotonic() + timeout
         peak = baseline = None
@@ -83,7 +89,8 @@ def sample(command, trial, timeout):
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
         markers = {f.stem: json.loads(f.read_text()) for f in trial.glob("*.json")}
-        raise TimeoutError(f"Desktop benchmark stalled {markers}")
+        children = sorted({child.name() for child in proc.children(recursive=True)})
+        raise TimeoutError(f"Desktop benchmark stalled {children} {markers}")
     finally:
         if proc.poll() is None:
             children = proc.children(recursive=True)

@@ -34,7 +34,15 @@ async function measure(copy: boolean) {
   handle = requestAnimationFrame(tick);
   let payloadBytes: number | undefined;
   const info = console.info;
+  const warn = console.warn;
+  let writeError = '';
   if (isTauri()) {
+    console.warn = (tag, reason) => {
+      if (tag === 'Tauri atomic write failed:' || tag === 'Native write rejected:') {
+        writeError = String(reason);
+      }
+      warn(tag, reason);
+    };
     console.info = (tag, json) => {
       if (tag === '[veditor:tauri-save]') payloadBytes = JSON.parse(json).payloadBytes;
     };
@@ -43,13 +51,14 @@ async function measure(copy: boolean) {
     const start = performance.now();
     const pending = copy ? saveActiveDocumentAs() : saveActiveDocument();
     if (copy) document.querySelector<HTMLButtonElement>('#saveas-submit')!.click();
-    if (!await pending) throw new Error('Save failed');
+    if (!await pending) throw new Error(writeError || document.querySelector('.toast.is-error .toast-label')?.textContent || 'Save failed');
     const saveMs = performance.now() - start;
     maxFrameGapMs = Math.max(maxFrameGapMs, performance.now() - last);
     if (isTauri() && !payloadBytes) throw new Error('Missing save profile');
     return { saveMs, maxFrameGapMs, payloadBytes };
   } finally {
     console.info = info;
+    console.warn = warn;
     cancelAnimationFrame(handle);
   }
 }

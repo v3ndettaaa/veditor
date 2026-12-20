@@ -40,6 +40,22 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: save-benchmark
+          cache-on-failure: true
+      - name: Ensure WebView2 is installed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $runtime = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe"
+          if (!(Test-Path $runtime)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'WebView2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+            $signature = Get-AuthenticodeSignature $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') {
+              throw 'Invalid WebView2 installer signature'
+            }
+            Start-Process $installer -ArgumentList '/silent','/install' -Wait
+            if (!(Test-Path $runtime)) { throw 'Missing WebView2 runtime' }
+          }
       - name: Prepare Electron and virtual display
         if: runner.os == 'Linux'
         run: |
