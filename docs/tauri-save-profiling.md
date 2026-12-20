@@ -96,3 +96,37 @@ conflict, lock, disk error or recovery failure must stop the operation.
 - `maxFrameGapMs` measures animation callback gaps including partial intervals
   at both ends. It is not stylus latency. Report unavailable measurements as
   missing. Browser benchmarks and Rust unit tests cannot establish WebView speed.
+
+## Manual GitHub Actions comparison
+
+Run **Desktop Save Benchmark (Manual)** on a trusted revision. Leave **smoke**
+checked for one control run per operation and build. Clear it for all three
+fixtures with one discarded warm-up and three measured runs per case. Each
+trial launches a fresh process, opens a disposable PDF, adds a pen stroke,
+then runs Save, editable Save As to a new file, or editable Save As over an
+existing copy. The warm-up primes system caches across launches.
+
+Windows and macOS run the release Tauri executable with the default and full
+write paths on the same runner. The harness checks the transferred bytes to
+catch silent fallback. Linux runs the Electron host under Xvfb as a reference.
+The diagnostic build bypasses session restore and supplies the native picker
+result. The regular Save As dialog, conflict checks, writes and tab cleanup
+still run. PyMuPDF checks page count, text, rendering and editable ink.
+The driver checks source and backup hashes and fails on timeout.
+
+Only save-metrics.json is uploaded per platform. Compare medians within one
+runner. Hardware and display scheduling vary across hosted runners. Confirm
+perceived parity using packaged builds on comparable physical machines.
+
+- saveMs covers the editor save call through completion, including automated
+  dialog handling for Save As. maxFrameGapMs measures time between animation
+  callbacks within that interval, including the partial first and last frames.
+- startMiB and peakMiB sample process-tree RSS around the save at roughly
+  25 ms intervals. closedMiB is sampled about two seconds after tab close.
+  Shared pages may be counted twice, short spikes may be missed and separate
+  WebKit service processes can fall outside the tree.
+- payloadBytes counts PDF data passed to Tauri. It excludes native disk copies.
+  Each case includes individual runs, medians and the worst frame gap.
+
+Use a disposable runner. The harness ends the launched host after each trial.
+It uses temporary build and PDF directories and a dedicated Tauri identifier.

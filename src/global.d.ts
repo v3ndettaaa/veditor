@@ -14,3 +14,5 @@ declare module 'pdfjs-dist/build/pdf.worker.mjs' {
 declare module '*.css';
 
 
+
+declare const __SAVE_BENCH_DIR__: string;

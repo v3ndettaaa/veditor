@@ -1,0 +1,178 @@
+"""Run disposable desktop saves and independently check the files they produce."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+import fitz
+import psutil
+
+
+def build(root, electron, mode):
+    env = dict(os.environ, VEDITOR_BENCH_DIR=str(root), CARGO_TARGET_DIR=str(root / "target"),
+               VITE_TAURI_SAVE_PROFILE="1", VITE_TAURI_INCREMENTAL_SAVE="0" if mode == "full" else "1")
+    subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--mode", "save-benchmark"],
+                   env=env, check=True)
+    if electron:
+        host = root / "electron"
+        host.mkdir()
+        for item in Path("electron").glob("*.cjs"):
+            shutil.copy(item, host)
+        entry = host / "benchmark.cjs"
+        entry.write_text("""
+const { dialog } = require('electron');
+dialog.showSaveDialog = async () => ({
+  canceled: false, filePath: require('node:path').resolve(__dirname, '../trial/copy.pdf')
+});
+require('./main.cjs');
+""")
+        return ["electron/node_modules/electron/dist/electron", str(entry)]
+
+    config = root / "tauri.conf.json"
+    config.write_text(json.dumps({
+        "identifier": "com.v3ndettaaa.veditor.benchmark",
+        "build": {"beforeBuildCommand": "node --version", "frontendDist": str(root / "dist/desktop")}
+    }))
+    subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build",
+                    "--no-bundle", "--config", str(config)], env=env, check=True)
+    return [str((root / "target/release/veditor").with_suffix(
+        ".exe" if platform.system() == "Windows" else ""))]
+
+
+def tree_rss(proc):
+    total = 0
+    for child in [proc, *proc.children(recursive=True)]:
+        try:
+            total += child.memory_info().rss
+        except psutil.NoSuchProcess:
+            continue
+    return round(total / 2**20, 2)
+
+
+def sample(command, trial):
+    proc = psutil.Popen(command)
+    try:
+        deadline = time.monotonic() + 240
+        peak = baseline = None
+        result = trial / "result.json"
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"Unexpected desktop exit {proc.returncode}")
+            if (trial / "failed.json").exists():
+                raise RuntimeError((trial / "failed.json").read_text())
+            if (trial / "ready.json").exists() and (peak is None or not result.exists()):
+                rss = tree_rss(proc)
+                baseline = baseline or rss
+                peak = max(peak or 0, rss)
+            if (trial / "closed.json").exists():
+                return dict(json.loads(result.read_text()), startMiB=baseline,
+                            peakMiB=peak, closedMiB=tree_rss(proc))
+            time.sleep(0.025)
+        raise TimeoutError("Desktop benchmark timed out")
+    finally:
+        if proc.poll() is None:
+            children = proc.children(recursive=True)
+            for child in [proc, *children]:
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            proc.wait()
+            psutil.wait_procs(children, timeout=3)
+
+
+def digest(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").digest()
+
+
+def verify(target, pages):
+    with fitz.open(target) as pdf:
+        first = pdf[0]
+        if len(pdf) != pages or pdf.is_repaired or [a.type[1] for a in first.annots()] != ["Ink"]:
+            raise ValueError("Unexpected PDF structure or ink")
+        for n in [0, pages - 1]:
+            page = pdf[n]
+            if f"Page {n + 1}" not in page.get_text() or not page.get_pixmap().samples:
+                raise ValueError("Missing page content")
+
+
+def run_case(root, command, fixture, pages, operation, index):
+    trial = root / "trial"
+    trial.mkdir()
+    source = trial / f"{index}.pdf"
+    target = source if operation == "save" else trial / "copy.pdf"
+    shutil.copyfile(fixture, source)
+    if operation == "overwrite":
+        shutil.copyfile(fixture, target)
+    (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index}))
+    if platform.system() == "Linux":
+        command = [*command, f"--user-data-dir={trial / 'profile'}"]
+    metrics = sample(command, trial)
+    verify(target, pages)
+    original = digest(fixture)
+    if target != source and digest(source) != original:
+        raise ValueError("Save As changed source")
+    backup = trial / f".{target.name}.veditor.bak"
+    if operation == "new" and backup.exists():
+        raise ValueError("Unexpected backup for a new destination")
+    if operation != "new" and digest(backup) != original:
+        raise ValueError("Incorrect backup")
+    incremental = json.loads((trial / "ready.json").read_text())["incremental"]
+    if "payloadBytes" in metrics:
+        partial = metrics["payloadBytes"] < target.stat().st_size
+        if partial != incremental:
+            raise ValueError("Unexpected Tauri transfer size")
+    shutil.rmtree(trial)
+    return metrics, incremental
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    electron = platform.system() == "Linux"
+    report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
+                  host="electron" if electron else "tauri", cases=[])
+    with tempfile.TemporaryDirectory(prefix="veditor-bench-") as tmp:
+        root = Path(tmp)
+        index = 0
+        generator = ["node", "scripts/tauri-save-fixtures.mjs"]
+        if args.smoke:
+            generator.append("--smoke")
+        output = subprocess.check_output(generator, text=True, env=dict(os.environ, VEDITOR_BENCH_DIR=tmp))
+        fixtures = Path(output.splitlines()[0])
+        for mode in (["default"] if electron else ["default", "full"]):
+            command = build(root, electron, mode)
+            cases = [("control", 3)] if args.smoke else [("control", 3), ("text", 700), ("scan", 680)]
+            for name, pages in cases:
+                fixture = fixtures / f"{name}.pdf"
+                for operation in ["save", "new", "overwrite"]:
+                    runs = []
+                    for i in range(1 if args.smoke else 4):
+                        index += 1
+                        print(name, operation, i, flush=True)
+                        metrics, incremental = run_case(root, command, fixture, pages, operation, index)
+                        if incremental != (mode == "default"):
+                            raise ValueError("Unexpected benchmark build")
+                        if i or args.smoke:
+                            runs.append(metrics)
+                    median = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
+                    case = dict(mode=mode, fixture=name, operation=operation, runs=runs, median=median,
+                                worstGapMs=max(r["maxFrameGapMs"] for r in runs))
+                    print(case, flush=True)
+                    report["cases"].append(case)
+        with args.output.open("x") as file:
+            json.dump(report, file, indent=2)
+
+
+if __name__ == "__main__":
+    main()

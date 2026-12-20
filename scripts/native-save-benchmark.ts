@@ -1,0 +1,89 @@
+import { isTauri } from '../src/core/platform';
+import { store } from '../src/core/store';
+import { nativeReadFile, nativeWriteFileWithRevision } from '../src/io/native-fs';
+import { flushPendingSessionSave, saveActiveDocument, saveActiveDocumentAs } from '../src/io/save';
+
+const dir = __SAVE_BENCH_DIR__ + '/trial/';
+const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function signal(name: string, data: object = {}) {
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  const result = await nativeWriteFileWithRevision(dir + name + '.json', bytes);
+  if (!result.ok) throw new Error('Benchmark signal failed');
+}
+
+async function measure(copy: boolean) {
+  await frame();
+  let last = performance.now();
+  let maxFrameGapMs = 0;
+  let handle = 0;
+  function tick() {
+    const now = performance.now();
+    maxFrameGapMs = Math.max(maxFrameGapMs, now - last);
+    last = now;
+    handle = requestAnimationFrame(tick);
+  }
+  handle = requestAnimationFrame(tick);
+  let payloadBytes: number | undefined;
+  const info = console.info;
+  if (isTauri()) {
+    console.info = (tag, json) => {
+      if (tag === '[veditor:tauri-save]') payloadBytes = JSON.parse(json).payloadBytes;
+    };
+  }
+  try {
+    const start = performance.now();
+    const pending = copy ? saveActiveDocumentAs() : saveActiveDocument();
+    if (copy) document.querySelector<HTMLButtonElement>('#saveas-submit')!.click();
+    if (!await pending) throw new Error('Save failed');
+    const saveMs = performance.now() - start;
+    maxFrameGapMs = Math.max(maxFrameGapMs, performance.now() - last);
+    if (isTauri() && !payloadBytes) throw new Error('Missing save profile');
+    return { saveMs, maxFrameGapMs, payloadBytes };
+  } finally {
+    console.info = info;
+    cancelAnimationFrame(handle);
+  }
+}
+
+function addStroke() {
+  const doc = store.activeDocument;
+  if (!doc || doc.annotations[0]?.length) throw new Error('Expected a clean fixture');
+  doc.annotations[0] = [{
+    id: 'benchmark-ink', pageIndex: 0, type: 'pen', layerId: 'default',
+    points: [{ x: 10, y: 10, pressure: 0.5 }, { x: 20, y: 20, pressure: 0.5 }],
+    box: { x: 10, y: 10, width: 10, height: 10 }, color: '#000000', strokeWidth: 3,
+    opacity: 1, createdAt: 1, updatedAt: 1
+  }];
+  doc.lastModifiedAt = Math.max(Date.now(), (doc.lastSavedAt ?? 0) + 1);
+  store.notify();
+}
+
+export async function runSaveBenchmark(open: (path: string) => Promise<string | null>) {
+  let stage = 'config';
+  try {
+    const config = await nativeReadFile(dir + 'case.json');
+    if (!config) throw new Error();
+    const { copy, index } = JSON.parse(new TextDecoder().decode(config));
+    if (!Number.isSafeInteger(index) || typeof copy !== 'boolean') throw new Error();
+    stage = 'open';
+    const id = await open(dir + index + '.pdf');
+    if (!id || store.activeDocument?.id !== id) throw new Error();
+    addStroke();
+    await pause(500);
+    await flushPendingSessionSave();
+    stage = 'save';
+    await frame();
+    await signal('ready', { incremental: import.meta.env.VITE_TAURI_INCREMENTAL_SAVE !== '0' });
+    await signal('result', await measure(copy));
+    stage = 'close';
+    await flushPendingSessionSave();
+    store.closeDocumentTab(id);
+    if (store.openDocuments.size) throw new Error();
+    await pause(2000);
+    await signal('closed');
+  } catch {
+    await signal('failed', { stage });
+  }
+}

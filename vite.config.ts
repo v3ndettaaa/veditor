@@ -18,8 +18,11 @@ const decoderDir = resolve(rootDir, 'node_modules/pdfjs-dist/wasm');
 
 process.env.CI = 'true';
 
-export default defineConfig(({ command }) => {
-  const outDir = 'dist/desktop';
+export default defineConfig(({ command, mode }) => {
+  const benchmark = mode === 'save-benchmark' && command === 'build';
+  const scratch = benchmark ? process.env.VEDITOR_BENCH_DIR : undefined;
+  if (benchmark && !scratch) throw new Error('Missing benchmark directory');
+  const outDir = scratch ? resolve(scratch, 'dist/desktop') : 'dist/desktop';
 
   return {
     base: './',
@@ -29,7 +32,8 @@ export default defineConfig(({ command }) => {
       allowedHosts: true
     },
     define: {
-      __APP_VERSION__: JSON.stringify(pkg.version)
+      __APP_VERSION__: JSON.stringify(pkg.version),
+      __SAVE_BENCH_DIR__: JSON.stringify(scratch ?? '')
     },
     build: {
       outDir,
@@ -46,7 +50,8 @@ export default defineConfig(({ command }) => {
     },
     resolve: {
       alias: {
-        '@': resolve(rootDir, 'src')
+        '@': resolve(rootDir, 'src'),
+        ...(benchmark ? { '@tauri-apps/plugin-dialog': resolve(rootDir, 'scripts/benchmark-picker.ts') } : {})
       }
     },
     plugins: [

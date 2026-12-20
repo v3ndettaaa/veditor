@@ -1,0 +1,60 @@
+name: Desktop Save Benchmark (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: Check only the small PDF once per operation and build
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Save on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: python -m pip install psutil==7.2.2 PyMuPDF==1.26.6
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'Linux'
+      - name: Prepare Electron and virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+          npm --prefix electron ci --ignore-scripts
+          node electron/node_modules/electron/install.js
+      - name: Run desktop saves and validate PDFs
+        shell: bash
+        run: |
+          args=(python scripts/save-benchmark.py --output save-metrics.json)
+          if [[ "${{ inputs.smoke }}" == "true" ]]; then args+=(--smoke); fi
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a -s '-screen 0 1440x900x24' "${args[@]}"
+          else
+            "${args[@]}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: save-metrics-${{ matrix.os }}
+          path: save-metrics.json
+          if-no-files-found: error
+          retention-days: 7

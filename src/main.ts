@@ -543,6 +543,33 @@ class VeditorApp {
     this.init();
   }
 
+  private setupTabCleanup() {
+    // Clean up cached PDF documents and history when a tab is closed
+    store.onTabClosed((tabId, closedDoc) => {
+      this.destroyPageDomStash(tabId);
+      pdfEngine.unloadDoc(tabId);
+      clearFormFieldsCache(tabId);
+      history.removeDocument(tabId);
+      const wasDiscarded = wasDocumentDiscarded(tabId);
+      if (wasDiscarded) {
+        clearDiscardedFlag(tabId);
+      }
+      if (closedDoc) {
+        void flushDocPosition(closedDoc);
+      }
+      forgetFileHandle(tabId);
+      forgetSavedSnapshot(tabId);
+      void autoRecover.deleteSnapshot(tabId);
+      // Nothing left open: the landing page is about to show. Reset the
+      // scroll container so it doesn't inherit a bottom-scrolled offset
+      // from whatever document was just closed.
+      if (store.openDocuments.size === 0) {
+        this._scrollContainer.scrollTop = 0;
+        this._scrollContainer.scrollLeft = 0;
+      }
+    });
+  }
+
   private async init() {
     // 0. Kill the native browser/OS context menu everywhere. Components that
     //    want a right-click menu (canvas pages, thumbnails, tabs, library
@@ -873,6 +900,13 @@ class VeditorApp {
       onNativeOpenFilePath((path) => { void this.openNativeFile(path); });
     }
 
+    if (__SAVE_BENCH_DIR__) {
+      this.setupTabCleanup();
+      const { runSaveBenchmark } = await import('../scripts/native-save-benchmark');
+      await runSaveBenchmark(path => this.openNativeFile(path));
+      return;
+    }
+
     // 7. Restore the last active document
     await this.restoreActiveSession();
 
@@ -910,30 +944,7 @@ class VeditorApp {
     this.syncAutoRecoverConfig();
     void this.checkAndPromptAutoRecover();
 
-    // 8. Clean up cached PDF documents and history when a tab is closed
-    store.onTabClosed((tabId, closedDoc) => {
-      this.destroyPageDomStash(tabId);
-      pdfEngine.unloadDoc(tabId);
-      clearFormFieldsCache(tabId);
-      history.removeDocument(tabId);
-      const wasDiscarded = wasDocumentDiscarded(tabId);
-      if (wasDiscarded) {
-        clearDiscardedFlag(tabId);
-      }
-      if (closedDoc) {
-        void flushDocPosition(closedDoc);
-      }
-      forgetFileHandle(tabId);
-      forgetSavedSnapshot(tabId);
-      void autoRecover.deleteSnapshot(tabId);
-      // Nothing left open: the landing page is about to show. Reset the
-      // scroll container so it doesn't inherit a bottom-scrolled offset
-      // from whatever document was just closed.
-      if (store.openDocuments.size === 0) {
-        this._scrollContainer.scrollTop = 0;
-        this._scrollContainer.scrollLeft = 0;
-      }
-    });
+    this.setupTabCleanup();
 
     // 9. Track document interactions for prompts and flush lightweight scroll
     //    position when the tab hides or unloads (auto-save is disabled).
