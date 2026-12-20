@@ -60,7 +60,8 @@ export interface ElectronBridge {
     sourcePath: string,
     destPath: string,
     deltaBytes: Uint8Array,
-    expectedRevision?: string
+    expectedRevision?: string,
+    sourceRevision?: string
   ): Promise<{ ok: boolean; revision?: string; error?: string }>;
   readDir(dirPath: string): Promise<ElectronDirEntry[]>;
   buildFileTree(rootPath: string): Promise<ElectronFileNode | null>;

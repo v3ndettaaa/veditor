@@ -285,3 +285,22 @@ test('Editable browser Save As exports incrementally without modifying original 
     .filter((d) => d.get(PDFName.of('Subtype')) === PDFName.of('Ink'));
   expect(ink).toHaveLength(3);
 });
+
+test('Saving after a thumbnail deletion writes the new page count to disk', async ({ editor: page }) => {
+  await prepareFile(page);
+  await openFile(page);
+  await openSidebar(page);
+  await expect(page.locator('.thumbnail-card')).toHaveCount(3);
+  await page.locator('#sidebar-select-toggle').click();
+  await expect(page.locator('.thumbnail-card.is-active')).toHaveAttribute('data-page', '0');
+  await page.locator('#sidebar-sel-delete-btn').click();
+  await expect(page.locator('.thumbnail-card')).toHaveCount(2);
+  const saveButton = page.locator('#header-save-btn');
+  await expect(saveButton).toHaveClass(/is-dirty/);
+  await saveButton.click();
+  await expect(saveButton).not.toHaveClass(/is-dirty/);
+  const bytes = await page.evaluate(async () =>
+    Array.from(new Uint8Array(await (await window.fixtureHandle.getFile()).arrayBuffer())));
+  const saved = await PDFDocument.load(Uint8Array.from(bytes));
+  expect(saved.getPageCount()).toBe(2);
+});

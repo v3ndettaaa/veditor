@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { store } from '../src/core/store';
+import { pageActions } from '../src/core/page-actions';
 import type { Annotation, DocumentSession, HighlighterAnnotation, PenAnnotation } from '../src/core/types';
 import { pdfExporter } from '../src/io/export-pdf';
 import { parseVEditorStateFromCatalog } from '../src/io/pdf-export-shared';
@@ -21,6 +22,7 @@ vi.mock('../src/ui/components/save-as-dialog', () => ({
 
 import {
   captureSavedSnapshot,
+  forgetSavedSnapshot,
   flushPendingSessionSave,
   forgetFileHandle,
   rememberFileHandle,
@@ -312,4 +314,37 @@ it('uses incremental parts on Firefox/Safari download fallback when showSaveFile
   expect(exportSpy).not.toHaveBeenCalled();
   expect(dlSpy).toHaveBeenCalledTimes(1);
   expect(Array.isArray(dlSpy.mock.calls[0][0])).toBe(true);
+});
+
+it('verifies browser page edits against the saved base and deltas, preserving the original on Save As', async () => {
+  const { doc, baseBytes } = await makeHeavyDoc('browser-page-edits');
+  const original = makeMemoryHandle('source.pdf', baseBytes);
+  const copy = makeMemoryHandle('copy.pdf');
+  stubBrowserPicker(async () => copy.handle);
+  rememberFileHandle(doc.id, original.handle);
+  store.setActiveDocument(doc);
+  captureSavedSnapshot(doc);
+  try {
+    doc.annotations = { 0: [makePen('first')] };
+    doc.lastModifiedAt++;
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.diskRevision).toBeUndefined();
+    expect(doc.incrementalDeltas).toHaveLength(1);
+    const saved = original.readCommitted();
+    expect(await pageActions.insertBlankPages(0)).toBe(true);
+    pendingSaveAsOpts = defaultEditableOpts('copy.pdf');
+    expect(await saveActiveDocumentAs()).toBe(true);
+    expect(original.readCommitted()).toBe(saved);
+    expect(await saveActiveDocument()).toBe(true);
+    for (const handle of [original, copy]) {
+      const pdf = await PDFDocument.load(handle.readCommitted());
+      expect(pdf.getPageCount()).toBe(2);
+      expect(pdf.getPage(0).node.Annots()?.size() ?? 0).toBe(0);
+      expect(pdf.getPage(1).node.Annots()?.size()).toBe(1);
+    }
+  } finally {
+    await flushPendingSessionSave();
+    forgetFileHandle(doc.id);
+    forgetSavedSnapshot(doc.id);
+  }
 });

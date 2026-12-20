@@ -186,7 +186,7 @@ async function hashFileSha256(filePath) {
  * Zero-copy / CoW clone + compact tail append for ISO 32000-1 §7.5.6 incremental
  * PDF saves and editable Save As copies. Avoids transferring 500–700 MB over IPC.
  */
-async function writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision) {
+async function writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision) {
   const { target, mode } = await resolveTargetAndMode(destPath, expectedRevision);
   let temp;
   try {
@@ -210,6 +210,12 @@ async function writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedR
       await fs.copyFile(realSource, temp, constants.COPYFILE_FICLONE);
     } catch {
       await fs.copyFile(realSource, temp);
+    }
+
+    // Save As has no expected destination revision. Verify the actual
+    // cloned source before appending offsets calculated from the open PDF.
+    if (sourceRevision && await hashFileSha256(temp) !== sourceRevision) {
+      throw new Error('Source PDF changed since opening');
     }
 
     const file = await fs.open(temp, 'a', mode ?? 0o600);

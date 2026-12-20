@@ -6,6 +6,7 @@
 
 import { PDFDocument, ParseSpeeds, degrees } from 'pdf-lib';
 import { store } from '../core/store';
+import { PageOpsCommand } from '../core/history';
 import { pdfEngine } from '../core/pdf-engine';
 import { viewportManager } from '../core/viewport';
 import { pdfExporter, loadUnicodeFont } from './export-pdf';
@@ -27,7 +28,7 @@ import { showToast } from '../ui/components/toast';
 import { showFileRecoveryDialog } from '../ui/components/app-dialog';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
 import { getElectronBridge, isDesktop, isTauri } from '../core/platform';
-import { isPdfDisplayedDark } from './save-policy';
+import { isPdfDisplayedDark, samePdfBase } from './save-policy';
 import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
 import { pdfRevision, pdfRevisionParts, originalRevision, verifyOriginal, verifyOriginalBlob, PdfConflict } from './pdf-revision';
 import {
@@ -97,6 +98,7 @@ export function formatDestinationCaptureError(): string {
 }
 
 interface SavedDocumentSnapshot {
+  canAppend: boolean;
   diskRevision?: string;
   importedAnnotationIds?: string[];
   annotations: Record<number, Annotation[]>;
@@ -133,12 +135,16 @@ const STREAM_WRITE_CHUNK_BYTES = 32 * 1024 * 1024;
  * Records a clean baseline snapshot of the document at open or after a successful Save,
  * so discarding unsaved changes rolls back IndexedDB and in-memory state cleanly.
  */
-export function captureSavedSnapshot(doc: DocumentSession): void {
+export function captureSavedSnapshot(
+  doc: DocumentSession,
+  // A reopened dirty draft may already contain unsaved page operations.
+  canAppend = doc.lastModifiedAt <= (doc.lastSavedAt ?? doc.createdAt)
+): void {
   if (!doc || doc.readOnly || !doc.fileData) return;
   discardedDocIds.delete(doc.id);
   const cleanTimestamp = doc.lastSavedAt ?? doc.createdAt ?? Date.now();
-  const isHeavy = (doc.fileData?.byteLength ?? 0) > HEAVY_INCREMENTAL_BYTES;
   savedSnapshots.set(doc.id, {
+    canAppend,
     diskRevision: doc.diskRevision,
     importedAnnotationIds: doc.importedAnnotationIds,
     annotations: cloneSnapshotData(doc.annotations || {}),
@@ -149,9 +155,25 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
     notebook: doc.notebook ? cloneSnapshotData(doc.notebook) : undefined,
     name: doc.name,
     fileData: doc.fileData,
-    incrementalDeltas: isHeavy ? doc.incrementalDeltas?.slice() : undefined,
+    incrementalDeltas: doc.incrementalDeltas?.slice(),
     lastSavedAt: cleanTimestamp
   });
+}
+
+function canAppendToSavedPdf(snapshot: DocumentSession): boolean {
+  const saved = savedSnapshots.get(snapshot.id);
+  return Boolean(saved?.canAppend && saved.diskRevision === snapshot.diskRevision &&
+    samePdfBase(saved, snapshot));
+}
+
+// A structural draft contains the desired output, not the original bytes
+// against which to check for external edits. Large browser saves intentionally
+// keep byte parts instead of a diskRevision.
+function originalForVerification(snapshot: DocumentSession): DocumentSession {
+  const saved = savedSnapshots.get(snapshot.id);
+  if (snapshot.diskRevision || !saved || saved.diskRevision ||
+      saved.lastSavedAt !== (snapshot.lastSavedAt ?? snapshot.createdAt)) return snapshot;
+  return { ...snapshot, fileData: saved.fileData, incrementalDeltas: saved.incrementalDeltas };
 }
 
 export function forgetSavedSnapshot(docId: string): void {
@@ -472,6 +494,13 @@ async function refreshEngineFromSavedBytes(docId: string, bytes: Uint8Array): Pr
   (window as any)?.app?.invalidateAfterEngineReload?.(docId, meta.pageCount);
 }
 
+function reportRestoreFailure(): void {
+  showToast(tr(
+    'Could not restore the page data for Undo or Redo. The PDF was not saved.',
+    'بازیابی صفحات برای واگرد یا انجام دوباره ممکن نشد. فایل ذخیره نشد.'
+  ), 'error');
+}
+
 function snapshotForExport(doc: DocumentSession): DocumentSession {
   return {
     ...doc,
@@ -486,15 +515,31 @@ function savedAnnotationIds(snapshot: DocumentSession): string[] {
   return Object.values(snapshot.annotations).flatMap(list => list.map(ann => ann.id));
 }
 
-function acceptSavedBytes(doc: DocumentSession, snapshot: DocumentSession, bytes: Uint8Array, revision?: string): void {
+function acceptSavedBytes(
+  doc: DocumentSession,
+  snapshot: DocumentSession,
+  bytes: Uint8Array,
+  revision?: string,
+  { deltas, canAppend = true }: { deltas?: Uint8Array[]; canAppend?: boolean } = {}
+): void {
+  // A page edit or undo may have replaced the live PDF while the writer
+  // was running. Advance the disk baseline without replacing newer edits.
+  const unchangedBase = samePdfBase(doc, snapshot);
+  const importedAnnotationIds = savedAnnotationIds(snapshot);
   doc.diskRevision = revision;
-  doc.fileData = bytes;
-  doc.incrementalDeltas = undefined;
-  doc.importedAnnotationIds = savedAnnotationIds(snapshot);
   doc.lastSavedAt = snapshot.lastModifiedAt;
-  captureSavedSnapshot({ ...snapshot, diskRevision: revision, name: doc.name, fileData: bytes,
-    incrementalDeltas: undefined, importedAnnotationIds: doc.importedAnnotationIds, lastSavedAt: doc.lastSavedAt });
-  void autoRecover.deleteSnapshot(doc.id);
+  if (unchangedBase) {
+    doc.fileData = bytes;
+    doc.incrementalDeltas = deltas;
+    doc.importedAnnotationIds = importedAnnotationIds;
+  } else {
+    doc.lastModifiedAt = Math.max(doc.lastModifiedAt, doc.lastSavedAt + 1);
+  }
+  captureSavedSnapshot({
+    ...snapshot, diskRevision: revision, name: doc.name, fileData: bytes,
+    incrementalDeltas: deltas, importedAnnotationIds, lastSavedAt: doc.lastSavedAt
+  }, canAppend);
+  if (doc.lastModifiedAt <= doc.lastSavedAt) void autoRecover.deleteSnapshot(doc.id);
 }
 
 function acceptIncrementalSave(
@@ -503,32 +548,18 @@ function acceptIncrementalSave(
   deltaBytes: Uint8Array,
   revision?: string
 ): void {
-  doc.diskRevision = revision;
-  doc.importedAnnotationIds = savedAnnotationIds(snapshot);
-  doc.lastSavedAt = snapshot.lastModifiedAt;
-  if (doc.fileData) {
-    const isHeavy = doc.fileData.byteLength > HEAVY_INCREMENTAL_BYTES;
-    if (isHeavy) {
-      if (deltaBytes.byteLength > 0) {
-        doc.incrementalDeltas = [...(doc.incrementalDeltas ?? []), deltaBytes];
-      }
-    } else {
-      if (deltaBytes.byteLength > 0 || (doc.incrementalDeltas && doc.incrementalDeltas.length > 0)) {
-        doc.fileData = mergeDeltaBytes(doc.fileData, doc.incrementalDeltas, deltaBytes);
-      }
-      doc.incrementalDeltas = undefined;
-    }
+  const base = snapshot.fileData!;
+  if (base.byteLength > HEAVY_INCREMENTAL_BYTES) {
+    const parts = deltaBytes.byteLength
+      ? [...(snapshot.incrementalDeltas ?? []), deltaBytes]
+      : snapshot.incrementalDeltas;
+    acceptSavedBytes(doc, snapshot, base, revision, { deltas: parts });
+  } else {
+    const bytes = deltaBytes.byteLength || snapshot.incrementalDeltas?.length
+      ? mergeDeltaBytes(base, snapshot.incrementalDeltas, deltaBytes)
+      : base;
+    acceptSavedBytes(doc, snapshot, bytes, revision);
   }
-  captureSavedSnapshot({
-    ...snapshot,
-    diskRevision: revision,
-    name: doc.name,
-    fileData: doc.fileData!,
-    incrementalDeltas: doc.incrementalDeltas?.slice(),
-    importedAnnotationIds: doc.importedAnnotationIds,
-    lastSavedAt: doc.lastSavedAt,
-  });
-  void autoRecover.deleteSnapshot(doc.id);
 }
 
 function reportConflict(): void {
@@ -666,12 +697,18 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
       }
     }
 
+    const restore = PageOpsCommand.pendingRestore(doc);
+    if (restore && !await restore) {
+      reportRestoreFailure();
+      return false;
+    }
     const rotations = { ...store.getPageRotationsForDoc(doc.id) };
     const snapshot = snapshotForExport(doc);
+    const original = existingDestination ? originalForVerification(snapshot) : undefined;
     const hasRotations = hasUserPageRotations(rotations);
     const canTryIncremental =
       !isLibraryManagedOnly &&
-      !hasRotations &&
+      !hasRotations && canAppendToSavedPdf(snapshot) &&
       ((isDesktop() && Boolean(desktopPath) && Boolean(doc.nativeFilePath) && Boolean(getElectronBridge()?.writeFileIncremental)) ||
         Boolean(browserHandle));
 
@@ -761,7 +798,8 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
     let rotatedCopy: Uint8Array | undefined;
     const sessionBytes = await buildSavedBytes({
       onRotatedCopy: needsRotatedCopy ? bytes => { rotatedCopy = bytes; } : undefined,
-      document: snapshot,
+      // The export fallback may materialize deltas in place. Keep the baseline intact.
+      document: { ...snapshot },
       pageRotations: rotations,
       flatten: false,
       embedCompositeAnnotations: true,
@@ -805,8 +843,8 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
           '2 / 2'
         );
       };
-      const res = existingDestination
-        ? await writeOriginal(desktopPath, snapshot, diskBytes, onWriteProgress)
+      const res = original
+        ? await writeOriginal(desktopPath, original, diskBytes, onWriteProgress)
         : await nativeWriteFileWithRevision(
             desktopPath,
             diskBytes,
@@ -828,7 +866,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
       const mode = { mode: 'readwrite' };
       if (await browserHandle.queryPermission(mode) !== 'granted' &&
           await browserHandle.requestPermission(mode) !== 'granted') return false;
-      await writeHandle(browserHandle, diskBytes, existingDestination ? snapshot : undefined);
+      await writeHandle(browserHandle, diskBytes, original);
       if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
       revision = await pdfRevision(diskBytes);
     } else {
@@ -836,7 +874,8 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
       if (result.cancelled) return false;
       revision = await pdfRevision(diskBytes);
     }
-    acceptSavedBytes(doc, snapshot, sessionBytes, revision);
+    // A rotated disk copy has different offsets than the unrotated session.
+    acceptSavedBytes(doc, snapshot, sessionBytes, revision, { canAppend: !needsRotatedCopy });
     if (!isLibraryManagedOnly || doc.lastModifiedAt !== snapshot.lastModifiedAt) persistSessionInBackground(doc);
     showToast(isLibraryManagedOnly ? tr('Saved to Library', 'در کتابخانه ذخیره شد') : tr('Saved', 'ذخیره شد'), 'success');
     store.notify();
@@ -1222,6 +1261,12 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             }
           }
 
+          const restore = PageOpsCommand.pendingRestore(doc);
+          if (restore && !await restore) {
+            reportRestoreFailure();
+            resolve(false);
+            return;
+          }
           const snapshot = snapshotForExport(doc);
           const rotations = { ...store.getPageRotationsForDoc(doc.id) };
 
@@ -1231,7 +1276,8 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             isDesktop() &&
             chosenDesktopPath &&
             doc.nativeFilePath &&
-            getElectronBridge()?.writeFileIncremental
+            getElectronBridge()?.writeFileIncremental &&
+            canAppendToSavedPdf(snapshot)
           ) {
             const chosenName = chosenDesktopPath.split(/[\\/]/).pop() || opts.filename;
             showSaveLoadingOverlay(chosenName, tr('Preparing document…', 'در حال آماده‌سازی سند…'), 10, '1 / 2');
@@ -1245,7 +1291,9 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
               const incRes = await nativeWriteFileIncremental(
                 doc.nativeFilePath,
                 chosenDesktopPath,
-                incremental.deltaBytes
+                incremental.deltaBytes,
+                undefined,
+                await originalRevision(snapshot)
               );
               if (incRes?.ok) {
                 showToast(tr(`Saved copy as ${chosenName}`, `نسخه جدید با نام ${chosenName} ذخیره شد`), 'success');
@@ -1256,7 +1304,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           }
 
           // Fast ISO 32000-1 incremental + chunked streaming write for editable Save As in browser
-          if (isSimpleEditablePdf && !isDesktop()) {
+          if (isSimpleEditablePdf && !isDesktop() && (!savedSnapshots.has(doc.id) || canAppendToSavedPdf(snapshot))) {
             const chosenName = (chosenBrowserHandle as any)?.name || opts.filename;
             showSaveLoadingOverlay(chosenName, tr('Preparing document…', 'در حال آماده‌سازی سند…'), 10, '1 / 2');
             await yieldForPaint();

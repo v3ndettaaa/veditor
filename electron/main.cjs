@@ -657,12 +657,12 @@ function registerIpcHandlers() {
     return true;
   });
 
-  ipcMain.handle('fs:write-incremental', async (_event, sourcePath, destPath, deltaBytes, expectedRevision) => {
+  ipcMain.handle('fs:write-incremental', async (_event, sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision) => {
     if (typeof sourcePath !== 'string' || !sourcePath || typeof destPath !== 'string' || !destPath) {
       return { ok: false, error: 'Invalid path' };
     }
     try {
-      return await writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision || undefined);
+      return await writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision || undefined, sourceRevision);
     } catch (err) {
       console.warn('fs:write-incremental failed:', err);
       return { ok: false, error: err?.message || String(err) };

@@ -353,6 +353,8 @@ class PageActions {
   public async extractPagesToFile(indices: number[]): Promise<boolean> {
     const doc = store.activeDocument;
     if (!doc || !doc.fileData) return false;
+    const restore = PageOpsCommand.pendingRestore(doc);
+    if (restore && (!await restore || store.activeDocument !== doc)) return false;
     const list = this.normalize(indices);
     if (list.length === 0) return false;
 
@@ -521,6 +523,9 @@ class PageActions {
 
     this._busy = true;
     try {
+      // The visible page order can already reflect an Undo whose PDF is still loading.
+      const restore = PageOpsCommand.pendingRestore(doc);
+      if (restore && (!await restore || store.activeDocument !== doc)) return false;
       const rotations = store.pageRotations;
       const before = capturePageSnapshot(doc, rotations);
       const ok = await run(doc);

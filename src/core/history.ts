@@ -3,7 +3,7 @@
  * Supports infinite/configurable history stack with visual history inspector.
  */
 
-import { Annotation } from './types';
+import { Annotation, DocumentSession } from './types';
 import { store, type StoreChangeHint } from './store';
 import { PageSnapshot, applyPageSnapshot, notifyPageStructureChanged } from './page-ops';
 import {
@@ -600,7 +600,13 @@ export class ModifyAnnotationCommand implements Command {
  * and `applyPageSnapshot` is the single place that knows how to install one.
  */
 export class PageOpsCommand implements Command {
-  private static _restoreSeq = 0;
+  // Page records are restored synchronously, but large PDF buffers can
+  // still be in IndexedDB. Never export the previous bytes with new records.
+  private static restores = new WeakMap<DocumentSession, Promise<boolean>>();
+
+  static pendingRestore(doc: DocumentSession): Promise<boolean> | undefined {
+    return this.restores.get(doc);
+  }
 
   id: string = Math.random().toString(36).substring(2, 9);
   description: string;
@@ -630,7 +636,24 @@ export class PageOpsCommand implements Command {
   private apply(snapshot: PageSnapshot): void {
     const doc = store.activeDocument;
     if (!doc) return;
-    const seq = ++PageOpsCommand._restoreSeq;
+    // Rotation-only snapshots still depend on the previous page restore.
+    if (snapshot.bytes !== undefined) {
+      PageOpsCommand.restores.delete(doc);
+    } else if (snapshot.spillId) {
+      const restore = getUndoSpillBytes(snapshot.spillId).then(bytes => {
+        if (!bytes?.length) return false;
+        snapshot.bytes = bytes;
+        if (PageOpsCommand.pendingRestore(doc) !== restore) return false;
+        doc.fileData = bytes;
+        doc.incrementalDeltas = undefined;
+        PageOpsCommand.restores.delete(doc);
+        notifyPageStructureChanged(doc);
+        store.notify();
+        history.scheduleMemoryEnforce();
+        return true;
+      }).catch(() => false);
+      PageOpsCommand.restores.set(doc, restore);
+    }
     applyPageSnapshot(doc, store.pageRotations, snapshot);
     store.setActivePageIndex(doc.activePageIndex);
     // Page indices are document-scoped: an index selected before the op may
@@ -638,24 +661,6 @@ export class PageOpsCommand implements Command {
     store.setSelectedPageIndices(
       [...store.selectedPageIndices].filter(i => i < doc.pageCount)
     );
-    if (snapshot.bytes !== undefined || !snapshot.spillId) {
-      notifyPageStructureChanged(doc);
-      return;
-    }
-
-    const targetDocId = doc.id;
-    const spillId = snapshot.spillId;
-    void getUndoSpillBytes(spillId).then((restoredBytes) => {
-      if (!restoredBytes) return;
-      snapshot.bytes = restoredBytes;
-      if (seq !== PageOpsCommand._restoreSeq) return;
-      const liveDoc = store.activeDocument;
-      if (!liveDoc || liveDoc.id !== targetDocId) return;
-      liveDoc.fileData = restoredBytes;
-      liveDoc.incrementalDeltas = undefined;
-      notifyPageStructureChanged(liveDoc);
-      store.notify();
-      history.scheduleMemoryEnforce();
-    });
+    if (!PageOpsCommand.pendingRestore(doc)) notifyPageStructureChanged(doc);
   }
 }

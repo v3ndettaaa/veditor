@@ -406,14 +406,15 @@ export async function nativeWriteFileIncremental(
   sourcePath: string,
   destPath: string,
   deltaBytes: Uint8Array,
-  expectedRevision?: string
+  expectedRevision?: string,
+  sourceRevision?: string
 ): Promise<NativeWriteResult | null> {
   const electron = getElectronBridge();
   if (!electron || typeof electron.writeFileIncremental !== 'function') {
     return null;
   }
   try {
-    const res = await electron.writeFileIncremental(sourcePath, destPath, deltaBytes, expectedRevision);
+    const res = await electron.writeFileIncremental(sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision);
     if (!res?.ok) {
       return { ok: false };
     }
