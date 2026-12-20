@@ -7290,6 +7290,25 @@ body.theme-light .app-dialog-overlay {
   max-width: 512px;
 }
 
+.modal-dialog.app-dialog.is-recovery {
+  max-width: 540px;
+}
+
+.app-dialog-recovery-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.app-dialog-recovery-path {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  text-align: left;
+  cursor: text;
+}
+
 body.theme-light .modal-dialog.app-dialog {
   background:
     radial-gradient(280px 160px at 14% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%),
@@ -7705,6 +7724,13 @@ body.theme-light .app-dialog-input {
   flex-wrap: wrap;
 }
 
+.app-dialog-actions-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .app-dialog-actions-right {
   display: inline-flex;
   align-items: center;
@@ -7820,6 +7846,11 @@ body.theme-light .app-dialog-btn.is-danger-ghost {
   .app-dialog-actions.is-split {
     flex-direction: column-reverse;
     align-items: stretch;
+  }
+
+  .app-dialog-actions-left {
+    flex-direction: column;
+    width: 100%;
   }
 
   .app-dialog-actions-right {

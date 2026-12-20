@@ -27,6 +27,13 @@ export interface AppAlertOptions {
   tone?: AppDialogTone;
 }
 
+export interface FileRecoveryDialogOptions {
+  title?: string;
+  message: string;
+  recoveryPath: string;
+  onShowFile?: () => void | Promise<void>;
+}
+
 export interface AppPromptOptions {
   title?: string;
   message?: string;
@@ -43,7 +50,14 @@ export type AutoRecoverDialogResult = {
   selectedDocIds: string[];
 };
 
-let activeDialogOverlay: HTMLElement | null = null;
+const dialogStack: HTMLElement[] = [];
+
+function topDialogOverlay(): HTMLElement | null {
+  while (dialogStack.length > 0 && !dialogStack[dialogStack.length - 1].isConnected) {
+    dialogStack.pop();
+  }
+  return dialogStack.length > 0 ? dialogStack[dialogStack.length - 1] : null;
+}
 
 function renderToneIcon(tone: AppDialogTone): string {
   if (tone === 'danger') {
@@ -61,15 +75,19 @@ function mountDialog<T>(
   wire: (
     overlay: HTMLElement,
     finish: (value: T) => void
-  ) => { focusSelector?: string; onEnter?: () => void }
+  ) => { focusSelector?: string; onEnter?: () => void },
+  options?: { persistent?: boolean }
 ): Promise<T> {
   if (typeof document === 'undefined' || !document.body) {
     return Promise.resolve(cancelValue);
   }
 
+  const persistent = options?.persistent === true;
+
   // If a dialog is already open, focus it instead of stacking duplicates.
-  if (activeDialogOverlay && activeDialogOverlay.isConnected) {
-    const existingBtn = activeDialogOverlay.querySelector<HTMLElement>('button, input');
+  const currentTop = topDialogOverlay();
+  if (!persistent && currentTop) {
+    const existingBtn = currentTop.querySelector<HTMLElement>('button, input');
     existingBtn?.focus();
     return Promise.resolve(cancelValue);
   }
@@ -80,23 +98,47 @@ function mountDialog<T>(
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay app-dialog-overlay';
     overlay.innerHTML = buildHtml();
+    if (currentTop) {
+      currentTop.setAttribute('aria-hidden', 'true');
+    }
     document.body.appendChild(overlay);
-    activeDialogOverlay = overlay;
+    dialogStack.push(overlay);
 
     let settled = false;
     const finish = (value: T) => {
       if (settled) return;
       settled = true;
       window.removeEventListener('keydown', onKeyDown, true);
-      if (activeDialogOverlay === overlay) {
-        activeDialogOverlay = null;
+      const stackIdx = dialogStack.lastIndexOf(overlay);
+      if (stackIdx >= 0) {
+        dialogStack.splice(stackIdx, 1);
+      }
+      const restoredTop = topDialogOverlay();
+      if (restoredTop) {
+        restoredTop.removeAttribute('aria-hidden');
       }
       overlay.classList.add('is-closing');
       window.setTimeout(() => {
         overlay.remove();
-        if (prevFocused && prevFocused.isConnected) {
+        if (topDialogOverlay() !== restoredTop) {
+          return;
+        }
+        if (
+          prevFocused &&
+          prevFocused.isConnected &&
+          (!restoredTop || restoredTop.contains(prevFocused))
+        ) {
           try {
             prevFocused.focus();
+          } catch {
+            // Ignore focus restore failure
+          }
+        } else if (restoredTop) {
+          const fallbackTarget = restoredTop.querySelector<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          );
+          try {
+            fallbackTarget?.focus();
           } catch {
             // Ignore focus restore failure
           }
@@ -108,10 +150,15 @@ function mountDialog<T>(
     const { focusSelector, onEnter } = wire(overlay, finish);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (topDialogOverlay() !== overlay) {
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        finish(cancelValue);
+        if (!persistent) {
+          finish(cancelValue);
+        }
       } else if (e.key === 'Enter') {
         const active = document.activeElement as HTMLElement | null;
         if (active && overlay.contains(active) && active.tagName === 'BUTTON') {
@@ -131,10 +178,14 @@ function mountDialog<T>(
         if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !overlay.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && active === first) {
           e.preventDefault();
           last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
           e.preventDefault();
           first.focus();
         }
@@ -142,7 +193,10 @@ function mountDialog<T>(
     };
 
     overlay.addEventListener('pointerdown', (e) => {
-      if (e.target === overlay) {
+      if (topDialogOverlay() !== overlay) {
+        return;
+      }
+      if (e.target === overlay && !persistent) {
         finish(cancelValue);
       }
     });
@@ -150,6 +204,9 @@ function mountDialog<T>(
     window.addEventListener('keydown', onKeyDown, true);
 
     requestAnimationFrame(() => {
+      if (topDialogOverlay() !== overlay) {
+        return;
+      }
       const target = focusSelector
         ? overlay.querySelector<HTMLElement>(focusSelector)
         : overlay.querySelector<HTMLElement>('.app-dialog-btn.is-primary, .app-dialog-btn.is-danger, button');
@@ -529,5 +586,126 @@ export function showAutoRecoverDialog(
         }
       };
     }
+  );
+}
+
+/**
+ * Persistent critical recovery dialog shown when Windows `ReplaceFileW` fails
+ * with error 1177 and automatic rollback cannot restore the original file.
+ * Stays open until the user explicitly confirms; Escape and backdrop clicks
+ * do not dismiss it.
+ */
+export function showFileRecoveryDialog(options: FileRecoveryDialogOptions): Promise<void> {
+  if (typeof document === 'undefined' || !document.body) {
+    return Promise.resolve();
+  }
+  const title = options.title || tr('Original File Recovery Required', 'نیاز به بازیابی فایل اصلی');
+  const pathLabel = tr('Preserved original file path', 'مسیر فایل اصلی حفظ‌شده');
+  const showFileLabel = tr('Show File', 'نمایش فایل');
+  const copyPathLabel = tr('Copy Path', 'کپی مسیر');
+  const copiedLabel = tr('Copied', 'کپی شد');
+  const confirmLabel = tr('I Understand', 'متوجه شدم');
+
+  return mountDialog<void>(
+    undefined,
+    () => `
+      <div class="modal-dialog app-dialog is-tone-danger is-recovery" role="alertdialog" aria-modal="true" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-desc">
+        <div class="app-dialog-header">
+          <div class="app-dialog-icon is-danger">${renderToneIcon('danger')}</div>
+          <div class="app-dialog-copy">
+            <h3 id="app-dialog-title" class="app-dialog-title">${escapeHtml(title)}</h3>
+            <p id="app-dialog-desc" class="app-dialog-message">${escapeHtml(options.message)}</p>
+          </div>
+        </div>
+        <div class="app-dialog-body">
+          <label class="app-dialog-recovery-label" for="app-dialog-recovery-path">${escapeHtml(pathLabel)}</label>
+          <input
+            type="text"
+            readonly
+            dir="ltr"
+            class="app-dialog-input app-dialog-recovery-path"
+            id="app-dialog-recovery-path"
+            value="${escapeHtml(options.recoveryPath)}"
+            spellcheck="false"
+          />
+        </div>
+        <div class="app-dialog-actions is-split">
+          <div class="app-dialog-actions-left">
+            <button type="button" class="app-dialog-btn is-secondary" data-dialog-action="show-file">
+              ${getIconSvg('folder', 14)}
+              <span>${escapeHtml(showFileLabel)}</span>
+            </button>
+            <button type="button" class="app-dialog-btn is-secondary" data-dialog-action="copy-path">
+              ${getIconSvg('copy', 14)}
+              <span>${escapeHtml(copyPathLabel)}</span>
+            </button>
+          </div>
+          <div class="app-dialog-actions-right">
+            <button type="button" class="app-dialog-btn is-danger" data-dialog-action="confirm">
+              ${escapeHtml(confirmLabel)}
+            </button>
+          </div>
+        </div>
+      </div>
+    `,
+    (overlay: HTMLElement, finish: (val: void) => void) => {
+      const pathInput = overlay.querySelector<HTMLInputElement>('#app-dialog-recovery-path');
+      pathInput?.addEventListener('click', () => {
+        pathInput.select();
+      });
+
+      overlay.querySelector('[data-dialog-action="show-file"]')?.addEventListener('click', () => {
+        void options.onShowFile?.();
+      });
+
+      const copyBtn = overlay.querySelector<HTMLButtonElement>('[data-dialog-action="copy-path"]');
+      let resetTimer: number | undefined;
+      copyBtn?.addEventListener('click', () => {
+        void (async () => {
+          let copied = false;
+          try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(options.recoveryPath);
+              copied = true;
+            }
+          } catch {
+            // Fall back to execCommand below
+          }
+          if (!copied && pathInput) {
+            try {
+              pathInput.select();
+              copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+            } catch {
+              copied = false;
+            }
+          }
+          if (copied && copyBtn && overlay.isConnected) {
+            copyBtn.innerHTML = `${getIconSvg('check', 14)}<span>${escapeHtml(copiedLabel)}</span>`;
+            if (resetTimer !== undefined && typeof window !== 'undefined') {
+              window.clearTimeout(resetTimer);
+            }
+            if (typeof window !== 'undefined') {
+              resetTimer = window.setTimeout(() => {
+                if (overlay.isConnected) {
+                  copyBtn.innerHTML = `${getIconSvg('copy', 14)}<span>${escapeHtml(copyPathLabel)}</span>`;
+                }
+              }, 2000);
+            }
+          }
+        })();
+      });
+
+      overlay.querySelector('[data-dialog-action="confirm"]')?.addEventListener('click', () => {
+        if (resetTimer !== undefined && typeof window !== 'undefined') {
+          window.clearTimeout(resetTimer);
+        }
+        finish(undefined);
+      });
+
+      return {
+        focusSelector: '[data-dialog-action="show-file"]'
+      };
+    },
+    { persistent: true }
   );
 }

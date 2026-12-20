@@ -5,7 +5,6 @@
  */
 
 import { PDFDocument, ParseSpeeds, degrees } from 'pdf-lib';
-import { canonicalizeFilePath } from '../utils/path';
 import { store } from '../core/store';
 import { pdfEngine } from '../core/pdf-engine';
 import { viewportManager } from '../core/viewport';
@@ -19,25 +18,83 @@ import { buildZipBlob } from './zip';
 import {
   saveDocumentSession,
   getDocumentSession,
+  getDocumentSessionMetadata,
   savePersistedFileHandle,
   getPersistedFileHandle
 } from './storage';
 import { autoRecover } from './autorecover';
 import { showToast } from '../ui/components/toast';
+import { showFileRecoveryDialog } from '../ui/components/app-dialog';
 import { openSaveAsDialog, type SaveAsOptions } from '../ui/components/save-as-dialog';
-import { getElectronBridge, isDesktop } from '../core/platform';
+import { getElectronBridge, isDesktop, isTauri } from '../core/platform';
 import { isPdfDisplayedDark } from './save-policy';
 import type { Annotation, DocumentSession, NotebookSpec, PageInfo, UserBookmarkItem } from '../core/types';
-import { pdfRevision, originalRevision, verifyOriginal, PdfConflict } from './pdf-revision';
+import { pdfRevision, pdfRevisionParts, originalRevision, verifyOriginal, verifyOriginalBlob, PdfConflict } from './pdf-revision';
 import {
+  DestinationCaptureError,
   nativeSaveAsDialog,
   nativeRevealPath,
-  nativeWriteFile,
+  nativePathsReferToSameFile,
+  nativeCaptureDestinationState,
   nativeWriteFileIncremental,
   nativeWriteFileWithRevision,
   nativeReadFile,
+  type NativeDestinationState,
 } from './native-fs';
 import { tr } from '../ui/i18n';
+
+class NativeRecoveryError extends Error {
+  constructor(message: string, readonly recoveryPath: string) {
+    super(message);
+  }
+}
+
+function throwNativeWriteFailure(
+  fallbackMessage: string,
+  res: { recoveryPath?: string; error?: string }
+): never {
+  if (res.error) console.warn('Native write rejected:', res.error);
+  if (res.recoveryPath) {
+    throw new NativeRecoveryError(
+      tr(
+        `${fallbackMessage}. Automatic rollback could not restore the original PDF, so it was kept safe at the path below. Copy or open the file before closing this dialog.`,
+        `${fallbackMessage}. بازگردانی خودکار فایل اصلی انجام نشد و نسخهٔ اصلی در مسیر زیر حفظ شده است. پیش از بستن این پنجره، مسیر را کپی یا فایل را باز کنید.`
+      ),
+      res.recoveryPath
+    );
+  }
+  throw new Error(fallbackMessage);
+}
+
+async function showRecoveryDialog(message: string, recoveryPath: string): Promise<void> {
+  hideSaveLoadingOverlay();
+  await showFileRecoveryDialog({
+    title: tr('Original File Recovery Required', 'نیاز به بازیابی فایل اصلی'),
+    message,
+    recoveryPath,
+    onShowFile: async () => {
+      try {
+        const ok = await nativeRevealPath(recoveryPath);
+        if (!ok) {
+          showToast(tr('Could not open the file location.', 'باز کردن پوشهٔ فایل انجام نشد.'), 'error');
+        }
+      } catch (err) {
+        console.warn('Could not reveal recovery file:', err);
+        showToast(tr('Could not open the file location.', 'باز کردن پوشهٔ فایل انجام نشد.'), 'error');
+      }
+    }
+  });
+}
+export async function showNativeRecoveryDialog(message: string, recoveryPath: string): Promise<void> {
+  await showRecoveryDialog(message, recoveryPath);
+}
+
+export function formatDestinationCaptureError(): string {
+  return tr(
+    'Could not verify the selected destination file (it may be locked, read-only, or unavailable). Please try again.',
+    'امکان بررسی فایل مقصد انتخاب‌شده نبود (ممکن است قفل، فقط-خواندنی یا در دسترس نباشد). لطفاً دوباره تلاش کنید.'
+  );
+}
 
 interface SavedDocumentSnapshot {
   diskRevision?: string;
@@ -69,6 +126,9 @@ function cloneSnapshotData<T>(val: T): T {
   }
 }
 
+const HEAVY_INCREMENTAL_BYTES = 10 * 1024 * 1024;
+const STREAM_WRITE_CHUNK_BYTES = 32 * 1024 * 1024;
+
 /**
  * Records a clean baseline snapshot of the document at open or after a successful Save,
  * so discarding unsaved changes rolls back IndexedDB and in-memory state cleanly.
@@ -77,7 +137,7 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
   if (!doc || doc.readOnly || !doc.fileData) return;
   discardedDocIds.delete(doc.id);
   const cleanTimestamp = doc.lastSavedAt ?? doc.createdAt ?? Date.now();
-  const isHeavyNative = doc.nativeFilePath && (doc.fileData?.byteLength ?? 0) > 10 * 1024 * 1024;
+  const isHeavy = (doc.fileData?.byteLength ?? 0) > HEAVY_INCREMENTAL_BYTES;
   savedSnapshots.set(doc.id, {
     diskRevision: doc.diskRevision,
     importedAnnotationIds: doc.importedAnnotationIds,
@@ -89,7 +149,7 @@ export function captureSavedSnapshot(doc: DocumentSession): void {
     notebook: doc.notebook ? cloneSnapshotData(doc.notebook) : undefined,
     name: doc.name,
     fileData: doc.fileData,
-    incrementalDeltas: isHeavyNative ? doc.incrementalDeltas?.slice() : undefined,
+    incrementalDeltas: isHeavy ? doc.incrementalDeltas?.slice() : undefined,
     lastSavedAt: cleanTimestamp
   });
 }
@@ -151,6 +211,7 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
   doc.activePageIndex = Math.min(Math.max(0, doc.activePageIndex || 0), Math.max(0, snapshot.pageCount - 1));
 
   try {
+    pendingBackgroundPersists.delete(docId);
     await saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true });
     savedSnapshots.delete(docId);
     await autoRecover.deleteSnapshot(docId);
@@ -221,11 +282,27 @@ export function flushPendingSessionSave(): Promise<void> {
   return pendingSessionPersist;
 }
 
+const pendingBackgroundPersists = new Map<string, { snapshot: DocumentSession; includeBytes: boolean }>();
+
 function persistSessionInBackground(doc: any): void {
   const isHugeNative = Boolean(doc?.nativeFilePath && doc?.fileData?.byteLength > 40 * 1024 * 1024);
+  const includeBytes = !isHugeNative;
+  const snapshot = snapshotForExport(doc);
+  const existing = pendingBackgroundPersists.get(doc.id);
+  if (existing) {
+    existing.snapshot = snapshot;
+    existing.includeBytes = existing.includeBytes || includeBytes;
+    return;
+  }
+  pendingBackgroundPersists.set(doc.id, { snapshot, includeBytes });
   pendingSessionPersist = pendingSessionPersist
     .catch(() => {})
-    .then(() => saveDocumentSession(doc, { includeBytes: !isHugeNative, rethrowOnError: true }))
+    .then(async () => {
+      const entry = pendingBackgroundPersists.get(doc.id);
+      if (!entry) return;
+      pendingBackgroundPersists.delete(doc.id);
+      await saveDocumentSession(entry.snapshot, { includeBytes: entry.includeBytes, rethrowOnError: true });
+    })
     .catch((err) => {
       console.warn('Background session persist failed:', err);
       showToast(
@@ -398,6 +475,7 @@ async function refreshEngineFromSavedBytes(docId: string, bytes: Uint8Array): Pr
 function snapshotForExport(doc: DocumentSession): DocumentSession {
   return {
     ...doc,
+    incrementalDeltas: doc.incrementalDeltas?.slice(),
     annotations: cloneSnapshotData(doc.annotations),
     formValues: cloneSnapshotData(doc.formValues ?? {}),
     userBookmarks: cloneSnapshotData(doc.userBookmarks ?? []),
@@ -429,7 +507,7 @@ function acceptIncrementalSave(
   doc.importedAnnotationIds = savedAnnotationIds(snapshot);
   doc.lastSavedAt = snapshot.lastModifiedAt;
   if (doc.fileData) {
-    const isHeavy = Boolean(doc.nativeFilePath && doc.fileData.byteLength > 10 * 1024 * 1024);
+    const isHeavy = doc.fileData.byteLength > HEAVY_INCREMENTAL_BYTES;
     if (isHeavy) {
       if (deltaBytes.byteLength > 0) {
         doc.incrementalDeltas = [...(doc.incrementalDeltas ?? []), deltaBytes];
@@ -465,25 +543,43 @@ async function writeOriginal(
   snapshot: DocumentSession,
   bytes: Uint8Array,
   onProgress?: (fraction: number) => void
-): Promise<{ ok: boolean; revision?: string }> {
+): Promise<{ ok: boolean; revision?: string; conflict?: boolean; error?: string }> {
   const revision = await originalRevision(snapshot);
-  // Recent Electron builds verify the original during atomic backup. Avoid
+  // Electron and Tauri verify the original during atomic backup. Avoid
   // reading it across IPC again unless a failed write needs diagnosis.
-  const checkedWrite = revision && getElectronBridge()?.verifiesPdfRevision;
+  const checkedWrite = Boolean(revision && (getElectronBridge()?.verifiesPdfRevision || isTauri()));
   if (!checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
   const res = await nativeWriteFileWithRevision(path, bytes, revision, onProgress);
-  if (!res.ok && checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
+  if (!res.ok) {
+    if (res.recoveryPath) return res;
+    if (res.conflict) throw new PdfConflict();
+    if (checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
+  }
   return res;
 }
 
-async function writeHandle(handle: FileSystemFileHandle, data: Uint8Array | Blob, original?: DocumentSession): Promise<void> {
+async function writeHandle(
+  handle: FileSystemFileHandle,
+  data: Uint8Array | Blob | readonly Uint8Array[],
+  original?: DocumentSession
+): Promise<void> {
+  const expectedPromise = original?.diskRevision ? Promise.resolve(original.diskRevision) : undefined;
   const writable = await handle.createWritable();
   try {
-    await writable.write(data as any);
+    if (Array.isArray(data)) {
+      for (const part of data) {
+        for (let off = 0; off < part.byteLength; off += STREAM_WRITE_CHUNK_BYTES) {
+          const slice = part.subarray(off, Math.min(part.byteLength, off + STREAM_WRITE_CHUNK_BYTES));
+          await writable.write(slice as Uint8Array<ArrayBuffer>);
+        }
+      }
+    } else {
+      await writable.write(data as any);
+    }
     // The browser stages data until close(). Recheck just before committing.
     if (original) {
       const current = await handle.getFile();
-      await verifyOriginal(original, new Uint8Array(await current.arrayBuffer()));
+      await verifyOriginalBlob(original, current, expectedPromise);
     }
     await writable.close();
   } catch (error) {
@@ -522,13 +618,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
   try {
     // 1. Resolve target destination first so cancelling the dialog leaves state untouched
     let desktopPath = doc.nativeFilePath;
-    const storedSession = !desktopPath
-      ? await getDocumentSession(doc.id).catch(() => undefined)
-      : undefined;
-    if (!desktopPath && storedSession?.nativeFilePath) {
-      desktopPath = storedSession.nativeFilePath;
-      doc.nativeFilePath = desktopPath;
-    }
+    let desktopDestinationState: NativeDestinationState | undefined;
     let browserHandle = fileHandles.get(doc.id);
     if (!desktopPath && !browserHandle) {
       const persisted = await getPersistedFileHandle(doc.id);
@@ -536,6 +626,13 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
         fileHandles.set(doc.id, persisted);
         browserHandle = persisted;
       }
+    }
+    const storedSession = !desktopPath && !browserHandle
+      ? await getDocumentSessionMetadata(doc.id).catch(() => undefined)
+      : undefined;
+    if (!desktopPath && storedSession?.nativeFilePath) {
+      desktopPath = storedSession.nativeFilePath;
+      doc.nativeFilePath = desktopPath;
     }
     const existingDestination = Boolean(desktopPath || browserHandle);
     const isLibraryManagedOnly =
@@ -549,6 +646,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
           showToast(tr('Save cancelled', 'ذخیره‌سازی لغو شد'), 'info');
           return false;
         }
+        desktopDestinationState = await nativeCaptureDestinationState(desktopPath);
       }
     } else if (!browserHandle && !isLibraryManagedOnly && typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
       try {
@@ -605,8 +703,11 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
           if (incRes?.ok) {
             let finalRevision = incRes.revision;
             if (!finalRevision) {
-              const full = mergeDeltaBytes(snapshot.fileData!, snapshot.incrementalDeltas, incremental.deltaBytes);
-              finalRevision = await pdfRevision(full);
+              finalRevision = await pdfRevisionParts([
+                snapshot.fileData!,
+                ...(snapshot.incrementalDeltas ?? []),
+                incremental.deltaBytes,
+              ]);
             }
             doc.nativeFilePath = desktopPath;
             doc.name = desktopPath.split(/[\\/]/).pop() || doc.name;
@@ -625,19 +726,20 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
             return false;
           }
           showSaveLoadingOverlay(doc.name, tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'), 78, '2 / 2');
-          const blob = new Blob(
-            [
-              snapshot.fileData! as Uint8Array<ArrayBuffer>,
-              ...(snapshot.incrementalDeltas ?? []).map((d) => d as Uint8Array<ArrayBuffer>),
-              incremental.deltaBytes as Uint8Array<ArrayBuffer>,
-            ],
-            { type: 'application/pdf' }
-          );
-          await writeHandle(browserHandle, blob, existingDestination ? snapshot : undefined);
+          const parts: Uint8Array[] = [
+            snapshot.fileData!,
+            ...(snapshot.incrementalDeltas ?? []),
+            ...(incremental.deltaBytes.byteLength > 0 ? [incremental.deltaBytes] : []),
+          ];
+          await writeHandle(browserHandle, parts, existingDestination ? snapshot : undefined);
           if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
-          const merged = mergeDeltaBytes(snapshot.fileData!, snapshot.incrementalDeltas, incremental.deltaBytes);
-          const finalRev = await pdfRevision(merged);
-          acceptSavedBytes(doc, snapshot, merged, finalRev);
+          const isHeavyBrowser = snapshot.fileData!.byteLength > HEAVY_INCREMENTAL_BYTES;
+          const finalRev = isHeavyBrowser
+            ? undefined
+            : incremental.deltaBytes.byteLength === 0 && existingDestination && snapshot.diskRevision
+              ? snapshot.diskRevision
+              : await pdfRevisionParts(parts);
+          acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRev);
           persistSessionInBackground(doc);
           showToast(tr('Saved', 'ذخیره شد'), 'success');
           store.notify();
@@ -688,6 +790,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
 
     let revision: string | undefined;
     if (isLibraryManagedOnly) {
+      pendingBackgroundPersists.delete(doc.id);
       await flushPendingSessionSave();
       await saveDocumentSession({
         ...snapshot, fileData: sessionBytes, lastSavedAt: snapshot.lastModifiedAt,
@@ -704,9 +807,19 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
       };
       const res = existingDestination
         ? await writeOriginal(desktopPath, snapshot, diskBytes, onWriteProgress)
-        : await nativeWriteFileWithRevision(desktopPath, diskBytes, undefined, onWriteProgress);
+        : await nativeWriteFileWithRevision(
+            desktopPath,
+            diskBytes,
+            undefined,
+            onWriteProgress,
+            desktopDestinationState ? { destinationState: desktopDestinationState } : undefined
+          );
       if (!res.ok) {
-        throw new Error(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'));
+        if (res.conflict) throw new PdfConflict();
+        throwNativeWriteFailure(
+          tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'),
+          res
+        );
       }
       revision = res.revision ?? (await pdfRevision(diskBytes));
       doc.nativeFilePath = desktopPath;
@@ -730,7 +843,15 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
     return true;
   } catch (e: any) {
     if (e instanceof PdfConflict) { reportConflict(); return false; }
+    if (e instanceof DestinationCaptureError) {
+      showToast(formatDestinationCaptureError(), 'error');
+      return false;
+    }
     console.error('Save failed:', e);
+    if (e instanceof NativeRecoveryError) {
+      await showRecoveryDialog(e.message, e.recoveryPath);
+      return false;
+    }
     showToast(tr(`Save failed: ${e.message}`, `خطا در ذخیره‌سازی: ${e.message}`), 'error');
     return false;
   } finally {
@@ -739,14 +860,39 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
   }
 }
 
-async function writeDesktopCopy(path: string, bytes: Uint8Array, name: string): Promise<void> {
+async function writeDesktopCopy(
+  path: string,
+  bytes: Uint8Array,
+  name: string,
+  disallowSameFileAs?: string,
+  destinationState?: NativeDestinationState
+): Promise<void> {
   const status = tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…');
   showSaveLoadingOverlay(name, status, 72, '2 / 2');
   await yieldForPaint();
-  const result = await nativeWriteFileWithRevision(path, bytes, undefined, fraction => {
-    showSaveLoadingOverlay(name, status, 72 + fraction * 26, '2 / 2');
-  });
-  if (!result.ok) throw new Error(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'));
+  const options =
+    disallowSameFileAs || destinationState
+      ? {
+          ...(disallowSameFileAs ? { disallowSameFileAs } : {}),
+          ...(destinationState ? { destinationState } : {})
+        }
+      : undefined;
+  const result = await nativeWriteFileWithRevision(
+    path,
+    bytes,
+    undefined,
+    fraction => {
+      showSaveLoadingOverlay(name, status, 72 + fraction * 26, '2 / 2');
+    },
+    options
+  );
+  if (!result.ok) {
+    if (result.conflict) throw new PdfConflict();
+    throwNativeWriteFailure(
+      tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'),
+      result
+    );
+  }
 }
 
 // Library notebooks can live entirely in IndexedDB. Export an editable copy
@@ -755,6 +901,7 @@ async function exportNotebookCopy(doc: DocumentSession): Promise<string | null> 
   const name = /\.pdf$/i.test(doc.name) ? doc.name : doc.name + '.pdf';
   const path = await nativeSaveAsDialog(name);
   if (!path) return null;
+  const destinationState = await nativeCaptureDestinationState(path);
   const status = tr('Saving a PDF copy…', 'در حال ذخیرهٔ کپی PDF…');
   try {
     showSaveLoadingOverlay(name, status, 10, '1 / 2');
@@ -764,7 +911,7 @@ async function exportNotebookCopy(doc: DocumentSession): Promise<string | null> 
       pageRotations: { ...store.getPageRotationsForDoc(doc.id) },
       onProgress: pct => showSaveLoadingOverlay(name, status, 10 + pct * 0.6, '1 / 2'),
     });
-    await writeDesktopCopy(path, bytes, name);
+    await writeDesktopCopy(path, bytes, name, undefined, destinationState);
     return path;
   } finally {
     hideSaveLoadingOverlay();
@@ -784,6 +931,18 @@ export async function revealDocument(docId: string, filePath?: string): Promise<
     }
     if (!await nativeRevealPath(path)) throw new Error('Reveal failed');
   } catch (error) {
+    if (error instanceof NativeRecoveryError) {
+      await showRecoveryDialog(error.message, error.recoveryPath);
+      return;
+    }
+    if (error instanceof PdfConflict) {
+      reportConflict();
+      return;
+    }
+    if (error instanceof DestinationCaptureError) {
+      showToast(formatDestinationCaptureError(), 'error');
+      return;
+    }
     console.warn('Could not reveal document', error);
     showToast(tr('Could not show the file in its folder.', 'نمایش فایل در پوشه انجام نشد.'), 'error');
   }
@@ -798,8 +957,18 @@ async function writeExportedBytes(
   if (isDesktop()) {
     const path = await nativeSaveAsDialog(suggestedFilename);
     if (!path) return { chosenName: suggestedFilename, cancelled: true };
-    if (canonicalizeFilePath(path) === canonicalizeFilePath(source.nativeFilePath)) {
+    if (await nativePathsReferToSameFile(path, source.nativeFilePath)) {
       throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
+    }
+    let destinationState: NativeDestinationState | undefined;
+    try {
+      destinationState = await nativeCaptureDestinationState(path);
+    } catch (e) {
+      if (e instanceof DestinationCaptureError) {
+        showToast(formatDestinationCaptureError(), 'error');
+        return { chosenName: suggestedFilename, cancelled: true };
+      }
+      throw e;
     }
     showSaveLoadingOverlay(
       path.split(/[\\/]/).pop() || suggestedFilename,
@@ -808,9 +977,33 @@ async function writeExportedBytes(
       '2 / 2'
     );
     await yieldForPaint();
-    const wrote = await nativeWriteFile(path, bytes);
-    if (!wrote) {
-      showToast(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
+    const writeOptions =
+      source.nativeFilePath || destinationState
+        ? {
+            ...(source.nativeFilePath ? { disallowSameFileAs: source.nativeFilePath } : {}),
+            ...(destinationState ? { destinationState } : {})
+          }
+        : undefined;
+    const res = await nativeWriteFileWithRevision(
+      path,
+      bytes,
+      undefined,
+      undefined,
+      writeOptions
+    );
+    if (!res.ok) {
+      if (res.error) console.warn('Native export write rejected:', res.error);
+      if (res.recoveryPath) {
+        await showRecoveryDialog(
+          tr(
+            'Could not write the exported file. Automatic rollback could not restore the existing destination PDF, so it was kept safe at the path below. Copy or open the file before closing this dialog.',
+            'امکان نوشتن فایل خروجی نبود. بازگردانی خودکار فایل مقصد قبلی انجام نشد و نسخهٔ اصلی در مسیر زیر حفظ شده است. پیش از بستن این پنجره، مسیر را کپی یا فایل را باز کنید.'
+          ),
+          res.recoveryPath
+        );
+      } else {
+        showToast(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
+      }
       return { chosenName: suggestedFilename, cancelled: true };
     }
     return { chosenName: path.split(/[\\/]/).pop() || suggestedFilename, nativeFilePath: path, cancelled: false };
@@ -992,16 +1185,41 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             (!opts.readingTint || opts.readingTint === 'normal');
 
           let chosenDesktopPath: string | undefined;
+          let chosenDestinationState: NativeDestinationState | undefined;
+          let chosenBrowserHandle: FileSystemFileHandle | undefined;
           if (isDesktop()) {
             const picked = await nativeSaveAsDialog(opts.filename);
             if (!picked) {
               resolve(false);
               return;
             }
-            if (canonicalizeFilePath(picked) === canonicalizeFilePath(doc.nativeFilePath)) {
+            if (await nativePathsReferToSameFile(picked, doc.nativeFilePath)) {
               throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
             }
+            chosenDestinationState = await nativeCaptureDestinationState(picked);
             chosenDesktopPath = picked;
+          } else if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+            const filename = opts.filename.endsWith('.pdf') ? opts.filename : `${opts.filename}.pdf`;
+            try {
+              const handle = await (window as any).showSaveFilePicker({
+                suggestedName: filename,
+                types: [{
+                  description: 'PDF Document',
+                  accept: { 'application/pdf': ['.pdf'] }
+                }]
+              });
+              const original = fileHandles.get(doc.id) ?? await getPersistedFileHandle(doc.id);
+              if (original && typeof handle?.isSameEntry === 'function' && await handle.isSameEntry(original)) {
+                throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
+              }
+              chosenBrowserHandle = handle;
+            } catch (err: any) {
+              if (err?.name === 'AbortError') {
+                resolve(false);
+                return;
+              }
+              throw err;
+            }
           }
 
           const snapshot = snapshotForExport(doc);
@@ -1034,6 +1252,38 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
                 resolve(true);
                 return;
               }
+            }
+          }
+
+          // Fast ISO 32000-1 incremental + chunked streaming write for editable Save As in browser
+          if (isSimpleEditablePdf && !isDesktop()) {
+            const chosenName = (chosenBrowserHandle as any)?.name || opts.filename;
+            showSaveLoadingOverlay(chosenName, tr('Preparing document…', 'در حال آماده‌سازی سند…'), 10, '1 / 2');
+            await yieldForPaint();
+            const incremental = await tryBuildIncrementalDelta(snapshot, rotations, {
+              bakePageRotations: true,
+              dpi: opts.dpi,
+            });
+            if (incremental) {
+              const parts: Uint8Array[] = [
+                snapshot.fileData!,
+                ...(snapshot.incrementalDeltas ?? []),
+                ...(incremental.deltaBytes.byteLength > 0 ? [incremental.deltaBytes] : []),
+              ];
+              if (chosenBrowserHandle) {
+                showSaveLoadingOverlay(chosenName, tr('Saving copy…', 'در حال ذخیره نسخه جدید…'), 72, '2 / 2');
+                await writeHandle(chosenBrowserHandle, parts);
+              } else {
+                hideSaveLoadingOverlay();
+                const res = await pdfExporter.saveToFileWithResult(parts, opts.filename);
+                if (res.cancelled) {
+                  resolve(false);
+                  return;
+                }
+              }
+              showToast(tr(`Saved copy as ${chosenName}`, `نسخه جدید با نام ${chosenName} ذخیره شد`), 'success');
+              resolve(true);
+              return;
             }
           }
 
@@ -1073,7 +1323,17 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           if (isDesktop()) {
             const targetPath = chosenDesktopPath!;
             chosenName = targetPath.split(/[\\/]/).pop() || opts.filename;
-            await writeDesktopCopy(targetPath, diskBytes, chosenName);
+            await writeDesktopCopy(
+              targetPath,
+              diskBytes,
+              chosenName,
+              doc.nativeFilePath,
+              chosenDestinationState
+            );
+          } else if (chosenBrowserHandle) {
+            chosenName = (chosenBrowserHandle as any)?.name || opts.filename;
+            showSaveLoadingOverlay(chosenName, tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'), 78, '2 / 2');
+            await writeHandle(chosenBrowserHandle, [diskBytes]);
           } else {
             hideSaveLoadingOverlay();
             const result = await writeExportedBytes(diskBytes, opts.filename, doc);
@@ -1099,8 +1359,22 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           showToast(tr(`Saved copy as ${chosenName}`, `نسخه جدید با نام ${chosenName} ذخیره شد`), 'success');
           resolve(true);
         } catch (e: any) {
+          if (e instanceof PdfConflict) {
+            reportConflict();
+            resolve(false);
+            return;
+          }
+          if (e instanceof DestinationCaptureError) {
+            showToast(formatDestinationCaptureError(), 'error');
+            resolve(false);
+            return;
+          }
           console.error('Save As failed:', e);
-          showToast(tr(`Save As failed: ${e.message}`, `خطا در ذخیره با نام جدید: ${e.message}`), 'error');
+          if (e instanceof NativeRecoveryError) {
+            await showRecoveryDialog(e.message, e.recoveryPath);
+          } else {
+            showToast(tr(`Save As failed: ${e.message}`, `خطا در ذخیره با نام جدید: ${e.message}`), 'error');
+          }
           resolve(false);
         } finally {
           hideSaveLoadingOverlay();

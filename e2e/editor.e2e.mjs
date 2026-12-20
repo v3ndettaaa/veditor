@@ -86,3 +86,202 @@ test('Thumbnail navigation selects the requested page', async ({ editor: page })
   await expect(third).toHaveClass(/is-active/);
   await expect(page.locator('.pdf-page-canvas[data-page-index="2"]').first()).toBeInViewport();
 });
+
+async function countIdbStore(page, storeName) {
+  return page.evaluate(async (name) => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('veditor-db');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(name, 'readonly');
+        const req = tx.objectStore(name).count();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, storeName);
+}
+
+test('AutoRecover restores unsaved ink after unexpected close and clears snapshot after Save', async ({ editor: page }) => {
+  const baseURL = new URL(page.url()).origin;
+  await page.addInitScript(() => {
+    window.__arIntervals = [];
+    const origSetInterval = window.setInterval.bind(window);
+    window.setInterval = (fn, ms, ...args) => {
+      if (typeof fn === 'function' && Number(ms) >= 60_000) {
+        window.__arIntervals.push(fn);
+      }
+      return origSetInterval(fn, ms, ...args);
+    };
+  });
+  await page.goto('/');
+  await expect(page.locator('#shelf-import-file-btn')).toBeVisible();
+
+  const origSize = await prepareFile(page);
+  await openFile(page);
+  await draw(page);
+  await save(page, origSize);
+  await expect.poll(() => countIdbStore(page, 'documents'), { timeout: 10_000 }).toBeGreaterThan(0);
+  const sizeAfterSave1 = await page.evaluate(async () => (await window.fixtureHandle.getFile()).size);
+
+  // Draw unsaved stroke B and trigger the real AutoRecover cycle callback
+  await draw(page);
+  await page.evaluate(async () => {
+    for (const fn of window.__arIntervals) {
+      await fn();
+    }
+  });
+  await expect.poll(() => countIdbStore(page, 'autorecover'), { timeout: 10_000 }).toBe(1);
+
+  // Simulate abrupt close without saving
+  const context = page.context();
+  await page.close();
+
+  const recoveredPage = await context.newPage();
+  const errors = [];
+  recoveredPage.on('pageerror', (e) => errors.push(e.message));
+  await recoveredPage.route('**/*', (route) => {
+    const u = new URL(route.request().url());
+    return u.origin === baseURL ? route.continue() : route.abort();
+  });
+  await recoveredPage.evaluate(() => {});
+  await recoveredPage.addInitScript(() => {
+    localStorage.setItem('veditor_toolbar_layout', JSON.stringify({
+      order: ['hand', 'pen'], hidden: ['lasso'], customSlots: [],
+    }));
+  });
+  await recoveredPage.goto(baseURL);
+  await recoveredPage.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    window.fixtureHandle = await root.getFileHandle('sample.pdf');
+  });
+
+  const dialog = recoveredPage.locator('.app-dialog.is-autorecover');
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect(dialog).toContainText('sample.pdf');
+  await dialog.locator('[data-dialog-action="restore"]').click();
+
+  await recoveredPage.waitForFunction(() =>
+    document.querySelector('.pdf-page-canvas')?.width > 300 &&
+    document.querySelector('#pdf-loading-overlay').classList.contains('is-hidden'));
+  await expect(recoveredPage.locator('#header-save-btn')).toHaveClass(/is-dirty/);
+
+  // Save recovered stroke B and verify snapshot is cleared
+  await save(recoveredPage, sizeAfterSave1);
+  await expect.poll(() => countIdbStore(recoveredPage, 'autorecover'), { timeout: 10_000 }).toBe(0);
+
+  // Reload and confirm sample.pdf reopens cleanly and AutoRecover dialog does NOT reappear
+  await recoveredPage.reload();
+  await expect(recoveredPage.locator('.doc-tab-title').first()).toContainText('sample.pdf');
+  await expect(recoveredPage.locator('#header-save-btn')).toHaveClass(/is-clean/);
+  await recoveredPage.waitForTimeout(400);
+  await expect(recoveredPage.locator('.app-dialog.is-autorecover')).toHaveCount(0);
+  expect(errors).toEqual([]);
+  await recoveredPage.close();
+});
+
+test('Reopening from Recent preserves persisted handle and supports subsequent incremental Save', async ({ editor: page }) => {
+  const baseURL = new URL(page.url()).origin;
+  const origSize = await prepareFile(page);
+  await openFile(page);
+  await draw(page);
+  await save(page, origSize);
+  await expect.poll(() => countIdbStore(page, 'recent'), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => countIdbStore(page, 'documents'), { timeout: 10_000 }).toBeGreaterThan(0);
+  const sizeAfterSave1 = await page.evaluate(async () => (await window.fixtureHandle.getFile()).size);
+
+  const context = page.context();
+  await page.close();
+
+  const nextPage = await context.newPage();
+  const errors = [];
+  nextPage.on('pageerror', (e) => errors.push(e.message));
+  await nextPage.route('**/*', (route) => {
+    const u = new URL(route.request().url());
+    return u.origin === baseURL ? route.continue() : route.abort();
+  });
+  await nextPage.addInitScript(() => {
+    localStorage.setItem('veditor_toolbar_layout', JSON.stringify({
+      order: ['hand', 'pen'], hidden: ['lasso'], customSlots: [],
+    }));
+  });
+  await nextPage.goto(baseURL);
+  await nextPage.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    window.fixtureHandle = await root.getFileHandle('sample.pdf');
+  });
+
+  const card = nextPage.locator('.shelf-doc-card, .shelf-recent-card').filter({ hasText: 'sample' }).first();
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  await card.click();
+
+  await nextPage.waitForFunction(() =>
+    document.querySelector('.pdf-page-canvas')?.width > 300 &&
+    document.querySelector('#pdf-loading-overlay').classList.contains('is-hidden'),
+    { timeout: 15_000 });
+  await expect(nextPage.locator('.doc-tab-title').first()).toContainText('sample.pdf');
+  await expect(nextPage.locator('#header-save-btn')).toHaveClass(/is-clean/);
+
+  await draw(nextPage);
+  await expect(nextPage.locator('#header-save-btn')).toHaveClass(/is-dirty/);
+  await save(nextPage, sizeAfterSave1);
+  expect(errors).toEqual([]);
+  await nextPage.close();
+});
+
+test('Editable browser Save As exports incrementally without modifying original or clearing dirty state', async ({ editor: page }) => {
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    window.saveAsHandle = await root.getFileHandle('copy.pdf', { create: true });
+    window.showSaveFilePicker = async () => window.saveAsHandle;
+  });
+  const origSize = await prepareFile(page);
+  await openFile(page);
+
+  // Save #1 & Save #2 consecutively
+  await draw(page);
+  await save(page, origSize);
+  const sizeAfter1 = await page.evaluate(async () => (await window.fixtureHandle.getFile()).size);
+  await draw(page);
+  await save(page, sizeAfter1);
+
+  const origBeforeSaveAs = await page.evaluate(async () => {
+    const f = await window.fixtureHandle.getFile();
+    return Array.from(new Uint8Array(await f.arrayBuffer()));
+  });
+
+  // Draw unsaved stroke #3, then export via Save As (default editable PDF)
+  await draw(page);
+  await expect(page.locator('#header-save-btn')).toHaveClass(/is-dirty/);
+  await page.locator('#header-saveas-btn').click();
+  await page.locator('#saveas-submit').waitFor({ state: 'visible' });
+  await page.locator('#saveas-submit').click();
+
+  await expect.poll(() => page.evaluate(async () => (await window.saveAsHandle.getFile()).size), { timeout: 15_000 }).toBeGreaterThan(origBeforeSaveAs.length);
+  await expect(page.locator('#pdf-loading-overlay')).toHaveClass(/is-hidden/, { timeout: 15_000 });
+
+  // Original file must remain byte-for-byte unchanged and Save button must stay dirty
+  const origAfterSaveAs = await page.evaluate(async () => {
+    const f = await window.fixtureHandle.getFile();
+    return Array.from(new Uint8Array(await f.arrayBuffer()));
+  });
+  expect(origAfterSaveAs).toEqual(origBeforeSaveAs);
+  await expect(page.locator('#header-save-btn')).toHaveClass(/is-dirty/);
+
+  // Exported copy must be a valid PDF containing all 3 ink annotations
+  const copyBytes = await page.evaluate(async () => {
+    const f = await window.saveAsHandle.getFile();
+    return Array.from(new Uint8Array(await f.arrayBuffer()));
+  });
+  const parsed = await PDFDocument.load(Uint8Array.from(copyBytes));
+  expect(parsed.getPageCount()).toBe(3);
+  const annots = parsed.getPage(0).node.Annots();
+  const ink = annots.asArray().map((ref) => parsed.context.lookup(ref))
+    .filter((d) => d.get(PDFName.of('Subtype')) === PDFName.of('Ink'));
+  expect(ink).toHaveLength(3);
+});

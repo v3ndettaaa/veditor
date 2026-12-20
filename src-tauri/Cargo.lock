@@ -3693,8 +3693,10 @@ dependencies = [
 name = "veditor"
 version = "10.3.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

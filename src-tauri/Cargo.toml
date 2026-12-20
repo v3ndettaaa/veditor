@@ -18,11 +18,15 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 
 # Forwards a double-clicked file's path from a second launch into the
 # already-running instance instead of opening a second window.
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Smaller, faster release binaries for distribution.
 [profile.release]

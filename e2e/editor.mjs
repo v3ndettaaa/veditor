@@ -61,11 +61,85 @@ export async function draw(page) {
 }
 
 export async function save(page, originalSize) {
-  await page.locator('#header-save-btn').click();
-  await expect.poll(() => page.evaluate(async () =>
-    (await window.fixtureHandle.getFile()).size), { timeout: 90_000, intervals: [50] }
-  ).toBeGreaterThan(originalSize);
-  await expect(page.locator('#pdf-loading-overlay')).toHaveClass(/is-hidden/, { timeout: 60_000 });
+  const pageErrors = [];
+  const consoleErrors = [];
+  const onPageError = (error) => pageErrors.push(error?.message || String(error));
+  const onConsole = (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  };
+  page.on('pageerror', onPageError);
+  page.on('console', onConsole);
+
+  await page.evaluate(() => {
+    window.__veditorSaveErrorToasts = [];
+    window.__veditorSaveToastObserver?.disconnect();
+    const recordErrorToast = (node) => {
+      if (!(node instanceof Element)) return;
+      if (node.matches('.toast.is-error')) {
+        const text = node.querySelector('.toast-label')?.textContent?.trim() || node.textContent?.trim();
+        if (text) window.__veditorSaveErrorToasts.push(text);
+      }
+      for (const child of node.querySelectorAll('.toast.is-error')) {
+        const text = child.querySelector('.toast-label')?.textContent?.trim() || child.textContent?.trim();
+        if (text) window.__veditorSaveErrorToasts.push(text);
+      }
+    };
+    const container = document.getElementById('toast-container');
+    if (container) {
+      recordErrorToast(container);
+      const observer = new MutationObserver((records) => {
+        for (const rec of records) {
+          for (const added of rec.addedNodes) recordErrorToast(added);
+        }
+      });
+      observer.observe(container, { childList: true, subtree: true });
+      window.__veditorSaveToastObserver = observer;
+    }
+  });
+
+  try {
+    await page.locator('#header-save-btn').click();
+    const deadline = Date.now() + 90_000;
+    let lastSize = originalSize;
+    while (Date.now() < deadline) {
+      const state = await page.evaluate(async () => ({
+        size: (await window.fixtureHandle.getFile()).size,
+        errorToasts: window.__veditorSaveErrorToasts || [],
+        dirty: document.getElementById('header-save-btn')?.classList.contains('is-dirty') ?? null,
+        overlayHidden: document.getElementById('pdf-loading-overlay')?.classList.contains('is-hidden') ?? null,
+      }));
+      lastSize = state.size;
+      if (state.size > originalSize) {
+        await expect(page.locator('#pdf-loading-overlay')).toHaveClass(/is-hidden/, { timeout: 60_000 });
+        return;
+      }
+      const saveConsoleErrors = consoleErrors.filter((m) => /save failed/i.test(m));
+      if (state.errorToasts.length > 0 || saveConsoleErrors.length > 0 || pageErrors.length > 0) {
+        throw new Error(
+          `Save failed before file grew (size=${state.size}, originalSize=${originalSize}, dirty=${state.dirty}, overlayHidden=${state.overlayHidden}). ` +
+          `errorToasts=${JSON.stringify(state.errorToasts)} consoleErrors=${JSON.stringify(saveConsoleErrors)} pageErrors=${JSON.stringify(pageErrors)}`
+        );
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const finalDiag = await page.evaluate(() => ({
+      errorToasts: window.__veditorSaveErrorToasts || [],
+      dirty: document.getElementById('header-save-btn')?.classList.contains('is-dirty') ?? null,
+      overlayHidden: document.getElementById('pdf-loading-overlay')?.classList.contains('is-hidden') ?? null,
+    }));
+    throw new Error(
+      `Save timed out after 90s (size=${lastSize}, originalSize=${originalSize}, dirty=${finalDiag.dirty}, overlayHidden=${finalDiag.overlayHidden}). ` +
+      `errorToasts=${JSON.stringify(finalDiag.errorToasts)} consoleErrors=${JSON.stringify(consoleErrors)} pageErrors=${JSON.stringify(pageErrors)}`
+    );
+  } finally {
+    page.off('pageerror', onPageError);
+    page.off('console', onConsole);
+    await page.evaluate(() => {
+      window.__veditorSaveToastObserver?.disconnect();
+      delete window.__veditorSaveToastObserver;
+      delete window.__veditorSaveErrorToasts;
+    }).catch(() => {});
+  }
 }
 
 export async function openSidebar(page) {

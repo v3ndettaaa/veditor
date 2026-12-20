@@ -351,6 +351,60 @@ export async function getDocumentSession(id: string): Promise<DocumentSession | 
   }
 }
 
+export async function getDocumentSessionMetadata(id: string): Promise<DocumentSession | undefined> {
+  try {
+    const db = await getDB();
+    const record = await db.get('documents', id);
+    if (!record) return undefined;
+    const { pdfBlob: _blob, fileData: _bytes, ...metadata } = record;
+    return applyStoredPosition(metadata);
+  } catch (err) {
+    console.warn('Could not get document metadata from IndexedDB:', err);
+    return undefined;
+  }
+}
+
+export interface DocumentSessionAvailability {
+  exists: boolean;
+  nativeFilePath?: string;
+  byteLength: number;
+  headerBytes?: Uint8Array;
+}
+
+export async function inspectDocumentSessionAvailability(id: string): Promise<DocumentSessionAvailability> {
+  try {
+    const db = await getDB();
+    const record = await db.get('documents', id);
+    if (!record) return { exists: false, byteLength: 0 };
+    const headerScanLimit = 1029; // PDF spec §7.5.2 (1024-byte header offset + 5-byte "%PDF-")
+    if (record.pdfBlob) {
+      const byteLength = record.pdfBlob.size;
+      const headerBytes = byteLength > 0
+        ? new Uint8Array(await record.pdfBlob.slice(0, Math.min(byteLength, headerScanLimit)).arrayBuffer())
+        : undefined;
+      return {
+        exists: true,
+        nativeFilePath: record.nativeFilePath,
+        byteLength,
+        headerBytes
+      };
+    }
+    const byteLength = record.fileData?.byteLength ?? 0;
+    const headerBytes = byteLength > 0
+      ? record.fileData!.subarray(0, Math.min(byteLength, headerScanLimit))
+      : undefined;
+    return {
+      exists: true,
+      nativeFilePath: record.nativeFilePath,
+      byteLength,
+      headerBytes
+    };
+  } catch (err) {
+    console.warn('Could not inspect document availability in IndexedDB:', err);
+    return { exists: false, byteLength: 0 };
+  }
+}
+
 export async function getAllDocumentSessions(opts?: { metadataOnly?: boolean }): Promise<DocumentSession[]> {
   try {
     const db = await getDB();
@@ -371,74 +425,173 @@ function hasAnyAnnotations(annotations?: DocumentSession['annotations']): boolea
   return false;
 }
 
+type SaveSessionOpts = {
+  includeBytes?: boolean;
+  openedFromDisk?: boolean;
+  folderId?: string | null;
+  fileSize?: number;
+  rethrowOnError?: boolean;
+  expectedEpoch?: number;
+};
+
+interface PendingSessionWrite {
+  session: DocumentSession;
+  opts: Omit<SaveSessionOpts, 'rethrowOnError' | 'expectedEpoch'>;
+  waiters: Array<{ resolve: () => void; reject: (err: unknown) => void; rethrowOnError: boolean }>;
+}
+
+const docWriteEpoch = new Map<string, number>();
+const pendingSessionWrites = new Map<string, PendingSessionWrite>();
+
+export function getDocumentWriteEpoch(docId: string): number {
+  return docWriteEpoch.get(docId) ?? 0;
+}
+
+function bumpDocumentWriteEpoch(docId: string): number {
+  const next = (docWriteEpoch.get(docId) ?? 0) + 1;
+  docWriteEpoch.set(docId, next);
+  return next;
+}
+
+function cloneSessionForPersist(session: DocumentSession): DocumentSession {
+  return {
+    ...session,
+    ...(session.incrementalDeltas ? { incrementalDeltas: session.incrementalDeltas.slice() } : {})
+  };
+}
+
+function mergeSaveSessionOpts(
+  prev: Omit<SaveSessionOpts, 'rethrowOnError' | 'expectedEpoch'>,
+  next?: SaveSessionOpts
+): Omit<SaveSessionOpts, 'rethrowOnError' | 'expectedEpoch'> {
+  return {
+    includeBytes: Boolean(prev.includeBytes || next?.includeBytes),
+    openedFromDisk: Boolean(prev.openedFromDisk || next?.openedFromDisk),
+    folderId: next?.folderId !== undefined ? next.folderId : prev.folderId,
+    fileSize: next?.fileSize ?? prev.fileSize
+  };
+}
+
+function cancelPendingSessionWrite(docId: string): void {
+  bumpDocumentWriteEpoch(docId);
+  const pending = pendingSessionWrites.get(docId);
+  if (!pending) return;
+  pendingSessionWrites.delete(docId);
+  for (const waiter of pending.waiters) {
+    waiter.resolve();
+  }
+}
+
 export async function saveDocumentSession(
   session: DocumentSession,
-  opts?: { includeBytes?: boolean; openedFromDisk?: boolean; folderId?: string | null; fileSize?: number; rethrowOnError?: boolean }
+  opts?: SaveSessionOpts
 ): Promise<void> {
   if (session.readOnly) return;
   if (typeof indexedDB === 'undefined') return;
-  return enqueueIdbWrite(async () => {
+  if (opts?.expectedEpoch !== undefined && getDocumentWriteEpoch(session.id) !== opts.expectedEpoch) {
+    return;
+  }
+  bumpDocumentWriteEpoch(session.id);
+
+  let resolveWaiter!: () => void;
+  let rejectWaiter!: (err: unknown) => void;
+  const waiterPromise = new Promise<void>((resolve, reject) => {
+    resolveWaiter = resolve;
+    rejectWaiter = reject;
+  });
+  const waiter = {
+    resolve: resolveWaiter,
+    reject: rejectWaiter,
+    rethrowOnError: Boolean(opts?.rethrowOnError)
+  };
+
+  const existingPending = pendingSessionWrites.get(session.id);
+  if (existingPending) {
+    existingPending.session = cloneSessionForPersist(session);
+    existingPending.opts = mergeSaveSessionOpts(existingPending.opts, opts);
+    existingPending.waiters.push(waiter);
+    return waiterPromise;
+  }
+
+  pendingSessionWrites.set(session.id, {
+    session: cloneSessionForPersist(session),
+    opts: {
+      includeBytes: opts?.includeBytes,
+      openedFromDisk: opts?.openedFromDisk,
+      folderId: opts?.folderId,
+      fileSize: opts?.fileSize
+    },
+    waiters: [waiter]
+  });
+
+  void enqueueIdbWrite(async () => {
+    const current = pendingSessionWrites.get(session.id);
+    if (!current) return;
+    pendingSessionWrites.delete(session.id);
+    const currentSession = current.session;
+    const currentOpts = current.opts;
     try {
       const db = await getDB();
-      let fileData: Uint8Array | Blob | undefined = session.fileData;
-      const existing = await db.get('documents', session.id).catch(() => undefined);
-      const existingRecent = await db.get('recent', session.id).catch(() => undefined);
+      let fileData: Uint8Array | Blob | undefined = currentSession.fileData;
+      const existing = await db.get('documents', currentSession.id).catch(() => undefined);
+      const existingRecent = await db.get('recent', currentSession.id).catch(() => undefined);
+      const existingHasBytes = Boolean(existing?.pdfBlob?.size || existing?.fileData?.byteLength);
 
-      if (!opts?.includeBytes && (existing?.pdfBlob || existing?.fileData?.byteLength)) {
+      if (!currentOpts.includeBytes && (existing?.pdfBlob || existing?.fileData?.byteLength)) {
         // Autosave / metadata path: preserve already stored PDF bytes so annotation saves stay cheap.
         fileData = existing.pdfBlob ?? existing.fileData;
       }
       const byteLength = fileData instanceof Blob ? fileData.size : fileData?.byteLength;
       const resolvedNativeFilePath =
-        session.nativeFilePath ?? existing?.nativeFilePath ?? existingRecent?.filePath;
+        currentSession.nativeFilePath ?? existing?.nativeFilePath ?? existingRecent?.filePath;
       // Avoid duplicating massive (>40MB) native disk PDFs into IndexedDB on clean opens
-      // or during annotation/metadata autosaves (`includeBytes !== true`);
-      // openRecentById reloads bytes directly from `nativeFilePath`.
+      // or during annotation/metadata autosaves (`includeBytes !== true`) unless a dirty
+      // structural draft already has bytes stored; openRecentById reloads bytes from disk.
       const isHugeNativeFile = Boolean(resolvedNativeFilePath && byteLength && byteLength > 40 * 1024 * 1024);
-      const isClean = (session.lastModifiedAt ?? 0) <= (session.lastSavedAt ?? session.createdAt ?? 0);
+      const isClean = (currentSession.lastModifiedAt ?? 0) <= (currentSession.lastSavedAt ?? currentSession.createdAt ?? 0);
       const persistFileData =
-        isHugeNativeFile && (isClean || !opts?.includeBytes)
+        isHugeNativeFile && (isClean || (!currentOpts.includeBytes && !existingHasBytes))
           ? new Uint8Array(0)
           : fileData;
 
       // Never replace previously persisted non-empty annotations with an uninitialized empty map
-      const incomingHasAnns = hasAnyAnnotations(session.annotations);
+      const incomingHasAnns = hasAnyAnnotations(currentSession.annotations);
       const existingHasAnns = hasAnyAnnotations(existing?.annotations);
       const initialized =
-        session.annotationsInitialized === true ||
+        currentSession.annotationsInitialized === true ||
         incomingHasAnns;
       const safeAnnotations =
         !initialized && existingHasAnns && existing?.annotations
           ? existing.annotations
-          : session.annotations;
+          : currentSession.annotations;
 
       const cleanSession = storePdfBytes({
-        ...session,
+        ...currentSession,
         annotations: safeAnnotations,
         annotationsInitialized: initialized || Boolean(existing?.annotationsInitialized),
         nativeFilePath: resolvedNativeFilePath
       }, persistFileData);
 
       const resolvedFolderId =
-        opts?.folderId !== undefined
-          ? opts.folderId
+        currentOpts.folderId !== undefined
+          ? currentOpts.folderId
           : (existingRecent?.folderId || null);
       const resolvedTrashedAt =
-        opts?.openedFromDisk || opts?.folderId ? null : (existingRecent?.trashedAt ?? null);
+        currentOpts.openedFromDisk || currentOpts.folderId ? null : (existingRecent?.trashedAt ?? null);
       const resolvedRecentFilePath = resolvedNativeFilePath ?? existingRecent?.filePath;
       const resolvedFileSize =
-        opts?.fileSize ??
+        currentOpts.fileSize ??
         existingRecent?.fileSize ??
         (byteLength || undefined);
 
       const recent = {
-        id: session.id,
-        name: session.name,
-        pageCount: session.pageCount,
+        id: currentSession.id,
+        name: currentSession.name,
+        pageCount: currentSession.pageCount,
         lastOpenedAt: Date.now(),
         folderId: resolvedFolderId,
         thumbnailDataUrl: existingRecent?.thumbnailDataUrl,
-        notebook: stripHeavyNotebookSpec(session.notebook ?? existingRecent?.notebook),
+        notebook: stripHeavyNotebookSpec(currentSession.notebook ?? existingRecent?.notebook),
         starred: existingRecent?.starred ?? false,
         trashedAt: resolvedTrashedAt,
         order: existingRecent?.order,
@@ -457,18 +610,24 @@ export async function saveDocumentSession(
         // storage limits. Never claim the draft was saved or replace it.
         try { tx.abort(); } catch { /* already finished */ }
         await tx.done.catch(() => {});
-        if (opts?.openedFromDisk && resolvedRecentFilePath && !existingRecent) {
+        if (currentOpts.openedFromDisk && resolvedRecentFilePath && !existingRecent) {
           await db.add('recent', recent).catch(() => {});
         }
         throw error;
       }
+      for (const w of current.waiters) {
+        w.resolve();
+      }
     } catch (err) {
       reportPersistenceFailure('Could not auto-save document to IndexedDB', err);
-      if (opts?.rethrowOnError) {
-        throw err;
+      for (const w of current.waiters) {
+        if (w.rethrowOnError) w.reject(err);
+        else w.resolve();
       }
     }
   });
+
+  return waiterPromise;
 }
 
 /* --------------------------------------------------------------------------
@@ -654,17 +813,23 @@ export async function saveRecentDocumentsBatch(docs: RecentDocItem[]): Promise<v
 }
 
 export async function deleteRecentDocument(docId: string): Promise<void> {
+  cancelPendingSessionWrite(docId);
   try {
-    const storage = getStorageSafe();
-    if (storage) {
-      try { storage.removeItem(DOC_POS_PREFIX + docId); } catch (_) {}
-    }
-    const db = await getDB();
-    await db.delete('recent', docId);
-    await db.delete('documents', docId);
-    try {
-      await db.delete('fileHandles', docId);
-    } catch (_) {}
+    await enqueueIdbWrite(async () => {
+      const storage = getStorageSafe();
+      if (storage) {
+        try { storage.removeItem(DOC_POS_PREFIX + docId); } catch (_) {}
+      }
+      const db = await getDB();
+      await db.delete('recent', docId);
+      await db.delete('documents', docId);
+      try {
+        await db.delete('fileHandles', docId);
+      } catch (_) {}
+      try {
+        await db.delete('autorecover', docId);
+      } catch (_) {}
+    });
   } catch (err) {
     console.warn('Could not delete recent document:', err);
   }
@@ -692,6 +857,7 @@ export async function deleteDuplicateRecentIds(docIds: string[]): Promise<void> 
         await documents.put({ ...session, name, nativeFilePath: undefined, diskRevision: undefined, fromLibrary: true });
         await recent.put({ id, name, pageCount: session.pageCount, lastOpenedAt: session.lastModifiedAt });
       } else {
+        cancelPendingSessionWrite(id);
         await recent.delete(id);
         await documents.delete(id);
       }
@@ -788,18 +954,27 @@ export async function restoreRecentDocument(docId: string): Promise<void> {
 
 export async function emptyTrashDocuments(): Promise<void> {
   try {
-    const db = await getDB();
-    const all = await db.getAll('recent');
-    const storage = getStorageSafe();
-    for (const item of all) {
-      if (item.trashedAt) {
-        if (storage) {
-          try { storage.removeItem(DOC_POS_PREFIX + item.id); } catch (_) {}
+    await enqueueIdbWrite(async () => {
+      const db = await getDB();
+      const all = await db.getAll('recent');
+      const storage = getStorageSafe();
+      for (const item of all) {
+        if (item.trashedAt) {
+          cancelPendingSessionWrite(item.id);
+          if (storage) {
+            try { storage.removeItem(DOC_POS_PREFIX + item.id); } catch (_) {}
+          }
+          await db.delete('recent', item.id);
+          await db.delete('documents', item.id);
+          try {
+            await db.delete('fileHandles', item.id);
+          } catch (_) {}
+          try {
+            await db.delete('autorecover', item.id);
+          } catch (_) {}
         }
-        await db.delete('recent', item.id);
-        await db.delete('documents', item.id);
       }
-    }
+    });
   } catch (err) {
     console.warn('Could not empty trash:', err);
   }

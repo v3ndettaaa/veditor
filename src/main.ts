@@ -53,7 +53,20 @@ import {
 } from './core/github-star-prompt';
 import { updateNotificationController } from './ui/components/update-banner';
 import { resolveNativeOpen, reconcileAnnotations } from './io/pdf-revision';
-import { getDocumentSession, createDocumentId, saveDocumentSession, updateRecentThumbnail, findExistingDocByPath, flushDocPosition, setPersistenceErrorHandler, getRecentDocument, getRecentDocuments } from './io/storage';
+import {
+  getDocumentSession,
+  getDocumentSessionMetadata,
+  getDocumentWriteEpoch,
+  inspectDocumentSessionAvailability,
+  createDocumentId,
+  saveDocumentSession,
+  updateRecentThumbnail,
+  findExistingDocByPath,
+  flushDocPosition,
+  setPersistenceErrorHandler,
+  getRecentDocument,
+  getRecentDocuments
+} from './io/storage';
 import { encodeThumbnail } from './utils/thumbnail';
 import { stopBackgroundThumbnailQueue } from './io/library-sync';
 import { canonicalizeFilePath } from './utils/path';
@@ -375,8 +388,8 @@ class VeditorApp {
     }
 
     if (!docId) {
-      const existingSession = await getDocumentSession(snapshot.docId).catch(() => undefined);
-      if (existingSession?.fileData && existingSession.fileData.byteLength >= 8) {
+      const availability = await inspectDocumentSessionAvailability(snapshot.docId);
+      if (availability.byteLength >= 8) {
         await this.openRecentById(snapshot.docId);
         docId = store.activeDocument?.id ?? null;
       }
@@ -1107,6 +1120,13 @@ class VeditorApp {
     let session: DocumentSession | undefined;
     try {
       await flushPendingSessionSave();
+      if (isDesktop()) {
+        const meta = await getDocumentSessionMetadata(docId);
+        if (meta?.nativeFilePath) {
+          await this.openNativeFile(meta.nativeFilePath);
+          return;
+        }
+      }
       session = await getDocumentSession(docId);
       const diskPath = recentDoc?.filePath || session?.nativeFilePath;
       if (diskPath && isDesktop()) {
@@ -1834,16 +1854,27 @@ class VeditorApp {
       if (!isReadOnly) {
         captureSavedSnapshot(session);
         const persistFolderId = targetFolderId ?? matchedRecent?.folderId;
+        const isHugeNativeFromDisk = Boolean(
+          initialState?.openedFromDisk &&
+          session.nativeFilePath &&
+          masterBytes.byteLength > 40 * 1024 * 1024
+        );
+        const openEpoch = getDocumentWriteEpoch(docId);
         const persistSessionPayload = {
-          includeBytes: !resolvedExistingDocId || !(existingSession?.fileData && existingSession.fileData.byteLength > 0),
+          includeBytes: !isHugeNativeFromDisk && (!resolvedExistingDocId || !(existingSession?.fileData && existingSession.fileData.byteLength > 0)),
           fileSize: masterBytes.byteLength,
           openedFromDisk: initialState?.openedFromDisk,
+          expectedEpoch: openEpoch,
           ...(persistFolderId ? { folderId: persistFolderId } : {})
         };
         if (notebook && !resolvedExistingDocId) {
           // A new notebook has no other copy. Persist its cover and PDF before
           // exposing the editor so an immediate reload cannot lose the notebook.
           await saveDocumentSession(session, persistSessionPayload);
+        } else if (isHugeNativeFromDisk && (targetFolderId !== undefined || matchedRecent?.trashedAt)) {
+          // Metadata-only (0 PDF bytes) write completes immediately so explicit
+          // folder assignment or un-trashing cannot be skipped by an early save.
+          void saveDocumentSession(session, persistSessionPayload);
         } else {
           // Keep the existing deferred write for large PDFs and reopened documents.
           this.schedulePostOpenIdleWork(
@@ -8289,8 +8320,8 @@ class VeditorApp {
 
     // 1. Explicit docId in URL query takes top priority
     if (docId) {
-      const session = await getDocumentSession(docId);
-      if (session?.nativeFilePath || (session?.fileData && this.hasValidPdfHeader(session.fileData))) {
+      const availability = await inspectDocumentSessionAvailability(docId);
+      if (availability.nativeFilePath || (availability.headerBytes && this.hasValidPdfHeader(availability.headerBytes))) {
         await this.openRecentById(docId);
         return;
       }
@@ -8330,8 +8361,8 @@ class VeditorApp {
     } catch (_) {}
 
     if (savedSessionId) {
-      const session = await getDocumentSession(savedSessionId);
-      if (session?.nativeFilePath || (session?.fileData && this.hasValidPdfHeader(session.fileData))) {
+      const availability = await inspectDocumentSessionAvailability(savedSessionId);
+      if (availability.nativeFilePath || (availability.headerBytes && this.hasValidPdfHeader(availability.headerBytes))) {
         await this.openRecentById(savedSessionId);
       } else {
         // Never delete a saved IndexedDB document/annotation session just because active-tab

@@ -1,3 +1,6 @@
+mod atomic_write;
+
+use atomic_write::{AtomicWriteBeginResult, AtomicWriteManager, AtomicWriteResult};
 use serde::Serialize;
 use std::cmp::Ordering;
 use std::io::{Read, Write};
@@ -6,6 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
@@ -752,14 +756,129 @@ async fn native_read_pdf_fast(path: String) -> Result<tauri::ipc::Response, Stri
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// Fast atomic binary PDF writer executed on a native worker thread.
+/// Atomic single-shot binary PDF writer executed on a native worker thread,
+/// sharing the same concurrency lock as streaming write commands.
 #[tauri::command]
-async fn native_write_pdf_fast(path: String, bytes: Vec<u8>) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || std::fs::write(&path, &bytes))
+async fn native_write_pdf_fast(
+    state: tauri::State<'_, Arc<AtomicWriteManager>>,
+    path: String,
+    bytes: Vec<u8>,
+    expected_revision: Option<String>,
+) -> Result<bool, String> {
+    let manager = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .write_bytes(Path::new(&path), &bytes, expected_revision.as_deref())
+            .map(|_| true)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Checks OS-level file identity across symlinks, aliases, junctions, and hard links.
+#[tauri::command]
+async fn native_paths_refer_to_same_file(
+    path_a: String,
+    path_b: String,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        atomic_write::paths_refer_to_same_file(Path::new(&path_a), Path::new(&path_b))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Captures destination existence, OS identity, metadata, and SHA-256 (if
+/// existing) immediately after the user picks a Save As target.
+#[tauri::command]
+async fn native_capture_destination_state(
+    path: String,
+) -> Result<atomic_write::DestinationState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        atomic_write::capture_destination_state(Path::new(&path)).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn native_write_pdf_begin(
+    state: tauri::State<'_, Arc<AtomicWriteManager>>,
+    path: String,
+    expected_revision: Option<String>,
+    expected_size: u64,
+    disallow_same_file_as: Option<String>,
+    destination_state: Option<atomic_write::DestinationState>,
+) -> Result<AtomicWriteBeginResult, String> {
+    let manager = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        match manager.begin_with_destination_state(
+            Path::new(&path),
+            expected_revision,
+            expected_size,
+            disallow_same_file_as.as_deref().map(Path::new),
+            destination_state.as_ref(),
+        ) {
+            Ok(write_id) => AtomicWriteBeginResult::success(write_id),
+            Err(err) => AtomicWriteBeginResult::failure(err),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn native_write_pdf_chunk(
+    state: tauri::State<'_, Arc<AtomicWriteManager>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    let write_id = request
+        .headers()
+        .get("x-veditor-write-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing x-veditor-write-id header".to_string())?;
+    let chunk = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected raw binary PDF chunk".to_string()),
+    };
+    let manager = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .write_chunk(&write_id, &chunk)
+            .map(|_| true)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn native_write_pdf_commit(
+    state: tauri::State<'_, Arc<AtomicWriteManager>>,
+    write_id: String,
+) -> Result<AtomicWriteResult, String> {
+    let manager = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || match manager.commit(&write_id) {
+        Ok(revision) => AtomicWriteResult::success(revision),
+        Err(err) => AtomicWriteResult::failure(err),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn native_write_pdf_abort(
+    state: tauri::State<'_, Arc<AtomicWriteManager>>,
+    write_id: String,
+) -> Result<bool, String> {
+    let manager = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || manager.abort(&write_id))
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    Ok(true)
+        .map_err(|e| e.to_string())
 }
 
 const AUTORECOVER_SUFFIX: &str = ".snapshot.json";
@@ -1045,6 +1164,7 @@ pub fn run() {
             std::env::current_dir().ok().as_deref(),
         ))))
         .manage(AllowClose(AtomicBool::new(false)))
+        .manage(Arc::new(AtomicWriteManager::new()))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .on_window_event(|window, event| {
@@ -1073,6 +1193,12 @@ pub fn run() {
             native_reveal_path,
             native_read_pdf_fast,
             native_write_pdf_fast,
+            native_paths_refer_to_same_file,
+            native_capture_destination_state,
+            native_write_pdf_begin,
+            native_write_pdf_chunk,
+            native_write_pdf_commit,
+            native_write_pdf_abort,
             native_build_file_tree,
             set_default_pdf_opener,
             autorecover_write_snapshot,

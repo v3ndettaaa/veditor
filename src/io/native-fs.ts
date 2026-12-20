@@ -7,10 +7,12 @@
 import {
   getElectronBridge,
   isDesktop,
+  isTauri,
   registerDesktopCloseRequestHandler,
   type DefaultPdfOpenerResult
 } from '../core/platform';
 import { showAppConfirm } from '../ui/components/app-dialog';
+import { canonicalizeFilePath } from '../utils/path';
 
 export interface FileNode {
   id: string;
@@ -175,20 +177,114 @@ const ELECTRON_WRITE_CHUNK_BYTES = 2 * 1024 * 1024;
 export interface NativeWriteResult {
   ok: boolean;
   revision?: string;
+  conflict?: boolean;
+  recoveryPath?: string;
+  error?: string;
+}
+
+export interface NativeDestinationState {
+  existed: boolean;
+  revision?: string;
+  size?: string;
+  modifiedSecs?: string;
+  modifiedNanos?: number;
+  unixDev?: string;
+  unixIno?: string;
+  unixCtimeNsec?: string;
+  winVolumeSerial?: number;
+  winFileIndexHigh?: number;
+  winFileIndexLow?: number;
+  winCreationTimeLow?: number;
+  winCreationTimeHigh?: number;
+  winLastWriteTimeLow?: number;
+  winLastWriteTimeHigh?: number;
+}
+
+export interface NativeWriteOptions {
+  disallowSameFileAs?: string;
+  destinationState?: NativeDestinationState;
+}
+
+export class DestinationCaptureError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DestinationCaptureError';
+  }
+}
+
+function isValidNativeDestinationState(value: unknown): value is NativeDestinationState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.existed !== 'boolean') return false;
+  if (!candidate.existed) return true;
+  return (
+    typeof candidate.revision === 'string' &&
+    candidate.revision.trim().length > 0 &&
+    typeof candidate.size === 'string' &&
+    /^\d+$/.test(candidate.size)
+  );
 }
 
 /**
- * Streams large writes over Electron IPC in bounded 2 MiB chunks so 500–700 MB
- * PDFs never exceed Chromium's Mojo IPC message size limit or duplicate the
- * full buffer across processes, and returns the SHA-256 revision computed on
- * the fly in Node.js.
+ * Captures the destination's existence, identity, metadata, and (if existing)
+ * SHA-256 right after a Save As target is selected on Tauri. Returns
+ * `undefined` on Electron/browser. Fails closed on Tauri by throwing
+ * `DestinationCaptureError` if IPC fails or returns invalid state.
+ */
+export async function nativeCaptureDestinationState(
+  path: string | undefined
+): Promise<NativeDestinationState | undefined> {
+  if (!path || !isTauri()) return undefined;
+  let state: unknown;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    state = await invoke<unknown>('native_capture_destination_state', { path });
+  } catch (e) {
+    console.warn('Could not capture Tauri destination state:', e);
+    throw new DestinationCaptureError(e instanceof Error ? e.message : String(e));
+  }
+  if (!isValidNativeDestinationState(state)) {
+    throw new DestinationCaptureError('Invalid destination state returned by native backend');
+  }
+  return state;
+}
+
+/**
+ * Checks whether two paths refer to the same underlying OS file across
+ * symlinks, aliases, junctions, case differences, and hard links.
+ */
+export async function nativePathsReferToSameFile(
+  pathA: string | undefined,
+  pathB: string | undefined
+): Promise<boolean> {
+  if (!pathA || !pathB) return false;
+  if (isTauri()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<boolean>('native_paths_refer_to_same_file', { pathA, pathB });
+    } catch {
+      // Fall back to lexical comparison if an older native shell lacks this command.
+    }
+  }
+  return canonicalizeFilePath(pathA) === canonicalizeFilePath(pathB);
+}
+
+/**
+ * Streams large writes over Electron/Tauri IPC in bounded 2 MiB chunks so heavy
+ * PDFs never exceed IPC message size limits or duplicate full buffers across
+ * processes, writing atomically with backup and SHA-256 verification.
+ * Never falls back to unsafe direct file truncation on failure.
  */
 export async function nativeWriteFileWithRevision(
   path: string,
   bytes: Uint8Array,
   expectedRevision?: string,
-  onProgress?: (fraction: number) => void
+  onProgress?: (fraction: number) => void,
+  options?: NativeWriteOptions
 ): Promise<NativeWriteResult> {
+  if (bytes.byteLength === 0) {
+    return { ok: false, error: 'Refusing to write an empty PDF' };
+  }
   const electron = getElectronBridge();
   if (
     electron &&
@@ -201,30 +297,26 @@ export async function nativeWriteFileWithRevision(
     try {
       const started = await electron.writeFileBegin(path, expectedRevision);
       if (!started?.ok || !started.writeId) {
-        return { ok: false };
+        return { ok: false, error: started?.error };
       }
       writeId = started.writeId;
       const total = bytes.byteLength;
-      if (total === 0) {
-        onProgress?.(1);
-      } else {
-        for (let offset = 0; offset < total; offset += ELECTRON_WRITE_CHUNK_BYTES) {
-          const end = Math.min(total, offset + ELECTRON_WRITE_CHUNK_BYTES);
-          // Electron clones the backing ArrayBuffer, even for a small view.
-          // Give each message its own bounded buffer (also for Node Buffers).
-          const chunk = new Uint8Array(bytes.subarray(offset, end));
-          const wroteChunk = await electron.writeFileChunk(writeId, chunk);
-          if (!wroteChunk) {
-            await electron.writeFileAbort(writeId).catch(() => {});
-            return { ok: false };
-          }
-          onProgress?.(end / total);
+      for (let offset = 0; offset < total; offset += ELECTRON_WRITE_CHUNK_BYTES) {
+        const end = Math.min(total, offset + ELECTRON_WRITE_CHUNK_BYTES);
+        // Electron clones the backing ArrayBuffer, even for a small view.
+        // Give each message its own bounded buffer (also for Node Buffers).
+        const chunk = new Uint8Array(bytes.subarray(offset, end));
+        const wroteChunk = await electron.writeFileChunk(writeId, chunk);
+        if (!wroteChunk) {
+          await electron.writeFileAbort(writeId).catch(() => {});
+          return { ok: false };
         }
+        onProgress?.(end / total);
       }
       const committed = await electron.writeFileCommit(writeId);
       writeId = undefined;
       if (!committed?.ok) {
-        return { ok: false };
+        return { ok: false, error: committed?.error };
       }
       return { ok: true, revision: committed.revision };
     } catch (e) {
@@ -232,10 +324,75 @@ export async function nativeWriteFileWithRevision(
         await electron.writeFileAbort(writeId).catch(() => {});
       }
       console.warn('Electron streaming write failed:', e);
-      return { ok: false };
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   }
-  const ok = await nativeWriteFile(path, bytes, expectedRevision);
+  if (isTauri()) {
+    if (
+      options?.destinationState !== undefined &&
+      !isValidNativeDestinationState(options.destinationState)
+    ) {
+      return { ok: false, error: 'Invalid destination state' };
+    }
+    let writeId: string | undefined;
+    let invokeFn: typeof import('@tauri-apps/api/core')['invoke'] | undefined;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      invokeFn = invoke;
+      const started = await invoke<{
+        ok: boolean;
+        writeId?: string;
+        conflict?: boolean;
+        error?: string;
+      }>('native_write_pdf_begin', {
+        path,
+        expectedRevision: expectedRevision ?? null,
+        expectedSize: bytes.byteLength,
+        disallowSameFileAs: options?.disallowSameFileAs ?? null,
+        destinationState: options?.destinationState ?? null
+      });
+      if (!started?.ok || !started.writeId) {
+        return {
+          ok: false,
+          conflict: Boolean(started?.conflict),
+          error: started?.error
+        };
+      }
+      writeId = started.writeId;
+      const total = bytes.byteLength;
+      for (let offset = 0; offset < total; offset += ELECTRON_WRITE_CHUNK_BYTES) {
+        const end = Math.min(total, offset + ELECTRON_WRITE_CHUNK_BYTES);
+        const chunk = new Uint8Array(bytes.subarray(offset, end));
+        const wroteChunk = await invoke<boolean>('native_write_pdf_chunk', chunk, {
+          headers: { 'x-veditor-write-id': writeId }
+        });
+        if (!wroteChunk) {
+          await invoke('native_write_pdf_abort', { writeId }).catch(() => {});
+          writeId = undefined;
+          return { ok: false };
+        }
+        onProgress?.(end / total);
+      }
+      const committed = await invoke<NativeWriteResult>('native_write_pdf_commit', { writeId });
+      writeId = undefined;
+      if (!committed?.ok) {
+        return {
+          ok: false,
+          conflict: Boolean(committed?.conflict),
+          recoveryPath: committed?.recoveryPath,
+          error: committed?.error
+        };
+      }
+      return { ok: true, revision: committed.revision };
+    } catch (e) {
+      if (writeId && invokeFn) {
+        await invokeFn('native_write_pdf_abort', { writeId }).catch(() => {});
+      }
+      console.warn('Tauri atomic write failed:', e);
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  const ok = await nativeWriteFile(path, bytes, expectedRevision, options);
   if (ok) onProgress?.(1);
   return { ok };
 }
@@ -267,7 +424,12 @@ export async function nativeWriteFileIncremental(
   }
 }
 
-export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean> {
+export async function nativeWriteFile(
+  path: string,
+  bytes: Uint8Array,
+  expectedRevision?: string,
+  options?: NativeWriteOptions
+): Promise<boolean> {
   const electron = getElectronBridge();
   if (electron) {
     if (
@@ -277,7 +439,7 @@ export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedR
       typeof electron.writeFileCommit === 'function' &&
       typeof electron.writeFileAbort === 'function'
     ) {
-      const res = await nativeWriteFileWithRevision(path, bytes, expectedRevision);
+      const res = await nativeWriteFileWithRevision(path, bytes, expectedRevision, undefined, options);
       return res.ok;
     }
     try {
@@ -288,19 +450,9 @@ export async function nativeWriteFile(path: string, bytes: Uint8Array, expectedR
     }
   }
   if (!isDesktop()) return false;
-  try {
-    const { writeFile } = await import('@tauri-apps/plugin-fs');
-    await writeFile(path, bytes);
-    return true;
-  } catch {
-    // Fallback to Tauri invoke command below
-  }
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const ok = await invoke<boolean>('native_write_pdf_fast', { path, bytes: Array.from(bytes) });
-    if (ok) return true;
-  } catch (e) {
-    console.warn('Native write failed:', e);
+  if (isTauri()) {
+    const res = await nativeWriteFileWithRevision(path, bytes, expectedRevision, undefined, options);
+    return res.ok;
   }
   return false;
 }

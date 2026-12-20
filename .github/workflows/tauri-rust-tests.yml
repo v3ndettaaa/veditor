@@ -1,0 +1,44 @@
+name: Tauri Rust Tests (Manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  rust-atomic-write-tests:
+    name: Rust tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Create frontend placeholder for Tauri context macro
+        shell: bash
+        run: |
+          mkdir -p dist/desktop
+          printf '<!doctype html><title>veditor</title>\n' > dist/desktop/index.html
+
+      - name: Run Tauri Rust tests (including real abrupt process-kill tests)
+        shell: bash
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked -- --nocapture

@@ -11,7 +11,16 @@
 import { offsetAnnotation } from '../annotations/selection';
 import { pdfExporter } from '../io/export-pdf';
 import { materializeDocumentBytes } from '../io/pdf-incremental';
-import { nativeSaveAsDialog, nativeWriteFile } from '../io/native-fs';
+import {
+  DestinationCaptureError,
+  nativeCaptureDestinationState,
+  nativePathsReferToSameFile,
+  nativeSaveAsDialog,
+  nativeWriteFileWithRevision
+} from '../io/native-fs';
+import { formatDestinationCaptureError, showNativeRecoveryDialog } from '../io/save';
+import { showToast } from '../ui/components/toast';
+import { tr } from '../ui/i18n';
 import { history, PageOpsCommand } from './history';
 import { notebookController } from './notebook';
 import {
@@ -370,11 +379,41 @@ class PageActions {
       if (isDesktop()) {
         const savePath = await nativeSaveAsDialog(suggestedName);
         if (!savePath) return false;
-        return await nativeWriteFile(savePath, exportedBytes);
+        if (await nativePathsReferToSameFile(savePath, doc.nativeFilePath)) {
+          return false;
+        }
+        const destinationState = await nativeCaptureDestinationState(savePath);
+        const res = await nativeWriteFileWithRevision(
+          savePath,
+          exportedBytes,
+          undefined,
+          undefined,
+          {
+            ...(doc.nativeFilePath ? { disallowSameFileAs: doc.nativeFilePath } : {}),
+            ...(destinationState ? { destinationState } : {})
+          }
+        );
+        if (!res.ok) {
+          if (res.recoveryPath) {
+            await showNativeRecoveryDialog(
+              tr(
+                'Could not write the extracted PDF. Automatic rollback could not restore the existing destination file, so it was kept safe at the path below. Copy or open the file before closing this dialog.',
+                'امکان نوشتن فایل PDF استخراج‌شده نبود. بازگردانی خودکار فایل مقصد قبلی انجام نشد و نسخهٔ اصلی در مسیر زیر حفظ شده است. پیش از بستن این پنجره، مسیر را کپی یا فایل را باز کنید.'
+              ),
+              res.recoveryPath
+            );
+          }
+          return false;
+        }
+        return true;
       }
       const saveResult = await pdfExporter.saveToFileWithResult(exportedBytes, suggestedName);
       return !saveResult.cancelled;
     } catch (err) {
+      if (err instanceof DestinationCaptureError) {
+        showToast(formatDestinationCaptureError(), 'error');
+        return false;
+      }
       console.error('Could not extract pages to file:', err);
       return false;
     }

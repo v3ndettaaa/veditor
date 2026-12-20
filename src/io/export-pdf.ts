@@ -822,7 +822,11 @@ export class PDFExporter {
    * Full result distinguishing user-cancel from the Firefox/Safari fallback
    * download (both yield handle=null from the legacy method).
    */
-  public async saveToFileWithResult(bytes: Uint8Array, defaultName: string, original?: FileSystemFileHandle): Promise<{ handle: any | null; cancelled: boolean }> {
+  public async saveToFileWithResult(
+    bytes: Uint8Array | readonly Uint8Array[],
+    defaultName: string,
+    original?: FileSystemFileHandle
+  ): Promise<{ handle: any | null; cancelled: boolean }> {
     const filename = defaultName.endsWith('.pdf') ? defaultName : `${defaultName}.pdf`;
 
     // Try File System Access API (Modern Chrome/Edge)
@@ -837,12 +841,28 @@ export class PDFExporter {
             }
           ]
         });
-        if (original && await handle.isSameEntry(original)) {
+        if (original && typeof handle?.isSameEntry === 'function' && await handle.isSameEntry(original)) {
           throw new Error('Choose a different file for the exported copy.');
         }
         const writable = await handle.createWritable();
-        await writable.write(bytes as any);
-        await writable.close();
+        try {
+          if (Array.isArray(bytes)) {
+            const chunkBytes = 32 * 1024 * 1024;
+            for (const part of bytes) {
+              for (let off = 0; off < part.byteLength; off += chunkBytes) {
+                await writable.write(
+                  part.subarray(off, Math.min(part.byteLength, off + chunkBytes)) as Uint8Array<ArrayBuffer>
+                );
+              }
+            }
+          } else {
+            await writable.write(bytes as any);
+          }
+          await writable.close();
+        } catch (writeErr) {
+          await writable.abort().catch(() => {});
+          throw writeErr;
+        }
         return { handle, cancelled: false };
       } catch (err: any) {
         if (err.name === 'AbortError') return { handle: null, cancelled: true };
@@ -851,7 +871,8 @@ export class PDFExporter {
     }
 
     // Direct download fallback (Firefox & Safari)
-    const blob = new Blob([bytes as any], { type: 'application/pdf' });
+    const blobParts = Array.isArray(bytes) ? bytes : [bytes];
+    const blob = new Blob(blobParts as BlobPart[], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

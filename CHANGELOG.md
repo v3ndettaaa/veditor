@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### English
+
+- Browser Save and Save As are significantly faster and use much less memory, with smoother UI responsiveness and off-main-thread file integrity checks for large PDFs.
+- Opening, saving, and recovering large PDFs now avoid unnecessary full-file IndexedDB reads and redundant background writes while preserving offline copies and AutoRecover.
+- Saving and exporting PDFs in the Tauri desktop app now uses atomic writes with independent backups, external-change conflict checks from the moment a destination is picked, and fail-closed protection if the destination cannot be verified.
+- If a critical Windows file-replacement rollback fails, veditor now keeps the original file safe and shows a persistent recovery dialog with Show File and Copy Path actions.
+
+### فارسی
+
+- ذخیره و «ذخیره با نام جدید» در مرورگر بسیار سریع‌تر شده و حافظهٔ کمتری مصرف می‌کند؛ بررسی یکپارچگی فایل‌های PDF سنگین در پس‌زمینه انجام می‌شود تا رابط کاربری مکث نکند.
+- باز کردن، ذخیره و بازیابی فایل‌های PDF سنگین دیگر باعث خواندن یا نوشتن غیرضروری کل فایل در IndexedDB نمی‌شود، در حالی که نسخهٔ آفلاین و بازیابی خودکار کاملاً حفظ می‌شوند.
+- ذخیره و خروجی گرفتن PDF در نسخهٔ دسکتاپ Tauri اکنون به‌صورت اتمیک با نسخهٔ پشتیبان مستقل، تشخیص تغییرات خارجی فایل از لحظهٔ انتخاب مقصد و توقف ایمن در صورت ناممکن بودن بررسی مقصد انجام می‌شود.
+- اگر بازگردانی خودکار فایل پس از خطای بحرانی جایگزینی در ویندوز ناموفق باشد، veditor فایل اصلی را ایمن نگه می‌دارد و پنجرهٔ بازیابی دائمی با گزینه‌های نمایش فایل و کپی مسیر نشان می‌دهد.
+
 ## [10.3.0]
 
 ### English

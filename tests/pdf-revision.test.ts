@@ -1,12 +1,33 @@
+import { createHash } from 'node:crypto';
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFName } from 'pdf-lib';
 import { store } from '../src/core/store';
-import type { DocumentSession, PenAnnotation } from '../src/core/types';
-import { flushPendingSessionSave, forgetFileHandle, saveActiveDocument } from '../src/io/save';
-import { pdfRevision, resolveNativeOpen, reconcileAnnotations } from '../src/io/pdf-revision';
+import { AddAnnotationCommand, history } from '../src/core/history';
+import type { Annotation, DocumentSession, HighlighterAnnotation, PenAnnotation } from '../src/core/types';
+import { autoRecover } from '../src/io/autorecover';
 import {
-  findExistingDocByPath, getDocumentSession, getRecentDocuments, saveDocumentSession,
+  captureSavedSnapshot,
+  discardDocumentChanges,
+  flushPendingSessionSave,
+  forgetFileHandle,
+  rememberFileHandle,
+  saveActiveDocument,
+} from '../src/io/save';
+import { parseVEditorStateFromCatalog } from '../src/io/pdf-export-shared';
+import {
+  PdfConflict,
+  WORKER_HASH_THRESHOLD_BYTES,
+  pdfRevision,
+  pdfRevisionFromBlob,
+  pdfRevisionParts,
+  resolveNativeOpen,
+  reconcileAnnotations,
+  verifyBlobMatchesParts,
+  verifyOriginalBlob,
+} from '../src/io/pdf-revision';
+import {
+  findExistingDocByPath, getDocumentSession, getDocumentSessionMetadata, getRecentDocuments, saveDocumentSession,
 } from '../src/io/storage';
 import { syncLibraryFolder, setStoredLibraryFolderPath } from '../src/io/library-sync';
 
@@ -262,5 +283,491 @@ it('assembles streamed bytes between the initial and verified final IPC chunks',
     expect(await readNativePdf(path)).toEqual({ bytes: null });
   } finally {
     warn.mockRestore();
+  }
+});
+
+it('getDocumentSessionMetadata returns session metadata without restoring pdfBlob bytes', async () => {
+  const doc = await makeSession('meta-only');
+  doc.fileData = new Uint8Array(65 * 1024 * 1024);
+  const blobArrayBufferSpy = vi.spyOn(Blob.prototype, 'arrayBuffer');
+  try {
+    await saveDocumentSession(doc, { includeBytes: true, rethrowOnError: true });
+    blobArrayBufferSpy.mockClear();
+    const meta = await getDocumentSessionMetadata(doc.id);
+    expect(meta?.id).toBe(doc.id);
+    expect(meta?.nativeFilePath).toBe(path);
+    expect(meta?.name).toBe('notes.pdf');
+    expect(meta?.fileData).toBeUndefined();
+    expect((meta as { pdfBlob?: Blob } | undefined)?.pdfBlob).toBeUndefined();
+    expect(blobArrayBufferSpy).not.toHaveBeenCalled();
+  } finally {
+    blobArrayBufferSpy.mockRestore();
+  }
+});
+
+it('hashes bytes, parts, and blobs identically to SHA-256 and detects blob conflicts', async () => {
+  const partA = Uint8Array.from({ length: 1024 }, (_, i) => (i * 17) & 0xff);
+  const partB = Uint8Array.from({ length: 513 }, (_, i) => (i * 31 + 7) & 0xff);
+  const combined = new Uint8Array(partA.length + partB.length);
+  combined.set(partA, 0);
+  combined.set(partB, partA.length);
+  const expectedHex = createHash('sha256').update(combined).digest('hex');
+
+  expect(await pdfRevision(combined)).toBe(expectedHex);
+  expect(await pdfRevisionParts([partA, partB])).toBe(expectedHex);
+  expect(await pdfRevisionFromBlob(new Blob([partA, partB]))).toBe(expectedHex);
+
+  const session: DocumentSession = {
+    ...(await makeSession('blob-check')),
+    fileData: partA,
+    incrementalDeltas: [partB],
+    diskRevision: undefined,
+  };
+  await expect(verifyOriginalBlob(session, new Blob([combined]))).resolves.toBeUndefined();
+  await expect(
+    verifyOriginalBlob(session, new Blob([combined]), Promise.resolve(expectedHex))
+  ).resolves.toBeUndefined();
+
+  const tampered = combined.slice();
+  tampered[12] ^= 1;
+  await expect(verifyOriginalBlob(session, new Blob([tampered]))).rejects.toBeInstanceOf(PdfConflict);
+  await expect(verifyOriginalBlob(session, new Blob([]))).rejects.toBeInstanceOf(PdfConflict);
+  await expect(verifyOriginalBlob(session, null)).rejects.toBeInstanceOf(PdfConflict);
+});
+
+it('dispatches large revision hashes to Worker and falls back to WebCrypto on worker error', async () => {
+  // Exceed HASH_CHUNK_BYTES (4 MiB) so multiple chunk transfers exercise offset advancement.
+  const big = new Uint8Array(Math.max(WORKER_HASH_THRESHOLD_BYTES, 4 * 1024 * 1024) + 128);
+  for (let i = 0; i < big.length; i += 4096) big[i] = (i >> 12) & 0xff;
+  const expectedHex = createHash('sha256').update(big).digest('hex');
+
+  let workerCalls = 0;
+  let shouldFail = false;
+  let terminated = 0;
+
+  class MockHashWorker {
+    onmessage: ((ev: { data: any }) => void) | null = null;
+    onerror: ((ev: { message?: string }) => void) | null = null;
+    private buf: Uint8Array | null = null;
+
+    constructor() {
+      workerCalls++;
+    }
+
+    postMessage(msg: any, transfer?: Transferable[]) {
+      if (shouldFail) {
+        queueMicrotask(() => this.onerror?.({ message: 'worker crashed' }));
+        return;
+      }
+      if (msg.type === 'hash-blob') {
+        void msg.blob.arrayBuffer().then((ab: ArrayBuffer) => {
+          const hash = createHash('sha256').update(new Uint8Array(ab)).digest('hex');
+          this.onmessage?.({ data: { type: 'done', hash } });
+        });
+      } else if (msg.type === 'init') {
+        this.buf = new Uint8Array(msg.totalBytes);
+      } else if (msg.type === 'chunk') {
+        this.buf?.set(msg.chunk, msg.offset);
+        // Simulate real browser Transferable detachment so post-transfer byteLength becomes 0.
+        if (transfer?.length && msg.chunk?.buffer instanceof ArrayBuffer) {
+          structuredClone(msg.chunk.buffer, { transfer: [msg.chunk.buffer] });
+        }
+      } else if (msg.type === 'finalize') {
+        const hash = createHash('sha256').update(this.buf!).digest('hex');
+        this.buf = null;
+        this.onmessage?.({ data: { type: 'done', hash } });
+      }
+    }
+
+    terminate() {
+      terminated++;
+    }
+  }
+
+  vi.stubGlobal('Worker', MockHashWorker);
+  expect(await pdfRevision(big)).toBe(expectedHex);
+  expect(await pdfRevisionFromBlob(new Blob([big]))).toBe(expectedHex);
+  expect(workerCalls).toBe(2);
+  expect(terminated).toBe(2);
+
+  shouldFail = true;
+  expect(await pdfRevision(big)).toBe(expectedHex);
+  expect(await pdfRevisionFromBlob(new Blob([big]))).toBe(expectedHex);
+  expect(workerCalls).toBe(4);
+  expect(terminated).toBe(4);
+});
+
+it('aborts browser handle write and preserves dirty state when the backing file changed externally', async () => {
+  const doc = await makeSession('browser-conflict');
+  doc.nativeFilePath = undefined;
+  doc.diskRevision = undefined;
+  const external = doc.fileData!.slice();
+  external[7] ^= 1;
+
+  const writable = {
+    write: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    abort: vi.fn(async () => {}),
+  };
+  const handle = {
+    queryPermission: vi.fn(async () => 'granted'),
+    requestPermission: vi.fn(async () => 'granted'),
+    createWritable: vi.fn(async () => writable),
+    getFile: vi.fn(async () => new Blob([external], { type: 'application/pdf' })),
+  };
+
+  vi.stubGlobal('document', { getElementById: () => null });
+  vi.stubGlobal('window', {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  });
+
+  rememberFileHandle(doc.id, handle);
+  store.setActiveDocument(doc);
+  try {
+    expect(await saveActiveDocument()).toBe(false);
+    expect(writable.abort).toHaveBeenCalledTimes(1);
+    expect(writable.close).not.toHaveBeenCalled();
+    expect(doc.lastSavedAt).toBe(1);
+    expect(doc.annotations[0]).toHaveLength(1);
+  } finally {
+    forgetFileHandle(doc.id);
+  }
+});
+
+async function makeHeavyBrowserPdf(id: string): Promise<{ doc: DocumentSession; baseBytes: Uint8Array }> {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  // ~10.5 MiB uncompressed grayscale image XObject so fileData crosses HEAVY_INCREMENTAL_BYTES (10 MiB).
+  const pixels = new Uint8Array(10_500_000);
+  for (let i = 0; i < pixels.length; i += 4096) pixels[i] = (i >> 12) & 0xff;
+  const image = pdf.context.stream(pixels, {
+    Type: 'XObject', Subtype: 'Image', Width: 3000, Height: 3500,
+    ColorSpace: 'DeviceGray', BitsPerComponent: 8,
+  });
+  page.node.setXObject(PDFName.of('Scan'), pdf.context.register(image));
+  page.node.addContentStream(pdf.context.register(pdf.context.stream('q 612 0 0 792 0 0 cm /Scan Do Q')));
+  const baseBytes = await pdf.save();
+  const doc: DocumentSession = {
+    id,
+    name: 'heavy-browser.pdf',
+    pageCount: 1,
+    pages: [{ pageIndex: 0, pageNumber: 1, width: 612, height: 792, originalWidth: 612, originalHeight: 792, rotation: 0 }],
+    bookmarks: [],
+    annotations: {},
+    layers: {},
+    activePageIndex: 0,
+    createdAt: 100,
+    lastSavedAt: 100,
+    lastModifiedAt: 100,
+    fileData: baseBytes,
+  };
+  return { doc, baseBytes };
+}
+
+function createMemoryFileHandle(initial: Uint8Array) {
+  let committed = initial.slice();
+  const writables: Array<{ write: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; abort: ReturnType<typeof vi.fn> }> = [];
+
+  const handle = {
+    queryPermission: vi.fn(async () => 'granted'),
+    requestPermission: vi.fn(async () => 'granted'),
+    getFile: vi.fn(async () => new Blob([committed], { type: 'application/pdf' })),
+    createWritable: vi.fn(async () => {
+      const staged: Uint8Array[] = [];
+      let aborted = false;
+      const w = {
+        write: vi.fn(async (chunk: Uint8Array | Blob) => {
+          if (chunk instanceof Blob) staged.push(new Uint8Array(await chunk.arrayBuffer()));
+          else staged.push(chunk.slice());
+        }),
+        close: vi.fn(async () => {
+          if (aborted) return;
+          const total = staged.reduce((s, c) => s + c.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const c of staged) {
+            merged.set(c, off);
+            off += c.byteLength;
+          }
+          committed = merged;
+        }),
+        abort: vi.fn(async () => {
+          aborted = true;
+          staged.length = 0;
+        }),
+      };
+      writables.push(w);
+      return w;
+    }),
+  };
+
+  return {
+    handle,
+    writables,
+    readCommitted: () => committed,
+    corruptCommitted: (byteIndex = 7) => {
+      committed = committed.slice();
+      committed[byteIndex] ^= 1;
+    },
+  };
+}
+
+function stubBrowserGlobals() {
+  vi.stubGlobal('document', { getElementById: () => null });
+  vi.stubGlobal('window', {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  });
+}
+
+it('streams multi-part byte-for-byte verification across 8 MiB boundaries and detects any corruption', async () => {
+  const partA = new Uint8Array(8 * 1024 * 1024 + 137);
+  const partB = new Uint8Array(513);
+  for (let i = 0; i < partA.length; i += 4096) partA[i] = (i * 19 + 3) & 0xff;
+  for (let i = 0; i < partB.length; i++) partB[i] = (i * 31 + 7) & 0xff;
+  const full = new Uint8Array(partA.length + partB.length);
+  full.set(partA, 0);
+  full.set(partB, partA.length);
+
+  let workerCalls = 0;
+  let shouldFail = false;
+  let terminated = 0;
+  let maxChunkLen = 0;
+
+  class MockCompareWorker {
+    onmessage: ((ev: { data: any }) => void) | null = null;
+    onerror: ((ev: { message?: string }) => void) | null = null;
+    private blob: Blob | null = null;
+
+    constructor() {
+      workerCalls++;
+    }
+
+    postMessage(msg: any, transfer?: Transferable[]) {
+      if (shouldFail) {
+        queueMicrotask(() => this.onerror?.({ message: 'compare worker crashed' }));
+        return;
+      }
+      if (msg.type === 'compare-init') {
+        if (msg.blob.size !== msg.expectedTotalBytes) {
+          this.blob = null;
+          queueMicrotask(() => this.onmessage?.({ data: { type: 'compare-done', match: false } }));
+        } else {
+          this.blob = msg.blob;
+          queueMicrotask(() => this.onmessage?.({ data: { type: 'compare-ready' } }));
+        }
+      } else if (msg.type === 'compare-chunk') {
+        const len = msg.chunk.byteLength;
+        maxChunkLen = Math.max(maxChunkLen, len);
+        const chunkCopy = msg.chunk.slice();
+        if (transfer?.length && msg.chunk?.buffer instanceof ArrayBuffer) {
+          structuredClone(msg.chunk.buffer, { transfer: [msg.chunk.buffer] });
+        }
+        void this.blob!.slice(msg.offset, msg.offset + len).arrayBuffer().then((ab) => {
+          const match = Buffer.from(ab).equals(chunkCopy);
+          this.onmessage?.({ data: { type: 'compare-ack', match } });
+        });
+      }
+    }
+
+    terminate() {
+      terminated++;
+    }
+  }
+
+  vi.stubGlobal('Worker', MockCompareWorker);
+  await expect(verifyBlobMatchesParts(new Blob([partA, partB]), [partA, partB])).resolves.toBeUndefined();
+  expect(workerCalls).toBe(1);
+  expect(terminated).toBe(1);
+  expect(maxChunkLen).toBeLessThanOrEqual(8 * 1024 * 1024);
+
+  // Detect 1-bit flips at byte 0, part boundary, and final byte
+  for (const idx of [0, partA.length, full.length - 1]) {
+    const bad = full.slice();
+    bad[idx] ^= 1;
+    await expect(verifyBlobMatchesParts(new Blob([bad]), [partA, partB])).rejects.toBeInstanceOf(PdfConflict);
+  }
+  await expect(verifyBlobMatchesParts(new Blob([partA]), [partA, partB])).rejects.toBeInstanceOf(PdfConflict);
+  await expect(verifyBlobMatchesParts(new Blob([]), [partA, partB])).rejects.toBeInstanceOf(PdfConflict);
+  await expect(verifyBlobMatchesParts(null, [partA, partB])).rejects.toBeInstanceOf(PdfConflict);
+
+  // Graceful in-process streaming fallback when Worker fails
+  shouldFail = true;
+  await expect(verifyBlobMatchesParts(new Blob([partA, partB]), [partA, partB])).resolves.toBeUndefined();
+  const badFallback = full.slice();
+  badFallback[partA.length - 1] ^= 1;
+  await expect(verifyBlobMatchesParts(new Blob([badFallback]), [partA, partB])).rejects.toBeInstanceOf(PdfConflict);
+});
+
+it('stacks incremental deltas across 10 consecutive heavy browser saves, Undo/Redo, reopen, and skips full-PDF SHA-256', async () => {
+  stubBrowserGlobals();
+  const { doc, baseBytes } = await makeHeavyBrowserPdf('heavy-consec-10');
+  const fsMock = createMemoryFileHandle(baseBytes);
+  const deleteSpy = vi.spyOn(autoRecover, 'deleteSnapshot').mockResolvedValue(undefined);
+  const digestSpy = vi.spyOn(crypto.subtle, 'digest');
+
+  rememberFileHandle(doc.id, fsMock.handle);
+  store.setActiveDocument(doc);
+  history.switchDocument(doc.id);
+  captureSavedSnapshot(doc);
+
+  const penA = dot('pen-a');
+  const hiB: HighlighterAnnotation = {
+    id: 'hi-b', pageIndex: 0, type: 'highlighter', layerId: 'default',
+    points: [{ x: 20, y: 30, pressure: 0.5 }, { x: 80, y: 30, pressure: 0.5 }],
+    box: { x: 20, y: 24, width: 60, height: 12 }, color: '#fde047', strokeWidth: 12,
+    opacity: 0.4, blendMode: 'multiply', createdAt: 2, updatedAt: 2,
+  };
+  const textC: Annotation = {
+    id: 'txt-c', pageIndex: 0, type: 'text', layerId: 'default',
+    box: { x: 40, y: 60, width: 120, height: 24 }, text: 'Hello veditor',
+    fontSize: 14, fontFamily: 'sans-serif', color: '#111827',
+    textAlign: 'left', opacity: 1,
+    createdAt: 3, updatedAt: 3,
+  };
+
+  try {
+    digestSpy.mockClear();
+    let prevSize = fsMock.readCommitted().byteLength;
+
+    // Save #1: pen A
+    history.execute(new AddAnnotationCommand(0, penA));
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.fileData).toBe(baseBytes);
+    expect(doc.incrementalDeltas).toHaveLength(1);
+    expect(doc.diskRevision).toBeUndefined();
+    expect(deleteSpy).toHaveBeenCalledWith(doc.id);
+    expect(fsMock.readCommitted().byteLength).toBeGreaterThan(prevSize);
+    prevSize = fsMock.readCommitted().byteLength;
+
+    // Save #2: highlighter B + text C
+    history.execute(new AddAnnotationCommand(0, hiB));
+    history.execute(new AddAnnotationCommand(0, textC));
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.fileData).toBe(baseBytes);
+    expect(doc.incrementalDeltas).toHaveLength(2);
+    expect(fsMock.readCommitted().byteLength).toBeGreaterThan(prevSize);
+    prevSize = fsMock.readCommitted().byteLength;
+
+    // Save #3: Undo text C
+    history.undo();
+    expect(doc.annotations[0].map((a) => a.id)).toEqual(['pen-a', 'hi-b']);
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.incrementalDeltas).toHaveLength(3);
+    prevSize = fsMock.readCommitted().byteLength;
+
+    // Save #4: Redo text C
+    history.redo();
+    expect(doc.annotations[0].map((a) => a.id)).toEqual(['pen-a', 'hi-b', 'txt-c']);
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.incrementalDeltas).toHaveLength(4);
+    prevSize = fsMock.readCommitted().byteLength;
+
+    // Saves #5..#10: six more distinct pen strokes
+    for (let s = 5; s <= 10; s++) {
+      history.execute(new AddAnnotationCommand(0, dot(`pen-${s}`)));
+      expect(await saveActiveDocument()).toBe(true);
+      expect(doc.fileData).toBe(baseBytes);
+      expect(doc.incrementalDeltas).toHaveLength(s);
+      expect(doc.diskRevision).toBeUndefined();
+      expect(fsMock.readCommitted().byteLength).toBeGreaterThan(prevSize);
+      prevSize = fsMock.readCommitted().byteLength;
+    }
+
+    // Never invoked full-buffer SHA-256 on the 10.5 MiB PDF during all 10 saves.
+    const heavyDigests = digestSpy.mock.calls.filter(([, data]) => (data as ArrayBufferView)?.byteLength > 1_000_000);
+    expect(heavyDigests).toHaveLength(0);
+
+    // Reopen committed 10-revision PDF and verify validity & annotations
+    const finalBytes = fsMock.readCommitted();
+    const reopened = await PDFDocument.load(finalBytes, { ignoreEncryption: true });
+    expect(reopened.getPageCount()).toBe(1);
+    const parsedState = parseVEditorStateFromCatalog(reopened.catalog, reopened.context);
+    const annots = reopened.getPages()[0].node.Annots();
+    expect(annots?.size() ?? 0).toBeGreaterThanOrEqual(9);
+    expect(parsedState.compositeAnnotations).toBeDefined();
+
+    await flushPendingSessionSave();
+  } finally {
+    digestSpy.mockRestore();
+    deleteSpy.mockRestore();
+    forgetFileHandle(doc.id);
+  }
+});
+
+it('reverts annotations, incrementalDeltas, and revision on discardDocumentChanges for heavy browser PDFs', async () => {
+  stubBrowserGlobals();
+  const { doc, baseBytes } = await makeHeavyBrowserPdf('heavy-discard');
+  const fsMock = createMemoryFileHandle(baseBytes);
+  const deleteSpy = vi.spyOn(autoRecover, 'deleteSnapshot').mockResolvedValue(undefined);
+
+  rememberFileHandle(doc.id, fsMock.handle);
+  store.setActiveDocument(doc);
+  captureSavedSnapshot(doc);
+
+  try {
+    doc.annotations = { 0: [dot('saved-a')] };
+    doc.lastModifiedAt = 200;
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.fileData).toBe(baseBytes);
+    expect(doc.incrementalDeltas).toHaveLength(1);
+    expect(doc.diskRevision).toBeUndefined();
+    const savedDelta = doc.incrementalDeltas![0];
+    deleteSpy.mockClear();
+
+    // Unsaved edit B
+    doc.annotations[0].push(dot('unsaved-b'));
+    doc.lastModifiedAt = 300;
+    expect(doc.lastModifiedAt).toBeGreaterThan(doc.lastSavedAt ?? 0);
+
+    expect(await discardDocumentChanges(doc.id)).toBe(true);
+    expect(doc.annotations[0].map((a) => a.id)).toEqual(['saved-a']);
+    expect(doc.fileData).toBe(baseBytes);
+    expect(doc.incrementalDeltas).toHaveLength(1);
+    expect(doc.incrementalDeltas![0]).toBe(savedDelta);
+    expect(doc.diskRevision).toBeUndefined();
+    expect(doc.lastModifiedAt).toBe(doc.lastSavedAt);
+    expect(deleteSpy).toHaveBeenCalledWith(doc.id);
+    await flushPendingSessionSave();
+  } finally {
+    deleteSpy.mockRestore();
+    forgetFileHandle(doc.id);
+  }
+});
+
+it('detects external file conflict on subsequent incremental save for heavy browser PDFs', async () => {
+  stubBrowserGlobals();
+  const { doc, baseBytes } = await makeHeavyBrowserPdf('heavy-conflict');
+  const fsMock = createMemoryFileHandle(baseBytes);
+
+  rememberFileHandle(doc.id, fsMock.handle);
+  store.setActiveDocument(doc);
+  captureSavedSnapshot(doc);
+
+  try {
+    // Save #1 succeeds cleanly
+    doc.annotations = { 0: [dot('a')] };
+    doc.lastModifiedAt = 200;
+    expect(await saveActiveDocument()).toBe(true);
+    expect(doc.incrementalDeltas).toHaveLength(1);
+    expect(doc.diskRevision).toBeUndefined();
+
+    // External modification to backing file before Save #2
+    fsMock.corruptCommitted(7);
+    const tamperedSnapshot = fsMock.readCommitted().slice();
+    doc.annotations[0].push(dot('b'));
+    doc.lastModifiedAt = 300;
+
+    expect(await saveActiveDocument()).toBe(false);
+    const lastWritable = fsMock.writables.at(-1)!;
+    expect(lastWritable.abort).toHaveBeenCalledTimes(1);
+    expect(lastWritable.close).not.toHaveBeenCalled();
+    expect(Buffer.from(fsMock.readCommitted()).equals(tamperedSnapshot)).toBe(true);
+    expect(doc.diskRevision).toBeUndefined();
+    expect(doc.incrementalDeltas).toHaveLength(1);
+    expect(doc.lastModifiedAt).toBeGreaterThan(doc.lastSavedAt ?? 0);
+    expect(doc.annotations[0].map((a) => a.id)).toEqual(['a', 'b']);
+    await flushPendingSessionSave();
+  } finally {
+    forgetFileHandle(doc.id);
   }
 });
