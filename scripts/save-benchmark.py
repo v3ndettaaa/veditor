@@ -1,6 +1,7 @@
 """Run disposable desktop saves and independently check the files they produce."""
 import argparse
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,8 @@ import psutil
 
 
 def build(root, electron, mode):
-    env = dict(os.environ, VEDITOR_BENCH_DIR=str(root), CARGO_TARGET_DIR=str(root / "target"),
+    target = Path("src-tauri/target").resolve() if os.getenv("GITHUB_ACTIONS") else root / "target"
+    env = dict(os.environ, VEDITOR_BENCH_DIR=str(root), CARGO_TARGET_DIR=str(target),
                VITE_TAURI_SAVE_PROFILE="1", VITE_TAURI_INCREMENTAL_SAVE="0" if mode == "full" else "1")
     subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--mode", "save-benchmark"],
                    env=env, check=True)
@@ -35,6 +37,11 @@ require('./main.cjs');
 """)
         return ["electron/node_modules/electron/dist/electron", str(entry)]
 
+    frontend = root / "dist/desktop"
+    shutil.copy("scripts/benchmark-startup.js", frontend)
+    index = frontend / "index.html"
+    tag = f'<script src="./benchmark-startup.js" data-root="{html.escape(root.as_posix())}"></script>'
+    index.write_text(index.read_text(encoding="utf8").replace("<head>", "<head>" + tag, 1), encoding="utf8")
     config = root / "tauri.conf.json"
     config.write_text(json.dumps({
         "identifier": "com.v3ndettaaa.veditor.benchmark",
@@ -42,7 +49,7 @@ require('./main.cjs');
     }))
     subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build",
                     "--no-bundle", "--config", str(config)], env=env, check=True)
-    return [str((root / "target/release/veditor").with_suffix(
+    return [str((target / "release/veditor").with_suffix(
         ".exe" if platform.system() == "Windows" else ""))]
 
 
@@ -56,10 +63,10 @@ def tree_rss(proc):
     return round(total / 2**20, 2)
 
 
-def sample(command, trial):
+def sample(command, trial, timeout):
     proc = psutil.Popen(command)
     try:
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + timeout
         peak = baseline = None
         result = trial / "result.json"
         while time.monotonic() < deadline:
@@ -75,7 +82,8 @@ def sample(command, trial):
                 return dict(json.loads(result.read_text()), startMiB=baseline,
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
-        raise TimeoutError("Desktop benchmark timed out")
+        markers = {f.stem: json.loads(f.read_text()) for f in trial.glob("*.json")}
+        raise TimeoutError(f"Desktop benchmark stalled {markers}")
     finally:
         if proc.poll() is None:
             children = proc.children(recursive=True)
@@ -115,7 +123,10 @@ def run_case(root, command, fixture, pages, operation, index):
     (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index}))
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
-    metrics = sample(command, trial)
+    try:
+        metrics = sample(command, trial, 60 if pages == 3 else 240)
+    except Exception as error:
+        raise RuntimeError(f"{fixture.stem} {operation} trial {index}: {error}") from error
     verify(target, pages)
     original = digest(fixture)
     if target != source and digest(source) != original:

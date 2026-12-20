@@ -9,6 +9,13 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function signal(name: string, data: object = {}) {
   const bytes = new TextEncoder().encode(JSON.stringify(data));
+  if (isTauri()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('native_write_pdf_fast', {
+      path: dir + name + '.json', bytes: Array.from(bytes), expectedRevision: null
+    });
+    return;
+  }
   const result = await nativeWriteFileWithRevision(dir + name + '.json', bytes);
   if (!result.ok) throw new Error('Benchmark signal failed');
 }
@@ -63,6 +70,7 @@ function addStroke() {
 export async function runSaveBenchmark(open: (path: string) => Promise<string | null>) {
   let stage = 'config';
   try {
+    await signal('started');
     const config = await nativeReadFile(dir + 'case.json');
     if (!config) throw new Error();
     const { copy, index } = JSON.parse(new TextDecoder().decode(config));
@@ -70,6 +78,7 @@ export async function runSaveBenchmark(open: (path: string) => Promise<string | 
     stage = 'open';
     const id = await open(dir + index + '.pdf');
     if (!id || store.activeDocument?.id !== id) throw new Error();
+    await signal('opened');
     addStroke();
     await pause(500);
     await flushPendingSessionSave();
@@ -83,7 +92,7 @@ export async function runSaveBenchmark(open: (path: string) => Promise<string | 
     if (store.openDocuments.size) throw new Error();
     await pause(2000);
     await signal('closed');
-  } catch {
-    await signal('failed', { stage });
+  } catch (error) {
+    await signal('failed', { stage, reason: String(error).slice(0, 150) });
   }
 }
