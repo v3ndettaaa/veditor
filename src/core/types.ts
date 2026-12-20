@@ -529,6 +529,8 @@ export interface NotebookCoverSpec {
   bgColor: string;
   accentColor: string;
   spineColor?: string;
+  /** Built-in templates only. Older notebooks have a left spine. */
+  spineSide?: 'left' | 'right';
   inkColor?: string;
   pattern: NotebookCoverPattern;
   /** Embedded PNG/JPEG data URL when `pattern === 'custom-image'`. */

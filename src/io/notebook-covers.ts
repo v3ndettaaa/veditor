@@ -11,6 +11,7 @@
 import {
   PDFDocument,
   rgb,
+  concatTransformationMatrix,
   pushGraphicsState,
   popGraphicsState,
   moveTo,
@@ -593,9 +594,11 @@ export function renderNotebookCoverSvg(
     `;
   }
 
+  const mirrored = cover.spineSide === 'right' && cover.pattern !== 'custom-image';
+  const titleX = spineW + (bodyW - spineW) * 0.5;
   const cleanTitle = cover.inscription ? undefined : opts?.title?.trim();
   const titleMarkup = cleanTitle && !opts?.compact && cover.pattern !== 'custom-image'
-    ? `<text x="${spineW + (bodyW - spineW) * 0.5}" y="${Math.round(vh * 0.21)}"
+    ? `<text x="${mirrored ? vw - titleX : titleX}" y="${Math.round(vh * 0.21)}"
              text-anchor="middle" fill="${ink}" fill-opacity="0.92"
              font-size="${Math.max(8, Math.round(vw * 0.075))}" font-weight="600"
              font-family="system-ui, -apple-system, sans-serif">${escapeXml(cleanTitle.slice(0, 18))}</text>`
@@ -619,18 +622,19 @@ export function renderNotebookCoverSvg(
         </linearGradient>
       </defs>
       <g clip-path="url(#${safeClipId})">
-        <!-- Page block edge peeking on the right -->
-        <rect x="${bodyW - 2}" y="2" width="${pageEdgeW + 2}" height="${vh - 4}" rx="1.5" fill="#e6e6e8" />
-        <line x1="${bodyW + pageEdgeW * 0.4}" y1="3" x2="${bodyW + pageEdgeW * 0.4}" y2="${vh - 3}" stroke="#c9cbd0" stroke-width="0.7" />
-        <!-- Front hardcover board -->
-        <rect x="0" y="0" width="${bodyW}" height="${vh}" rx="2" fill="${cover.bgColor}" />
-        ${detailSvg}
-        ${cover.pattern !== 'custom-image' ? `<rect x="0" y="0" width="${bodyW}" height="${vh}" fill="url(#${safeLightId})" />` : ''}
+        <g${mirrored ? ` transform="translate(${vw} 0) scale(-1 1)"` : ''}>
+          <rect x="${bodyW - 2}" y="2" width="${pageEdgeW + 2}" height="${vh - 4}" rx="1.5" fill="#e6e6e8" />
+          <line x1="${bodyW + pageEdgeW * 0.4}" y1="3" x2="${bodyW + pageEdgeW * 0.4}" y2="${vh - 3}" stroke="#c9cbd0" stroke-width="0.7" />
+          <!-- Front hardcover board -->
+          <rect x="0" y="0" width="${bodyW}" height="${vh}" rx="2" fill="${cover.bgColor}" />
+          ${detailSvg}
+          ${cover.pattern !== 'custom-image' ? `<rect x="0" y="0" width="${bodyW}" height="${vh}" fill="url(#${safeLightId})" />` : ''}
+          <!-- Subtle top highlight & right board bevel -->
+          <rect x="0" y="0" width="${bodyW}" height="1.2" fill="#ffffff" fill-opacity="0.16" />
+          <rect x="${bodyW - 1}" y="0" width="1" height="${vh}" fill="#000000" fill-opacity="0.2" />
+        </g>
         ${titleMarkup}
-        <g data-cover-inscription="">${inscriptionSvg(cover.inscription, vw, vh)}</g>
-        <!-- Subtle top highlight & right board bevel -->
-        <rect x="0" y="0" width="${bodyW}" height="1.2" fill="#ffffff" fill-opacity="0.16" />
-        <rect x="${bodyW - 1}" y="0" width="1" height="${vh}" fill="#000000" fill-opacity="0.2" />
+        <g data-cover-inscription="">${inscriptionSvg(cover.inscription, vw, vh, mirrored)}</g>
       </g>
     </svg>
   `;
@@ -648,6 +652,8 @@ export function drawNotebookCoverPage(
 ): void {
   if (cover.category === 'none' || cover.id === 'none') return;
 
+  const mirrored = cover.spineSide === 'right' && cover.pattern !== 'custom-image';
+  if (mirrored) page.pushOperators(pushGraphicsState(), concatTransformationMatrix(-1, 0, 0, 1, width, 0));
   const spineW = Math.round(width * 0.085);
   const bg = toPdfRgb(cover.bgColor);
   const accent = toPdfRgb(cover.accentColor);
@@ -819,6 +825,7 @@ export function drawNotebookCoverPage(
     page.drawRectangle({ x: 0, y: 0, width: spineW, height, color: spine });
     page.drawRectangle({ x: spineW, y: 0, width: 2, height, color: rgb(0, 0, 0), opacity: 0.2 });
   }
+  if (mirrored) page.pushOperators(popGraphicsState());
 }
 
 /**
@@ -867,7 +874,10 @@ export async function drawNotebookCoverPageAsync(
     drawNotebookCoverPage(page, cover, width, height);
   }
 
-  if (cover.inscription) await drawInscription(pdfDoc, page, cover.inscription);
+  if (cover.inscription) {
+    const rightSpine = cover.spineSide === 'right' && cover.pattern !== 'custom-image';
+    await drawInscription(pdfDoc, page, cover.inscription, rightSpine);
+  }
 }
 
 export interface PageRemapInput {

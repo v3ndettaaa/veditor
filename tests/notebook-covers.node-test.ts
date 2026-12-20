@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFStream } from 'pdf-lib';
 import {
   NOTEBOOK_COVERS,
   NO_COVER_SPEC,
@@ -160,4 +160,22 @@ test('remapDocumentPagesForCoverToggle preserves annotations across cover toggle
   assert.equal(removed.annotations[0][0].id, 'a0');
   assert.equal(removed.annotations[0][0].pageIndex, 0);
   assert.equal(removed.annotations[2][0].id, 'a2');
+});
+
+test('right-bound templates mirror only the artwork in previews and PDF pages', async () => {
+  const { drawNotebookCoverPage } = await import('../src/io/notebook-covers');
+  const cover = getDefaultNotebookCover();
+  const right = { ...cover, spineSide: 'right' as const };
+  assert.doesNotMatch(renderNotebookCoverSvg(cover), /scale\(-1 1\)/);
+  assert.match(renderNotebookCoverSvg(right, { landscape: true, title: 'Math' }),
+    /translate\(160 0\) scale\(-1 1\)[\s\S]*<\/g>\s*<text [^>]+>Math<\/text>/);
+  assert.doesNotMatch(renderNotebookCoverSvg({ ...right, pattern: 'custom-image' }), /scale\(-1 1\)/);
+
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([600, 800]);
+  drawNotebookCoverPage(page, right, 600, 800);
+  const contents = page.node.Contents();
+  assert.ok(contents instanceof PDFArray);
+  const stream = contents.lookup(0, PDFStream);
+  assert.match(stream.toString(), /stream\nq\n-1 0 0 1 600 0 cm\n[\s\S]*Q\s*endstream$/);
 });

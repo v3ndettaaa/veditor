@@ -125,6 +125,7 @@ export class NotebookDialogComponent {
   private _opts: NotebookDialogOptions;
   private _title: string;
   private _cover: NotebookCoverSpec;
+  private _rightSpine: boolean;
   private _inscription: CoverInscription;
   private _paper: PaperStyle;
   private _paperTone: PaperToneId;
@@ -151,6 +152,8 @@ export class NotebookDialogComponent {
     this._container = container;
     this._opts = opts;
     this._title = (opts.title ?? '').replace(/\.pdf$/i, '');
+    const editingTemplate = opts.mode === 'edit' && hasNotebookCover(opts.cover) && opts.cover?.pattern !== 'custom-image';
+    this._rightSpine = editingTemplate ? opts.cover?.spineSide === 'right' : isFa();
     this._inscription = { ...DEFAULT_INSCRIPTION, ...opts.cover?.inscription };
     if (opts.cover !== undefined) {
       if (!opts.cover) {
@@ -219,7 +222,7 @@ export class NotebookDialogComponent {
                       aria-pressed="${selected}"
                       aria-label="${escapeAttr(label)}">
                 <span class="nb-cover-frame">
-                  ${renderNotebookCoverSvg(c, { landscape: this._orientation === 'landscape', compact: true })}
+                  ${renderNotebookCoverSvg(this.orientCover(c), { landscape: this._orientation === 'landscape', compact: true })}
                 </span>
                 <span class="nb-cover-label">${escapeAttr(label)}</span>
               </button>
@@ -415,6 +418,10 @@ export class NotebookDialogComponent {
                     </div>
                   </section>
 
+                  <label class="notebook-check">
+                    <input type="checkbox" id="nb-flip-cover" ${this._rightSpine !== fa ? 'checked' : ''}>
+                    <span>${fa ? 'تغییر جهت عطف قالب‌های جلد' : 'Flip cover templates'}</span>
+                  </label>
                   <!-- Custom Image Covers Section -->
                   <section class="nb-cover-section nb-pdf-section nb-custom-cover-section" id="nb-custom-cover-section" data-nb-section="cover-custom">
                     <div class="nb-pdf-section-header">
@@ -1274,7 +1281,7 @@ export class NotebookDialogComponent {
       const frame = btn.querySelector<HTMLElement>('.nb-cover-frame');
       if (frame) {
         const cov = this.resolveCoverSpec(id);
-        frame.innerHTML = renderNotebookCoverSvg(cov, { landscape: isLand, compact: true });
+        frame.innerHTML = renderNotebookCoverSvg(this.orientCover(cov), { landscape: isLand, compact: true });
       }
     });
   }
@@ -1476,8 +1483,13 @@ export class NotebookDialogComponent {
 
   // Keep the draft independent of the selected catalog entry, including while
   // switching covers or loading custom images asynchronously.
+  private orientCover(cover: NotebookCoverSpec): NotebookCoverSpec {
+    if (!hasNotebookCover(cover) || cover.pattern === 'custom-image') return cover;
+    return { ...cover, spineSide: this._rightSpine ? 'right' : 'left' };
+  }
+
   private selectedCover(): NotebookCoverSpec {
-    const cover = { ...this._cover };
+    const cover = { ...this.orientCover(this._cover) };
     const text = this._inscription.text.trim();
     if ((text || this._inscription.symbol) && hasNotebookCover(cover)) cover.inscription = { ...this._inscription, text };
     else delete cover.inscription;
@@ -1513,7 +1525,7 @@ export class NotebookDialogComponent {
       const layer = svg?.querySelector('[data-cover-inscription]');
       if (svg && layer) {
         const { width, height } = svg.viewBox.baseVal;
-        layer.innerHTML = inscriptionSvg(draft, width, height);
+        layer.innerHTML = inscriptionSvg(draft, width, height, this._rightSpine && this._cover.pattern !== 'custom-image');
       }
     };
     q('#nb-lettering').addEventListener('input', update);
@@ -1653,6 +1665,12 @@ export class NotebookDialogComponent {
           this.paint();
         }
       });
+    });
+
+    const flip = this._container.querySelector<HTMLInputElement>('#nb-flip-cover');
+    flip?.addEventListener('change', () => {
+      this._rightSpine = flip.checked !== isFa();
+      this.refreshCoverPreviews();
     });
 
     // Collapsible sections (Cover & Paper galleries + Customize)

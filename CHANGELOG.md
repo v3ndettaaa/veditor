@@ -2,12 +2,18 @@
 
 ## [Unreleased]
 
+## [10.4.0]
+
 ### English
 
+- Press Backspace in a library folder to go up one level.
+- Flip built-in notebook covers when creating or editing a notebook. New covers default to a right spine in Persian and a left spine in English. Each notebook keeps its own direction.
 - veditor now ships only for desktop. Chrome and Firefox users should export their annotated PDFs before uninstalling the add-on. Local notebooks do not transfer automatically.
 
 ### فارسی
 
+- در پوشه‌های کتابخانه با کلید Backspace یک سطح به عقب برگردید.
+- هنگام ساخت یا ویرایش دفترچه می‌توانید جهت عطف قالب‌های جلد را تغییر دهید. عطف دفترچه‌های جدید در فارسی سمت راست و در انگلیسی سمت چپ است. انتخاب شما برای هر دفترچه حفظ می‌شود.
 - از این پس فقط نسخه‌های دسکتاپ veditor منتشر می‌شوند. اگر از افزونهٔ کروم یا فایرفاکس استفاده می‌کنید، پیش از حذف آن از دفترچه‌ها و PDFهای حاشیه‌نویسی‌شده خروجی بگیرید. دفترچه‌های محلی به‌طور خودکار منتقل نمی‌شوند.
 
 ## [10.3.1]

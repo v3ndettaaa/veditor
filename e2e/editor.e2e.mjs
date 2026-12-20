@@ -24,7 +24,8 @@ for (const language of ['en', 'fa']) {
 test('Pen strokes can be undone and redone with shortcuts', async ({ editor: page }) => {
   await prepareFile(page);
   await openFile(page);
-  await draw(page);
+  // Stay below the eight-point draw-and-hold threshold. A snapped shape has two undo steps.
+  await draw(page, 4);
   await page.keyboard.press('Control+z');
   await expect(page.locator('#floating-undo-btn')).toBeDisabled();
   await expect(page.locator('#floating-redo-btn')).toBeEnabled();
@@ -304,3 +305,41 @@ test('Saving after a thumbnail deletion writes the new page count to disk', asyn
   const saved = await PDFDocument.load(Uint8Array.from(bytes));
   expect(saved.getPageCount()).toBe(2);
 });
+
+test('Backspace leaves a library folder but edits search text normally', async ({ editor: page }) => {
+  await page.locator('[data-open-folder]').first().click();
+  const back = page.locator('#shelf-back-btn');
+  await expect(back).toBeVisible();
+  await page.locator('#shelf-search-toggle-btn').click();
+  const search = page.locator('#library-search-input');
+  await search.fill('ab');
+  await search.press('Backspace');
+  await expect(search).toHaveValue('a');
+  await expect(back).toBeVisible();
+  await search.press('Escape');
+  await back.focus();
+  await page.keyboard.press('Shift+Backspace');
+  await expect(back).toBeVisible();
+  await page.keyboard.press('Backspace');
+  await expect(back).toHaveCount(0);
+  await expect(page.locator('#shelf-new-notebook-btn')).toBeVisible();
+});
+
+for (const language of ['en', 'fa']) {
+  test('Cover direction follows ' + language + ' and can be reversed', async ({ editor: page }) => {
+    await page.evaluate(language => localStorage.setItem('veditor_app_settings', JSON.stringify({
+      language, theme: language === 'fa' ? 'dark' : 'light',
+    })), language);
+    await page.reload();
+    await page.locator('#shelf-new-notebook-btn').click();
+    const flip = page.locator('#nb-flip-cover');
+    const mirror = page.locator('#nb-rail-cover-art g[transform*="scale(-1 1)"]');
+    await expect(flip).not.toBeChecked();
+    await expect(mirror).toHaveCount(language === 'fa' ? 1 : 0);
+    await page.locator('#nb-cover-text').fill('Notebook');
+    await flip.check();
+    await expect(mirror).toHaveCount(language === 'fa' ? 0 : 1);
+    await expect(page.locator('#nb-rail-cover-art [data-cover-inscription]')).toContainText('Notebook');
+    await expect(mirror.locator('text')).toHaveCount(0);
+  });
+}

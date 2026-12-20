@@ -14,7 +14,7 @@ let ruler: CanvasRenderingContext2D | null = null;
 
 // Use the same proportions for shelf thumbnails, the live preview and PDF pages.
 // Measure the whole line so joined scripts and compound emoji stay intact.
-export function inscriptionLayout(value: CoverInscription, width: number, height: number) {
+export function inscriptionLayout(value: CoverInscription, width: number, height: number, rightSpine = false) {
   const title = value.text.trim();
   const path = coverIconPath(value.symbol);
   const emoji = value.symbol?.kind === 'emoji' && isCoverEmoji(value.symbol.value) ? value.symbol.value : '';
@@ -37,7 +37,7 @@ export function inscriptionLayout(value: CoverInscription, width: number, height
   const lead = path && title ? iconEm + 0.26 : 0;
   const span = standalone ? 1.65 : em + lead + 1;
   const font = Math.min(Math.min(width, height) * size * (standalone ? 1.65 : 1), width * 0.76 / span, height * 0.18);
-  const x = width * 0.52;
+  const x = width * (rightSpine ? 0.48 : 0.52);
   const y = height * (value.position === 'top' ? 0.16 : value.position === 'bottom' ? 0.82 : 0.5);
   const sign = direction === 'rtl' ? -1 : 1;
   const textX = x + sign * lead * font / 2;
@@ -50,9 +50,9 @@ export function inscriptionLayout(value: CoverInscription, width: number, height
   };
 }
 
-export function inscriptionSvg(value: CoverInscription | undefined, width: number, height: number): string {
+export function inscriptionSvg(value: CoverInscription | undefined, width: number, height: number, rightSpine = false): string {
   if (!value) return '';
-  const l = inscriptionLayout(value, width, height);
+  const l = inscriptionLayout(value, width, height, rightSpine);
   if (!l.text && !l.path) return '';
   const plate = l.paper
     ? `<rect x="${l.x - l.w / 2}" y="${l.y - l.h / 2}" width="${l.w}" height="${l.h}" rx="${l.radius}" fill="${l.paper}" />`
@@ -69,12 +69,12 @@ export function inscriptionSvg(value: CoverInscription | undefined, width: numbe
 
 // Rasterize only the lettering strip. Browser shaping preserves Persian and
 // color emoji across PDF viewers without embedding device-specific fonts.
-export async function drawInscription(doc: PDFDocument, page: PDFPage, value: CoverInscription): Promise<void> {
+export async function drawInscription(doc: PDFDocument, page: PDFPage, value: CoverInscription, rightSpine = false): Promise<void> {
   if (!value.text.trim() && !value.symbol) return;
   // The system fallback stack remains usable if an optional font fails to load.
   if (value.text) await document.fonts?.load(MEASURE_FONT, value.text).catch(() => undefined);
   const { width, height } = page.getSize();
-  const l = inscriptionLayout(value, width, height);
+  const l = inscriptionLayout(value, width, height, rightSpine);
   if (!l.text && !l.path) return;
   const scale = Math.min(4, 2400 / l.w, 1024 / l.h);
   const canvas = document.createElement('canvas');

@@ -194,6 +194,23 @@ export class LandingPageComponent {
     }
 
     this._onDocKeyDownBound = (e: KeyboardEvent) => {
+      if (e.key === 'Backspace') {
+        if (e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+            this._popover || this._mobileDrawerOpen) return;
+
+        const back = this._container.querySelector<HTMLButtonElement>('#shelf-back-btn');
+        if (!back?.getClientRects().length) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.isContentEditable || target?.closest?.('input, textarea, select, [role="textbox"]')) return;
+        // The Add Tab dialog can itself host the active library.
+        const overlays = document.querySelectorAll<HTMLElement>('.modal-overlay, [aria-modal="true"], .context-menu');
+        for (const overlay of overlays) {
+          if (!overlay.contains(back) && overlay.getClientRects().length) return;
+        }
+        e.preventDefault();
+        back.click();
+        return;
+      }
       if (e.key === 'Escape') {
         if (this._popover) {
           e.stopPropagation();

@@ -47,7 +47,7 @@ export async function openFile(page) {
   await expect(page.locator('.doc-tab-title').first()).toContainText('sample.pdf');
 }
 
-export async function draw(page) {
+export async function draw(page, steps = 18) {
   const pen = page.locator('[data-tool="pen"]').first();
   if (!(await pen.evaluate(el => el.classList.contains('active')))) await pen.click();
   const box = await page.locator('.pdf-page-canvas').first().boundingBox();
@@ -55,7 +55,7 @@ export async function draw(page) {
   const y = Math.max(box.y + 125, 300);
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + 165, y + 40, { steps: 18 });
+  await page.mouse.move(x + 165, y + 40, { steps });
   await page.mouse.up();
   await expect(page.locator('#floating-undo-btn')).toBeEnabled();
 }
