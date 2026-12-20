@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
@@ -18,7 +18,7 @@ import {
 } from '../src/io/save';
 
 // Exercise the real Electron disk writers, substituting only the IPC transport and picker.
-const { createAtomicPdfWriteStream, writePdfIncrementally } =
+const { captureDestinationState, createAtomicPdfWriteStream, writePdfIncrementally, writeFailure } =
   createRequire(import.meta.url)('../electron/atomic-write.cjs');
 
 vi.mock('../src/ui/components/save-as-dialog', () => ({
@@ -56,31 +56,42 @@ async function openPdf() {
     }))
   };
   let stream: Awaited<ReturnType<typeof createAtomicPdfWriteStream>>;
-  const incremental = vi.fn(writePdfIncrementally);
-  const begin = vi.fn(async (target: string, revision?: string) => {
-    stream = await createAtomicPdfWriteStream(target, revision);
-    return { ok: true, writeId: 'test' };
+  const pick = vi.fn(async (_name: string, sourcePath?: string) => {
+    try {
+      return { path: copy, destinationState: await captureDestinationState(copy, sourcePath) };
+    } catch (error) {
+      return writeFailure(error);
+    }
+  });
+  const incremental = vi.fn((...args: any[]) => writePdfIncrementally(...args).catch(writeFailure));
+  const begin = vi.fn(async (target: string, revision?: string, options?: object, size?: number) => {
+    try {
+      stream = await createAtomicPdfWriteStream(target, revision, options, size);
+      return { ok: true, writeId: 'test' };
+    } catch (error) {
+      return writeFailure(error);
+    }
   });
   vi.stubGlobal('document', { getElementById: () => null, body: { classList: { contains: () => false } } });
   vi.stubGlobal('window', {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     __VEDITOR_ELECTRON__: {
       isElectron: true, platform: 'linux', verifiesPdfRevision: true, readFile,
-      savePdfDialog: async () => copy,
+      savePdfDialog: pick,
       writeFileIncremental: incremental,
       writeFileBegin: begin,
       writeFileChunk: async (_id: string, bytes: Uint8Array) => {
         await stream.writeChunk(bytes);
         return true;
       },
-      writeFileCommit: () => stream.commit(),
+      writeFileCommit: () => stream.commit().catch(writeFailure),
       writeFileAbort: () => stream.abort()
     }
   });
   store.setActiveDocument(doc);
   history.switchDocument(doc.id);
   captureSavedSnapshot(doc);
-  return { doc, original, copy, fileData, incremental, begin };
+  return { doc, original, copy, fileData, incremental, begin, pick };
 }
 
 function draw(doc: DocumentSession) {
@@ -238,4 +249,60 @@ it('does not append to a rotated disk copy after the rotation is undone', async 
   expect(await saveActiveDocument()).toBe(true);
   expect(incremental).not.toHaveBeenCalled();
   expect((await PDFDocument.load(await readFile(original))).getPage(0).getRotation().angle).toBe(0);
+});
+
+it.each(['CONFLICT', 'SAME_FILE', 'EBUSY', 'ENOSPC', 'WRITE_FAILED'])(
+  'never retries a rejected incremental write (%s) as a full overwrite', async code => {
+    const { doc, original, copy, fileData, incremental, begin } = await openPdf();
+    draw(doc);
+    incremental.mockResolvedValue({ ok: false, code, conflict: code === 'CONFLICT' });
+    expect(await saveActiveDocumentAs()).toBe(false);
+    expect(await saveActiveDocument()).toBe(false);
+    expect(incremental).toHaveBeenCalledTimes(2);
+    expect(begin).not.toHaveBeenCalled();
+    expect((await readFile(original)).equals(fileData)).toBe(true);
+    await expect(readFile(copy)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(isDocumentDirty(doc.id)).toBe(true);
+  }
+);
+
+it('checks the originally selected destination again when exporting from memory', async () => {
+  const { doc, original, copy, incremental, begin } = await openPdf();
+  draw(doc);
+  await writeFile(original, 'changed source');
+  incremental.mockImplementationOnce(async (...args) => {
+    const result = await writePdfIncrementally(...args).catch(writeFailure);
+    await writeFile(copy, 'external');
+    return result;
+  });
+  expect(await saveActiveDocumentAs()).toBe(false);
+  expect(begin).toHaveBeenCalledOnce();
+  expect(await readFile(copy, 'utf8')).toBe('external');
+  expect(await readFile(original, 'utf8')).toBe('changed source');
+  expect(isDocumentDirty(doc.id)).toBe(true);
+});
+
+it('blocks a same-file selection in Save As and Extract Pages before writing', async () => {
+  const { doc, original, copy, fileData, incremental, begin, pick } = await openPdf();
+  await link(original, copy);
+  draw(doc);
+  expect(await saveActiveDocumentAs()).toBe(false);
+  expect(await pageActions.extractPagesToFile([0])).toBe(false);
+  expect(pick).toHaveBeenCalledTimes(2);
+  expect(incremental).not.toHaveBeenCalled();
+  expect(begin).not.toHaveBeenCalled();
+  expect((await readFile(original)).equals(fileData)).toBe(true);
+  expect(isDocumentDirty(doc.id)).toBe(true);
+});
+
+it('can rescue the open copy after the source disappears', async () => {
+  const { doc, original, copy, begin } = await openPdf();
+  draw(doc);
+  await rm(original);
+  expect(await saveActiveDocument()).toBe(false);
+  expect(await saveActiveDocumentAs()).toBe(true);
+  expect(begin).toHaveBeenCalledOnce();
+  await checkPages(copy, [401, 402, 403], true);
+  await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(isDocumentDirty(doc.id)).toBe(true);
 });

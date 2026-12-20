@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### English
+
+- On Linux, Save As now checks whether the destination points to the original PDF or changed during export. Replacing an existing PDF keeps a separate backup of its previous contents.
+
+### فارسی
+
+- در لینوکس، «ذخیره با نام دیگر» اکنون بررسی می‌کند که مقصد به فایل اصلی اشاره نکند و هنگام ذخیره تغییر نکرده باشد. هنگام جایگزینی یک PDF، نسخهٔ پشتیبان مستقلی از محتوای قبلی آن نگه داشته می‌شود.
+
 ## [10.4.0]
 
 ### English

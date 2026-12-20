@@ -10,12 +10,17 @@ test('failed PDF replacement leaves the original intact and cleans up the tempor
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'notes.pdf');
   await writePdfAtomically(path, Buffer.from('original'));
-  const rename = t.mock.method(fs, 'rename', async () => { throw new Error('rename failed'); });
-  await assert.rejects(writePdfAtomically(path, Buffer.from('new')), /rename failed/);
+  const originalRename = fs.rename;
+  const rename = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === path) throw new Error('rename failed');
+    return originalRename(from, to);
+  });
+  await assert.rejects(writePdfAtomically(path, Buffer.from('new'), digest('original')), /rename failed/);
   assert.equal(await fs.readFile(path, 'utf8'), 'original');
-  assert.deepEqual(await fs.readdir(dir), ['notes.pdf']);
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['.notes.pdf.veditor.bak', 'notes.pdf']);
+  assert.equal(await fs.readFile(join(dir, '.notes.pdf.veditor.bak'), 'utf8'), 'original');
   rename.mock.restore();
-  await writePdfAtomically(path, Buffer.from('new'));
+  await writePdfAtomically(path, Buffer.from('new'), digest('original'));
   assert.equal(await fs.readFile(path, 'utf8'), 'new');
 });
 
@@ -99,8 +104,190 @@ test('incremental CoW write appends delta cleanly, verifies revision, preserves 
   // 4. Separate-path Save As copy + append leaves source untouched
   const saveAsPath = join(dir, 'copy.pdf');
   const delta2 = Buffer.from('\nsave-as-delta\n%%EOF');
-  const resCopy = await writePdfIncrementally(srcPath, saveAsPath, delta2);
+  const resCopy = await writePdfIncrementally(srcPath, saveAsPath, delta2, undefined, res1.revision);
   assert.equal(resCopy.ok, true);
   assert.deepEqual(await fs.readFile(saveAsPath), Buffer.concat([expectedCombined, delta2]));
   assert.deepEqual(await fs.readFile(srcPath), expectedCombined);
+});
+
+const { captureDestinationState } = require('../electron/atomic-write.cjs');
+const digest = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+
+async function fixture(t) {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'veditor-destination-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const src = join(dir, 'source.pdf');
+  const dest = join(dir, 'copy.pdf');
+  const backup = join(dir, '.copy.pdf.veditor.bak');
+  await fs.writeFile(src, 'base');
+  return { dir, src, dest, backup };
+}
+
+for (const kind of ['incremental', 'stream']) {
+  async function saveCopy(src, dest, state) {
+    const options = { disallowSameFileAs: src, destinationState: state };
+    if (kind === 'incremental') {
+      return writePdfIncrementally(src, dest, Buffer.from('+ink'), undefined, digest('base'), options);
+    }
+    const stream = await createAtomicPdfWriteStream(dest, undefined, options);
+    await stream.writeChunk(Buffer.from('base+ink'));
+    return stream.commit();
+  }
+
+  test(kind + ' rejects aliases of the open document', async t => {
+    const { dir, src, dest } = await fixture(t);
+    await fs.link(src, dest);
+    const paths = [dest];
+    if (process.platform !== 'win32') {
+      await fs.symlink(src, join(dir, 'alias.pdf'));
+      await fs.symlink(dir, join(dir, 'alias-dir'));
+      paths.push(join(dir, 'alias.pdf'), join(dir, 'alias-dir', 'source.pdf'));
+    }
+    for (const path of paths) {
+      await assert.rejects(saveCopy(src, path, await captureDestinationState(path)), { code: 'SAME_FILE' });
+      assert.equal(await fs.readFile(src, 'utf8'), 'base');
+    }
+    assert.equal((await fs.stat(src)).nlink, 2);
+  });
+
+  test(kind + ' rejects a destination replaced between selection and preparation, even with identical bytes', async t => {
+    const { dir, src, dest } = await fixture(t);
+    await fs.writeFile(dest, 'one');
+    const state = await captureDestinationState(dest);
+    await fs.rename(dest, join(dir, 'old.pdf'));
+    await fs.writeFile(dest, 'one');
+    await assert.rejects(saveCopy(src, dest, state), { code: 'CONFLICT' });
+    assert.equal(await fs.readFile(dest, 'utf8'), 'one');
+  });
+
+  test(kind + ' preserves an independent backup of the selected destination', async t => {
+    const { src, dest, backup } = await fixture(t);
+    await fs.writeFile(dest, 'old');
+    const handle = await fs.open(dest, 'r+');
+    try {
+      await saveCopy(src, dest, await captureDestinationState(dest));
+      await handle.write('new');
+    } finally {
+      await handle.close();
+    }
+    assert.equal(await fs.readFile(dest, 'utf8'), 'base+ink');
+    assert.equal(await fs.readFile(backup, 'utf8'), 'old');
+    assert.equal(await fs.readFile(src, 'utf8'), 'base');
+  });
+
+  for (const change of ['modify', 'replace', 'create']) {
+    test(kind + ' detects concurrent destination ' + change, async t => {
+      const { dir, src, dest, backup } = await fixture(t);
+      if (change !== 'create') await fs.writeFile(dest, 'old');
+      await fs.writeFile(backup, 'previous');
+      const state = await captureDestinationState(dest);
+      const inject = async () => {
+        if (change === 'replace') await fs.rename(dest, join(dir, 'old.pdf'));
+        await fs.writeFile(dest, 'external');
+      };
+      if (kind === 'incremental') {
+        const copy = fs.copyFile;
+        const hook = t.mock.method(fs, 'copyFile', async (...args) => {
+          await copy(...args);
+          await inject();
+        }, { times: 1 });
+        await assert.rejects(saveCopy(src, dest, state), { code: 'CONFLICT' });
+        assert.ok(hook.mock.callCount() > 0);
+      } else {
+        const stream = await createAtomicPdfWriteStream(dest, undefined, {
+          disallowSameFileAs: src, destinationState: state
+        });
+        await stream.writeChunk(Buffer.from('data'));
+        await inject();
+        await assert.rejects(stream.commit(), { code: 'CONFLICT' });
+      }
+      assert.equal(await fs.readFile(dest, 'utf8'), 'external');
+      assert.equal(await fs.readFile(backup, 'utf8'), 'previous');
+      assert.equal(await fs.readFile(src, 'utf8'), 'base');
+      assert.deepEqual((await fs.readdir(dir)).filter(p => p.endsWith('.tmp')), []);
+    });
+  }
+}
+
+test('stream refuses a concurrent creation even at publication', async t => {
+  const { dest } = await fixture(t);
+  const stream = await createAtomicPdfWriteStream(dest);
+  await stream.writeChunk(Buffer.from('new'));
+  await fs.writeFile(dest, 'external');
+  await assert.rejects(stream.commit(), { code: 'CONFLICT' });
+  assert.equal(await fs.readFile(dest, 'utf8'), 'external');
+});
+
+test('publication refuses to overwrite a file created after the last check', async t => {
+  const { dest } = await fixture(t);
+  const link = fs.link;
+  t.mock.method(fs, 'link', async (temp, target) => {
+    await fs.writeFile(target, 'external', { flag: 'wx' });
+    return link(temp, target);
+  });
+  await assert.rejects(writePdfAtomically(dest, 'copy'), { code: 'CONFLICT' });
+  assert.equal(await fs.readFile(dest, 'utf8'), 'external');
+});
+
+test('backup failure preserves the destination and previous backup and releases the lock', async t => {
+  const { dir, dest, backup } = await fixture(t);
+  await fs.writeFile(dest, 'old');
+  await fs.writeFile(backup, 'previous');
+  const clone = t.mock.method(fs, 'copyFile', async () => {
+    throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(writePdfAtomically(dest, 'new', digest('old')), { code: 'ENOSPC' });
+  assert.equal(await fs.readFile(dest, 'utf8'), 'old');
+  assert.equal(await fs.readFile(backup, 'utf8'), 'previous');
+  assert.deepEqual((await fs.readdir(dir)).filter(p => p.endsWith('.tmp')), []);
+  clone.mock.restore();
+  await writePdfAtomically(dest, 'retry', digest('old'));
+  assert.equal(await fs.readFile(dest, 'utf8'), 'retry');
+});
+
+test('empty, aborted and incomplete streams preserve the original and release the lock', async t => {
+  const { src, dir } = await fixture(t);
+  for (const action of ['empty', 'abort', 'partial']) {
+    const stream = await createAtomicPdfWriteStream(src, digest('base'), undefined, 100);
+    await assert.rejects(createAtomicPdfWriteStream(src, digest('base')), { code: 'EBUSY' });
+    if (action !== 'empty') await stream.writeChunk(Buffer.from('partial'));
+    if (action === 'abort') await stream.abort();
+    else await assert.rejects(stream.commit(), { code: 'EIO' });
+    assert.equal(await fs.readFile(src, 'utf8'), 'base');
+    assert.deepEqual(await fs.readdir(dir), ['source.pdf']);
+  }
+});
+
+test('a late edit after backup publication prevents replacement', async t => {
+  const { dest, backup } = await fixture(t);
+  await fs.writeFile(dest, 'old');
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to === backup) await fs.writeFile(dest, 'external');
+  });
+  await assert.rejects(writePdfAtomically(dest, 'new', digest('old')), { code: 'CONFLICT' });
+  assert.equal(await fs.readFile(dest, 'utf8'), 'external');
+  assert.equal(await fs.readFile(backup, 'utf8'), 'old');
+});
+
+test('abrupt process termination before replacement leaves the original and a verified backup', {
+  skip: process.platform === 'win32'
+}, async t => {
+  const { src, dir } = await fixture(t);
+  const { spawnSync } = require('node:child_process');
+  const writer = require.resolve('../electron/atomic-write.cjs');
+  const child = spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs/promises');
+    const { writePdfAtomically } = require(process.argv[1]);
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      if (to === process.argv[2]) process.kill(process.pid, 'SIGKILL');
+      return rename(from, to);
+    };
+    writePdfAtomically(process.argv[2], 'new content', process.argv[3]);
+  `, writer, src, digest('base')], { timeout: 10000 });
+  assert.equal(child.signal, 'SIGKILL', child.stderr.toString());
+  assert.equal(await fs.readFile(src, 'utf8'), 'base');
+  assert.equal(await fs.readFile(join(dir, '.source.pdf.veditor.bak'), 'utf8'), 'base');
 });

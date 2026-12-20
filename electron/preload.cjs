@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   isTilingWM: () => ipcRenderer.invoke('system:is-tiling-wm'),
 
   openPdfDialog: () => ipcRenderer.invoke('dialog:open-pdf'),
-  savePdfDialog: (suggestedName) => ipcRenderer.invoke('dialog:save-pdf', suggestedName),
+  savePdfDialog: (suggestedName, sourcePath) => ipcRenderer.invoke('dialog:save-pdf', suggestedName, sourcePath),
   confirmDialog: (message, title) => ipcRenderer.invoke('dialog:confirm', message, title),
   pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
 
@@ -38,13 +38,13 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   readPdfChunk: (path, id) => ipcRenderer.invoke('fs:read-pdf', path, id),
   closePdfRead: (id) => ipcRenderer.invoke('fs:close-pdf', id),
   readFile: (filePath, maxBytes) => ipcRenderer.invoke('fs:read-file', filePath, maxBytes),
-  writeFile: (filePath, bytes, expectedRevision) => ipcRenderer.invoke('fs:write-file', filePath, bytes, expectedRevision),
-  writeFileBegin: (filePath, expectedRevision) => ipcRenderer.invoke('fs:write-begin', filePath, expectedRevision),
+  writeFile: (filePath, bytes, expectedRevision, options) => ipcRenderer.invoke('fs:write-file', filePath, bytes, expectedRevision, options),
+  writeFileBegin: (filePath, expectedRevision, options, expectedSize) => ipcRenderer.invoke('fs:write-begin', filePath, expectedRevision, options, expectedSize),
   writeFileChunk: (writeId, chunk) => ipcRenderer.invoke('fs:write-chunk', writeId, chunk),
   writeFileCommit: (writeId) => ipcRenderer.invoke('fs:write-commit', writeId),
   writeFileAbort: (writeId) => ipcRenderer.invoke('fs:write-abort', writeId),
-  writeFileIncremental: (sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision) =>
-    ipcRenderer.invoke('fs:write-incremental', sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision),
+  writeFileIncremental: (sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision, options) =>
+    ipcRenderer.invoke('fs:write-incremental', sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision, options),
   readDir: (dirPath) => ipcRenderer.invoke('fs:read-dir', dirPath),
   buildFileTree: (rootPath) => ipcRenderer.invoke('fs:build-file-tree', rootPath),
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('fs:rename', oldPath, newPath),

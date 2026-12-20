@@ -35,8 +35,7 @@ import {
   DestinationCaptureError,
   nativeSaveAsDialog,
   nativeRevealPath,
-  nativePathsReferToSameFile,
-  nativeCaptureDestinationState,
+  type NativeWriteResult,
   nativeWriteFileIncremental,
   nativeWriteFileWithRevision,
   nativeReadFile,
@@ -52,7 +51,7 @@ class NativeRecoveryError extends Error {
 
 function throwNativeWriteFailure(
   fallbackMessage: string,
-  res: { recoveryPath?: string; error?: string }
+  res: NativeWriteResult
 ): never {
   if (res.error) console.warn('Native write rejected:', res.error);
   if (res.recoveryPath) {
@@ -64,7 +63,7 @@ function throwNativeWriteFailure(
       res.recoveryPath
     );
   }
-  throw new Error(fallbackMessage);
+  throw new Error(formatWriteError(res.code) ?? fallbackMessage);
 }
 
 async function showRecoveryDialog(message: string, recoveryPath: string): Promise<void> {
@@ -90,8 +89,28 @@ export async function showNativeRecoveryDialog(message: string, recoveryPath: st
   await showRecoveryDialog(message, recoveryPath);
 }
 
-export function formatDestinationCaptureError(): string {
-  return tr(
+export function formatWriteError(code?: string): string | undefined {
+  switch (code) {
+    case 'SAME_FILE':
+      return tr('Choose a different file for the exported copy.', 'برای نسخهٔ خروجی فایل دیگری انتخاب کنید.');
+    case 'CONFLICT':
+      return tr('The destination changed. Choose another file.', 'فایل مقصد تغییر کرده است. فایل دیگری انتخاب کنید.');
+    case 'EDQUOT':
+    case 'ENOSPC':
+      return tr('Not enough disk space. Free some space and try again.', 'فضای دیسک کافی نیست. مقداری فضا آزاد کنید و دوباره تلاش کنید.');
+    case 'EBUSY':
+    case 'EROFS':
+    case 'EACCES':
+    case 'EPERM':
+      return tr('The file is busy or not writable. Choose another location.', 'فایل در حال استفاده است یا امکان نوشتن وجود ندارد. مسیر دیگری انتخاب کنید.');
+    case 'ENOTSUP':
+    case 'EOPNOTSUPP':
+      return tr('This volume cannot save the file safely. Choose another drive.', 'ذخیرهٔ امن روی این درایو امکان‌پذیر نیست. درایو دیگری انتخاب کنید.');
+  }
+}
+
+export function formatDestinationCaptureError(error?: DestinationCaptureError): string {
+  return formatWriteError(error?.code) ?? tr(
     'Could not verify the selected destination file (it may be locked, read-only, or unavailable). Please try again.',
     'امکان بررسی فایل مقصد انتخاب‌شده نبود (ممکن است قفل، فقط-خواندنی یا در دسترس نباشد). لطفاً دوباره تلاش کنید.'
   );
@@ -574,7 +593,7 @@ async function writeOriginal(
   snapshot: DocumentSession,
   bytes: Uint8Array,
   onProgress?: (fraction: number) => void
-): Promise<{ ok: boolean; revision?: string; conflict?: boolean; error?: string }> {
+): Promise<NativeWriteResult> {
   const revision = await originalRevision(snapshot);
   // Electron and Tauri verify the original during atomic backup. Avoid
   // reading it across IPC again unless a failed write needs diagnosis.
@@ -584,7 +603,7 @@ async function writeOriginal(
   if (!res.ok) {
     if (res.recoveryPath) return res;
     if (res.conflict) throw new PdfConflict();
-    if (checkedWrite) await verifyOriginal(snapshot, await nativeReadFile(path));
+    if (checkedWrite && !res.code) await verifyOriginal(snapshot, await nativeReadFile(path));
   }
   return res;
 }
@@ -672,12 +691,13 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
     if (isDesktop()) {
       if (!desktopPath && !isLibraryManagedOnly) {
         const filename = doc.name.endsWith('.pdf') ? doc.name : `${doc.name}.pdf`;
-        desktopPath = (await nativeSaveAsDialog(filename)) ?? undefined;
-        if (!desktopPath) {
+        const picked = await nativeSaveAsDialog(filename);
+        if (!picked) {
           showToast(tr('Save cancelled', 'ذخیره‌سازی لغو شد'), 'info');
           return false;
         }
-        desktopDestinationState = await nativeCaptureDestinationState(desktopPath);
+        desktopPath = picked.path;
+        desktopDestinationState = picked.destinationState;
       }
     } else if (!browserHandle && !isLibraryManagedOnly && typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
       try {
@@ -734,8 +754,9 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
             incremental.deltaBytes,
             existingDestination ? expectedRev : undefined
           );
-          if (incRes && !incRes.ok && existingDestination && checkedWrite) {
-            await verifyOriginal(snapshot, await nativeReadFile(desktopPath));
+          if (incRes && !incRes.ok) {
+            if (incRes.conflict) throw new PdfConflict();
+            throwNativeWriteFailure(tr('Could not write to the original file', 'نوشتن در فایل اصلی انجام نشد'), incRes);
           }
           if (incRes?.ok) {
             let finalRevision = incRes.revision;
@@ -883,7 +904,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
   } catch (e: any) {
     if (e instanceof PdfConflict) { reportConflict(); return false; }
     if (e instanceof DestinationCaptureError) {
-      showToast(formatDestinationCaptureError(), 'error');
+      showToast(formatDestinationCaptureError(e), 'error');
       return false;
     }
     console.error('Save failed:', e);
@@ -938,9 +959,9 @@ async function writeDesktopCopy(
 // only after the user chooses a destination, preserving the library association.
 async function exportNotebookCopy(doc: DocumentSession): Promise<string | null> {
   const name = /\.pdf$/i.test(doc.name) ? doc.name : doc.name + '.pdf';
-  const path = await nativeSaveAsDialog(name);
-  if (!path) return null;
-  const destinationState = await nativeCaptureDestinationState(path);
+  const picked = await nativeSaveAsDialog(name);
+  if (!picked) return null;
+  const { path, destinationState } = picked;
   const status = tr('Saving a PDF copy…', 'در حال ذخیرهٔ کپی PDF…');
   try {
     showSaveLoadingOverlay(name, status, 10, '1 / 2');
@@ -979,7 +1000,7 @@ export async function revealDocument(docId: string, filePath?: string): Promise<
       return;
     }
     if (error instanceof DestinationCaptureError) {
-      showToast(formatDestinationCaptureError(), 'error');
+      showToast(formatDestinationCaptureError(error), 'error');
       return;
     }
     console.warn('Could not reveal document', error);
@@ -994,21 +1015,9 @@ async function writeExportedBytes(
   source: DocumentSession
 ): Promise<{ chosenName: string; nativeFilePath?: string; handle?: any; cancelled: boolean }> {
   if (isDesktop()) {
-    const path = await nativeSaveAsDialog(suggestedFilename);
-    if (!path) return { chosenName: suggestedFilename, cancelled: true };
-    if (await nativePathsReferToSameFile(path, source.nativeFilePath)) {
-      throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
-    }
-    let destinationState: NativeDestinationState | undefined;
-    try {
-      destinationState = await nativeCaptureDestinationState(path);
-    } catch (e) {
-      if (e instanceof DestinationCaptureError) {
-        showToast(formatDestinationCaptureError(), 'error');
-        return { chosenName: suggestedFilename, cancelled: true };
-      }
-      throw e;
-    }
+    const picked = await nativeSaveAsDialog(suggestedFilename, source.nativeFilePath);
+    if (!picked) return { chosenName: suggestedFilename, cancelled: true };
+    const { path, destinationState } = picked;
     showSaveLoadingOverlay(
       path.split(/[\\/]/).pop() || suggestedFilename,
       tr('Writing file to disk…', 'در حال نوشتن فایل روی دیسک…'),
@@ -1041,7 +1050,7 @@ async function writeExportedBytes(
           res.recoveryPath
         );
       } else {
-        showToast(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
+        showToast(formatWriteError(res.code) ?? tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), 'error');
       }
       return { chosenName: suggestedFilename, cancelled: true };
     }
@@ -1227,16 +1236,13 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
           let chosenDestinationState: NativeDestinationState | undefined;
           let chosenBrowserHandle: FileSystemFileHandle | undefined;
           if (isDesktop()) {
-            const picked = await nativeSaveAsDialog(opts.filename);
+            const picked = await nativeSaveAsDialog(opts.filename, doc.nativeFilePath);
             if (!picked) {
               resolve(false);
               return;
             }
-            if (await nativePathsReferToSameFile(picked, doc.nativeFilePath)) {
-              throw new Error(tr('Choose a different file for the exported copy.', 'برای نسخه خروجی فایل دیگری انتخاب کنید.'));
-            }
-            chosenDestinationState = await nativeCaptureDestinationState(picked);
-            chosenDesktopPath = picked;
+            chosenDestinationState = picked.destinationState;
+            chosenDesktopPath = picked.path;
           } else if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
             const filename = opts.filename.endsWith('.pdf') ? opts.filename : `${opts.filename}.pdf`;
             try {
@@ -1293,8 +1299,14 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
                 chosenDesktopPath,
                 incremental.deltaBytes,
                 undefined,
-                await originalRevision(snapshot)
+                await originalRevision(snapshot),
+                { destinationState: chosenDestinationState, disallowSameFileAs: doc.nativeFilePath }
               );
+              // A stale source can still be exported from memory. All other
+              // writer failures must stop here, including destination conflicts.
+              if (incRes && !incRes.ok && incRes.code !== 'SOURCE_CHANGED') {
+                throwNativeWriteFailure(tr('Could not write the file to disk', 'امکان نوشتن فایل روی دیسک نبود'), incRes);
+              }
               if (incRes?.ok) {
                 showToast(tr(`Saved copy as ${chosenName}`, `نسخه جدید با نام ${chosenName} ذخیره شد`), 'success');
                 resolve(true);
@@ -1413,7 +1425,7 @@ export async function saveActiveDocumentAs(): Promise<boolean> {
             return;
           }
           if (e instanceof DestinationCaptureError) {
-            showToast(formatDestinationCaptureError(), 'error');
+            showToast(formatDestinationCaptureError(e), 'error');
             resolve(false);
             return;
           }

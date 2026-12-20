@@ -456,7 +456,7 @@ describe('Library PDF save in place', () => {
 
   it('reveals an existing file directly and only reveals a library copy after a successful write', async () => {
     const reveal = vi.spyOn(nativeFs, 'nativeRevealPath').mockResolvedValue(true);
-    const dialog = vi.spyOn(nativeFs, 'nativeSaveAsDialog').mockResolvedValueOnce(null).mockResolvedValue('/copy.pdf');
+    const dialog = vi.spyOn(nativeFs, 'nativeSaveAsDialog').mockResolvedValueOnce(null).mockResolvedValue({ path: '/copy.pdf', destinationState: { existed: false } });
     const write = vi.spyOn(nativeFs, 'nativeWriteFileWithRevision').mockResolvedValue({ ok: true });
     const doc: DocumentSession = {
       id: 'library', name: 'Notes', fileData: new Uint8Array([1]), fromLibrary: true,
@@ -679,7 +679,7 @@ describe('Library PDF save in place', () => {
         isElectron: true,
         platform: 'linux',
         writeFile: writeFileMock,
-        savePdfDialog: vi.fn().mockResolvedValue('/tmp/SeparateCopy.pdf'),
+        savePdfDialog: vi.fn().mockResolvedValue({ path: '/tmp/SeparateCopy.pdf', destinationState: { existed: false } }),
       },
     };
     (globalThis as any).document = {
@@ -699,7 +699,9 @@ describe('Library PDF save in place', () => {
     try {
       const ok = await saveActiveDocumentAs();
       expect(ok).toBe(true);
-      expect(writeFileMock).toHaveBeenCalledWith('/tmp/SeparateCopy.pdf', expect.any(Uint8Array));
+      expect(writeFileMock).toHaveBeenCalledWith('/tmp/SeparateCopy.pdf', expect.any(Uint8Array), undefined, {
+        disallowSameFileAs: doc.nativeFilePath, destinationState: { existed: false }
+      });
       expect(doc.name).toBe('OriginalLibrary.pdf');
       expect(doc.nativeFilePath).toBe('/home/user/Library/OriginalLibrary.pdf');
       expect(doc.fromLibrary).toBe(true);

@@ -1,3 +1,5 @@
+import type { NativeDestinationState, NativeWriteOptions, NativeWriteResult } from '../io/native-fs';
+
 /** Detect native shell capabilities in Electron, Tauri and the test harness. */
 export interface ElectronFileNode {
   id: string;
@@ -41,22 +43,26 @@ export interface ElectronBridge {
     size: number; chunk: Uint8Array; id?: string; revision?: string; stream?: boolean;
   }>;
   closePdfRead?(id: string): Promise<void>;
-  savePdfDialog(suggestedName: string): Promise<string | null>;
+  savePdfDialog(suggestedName: string, sourcePath?: string): Promise<
+    { path: string; destinationState: NativeDestinationState } | { error: string; code?: string } | null
+  >;
   confirmDialog(message: string, title?: string): Promise<boolean>;
   pickDirectory(): Promise<string | null>;
   readFile(filePath: string, maxBytes?: number): Promise<Uint8Array | null>;
-  writeFile(filePath: string, bytes: Uint8Array, expectedRevision?: string): Promise<boolean>;
-  writeFileBegin?(filePath: string, expectedRevision?: string): Promise<{ ok: boolean; writeId?: string; error?: string }>;
-  writeFileChunk?(writeId: string, chunk: Uint8Array): Promise<boolean>;
-  writeFileCommit?(writeId: string): Promise<{ ok: boolean; revision?: string; error?: string }>;
+  writeFile(filePath: string, bytes: Uint8Array, expectedRevision?: string, options?: NativeWriteOptions): Promise<boolean>;
+  writeFileBegin?(filePath: string, expectedRevision?: string, options?: NativeWriteOptions,
+    expectedSize?: number): Promise<NativeWriteResult & { writeId?: string }>;
+  writeFileChunk?(writeId: string, chunk: Uint8Array): Promise<boolean | NativeWriteResult>;
+  writeFileCommit?(writeId: string): Promise<NativeWriteResult>;
   writeFileAbort?(writeId: string): Promise<boolean>;
   writeFileIncremental?(
     sourcePath: string,
     destPath: string,
     deltaBytes: Uint8Array,
     expectedRevision?: string,
-    sourceRevision?: string
-  ): Promise<{ ok: boolean; revision?: string; error?: string }>;
+    sourceRevision?: string,
+    options?: NativeWriteOptions
+  ): Promise<NativeWriteResult>;
   readDir(dirPath: string): Promise<ElectronDirEntry[]>;
   buildFileTree(rootPath: string): Promise<ElectronFileNode | null>;
   renameFile(oldPath: string, newPath: string): Promise<boolean>;

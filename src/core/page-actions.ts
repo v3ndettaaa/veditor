@@ -13,12 +13,10 @@ import { pdfExporter } from '../io/export-pdf';
 import { materializeDocumentBytes } from '../io/pdf-incremental';
 import {
   DestinationCaptureError,
-  nativeCaptureDestinationState,
-  nativePathsReferToSameFile,
   nativeSaveAsDialog,
   nativeWriteFileWithRevision
 } from '../io/native-fs';
-import { formatDestinationCaptureError, showNativeRecoveryDialog } from '../io/save';
+import { formatDestinationCaptureError, formatWriteError, showNativeRecoveryDialog } from '../io/save';
 import { showToast } from '../ui/components/toast';
 import { tr } from '../ui/i18n';
 import { history, PageOpsCommand } from './history';
@@ -379,12 +377,9 @@ class PageActions {
       const suggestedName = `${baseName}-${rangeSuffix}.pdf`;
 
       if (isDesktop()) {
-        const savePath = await nativeSaveAsDialog(suggestedName);
-        if (!savePath) return false;
-        if (await nativePathsReferToSameFile(savePath, doc.nativeFilePath)) {
-          return false;
-        }
-        const destinationState = await nativeCaptureDestinationState(savePath);
+        const picked = await nativeSaveAsDialog(suggestedName, doc.nativeFilePath);
+        if (!picked) return false;
+        const { path: savePath, destinationState } = picked;
         const res = await nativeWriteFileWithRevision(
           savePath,
           exportedBytes,
@@ -404,6 +399,8 @@ class PageActions {
               ),
               res.recoveryPath
             );
+          } else {
+            showToast(formatWriteError(res.code) ?? tr('Could not save the extracted pages.', 'ذخیرهٔ صفحه‌های استخراج‌شده انجام نشد.'), 'error');
           }
           return false;
         }
@@ -413,7 +410,7 @@ class PageActions {
       return !saveResult.cancelled;
     } catch (err) {
       if (err instanceof DestinationCaptureError) {
-        showToast(formatDestinationCaptureError(), 'error');
+        showToast(formatDestinationCaptureError(err), 'error');
         return false;
       }
       console.error('Could not extract pages to file:', err);

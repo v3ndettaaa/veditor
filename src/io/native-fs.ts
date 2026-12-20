@@ -175,6 +175,7 @@ export async function nativeReadFile(path: string, maxBytes?: number): Promise<U
 const ELECTRON_WRITE_CHUNK_BYTES = 2 * 1024 * 1024;
 
 export interface NativeWriteResult {
+  code?: string;
   ok: boolean;
   revision?: string;
   conflict?: boolean;
@@ -186,6 +187,13 @@ export interface NativeDestinationState {
   existed: boolean;
   revision?: string;
   size?: string;
+  // Electron serializes filesystem identities and nanosecond times as strings.
+  target?: string;
+  parent?: string;
+  id?: string;
+  mtime?: string;
+  ctime?: string;
+  mode?: number;
   modifiedSecs?: string;
   modifiedNanos?: number;
   unixDev?: string;
@@ -206,7 +214,7 @@ export interface NativeWriteOptions {
 }
 
 export class DestinationCaptureError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly code?: string) {
     super(message);
     this.name = 'DestinationCaptureError';
   }
@@ -250,8 +258,8 @@ export async function nativeCaptureDestinationState(
 }
 
 /**
- * Checks whether two paths refer to the same underlying OS file across
- * symlinks, aliases, junctions, case differences, and hard links.
+ * Tauri checks filesystem identity here. Electron does this inside its picker
+ * and writer in the main process. The lexical fallback cannot resolve links.
  */
 export async function nativePathsReferToSameFile(
   pathA: string | undefined,
@@ -295,9 +303,9 @@ export async function nativeWriteFileWithRevision(
   ) {
     let writeId: string | undefined;
     try {
-      const started = await electron.writeFileBegin(path, expectedRevision);
+      const started = await electron.writeFileBegin(path, expectedRevision, options, bytes.byteLength);
       if (!started?.ok || !started.writeId) {
-        return { ok: false, error: started?.error };
+        return { ...started, ok: false };
       }
       writeId = started.writeId;
       const total = bytes.byteLength;
@@ -307,16 +315,16 @@ export async function nativeWriteFileWithRevision(
         // Give each message its own bounded buffer (also for Node Buffers).
         const chunk = new Uint8Array(bytes.subarray(offset, end));
         const wroteChunk = await electron.writeFileChunk(writeId, chunk);
-        if (!wroteChunk) {
+        if (wroteChunk !== true) {
           await electron.writeFileAbort(writeId).catch(() => {});
-          return { ok: false };
+          return { ...(wroteChunk || {}), ok: false };
         }
         onProgress?.(end / total);
       }
       const committed = await electron.writeFileCommit(writeId);
       writeId = undefined;
       if (!committed?.ok) {
-        return { ok: false, error: committed?.error };
+        return { ...committed, ok: false };
       }
       return { ok: true, revision: committed.revision };
     } catch (e) {
@@ -398,7 +406,7 @@ export async function nativeWriteFileWithRevision(
 }
 
 /**
- * Zero-copy incremental disk commit: clones `sourcePath` on disk via OS CoW/copy
+ * Incremental disk commit: clones `sourcePath` on disk via OS CoW/copy
  * and appends only the compact PDF delta + atomic rename in Electron main process.
  * Returns `null` when unavailable (web/Tauri or older bridges) so callers fall back.
  */
@@ -407,18 +415,16 @@ export async function nativeWriteFileIncremental(
   destPath: string,
   deltaBytes: Uint8Array,
   expectedRevision?: string,
-  sourceRevision?: string
+  sourceRevision?: string,
+  options?: NativeWriteOptions
 ): Promise<NativeWriteResult | null> {
   const electron = getElectronBridge();
   if (!electron || typeof electron.writeFileIncremental !== 'function') {
     return null;
   }
   try {
-    const res = await electron.writeFileIncremental(sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision);
-    if (!res?.ok) {
-      return { ok: false };
-    }
-    return { ok: true, revision: res.revision };
+    const res = await electron.writeFileIncremental(sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision, options);
+    return res && typeof res.ok === 'boolean' ? res : { ok: false };
   } catch (e) {
     console.warn('Electron incremental write failed:', e);
     return { ok: false };
@@ -444,6 +450,7 @@ export async function nativeWriteFile(
       return res.ok;
     }
     try {
+      if (options) return await electron.writeFile(path, bytes, expectedRevision, options);
       return expectedRevision ? await electron.writeFile(path, bytes, expectedRevision) : await electron.writeFile(path, bytes);
     } catch (e) {
       console.warn('Electron write failed:', e);
@@ -466,10 +473,22 @@ export async function nativeRevealPath(path: string): Promise<boolean> {
   return invoke<boolean>('native_reveal_path', { path });
 }
 
-export async function nativeSaveAsDialog(suggestedName: string): Promise<string | null> {
+export async function nativeSaveAsDialog(
+  suggestedName: string,
+  sourcePath?: string
+): Promise<{ path: string; destinationState?: NativeDestinationState } | null> {
   const electron = getElectronBridge();
   if (electron) {
-    return await electron.savePdfDialog(suggestedName);
+    const picked = await electron.savePdfDialog(suggestedName, sourcePath).catch(error => {
+      throw new DestinationCaptureError(String(error));
+    });
+    if (picked === null) return null;
+    if (!picked || typeof picked !== 'object') throw new DestinationCaptureError('Invalid picker response');
+    if ('error' in picked) throw new DestinationCaptureError(picked.error, picked.code);
+    if (!picked.path || !isValidNativeDestinationState(picked.destinationState)) {
+      throw new DestinationCaptureError('Missing destination state');
+    }
+    return picked;
   }
   if (!isDesktop()) return null;
   const { save } = await import('@tauri-apps/plugin-dialog');
@@ -477,7 +496,11 @@ export async function nativeSaveAsDialog(suggestedName: string): Promise<string 
     defaultPath: suggestedName,
     filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
   });
-  return path ?? null;
+  if (!path) return null;
+  if (await nativePathsReferToSameFile(path, sourcePath)) {
+    throw new DestinationCaptureError('Source and destination match', 'SAME_FILE');
+  }
+  return { path, destinationState: await nativeCaptureDestinationState(path) };
 }
 
 export async function nativeConfirm(

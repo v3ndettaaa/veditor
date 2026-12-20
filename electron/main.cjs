@@ -4,7 +4,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = requ
 const crypto = require('node:crypto');
 const { createPdfReader, readPreviewRange } = require('./pdf-reader.cjs');
 const pdfReader = createPdfReader();
-const { writePdfAtomically, createAtomicPdfWriteStream, writePdfIncrementally } = require('./atomic-write.cjs');
+const { captureDestinationState, writeFailure, writePdfAtomically, createAtomicPdfWriteStream, writePdfIncrementally } = require('./atomic-write.cjs');
 const { createAutoRecoverStore } = require('./autorecover-store.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -549,14 +549,19 @@ function registerIpcHandlers() {
   ipcMain.handle('fs:read-pdf', (_event, path, id) => pdfReader.read(path, id));
   ipcMain.handle('fs:close-pdf', (_event, id) => pdfReader.close(id));
 
-  ipcMain.handle('dialog:save-pdf', async (_event, suggestedName) => {
+  ipcMain.handle('dialog:save-pdf', async (_event, suggestedName, sourcePath) => {
     const win = BrowserWindow.getFocusedWindow() || mainWindow;
     const result = await dialog.showSaveDialog(win || undefined, {
       defaultPath: typeof suggestedName === 'string' && suggestedName ? suggestedName : 'document.pdf',
       filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
     });
     if (result.canceled || !result.filePath) return null;
-    return result.filePath;
+    try {
+      const destinationState = await captureDestinationState(result.filePath, sourcePath);
+      return { path: result.filePath, destinationState };
+    } catch (error) {
+      return writeFailure(error);
+    }
   });
 
   ipcMain.handle('dialog:confirm', async (_event, message, title) => {
@@ -595,14 +600,14 @@ function registerIpcHandlers() {
 
   const activeWriteStreams = new Map();
 
-  ipcMain.handle('fs:write-file', async (_event, filePath, bytes, expectedRevision) => {
+  ipcMain.handle('fs:write-file', async (_event, filePath, bytes, expectedRevision, options) => {
     if (typeof filePath !== 'string' || !filePath || !bytes) return false;
     try {
       const buffer =
         bytes instanceof Uint8Array
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           : Buffer.from(new Uint8Array(bytes));
-      await writePdfAtomically(filePath, buffer, expectedRevision);
+      await writePdfAtomically(filePath, buffer, expectedRevision, options);
       return true;
     } catch (err) {
       console.warn('fs:write-file failed:', err);
@@ -610,62 +615,79 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:write-begin', async (_event, filePath, expectedRevision) => {
+  ipcMain.handle('fs:write-begin', async ({ sender }, filePath, expectedRevision, options, expectedSize) => {
     if (typeof filePath !== 'string' || !filePath) return { ok: false, error: 'Invalid path' };
     try {
-      const stream = await createAtomicPdfWriteStream(filePath, expectedRevision || undefined);
+      const stream = await createAtomicPdfWriteStream(filePath, expectedRevision, options, expectedSize);
       const writeId = crypto.randomUUID();
-      activeWriteStreams.set(writeId, stream);
+      // A crashed renderer cannot send write-abort. Release its temporary
+      // file and target lock before the window is reloaded.
+      const detach = () => {
+        activeWriteStreams.delete(writeId);
+        sender.off('destroyed', abandon);
+        sender.off('render-process-gone', abandon);
+      };
+      const abandon = () => {
+        detach();
+        void stream.abort().catch(error => console.warn('PDF write cleanup failed:', error));
+      };
+      if (sender.isDestroyed() || sender.isCrashed()) {
+        await stream.abort();
+        return { ok: false, error: 'Renderer unavailable' };
+      }
+      activeWriteStreams.set(writeId, { stream, detach });
+      sender.once('destroyed', abandon);
+      sender.once('render-process-gone', abandon);
       return { ok: true, writeId };
     } catch (err) {
       console.warn('fs:write-begin failed:', err);
-      return { ok: false, error: err?.message || String(err) };
+      return writeFailure(err);
     }
   });
 
   ipcMain.handle('fs:write-chunk', async (_event, writeId, chunk) => {
-    const stream = typeof writeId === 'string' ? activeWriteStreams.get(writeId) : null;
-    if (!stream || !chunk) return false;
+    const entry = activeWriteStreams.get(writeId);
+    if (!entry) return false;
     try {
-      await stream.writeChunk(chunk);
+      await entry.stream.writeChunk(chunk);
       return true;
     } catch (err) {
       console.warn('fs:write-chunk failed:', err);
-      activeWriteStreams.delete(writeId);
-      await stream.abort().catch(() => {});
-      return false;
+      entry.detach();
+      await entry.stream.abort().catch(() => {});
+      return writeFailure(err);
     }
   });
 
   ipcMain.handle('fs:write-commit', async (_event, writeId) => {
-    const stream = typeof writeId === 'string' ? activeWriteStreams.get(writeId) : null;
-    if (!stream) return { ok: false, error: 'Unknown write session' };
-    activeWriteStreams.delete(writeId);
+    const entry = activeWriteStreams.get(writeId);
+    if (!entry) return { ok: false, error: 'Unknown write session' };
+    entry.detach();
     try {
-      return await stream.commit();
+      return await entry.stream.commit();
     } catch (err) {
       console.warn('fs:write-commit failed:', err);
-      return { ok: false, error: err?.message || String(err) };
+      return writeFailure(err);
     }
   });
 
   ipcMain.handle('fs:write-abort', async (_event, writeId) => {
-    const stream = typeof writeId === 'string' ? activeWriteStreams.get(writeId) : null;
-    if (!stream) return true;
-    activeWriteStreams.delete(writeId);
-    await stream.abort().catch(() => {});
+    const entry = activeWriteStreams.get(writeId);
+    if (!entry) return true;
+    entry.detach();
+    await entry.stream.abort().catch(() => {});
     return true;
   });
 
-  ipcMain.handle('fs:write-incremental', async (_event, sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision) => {
+  ipcMain.handle('fs:write-incremental', async (_event, sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision, options) => {
     if (typeof sourcePath !== 'string' || !sourcePath || typeof destPath !== 'string' || !destPath) {
       return { ok: false, error: 'Invalid path' };
     }
     try {
-      return await writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision || undefined, sourceRevision);
+      return await writePdfIncrementally(sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision, options);
     } catch (err) {
       console.warn('fs:write-incremental failed:', err);
-      return { ok: false, error: err?.message || String(err) };
+      return writeFailure(err);
     }
   });
 
