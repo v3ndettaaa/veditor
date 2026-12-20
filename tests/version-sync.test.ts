@@ -14,16 +14,6 @@ describe('Project version consistency', () => {
     const electronPkg = JSON.parse(readRepoFile('electron/package.json')) as { version: string };
     expect(electronPkg.version).toBe(expected);
 
-    const chromeManifest = JSON.parse(readRepoFile('manifest.chrome.json')) as {
-      version: string;
-      version_name: string;
-    };
-    expect(chromeManifest.version).toBe(expected);
-    expect(chromeManifest.version_name).toBe(expected);
-
-    const firefoxManifest = JSON.parse(readRepoFile('manifest.firefox.json')) as { version: string };
-    expect(firefoxManifest.version).toBe(expected);
-
     const tauriConf = JSON.parse(readRepoFile('src-tauri/tauri.conf.json')) as { version: string };
     expect(tauriConf.version).toBe(expected);
 
@@ -33,17 +23,11 @@ describe('Project version consistency', () => {
     const exportDataTs = readRepoFile('src/io/export-data.ts');
     expect(exportDataTs).toContain(`version: '${expected}'`);
 
-    const popupHtml = readRepoFile('popup.html');
-    expect(popupHtml).toContain(`>v${expected}<`);
-
     const readmeMd = readRepoFile('README.md');
     expect(readmeMd).toContain('https://github.com/v3ndettaaa/veditor/releases/latest');
     expect(readmeMd).toContain('veditor-electron-*-linux-*.deb');
     expect(readmeMd).toContain('veditor-electron-*-linux-*.AppImage');
     expect(readRepoFile('CHANGELOG.md')).toContain(`## [${expected}]`);
-
-    const chromeStoreMd = readRepoFile('CHROMEWEBSTORE.md');
-    expect(chromeStoreMd).toContain(`**Version**: ${expected}`);
 
     const pkgbuild = readRepoFile('packaging/aur/PKGBUILD');
     expect(pkgbuild).toContain(`pkgver=${expected}`);

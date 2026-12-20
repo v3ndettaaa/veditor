@@ -132,7 +132,7 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   autoRecoverClearAll: () => ipcRenderer.invoke('autorecover:clear-all')
 });
 
-// Electron-only UX enhancements (completely isolated from Web/Extension/Tauri builds):
+// Electron-only UX enhancements:
 // 1. Enable touchpad pinch-to-zoom on the PDF canvas while keeping toolbar/UI chrome at 1:1.
 // 2. Provide stall-proof Linux kinetic trackpad scrolling that glides smoothly until
 //    momentum runs out or the user explicitly brakes (opposite scroll / click / key),

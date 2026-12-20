@@ -9,6 +9,19 @@ import { getDocumentSession, getAllDocumentSessions, saveDocumentSession } from 
 
 afterEach(() => vi.unstubAllGlobals());
 
+it.each(['app://veditor/', 'tauri://localhost/', 'http://tauri.localhost/'])(
+  'loads offline PDF resources from the desktop origin %s',
+  origin => {
+    vi.stubGlobal('window', { location: { href: origin + 'index.html' } });
+    expect(pdfResourceOptions()).toEqual({
+      cMapUrl: origin + 'cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: origin + 'standard_fonts/',
+      wasmUrl: origin + 'wasm/'
+    });
+  }
+);
+
 // Two synthetic 64x64 scans with a black left half and a white right half.
 // The images are encoded once so tests don't need an external encoder.
 const scans = [
@@ -18,7 +31,6 @@ const scans = [
 
 it('decodes both scan formats offline with WebAssembly disabled', async () => {
   const base = resolve('node_modules/pdfjs-dist') + '/';
-  vi.stubGlobal('chrome', { runtime: { getURL: (path: string) => base + path } });
   const pdf = await PDFDocument.create();
   for (const [Filter, BitsPerComponent, data] of scans) {
     const page = pdf.addPage([64, 64]);
@@ -29,7 +41,7 @@ it('decodes both scan formats offline with WebAssembly disabled', async () => {
     page.node.setXObject(pdf.context.obj('Scan'), pdf.context.register(image));
     page.node.addContentStream(pdf.context.register(pdf.context.stream('64 0 0 64 0 0 cm /Scan Do')));
   }
-  const task = getDocument({ data: await pdf.save(), ...pdfResourceOptions(), useWasm: false });
+  const task = getDocument({ data: await pdf.save(), ...pdfResourceOptions(base), useWasm: false });
   try {
     const doc = await task.promise;
     for (let n = 1; n <= scans.length; n++) {

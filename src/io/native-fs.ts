@@ -76,7 +76,7 @@ export async function nativeOpenPdfDialog(): Promise<{ path: string; bytes: Uint
 
 /**
  * Extracts a native disk path from a dropped `File` (Electron `webUtils.getPathForFile`
- * with legacy `.path` fallback). Returns `undefined` when unavailable (web/extension).
+ * with legacy `.path` fallback). Returns `undefined` when unavailable.
  */
 export function getNativePathForDroppedFile(file: File | null | undefined): string | undefined {
   if (!file) return undefined;

@@ -1,10 +1,4 @@
-/**
- * Runtime detection of the desktop shell (Tauri or Electron) vs. the browser extension.
- * The extension and desktop builds share one frontend bundle; this is the
- * single switch that lets code opt into native-only APIs (file system,
- * window events, native dialogs) without breaking the extension build.
- */
-
+/** Detect native shell capabilities in Electron, Tauri and the test harness. */
 export interface ElectronFileNode {
   id: string;
   name: string;
@@ -160,7 +154,7 @@ let _tilingWmPromise: Promise<boolean> | null = null;
  * Detects whether the desktop app is running inside a Linux tiling window
  * manager (Hyprland, Sway, i3, Niri, River, bspwm, Awesome, dwm, etc.) where
  * traditional Min/Max/Close window buttons are redundant.
- * Always resolves to `false` on Windows, macOS, and Web/Extension builds.
+ * Always resolves to `false` on Windows, macOS, and the test harness.
  */
 export function detectTilingWM(): Promise<boolean> {
   if (_tilingWmPromise) return _tilingWmPromise;

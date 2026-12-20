@@ -233,7 +233,7 @@ class AutoUpdaterController {
       release,
     });
 
-    // Browser / Extension builds cannot self-install binaries; open official release page safely.
+    // Non-native environments cannot self-install binaries; open official release page safely.
     if (!isDesktop()) {
       const opened = await openExternalUrl(release.releaseUrl);
       if (!isRunActive()) return;

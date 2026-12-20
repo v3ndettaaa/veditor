@@ -270,7 +270,7 @@ class HistoryManager {
    * (e.g. a whole eraser drag applied live point-by-point for 60fps
    * feedback). Pushes a single undo step without re-executing and notifies
    * once — instead of one history entry + full app re-render per pointermove
-   * frame, which piled up hundreds of entries and lagged the whole extension.
+   * frame, which piled up hundreds of entries and lagged the whole editor.
    */
   public pushCommitted(command: Command, hint?: StoreChangeHint) {
     const dropped: Command[] = [...this._redoStack];

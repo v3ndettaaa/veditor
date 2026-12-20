@@ -286,7 +286,7 @@ function removePrintDom(): void {
 /**
  * Renders requested sheets into `#veditor-print-root` paired with `@media print` CSS,
  * calls `window.print()` directly (preserving main-window printer dialogs across Chrome,
- * Edge, Firefox, Safari, and extension tabs), and verifies `beforeprint` activation.
+ * Edge, Firefox, and Safari), and verifies `beforeprint` activation.
  */
 export async function executeDocumentPrint(opts: PrintOptions): Promise<ExecutePrintResult> {
   const doc = store.activeDocument;
@@ -466,8 +466,8 @@ function showPrintFallbackModal(docName: string, sheets: RenderedSheetAsset[], r
             <div class="print-sandbox-notice-msg">
               ${getIconSvg('alertTriangle', 15)}
               <span>${tr(
-                'Your browser or embedded preview frame blocked the system print dialog. Download the print-ready PDF file directly to print it.',
-                'مرورگر یا قاب پیش‌نمایش اجازه باز شدن پنجره چاپ سیستم را نداد. نسخه آماده چاپ (PDF) را دانلود و چاپ کنید.'
+                'The system print dialog could not open. Download the print-ready PDF file directly to print it.',
+                'پنجرهٔ چاپ سیستم باز نشد. نسخه آماده چاپ (PDF) را دانلود و چاپ کنید.'
               )}</span>
             </div>
           </div>

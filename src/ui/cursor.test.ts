@@ -34,7 +34,7 @@ function withWindowElectron(enabled: boolean, fn: () => void): void {
 }
 
 describe('computeWheelZoomFactor & floating tool cursors', () => {
-  it('keeps exact extension 0.0035 sensitivity on non-Electron', () => {
+  it('keeps exact default 0.0035 sensitivity on non-Electron', () => {
     const f1 = computeWheelZoomFactor(-10, 0, false);
     const f2 = computeWheelZoomFactor(25, 0, false);
     expect(Math.abs(f1 - Math.exp(10 * 0.0035))).toBeLessThan(1e-12);

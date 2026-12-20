@@ -579,7 +579,7 @@ export class AnnotationEngine {
       ctx.miterLimit = 4;
       ctx.beginPath();
       if (radius > 0) {
-        // `roundRect` is not available in older extension WebViews.
+        // `roundRect` is not available in older WebViews.
         if (typeof ctx.roundRect === 'function') {
           ctx.roundRect(b.x, b.y, b.width, b.height, radius);
         } else {

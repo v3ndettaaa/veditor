@@ -1645,7 +1645,7 @@ export class SettingsModalComponent {
     let resolvedVersion = '';
     const platformLabel = isDesktop()
       ? tr('Desktop App', 'نسخه دسکتاپ')
-      : tr('Web & Extension', 'وب و اکستنشن');
+      : tr('Preview', 'پیش‌نمایش');
     if (versionEl) {
       void getAppVersion().then((version) => {
         resolvedVersion = version.replace(/^v/i, '').trim();

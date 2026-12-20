@@ -1,14 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument, degrees } from 'pdf-lib';
-import {
-  resolveWebPdfUrl,
-  extractCleanPdfFilename,
-  isLikelyWebPdfUrl,
-  normalizePdfBytes,
-  uint8ArrayToBase64,
-  base64ToUint8Array
-} from '../../utils/pdf-url';
+import { normalizePdfBytes } from '../../utils/pdf-header';
 import {
   isolatePageContentStream,
   flattenVectorAnnotationsToPage,
@@ -20,19 +13,11 @@ import { syncNativeInkAnnotations } from '../native-ink';
 import { eraseStickyNoteContent, stickyNoteTool } from '../../annotations/tools/sticky-note';
 import type { PenAnnotation } from '../types';
 
-test('resolveWebPdfUrl unwraps viewer wrappers and normalizePdfBytes strips leading BOM', () => {
-  assert.equal(
-    resolveWebPdfUrl('chrome-extension://abc/index.html?file=https%3A%2F%2Fexample.com%2Ftest.pdf'),
-    'https://example.com/test.pdf'
-  );
-  assert.equal(extractCleanPdfFilename('https://arxiv.org/pdf/2501.00001'), '2501.00001.pdf');
-  assert.equal(isLikelyWebPdfUrl('https://arxiv.org/pdf/2501.00001'), true);
-
+test('normalizePdfBytes strips leading BOM', () => {
   const prefixed = new Uint8Array([0xef, 0xbb, 0xbf, 0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
   const norm = normalizePdfBytes(prefixed);
   assert.ok(norm);
   assert.equal(norm[0], 0x25);
-  assert.deepEqual(Array.from(base64ToUint8Array(uint8ArrayToBase64(norm))), Array.from(norm));
 });
 
 test('vector flatten produces reloadable PDF across 90-degree rotated page and clamps huge raster scales', async () => {

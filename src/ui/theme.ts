@@ -99,12 +99,3 @@ export function initAppearanceSync(): void {
     }
   }
 }
-
-/**
- * One-shot variant for surfaces that never mutate settings, such as the browser
- * action popup. The popup shares an origin with the editor, so the store has
- * already restored the same persisted theme and accent from localStorage.
- */
-export function applySavedAppearance(): void {
-  applyAppearance(store.appSettings);
-}

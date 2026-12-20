@@ -171,43 +171,6 @@ function enqueueIdbWrite(task: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export async function openDocumentSession(name: string, fileData: Uint8Array, folderId?: string | null, existingId?: string): Promise<string> {
-  const id = existingId || createDocumentId();
-
-  await enqueueIdbWrite(async () => {
-    try {
-      const db = await getDB();
-      const session: DocumentSession = {
-        id,
-        name,
-        // Note: idb structured-clones on put; no extra JS copy needed here.
-        fileData,
-        pageCount: 0,
-        pages: [],
-        bookmarks: [],
-        annotations: {},
-        layers: {},
-        activePageIndex: 0,
-        createdAt: Date.now(),
-        lastModifiedAt: Date.now()
-      };
-
-      await db.put('documents', storePdfBytes(session));
-      await db.put('recent', {
-        id,
-        name,
-        pageCount: 0,
-        lastOpenedAt: Date.now(),
-        folderId: folderId || null
-      });
-    } catch (err) {
-      console.warn('Could not persist document to IndexedDB (continuing in-memory):', err);
-    }
-  });
-
-  return id;
-}
-
 /**
  * Finds an existing session by its native on-disk path (desktop only), so
  * opening the same file twice resumes it instead of creating a duplicate.

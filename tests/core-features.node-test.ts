@@ -18,7 +18,6 @@ import {
   isPdfPasswordError,
   buildPrintPageCss
 } from '../src/core/print-utils';
-import { shouldAutoOpenPdfUrl } from '../src/background/service-worker';
 import type { Annotation } from '../src/core/types';
 
 test('buildZipArchive produces valid PK headers, entry names, and EOCD count', () => {
@@ -199,15 +198,6 @@ test('Print Preview Studio helpers parse page ranges and group sheets correctly'
   assert.deepEqual(groupPagesIntoSheets([0, 1, 2, 3, 4], 4), [[0, 1, 2, 3], [4]]);
 });
 
-test('shouldAutoOpenPdfUrl only intercepts web http(s) PDF URLs when enabled', () => {
-  assert.equal(shouldAutoOpenPdfUrl('https://example.com/paper.pdf', true), true);
-  assert.equal(shouldAutoOpenPdfUrl('http://example.com/PAPER.PDF?download=1#page=2', true), true);
-  assert.equal(shouldAutoOpenPdfUrl('https://example.com/paper.pdf', false), false);
-  assert.equal(shouldAutoOpenPdfUrl('https://example.com/index.html', true), false);
-  assert.equal(shouldAutoOpenPdfUrl('chrome-extension://abcdef/index.html?pdfUrl=a.pdf', true), false);
-  assert.equal(shouldAutoOpenPdfUrl('blob:https://example.com/1234.pdf', true), false);
-});
-
 test('MeasureTool stays multi-point active between clicks and computes angle & area accurately', async () => {
   const { MeasureTool } = await import('../src/annotations/tools/measure');
   const mt = new MeasureTool();
@@ -244,27 +234,6 @@ test('MeasureTool stays multi-point active between clicks and computes angle & a
   assert.equal(areaAnn.type, 'measure-area');
   assert.ok(Math.abs(areaAnn.measuredValue - 5000) < 1);
   assert.equal(mt.isMultiPointActive(), false);
-});
-
-test('extensionApi.storage persists boolean toggle values via localStorage outside extension runtime', async () => {
-  const mem = new Map<string, string>();
-  const prevStorage = (globalThis as any).localStorage;
-  (globalThis as any).localStorage = {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => { mem.set(k, v); },
-    removeItem: (k: string) => { mem.delete(k); }
-  };
-  try {
-    const { extensionApi } = await import('../src/utils/browser-compat');
-    await extensionApi.storage.set({ veditor_auto_open_pdfs: true });
-    const res1 = await extensionApi.storage.get(['veditor_auto_open_pdfs']);
-    assert.equal(res1.veditor_auto_open_pdfs, true);
-    await extensionApi.storage.set({ veditor_auto_open_pdfs: false });
-    const res2 = await extensionApi.storage.get(['veditor_auto_open_pdfs']);
-    assert.equal(res2.veditor_auto_open_pdfs, false);
-  } finally {
-    (globalThis as any).localStorage = prevStorage;
-  }
 });
 
 test('pdfBytesMayBeEncrypted, isPdfPasswordError, and buildPrintPageCss behave deterministically', async () => {

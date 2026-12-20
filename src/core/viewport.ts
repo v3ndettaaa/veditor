@@ -72,7 +72,7 @@ export function normalizeWheelDeltaY(deltaY: number, deltaMode: number = 0): num
  * event. Non-Electron platforms keep the exact `exp(-normDeltaY * 0.0035)`
  * response; Electron Linux uses a single continuous `0.0055` curve with a
  * safe `±50px` per-event clamp (eliminating both discontinuity cliffs and
- * sudden Wayland/libinput zoom explosions while matching the extension's hand feel).
+ * sudden Wayland/libinput zoom explosions while matching the default zoom sensitivity).
  */
 export function computeWheelZoomFactor(
   deltaY: number,

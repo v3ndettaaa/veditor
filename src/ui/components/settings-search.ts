@@ -684,7 +684,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     icon: 'database',
     titleEn: 'Clear Offline Storage & Cache',
     titleFa: 'پاک کردن حافظه آفلاین و فایل‌های اخیر',
-    descEn: 'Remove locally cached PDFs and recent file history from browser storage',
+    descEn: 'Remove locally cached PDFs and recent file history from local storage',
     descFa: 'حذف فایل‌های کش‌شده و تاریخچه اسناد اخیر از حافظه محلی',
     keywords: [
       'clear', 'delete', 'storage', 'offline', 'recent', 'indexeddb', 'wipe',

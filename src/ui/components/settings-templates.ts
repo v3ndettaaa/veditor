@@ -2168,7 +2168,7 @@ function renderViewerTab(app: AppSettings): string {
         ? 'Windows'
         : detectedOs === 'macos'
           ? 'macOS'
-          : tr('Web', 'وب');
+          : tr('Unknown OS', 'سیستم‌عامل نامشخص');
 
   const defaultPdfDesc =
     detectedOs === 'linux'
@@ -2692,7 +2692,7 @@ function renderLanguageTab(app: AppSettings): string {
 function renderAboutTab(app: AppSettings): string {
   const platformLabel = isDesktop()
     ? tr('Desktop App', 'نسخه دسکتاپ')
-    : tr('Web & Extension', 'وب و اکستنشن');
+    : tr('Preview', 'پیش‌نمایش');
 
   return `
     <div class="about-pane">

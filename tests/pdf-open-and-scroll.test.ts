@@ -83,7 +83,6 @@ describe('MemoryPDFDataRangeTransport and LRU page cache', () => {
 
   it('loads multi-page PDF via MemoryPDFDataRangeTransport without detaching source bytes', async () => {
     const base = resolve('node_modules/pdfjs-dist') + '/';
-    vi.stubGlobal('chrome', { runtime: { getURL: (path: string) => base + path } });
     const prevWorker = (globalThis as any).pdfjsWorker;
     (globalThis as any).pdfjsWorker = await import('pdfjs-dist/build/pdf.worker.mjs');
 
@@ -99,7 +98,7 @@ describe('MemoryPDFDataRangeTransport and LRU page cache', () => {
       rangeChunkSize: 512,
       disableAutoFetch: true,
       disableStream: true,
-      ...pdfResourceOptions(),
+      ...pdfResourceOptions(base),
       useWasm: false,
       verbosity: 0
     });

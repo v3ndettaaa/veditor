@@ -220,7 +220,7 @@ export const en = {
     title: 'Save As',
     filename: 'File name',
     locationPicker: 'You will pick the folder in the next step.',
-    locationDownload: 'Your browser will save it to the downloads folder.',
+    locationDownload: 'The file will be saved in the downloads folder.',
     quality: 'Quality',
     flatten: 'Flatten annotations into the PDF',
     flattenHint: 'Off keeps pages editable while preserving native annotations.',

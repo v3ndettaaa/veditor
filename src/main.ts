@@ -89,7 +89,7 @@ import {
   type AutoRecoverSnapshot
 } from './io/autorecover';
 import { dataExporter } from './io/export-data';
-import { resolveWebPdfUrl, extractCleanPdfFilename, normalizePdfBytes, base64ToUint8Array } from './utils/pdf-url';
+import { normalizePdfBytes } from './utils/pdf-header';
 import { openPrintDialog } from './ui/components/print-dialog';
 import { promptPdfPassword } from './ui/components/password-dialog';
 import { isPdfPasswordError } from './core/print-utils';
@@ -277,8 +277,8 @@ class VeditorApp {
   private _lastCursorValue: string = '';
   /**
    * 0ms GPU floating tool cursor overlay (`#veditor-tool-cursor`).
-   * Used for Eraser on all platforms (prevents missing eraser ring in browser
-   * extensions and Wayland) and for Pen/Highlighter on Electron (prevents
+   * Used for Eraser on all platforms (prevents missing eraser ring on Wayland)
+   * and for Pen/Highlighter on Electron (prevents
    * Wayland/Hyprland from reverting custom SVG cursors to the OS arrow).
    */
   private _floatingCursorEl: HTMLDivElement | null = null;
@@ -866,15 +866,15 @@ class VeditorApp {
     // 6b. Paste images copied outside the editor straight onto the page.
     this.setupClipboardImagePaste();
 
-    // 7a. Register desktop close guard BEFORE awaiting URL/session restore so
+    // 7a. Register desktop close guard BEFORE awaiting session restore so
     //     clicking Close or Alt+F4 immediately after launch always uses our custom dialog.
     if (isDesktop()) {
       void onWindowCloseRequested(() => this.confirmAppClose());
       onNativeOpenFilePath((path) => { void this.openNativeFile(path); });
     }
 
-    // 7. Check URL parameters
-    await this.checkUrlParams();
+    // 7. Restore the last active document
+    await this.restoreActiveSession();
 
     // 7b. Resume a file double-clicked via the registered file association
     if (isDesktop()) {
@@ -1721,8 +1721,8 @@ class VeditorApp {
       if (!this.hasValidPdfHeader(masterBytes)) {
         throw new Error(
           isFa
-            ? 'فایل دریافتی یک پی‌دی‌اف معتبر نیست (احتمالاً صفحه وب یا لینک محافظت‌شده است).'
-            : 'The file is not a valid PDF document (the URL may have returned a web page or login screen).'
+            ? 'فایل انتخاب‌شده یک پی‌دی‌اف معتبر نیست.'
+            : 'The selected file is not a valid PDF document.'
         );
       }
 
@@ -8218,141 +8218,7 @@ class VeditorApp {
     }
   }
 
-  private resolveWebPdfUrl(rawUrl: string): string {
-    return resolveWebPdfUrl(rawUrl, window.location.href);
-  }
-
-  private extractCleanPdfFilename(urlStr: string): string {
-    return extractCleanPdfFilename(urlStr, window.location.href);
-  }
-
-  /**
-   * Fetches raw PDF bytes from a web URL, trying direct fetch first and
-   * seamlessly falling back to the extension MV3 background service worker
-   * (`FETCH_PDF_BYTES`) when CORS or host restrictions block direct access.
-   */
-  private async fetchWebPdfBytes(resolvedUrl: string): Promise<Uint8Array> {
-    const isFa = store.appSettings.language === 'fa';
-    let lastError = '';
-
-    // 1. Direct fetch (works when same-origin, CORS-enabled, or extension host_permissions granted)
-    try {
-      let res: Response;
-      try {
-        res = await fetch(resolvedUrl, { credentials: 'include', redirect: 'follow' });
-        if (!res.ok) {
-          const retry = await fetch(resolvedUrl, { credentials: 'omit', redirect: 'follow' });
-          if (retry.ok) res = retry;
-        }
-      } catch {
-        res = await fetch(resolvedUrl, { credentials: 'omit', redirect: 'follow' });
-      }
-      if (res.ok) {
-        const rawBytes = new Uint8Array(await res.arrayBuffer());
-        const normalized = normalizePdfBytes(rawBytes);
-        if (normalized) return normalized;
-        lastError = isFa
-          ? 'این لینک مستقیم به فایل PDF نیست یا نیاز به دانلود مستقیم از مرورگر دارد.'
-          : 'URL did not return a valid PDF binary (it may require authentication or direct download).';
-      } else {
-        lastError = `HTTP ${res.status} ${res.statusText || ''}`.trim();
-      }
-    } catch (err: any) {
-      lastError = err?.message || String(err);
-    }
-
-    // 2. Extension Service Worker fetch proxy fallback (bypasses CORS via host_permissions)
-    const chromeApi = typeof chrome !== 'undefined' ? chrome : undefined;
-    if (chromeApi?.runtime?.sendMessage) {
-      try {
-        const bgResult: any = await new Promise((resolve) => {
-          chromeApi.runtime.sendMessage(
-            { type: 'FETCH_PDF_BYTES', url: resolvedUrl },
-            (resp: any) => {
-              if (chromeApi.runtime?.lastError) {
-                resolve({ ok: false, error: chromeApi.runtime.lastError.message });
-              } else {
-                resolve(resp);
-              }
-            }
-          );
-        });
-        if (bgResult?.ok && typeof bgResult.base64 === 'string') {
-          const decoded = base64ToUint8Array(bgResult.base64);
-          const normalized = normalizePdfBytes(decoded);
-          if (normalized) return normalized;
-          lastError = isFa
-            ? 'سرور به جای PDF یک صفحه وب برگرداند (احتمالاً نیاز به ورود به حساب کاربری دارد).'
-            : 'The server returned a web page instead of a PDF (login or direct download may be required).';
-        } else if (bgResult?.error) {
-          lastError = bgResult.error;
-        }
-      } catch (err: any) {
-        lastError = err?.message || lastError;
-      }
-    }
-
-    if (/^file:\/\//i.test(resolvedUrl)) {
-      throw new Error(
-        isFa
-          ? 'برای باز کردن فایل‌های محلی، گزینه «Allow access to file URLs» را در تنظیمات افزونه فعال کنید.'
-          : 'Enable "Allow access to file URLs" in extension settings to open local file:// PDFs.'
-      );
-    }
-
-    throw new Error(
-      lastError ||
-        (isFa
-          ? 'امکان دریافت فایل پی‌دی‌اف از این آدرس وجود نداشت.'
-          : 'Could not fetch PDF from this URL.')
-    );
-  }
-
-  private async checkUrlParams() {
-    const params = new URLSearchParams(window.location.search);
-    const docId = params.get('docId');
-    const pdfUrl = params.get('pdfUrl');
-    const showShortcuts = params.get('showShortcuts');
-
-    if (showShortcuts) {
-      store.setShortcutsModalOpen(true);
-    }
-
-    // 1. Explicit docId in URL query takes top priority
-    if (docId) {
-      const availability = await inspectDocumentSessionAvailability(docId);
-      if (availability.nativeFilePath || (availability.headerBytes && this.hasValidPdfHeader(availability.headerBytes))) {
-        await this.openRecentById(docId);
-        return;
-      }
-    }
-
-    // 2. Explicit pdfUrl from browser extension / webpage takes priority over stale sessionStorage!
-    if (pdfUrl) {
-      const resolvedUrl = this.resolveWebPdfUrl(pdfUrl);
-      const filename = this.extractCleanPdfFilename(resolvedUrl);
-      try {
-        const isFa = store.appSettings.language === 'fa';
-        this.showPdfLoading(
-          filename,
-          isFa ? 'در حال دریافت فایل پی‌دی‌اف از صفحه وب…' : 'Fetching PDF from webpage…',
-          15,
-          '1 / 3'
-        );
-        showToast(isFa ? `در حال دریافت ${bidiIsolate(filename)}…` : `Fetching ${bidiIsolate(filename)}…`, 'progress');
-        const bytes = await this.fetchWebPdfBytes(resolvedUrl);
-        const loadedId = await this.loadPDF(filename, bytes);
-        if (loadedId) return;
-      } catch (err: any) {
-        this.hidePdfLoading();
-        showToast(
-          tr(`Failed to load PDF from URL: ${err.message}`, `باز کردن PDF از لینک ناموفق بود: ${err.message}`),
-          'error'
-        );
-      }
-    }
-
-    // 3. Fallback: restore active session tab from sessionStorage if valid
+  private async restoreActiveSession() {
     let savedSessionId: string | null = null;
     try {
       if (typeof window !== 'undefined' && window.sessionStorage) {

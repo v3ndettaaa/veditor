@@ -9,8 +9,6 @@
 
 <p align="center">
   <a href="https://github.com/v3ndettaaa/veditor/releases/latest"><img src="docs/readme/desktop.svg" alt="Get veditor for Linux, Windows or macOS" width="194"></a>
-  <a href="https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor-chrome.zip"><img src="docs/readme/chromium.svg" alt="Download the Chrome, Edge and Brave extension ZIP" width="194"></a>
-  <a href="https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor-firefox.zip"><img src="docs/readme/firefox.svg" alt="Download the Firefox extension ZIP" width="194"></a>
 </p>
 
 <p align="center">
@@ -54,24 +52,6 @@ sudo apt install ./veditor-electron-*-linux-*.deb
 
 </details>
 
-<details>
-<summary><strong>Chrome, Edge and Brave</strong></summary>
-
-1. Download and extract [veditor-chrome.zip](https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor-chrome.zip).
-2. Open `chrome://extensions`, `edge://extensions` or `brave://extensions` and enable **Developer mode**.
-3. Click **Load unpacked** and select the folder containing `manifest.json`. Keep that folder in place while the extension is installed.
-
-</details>
-
-<details>
-<summary><strong>Firefox · temporary installation</strong></summary>
-
-1. Download and extract [veditor-firefox.zip](https://github.com/v3ndettaaa/veditor/releases/latest/download/veditor-firefox.zip).
-2. Open `about:debugging#/runtime/this-firefox` and click **Load Temporary Add-on**.
-3. Select the extracted `manifest.json`. Firefox removes temporary extensions when you restart the browser.
-
-</details>
-
 ## Workspace
 
 ### Write and highlight
@@ -92,7 +72,7 @@ Open **Markup library** at the end of the toolbar to place a study label, marker
 
 Select one or more annotations on a page and choose **Add to markup library** from the context menu. Give the selection a name and an optional category. Under **My markups**, search by name or category and use the pencil button to rename, recategorize or delete a saved item.
 
-Each placement creates independent, editable annotations that you can undo together. Oversized selections shrink to fit the destination page. Your library is stored locally in the current app or browser profile. Clearing that profile’s site data removes the library. Links to pages within the original PDF and externally hosted images cannot be saved as reusable items.
+Each placement creates independent, editable annotations that you can undo together. Oversized selections shrink to fit the destination page. Your library is stored locally in the current app profile. Clearing that profile’s site data removes the library. Links to pages within the original PDF and externally hosted images cannot be saved as reusable items.
 
 ### Build a notebook
 
@@ -169,7 +149,7 @@ npm run test:e2e
 ```
 
 <details>
-<summary><strong>Build desktop apps and browser extensions</strong></summary>
+<summary><strong>Build desktop apps</strong></summary>
 
 **Linux · Electron**
 
@@ -188,14 +168,7 @@ Install Rust stable and the [Tauri platform prerequisites](https://v2.tauri.app/
 npm run build:app
 ```
 
-**Browser extensions**
-
-```bash
-npm run build
-python3 scripts/package-extensions.py
-```
-
-The archives appear in `dist/`. See the [release workflow](.github/workflows/release.yml) for platform-specific packaging steps.
+See the [release workflow](.github/workflows/release.yml) for platform-specific packaging steps.
 
 </details>
 

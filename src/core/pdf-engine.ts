@@ -9,7 +9,6 @@ import { indexPdfForDisplay } from '../io/pdf-incremental';
 import { removeFormulaStreams } from './pdf-formula';
 import { importNativeAnnotations, stripImportedNativeAnnotations } from './native-annotations';
 import { Annotation, PageInfo, PDFBookmarkItem, PDFLinkItem, PenAnnotation, HighlighterAnnotation, StrokePoint, UserBookmarkItem } from './types';
-import { extensionApi } from '../utils/browser-compat';
 import { pdfResourceOptions, resolveAssetUrl } from './pdf-assets';
 import { isElectron } from './platform';
 import { store } from './store';
@@ -393,14 +392,6 @@ function blitPdfBitmap(
 }
 
 function resolveWorkerSrc(): string {
-  try {
-    const extUrl = extensionApi.runtime.getURL('pdf.worker.min.mjs');
-    if (extUrl && /^(chrome-extension|moz-extension|safari-web-extension):/i.test(extUrl)) {
-      return extUrl;
-    }
-  } catch (_) {
-    // ignore
-  }
   if (pdfWorkerAssetUrl) {
     if (typeof window !== 'undefined' && window.location?.href) {
       try {

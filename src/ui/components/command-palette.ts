@@ -109,7 +109,7 @@ export class CommandPaletteComponent {
         category: catView,
         shortcut: 'F11',
         action: () => {
-          toggleFullscreen().catch(() => showToast(tr('Fullscreen is unavailable in this browser context', 'حالت تمام‌صفحه در این مرورگر در دسترس نیست'), 'error'));
+          toggleFullscreen().catch(() => showToast(tr('Fullscreen is unavailable in this window', 'حالت تمام‌صفحه در این پنجره در دسترس نیست'), 'error'));
         }
       },
 

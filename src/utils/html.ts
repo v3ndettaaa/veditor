@@ -5,7 +5,7 @@
  * Document names, folder names, bookmark titles and extracted page text all
  * originate from files the user opens, so they must be escaped before they are
  * embedded - both to render names like "a<b>.pdf" correctly and to keep file
- * content from injecting markup into a privileged extension page.
+ * content from injecting markup into the editor.
  */
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')

@@ -1,11 +1,4 @@
-/**
- * Resolves the running build's version at runtime instead of a string
- * hand-copied into the UI (which drifts the moment `package.json` bumps).
- * Desktop reads it from the Tauri app metadata (`tauri.conf.json`), the
- * extension reads it from its own installed manifest, and everything else
- * (dev server, tests) falls back to the build-time constant Vite injects
- * from `package.json`.
- */
+// Prefer the native version and use Vite metadata in development and tests.
 import { getElectronBridge, isDesktop } from './platform';
 
 declare const __APP_VERSION__: string;
@@ -39,17 +32,6 @@ export async function getAppVersion(): Promise<string> {
     } catch (e) {
       console.warn('Could not read desktop app version:', e);
     }
-  }
-
-  try {
-    const api: any = (globalThis as any).chrome ?? (globalThis as any).browser;
-    const manifestVersion = api?.runtime?.getManifest?.().version;
-    if (manifestVersion) {
-      cached = String(manifestVersion);
-      return cached;
-    }
-  } catch (e) {
-    // Not running as an extension; fall through.
   }
 
   cached = buildTimeFallback();

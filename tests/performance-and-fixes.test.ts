@@ -22,14 +22,9 @@ import {
   hitTestStickyNoteEmbeddedItem
 } from '../src/annotations/tools/sticky-note';
 import {
-  resolveWebPdfUrl,
-  extractCleanPdfFilename,
-  isLikelyWebPdfUrl,
   findPdfHeaderOffset,
   normalizePdfBytes,
-  uint8ArrayToBase64,
-  base64ToUint8Array
-} from '../src/utils/pdf-url';
+} from '../src/utils/pdf-header';
 import {
   computePlaceholderShellRange,
   computeOnScreenLeadMargin,
@@ -320,27 +315,8 @@ describe('Fix 4: Incremental Ink Hashing & Fast Save', () => {
   });
 });
 
-describe('Fix 5: Direct Web PDF Opening & Extension Permissions', () => {
-  it('unwraps nested browser PDF viewer URLs, query parameters, and hashes', () => {
-    expect(
-      resolveWebPdfUrl('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html?src=https%3A%2F%2Fexample.com%2Fpaper.pdf')
-    ).toBe('https://example.com/paper.pdf');
-
-    expect(
-      resolveWebPdfUrl('https://docs.google.com/viewer?url=https%3A%2F%2Farxiv.org%2Fpdf%2F2401.12345')
-    ).toBe('https://arxiv.org/pdf/2401.12345');
-
-    expect(
-      resolveWebPdfUrl('https://viewer.example.org/web/viewer.html#file=https%3A%2F%2Ffiles.example.org%2Fdoc.pdf')
-    ).toBe('https://files.example.org/doc.pdf');
-
-    expect(extractCleanPdfFilename('https://arxiv.org/pdf/2401.12345?download=1')).toBe('2401.12345.pdf');
-    expect(isLikelyWebPdfUrl('https://arxiv.org/pdf/2401.12345')).toBe(true);
-    expect(isLikelyWebPdfUrl('https://example.com/report.PDF?token=xyz')).toBe(true);
-    expect(isLikelyWebPdfUrl('https://example.com/article.html')).toBe(false);
-  });
-
-  it('normalizes PDF buffers with leading BOM/whitespace and round-trips base64 cleanly', () => {
+describe('PDF header validation', () => {
+  it('normalizes PDF buffers with leading BOM/whitespace', () => {
     const raw = new Uint8Array([0xef, 0xbb, 0xbf, 0x20, 0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
     expect(findPdfHeaderOffset(raw)).toBe(4);
     const normalized = normalizePdfBytes(raw);
@@ -350,18 +326,6 @@ describe('Fix 5: Direct Web PDF Opening & Extension Permissions', () => {
 
     const html = new TextEncoder().encode('<!DOCTYPE html><html><body>Login required</body></html>');
     expect(normalizePdfBytes(html)).toBeNull();
-
-    const encoded = uint8ArrayToBase64(normalized!);
-    const decoded = base64ToUint8Array(encoded);
-    expect(Array.from(decoded)).toEqual(Array.from(normalized!));
-  });
-
-  it('declares host_permissions in both Chrome and Firefox manifests for cross-origin PDF fetching', () => {
-    const chromeManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'manifest.chrome.json'), 'utf8'));
-    const firefoxManifest = JSON.parse(readFileSync(resolve(process.cwd(), 'manifest.firefox.json'), 'utf8'));
-    expect(chromeManifest.host_permissions).toContain('<all_urls>');
-    expect(firefoxManifest.host_permissions).toContain('<all_urls>');
-    expect(firefoxManifest.background?.type).toBe('module');
   });
 });
 

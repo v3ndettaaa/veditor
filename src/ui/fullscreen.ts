@@ -1,8 +1,7 @@
 /**
  * Cross-platform Fullscreen controller.
  * Unifies standard browser Fullscreen API and Tauri v2 native window fullscreen
- * so fullscreen toggles and auto-hide header work identically in Web, Extension,
- * and Desktop AppImage builds.
+ * so fullscreen toggles and auto-hide header work identically in both desktop shells.
  */
 
 import { getElectronBridge, isDesktop } from '../core/platform';

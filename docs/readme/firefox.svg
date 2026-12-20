@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="194" height="60" viewBox="0 -4 194 60">
-  <title>Firefox</title>
-  <rect width="194" height="52" rx="14" fill="#ffe7c6"/>
-  <g fill="none" stroke="#662b13" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-    <path transform="translate(15 14)" d="M20 11a9 9 0 1 1-16-4l1 4q1-4 5-5l-1 4q-3 5 2 6t5-4q0-2-4-3-1-4 3-7 0 3 3 5t2 4Z"/>
-    <path d="M169 18v13m-6-6 6 6 6-6m-12 11h12"/>
-  </g>
-  <text x="49" y="32" fill="#662b13" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="bold">Firefox</text>
-</svg>

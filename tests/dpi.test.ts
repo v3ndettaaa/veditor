@@ -84,7 +84,7 @@ describe('Render DPI helpers', () => {
     expect(chunk1440pDpr).toBeGreaterThanOrEqual(1.5);
   });
 
-  it('produces identical adaptive canvas DPR across Linux, Desktop, and Web Extension', () => {
+  it('produces identical adaptive canvas DPR across desktop and browser environments', () => {
     vi.stubGlobal('window', { devicePixelRatio: 1.5 });
     vi.stubGlobal('document', { documentElement: { classList: { contains: () => false } } });
     const webDpr = resolveAdaptiveCanvasDpr(1600, 1000, 200);

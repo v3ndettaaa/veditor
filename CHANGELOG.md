@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### English
+
+- veditor now ships only for desktop. Chrome and Firefox users should export their annotated PDFs before uninstalling the add-on. Local notebooks do not transfer automatically.
+
+### فارسی
+
+- از این پس فقط نسخه‌های دسکتاپ veditor منتشر می‌شوند. اگر از افزونهٔ کروم یا فایرفاکس استفاده می‌کنید، پیش از حذف آن از دفترچه‌ها و PDFهای حاشیه‌نویسی‌شده خروجی بگیرید. دفترچه‌های محلی به‌طور خودکار منتقل نمی‌شوند.
+
 ## [10.3.1]
 
 ### English

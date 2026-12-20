@@ -18,18 +18,8 @@ const decoderDir = resolve(rootDir, 'node_modules/pdfjs-dist/wasm');
 
 process.env.CI = 'true';
 
-export default defineConfig(({ mode, command }) => {
-  const isDesktop = mode === 'desktop';
-  const isFirefox = mode === 'firefox';
-  const outDir = isDesktop ? 'dist/desktop' : (isFirefox ? 'dist/firefox' : 'dist/chrome');
-
-  const input: Record<string, string> = isDesktop
-    ? { main: resolve(rootDir, 'index.html') }
-    : {
-        main: resolve(rootDir, 'index.html'),
-        popup: resolve(rootDir, 'popup.html'),
-        'service-worker': resolve(rootDir, 'src/background/service-worker.ts')
-      };
+export default defineConfig(({ command }) => {
+  const outDir = 'dist/desktop';
 
   return {
     base: './',
@@ -46,15 +36,9 @@ export default defineConfig(({ mode, command }) => {
       emptyOutDir: true,
       target: 'esnext',
       rollupOptions: {
-        input,
-        external: isDesktop ? [] : [/^@tauri-apps\/.*/],
+        input: { main: resolve(rootDir, 'index.html') },
         output: {
-          entryFileNames: (chunkInfo) => {
-            if (chunkInfo.name === 'service-worker') {
-              return 'service-worker.js';
-            }
-            return 'assets/[name]-[hash].js';
-          },
+          entryFileNames: 'assets/[name]-[hash].js',
           chunkFileNames: 'assets/[name]-[hash].js',
           assetFileNames: 'assets/[name]-[hash].[ext]'
         }
@@ -67,7 +51,7 @@ export default defineConfig(({ mode, command }) => {
     },
     plugins: [
       {
-        name: 'copy-extension-manifest-and-assets',
+        name: 'desktop-pdf-assets',
         buildStart() {
           // Keep public/pdf.worker.min.mjs synchronized with installed pdfjs-dist version
           const distWorker = resolve(rootDir, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs');
@@ -112,21 +96,12 @@ export default defineConfig(({ mode, command }) => {
           });
         },
         closeBundle() {
-          // Only copy extension build artifacts during actual production builds,
+          // Only copy desktop resources during actual production builds,
           // never during dev dependency pre-bundling or Vitest runs.
           if (command !== 'build' || process.env.VITEST) return;
 
           const outDirPath = resolve(rootDir, outDir);
           fs.mkdirSync(outDirPath, { recursive: true });
-
-          // Copy appropriate manifest if building an extension
-          if (!isDesktop) {
-            const manifestSource = isFirefox ? 'manifest.firefox.json' : 'manifest.chrome.json';
-            if (fs.existsSync(manifestSource)) {
-              fs.copyFileSync(manifestSource, resolve(outDirPath, 'manifest.json'));
-              console.log(`Copied ${manifestSource} -> ${outDir}/manifest.json`);
-            }
-          }
 
           // Ensure icons directory is copied
           const iconsSrc = resolve(rootDir, 'public/icons');
@@ -155,8 +130,7 @@ export default defineConfig(({ mode, command }) => {
           }
 
           // Copy PDF.js cMaps + standard fonts for 100% offline rendering.
-          // Without these, CJK / standard-font PDFs hit the network (or stall
-          // under extension CSP) on the critical load path.
+          // Keep CJK and standard-font PDFs independent of the network.
           const copyDirRecursive = (src: string, dest: string) => {
             if (!fs.existsSync(src)) return;
             fs.mkdirSync(dest, { recursive: true });

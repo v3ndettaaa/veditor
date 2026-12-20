@@ -245,38 +245,3 @@ jobs:
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: '-- --locked'
-
-  package-extensions:
-    needs: prepare-release
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' }}
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Package browser extensions
-        run: npm run package
-
-      - name: Upload extension zips to GitHub Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ needs.prepare-release.outputs.tag }}"
-          echo "Uploading extension archives to release $TAG with --clobber..."
-          gh release upload "$TAG" dist/veditor-chrome.zip dist/veditor-firefox.zip --clobber
-
-
-
-
