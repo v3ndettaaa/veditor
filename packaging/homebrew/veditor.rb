@@ -1,7 +1,7 @@
 cask "veditor" do
   arch arm: "aarch64", intel: "x64"
 
-  version "10.3.0"
+  version "10.3.1"
   sha256 :no_check
 
   url "https://github.com/v3ndettaaa/veditor/releases/download/v#{version}/veditor_#{version}_#{arch}.dmg"

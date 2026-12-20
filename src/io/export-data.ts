@@ -12,7 +12,7 @@ export class DataExporter {
     if (!doc) throw new Error('No active document');
 
     const payload = {
-      version: '10.3.0',
+      version: '10.3.1',
       generator: 'veditor',
       documentName: doc.name,
       pageCount: doc.pageCount,

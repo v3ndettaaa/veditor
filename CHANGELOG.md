@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [10.3.1]
+
 ### English
 
 - A Windows x64 Electron test build is available as a ZIP for side-by-side testing with the standard Windows app.
