@@ -1,0 +1,54 @@
+name: Windows Electron test build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - name: Require the existing release for this version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          test "$version" = "$(node -p "require('./electron/package.json').version")"
+          gh release view "v$version" --json tagName
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "ZIP=veditor-electron-$version-windows-x64-test-${GITHUB_SHA:0:7}.zip" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm --prefix electron ci
+      - run: npm run build:desktop
+      - name: Package Windows x64 without publishing
+        working-directory: electron
+        run: |
+          New-Item -ItemType Directory -Force build/icons
+          Copy-Item ../src-tauri/icons/128x128@2x.png build/icons/256x256.png
+          npm exec -- electron-builder --config electron-builder.yml --win --dir --x64 --publish never
+      - name: Launch the packaged editor and open a PDF
+        run: node scripts/smoke-electron-windows.mjs
+      - name: Attach ZIP and checksum without replacing assets or creating tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist/electron
+          mv win-unpacked veditor-electron-test
+          7z a -tzip "$ZIP" veditor-electron-test
+          7z t "$ZIP"
+          sha256sum "$ZIP" > "$ZIP.sha256"
+          gh release upload "$TAG" "$ZIP" "$ZIP.sha256"

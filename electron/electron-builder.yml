@@ -67,3 +67,6 @@ appImage:
 
 deb:
   artifactName: veditor-electron-${version}-linux-${arch}.${ext}
+
+win:
+  icon: ../src-tauri/icons/icon.ico
