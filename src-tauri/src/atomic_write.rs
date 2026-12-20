@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const HASH_BUFFER_BYTES: usize = 1024 * 1024;
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -39,9 +39,28 @@ pub fn hash_file_sha256(path: &Path) -> io::Result<String> {
 // Public API result & error types
 // ---------------------------------------------------------------------------
 
+/// Only diagnostic builds collect timings. Keep document identifiers and
+/// contents out of the report, and never perform extra file I/O for it.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteTimings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seed_ms: Option<f64>,
+    write_and_hash_ms: f64,
+    sync_ms: f64,
+    backup_and_verify_ms: Option<f64>,
+    publish_ms: f64,
+}
+
+fn elapsed_ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AtomicWriteResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timings: Option<WriteTimings>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
@@ -54,8 +73,9 @@ pub struct AtomicWriteResult {
 }
 
 impl AtomicWriteResult {
-    pub fn success(revision: String) -> Self {
+    pub fn success(revision: String, timings: Option<WriteTimings>) -> Self {
         Self {
+            timings,
             ok: true,
             revision: Some(revision),
             conflict: None,
@@ -73,6 +93,7 @@ impl AtomicWriteResult {
             _ => None,
         };
         Self {
+            timings: None,
             ok: false,
             revision: None,
             conflict: if conflict { Some(true) } else { None },
@@ -85,6 +106,10 @@ impl AtomicWriteResult {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AtomicWriteBeginResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write_id: Option<String>,
@@ -98,6 +123,8 @@ impl AtomicWriteBeginResult {
     pub fn success(write_id: String) -> Self {
         Self {
             ok: true,
+            code: None,
+            revision: None,
             write_id: Some(write_id),
             conflict: None,
             error: None,
@@ -108,6 +135,15 @@ impl AtomicWriteBeginResult {
         let conflict = matches!(err, AtomicWriteError::Conflict(_));
         Self {
             ok: false,
+            code: match &err {
+                AtomicWriteError::SourceChanged => Some("SOURCE_CHANGED"),
+                AtomicWriteError::Conflict(_) => Some("CONFLICT"),
+                AtomicWriteError::DiskFull(_) => Some("ENOSPC"),
+                AtomicWriteError::Locked(_) | AtomicWriteError::ConcurrentWrite(_) => Some("EBUSY"),
+                AtomicWriteError::ReadOnly(_) => Some("EROFS"),
+                _ => None,
+            },
+            revision: None,
             write_id: None,
             conflict: if conflict { Some(true) } else { None },
             error: Some(err.to_string()),
@@ -117,6 +153,7 @@ impl AtomicWriteBeginResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtomicWriteError {
+    SourceChanged,
     Conflict(String),
     ReadOnly(String),
     #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -135,6 +172,7 @@ pub enum AtomicWriteError {
 impl std::fmt::Display for AtomicWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::SourceChanged => f.write_str("Source PDF changed since opening"),
             Self::Conflict(m)
             | Self::ReadOnly(m)
             | Self::Locked(m)
@@ -1755,7 +1793,16 @@ fn backup_and_verify_original(
 // Streaming session manager (managed Tauri state)
 // ---------------------------------------------------------------------------
 
+/// Only Save As accepts a separate source. Its destination snapshot is mandatory.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum IncrementalTarget {
+    Original,
+    Copy { source_path: PathBuf, destination_state: DestinationState },
+}
+
 struct StagedWriteSession {
+    timings: Option<WriteTimings>,
     target: PathBuf,
     temp_path: PathBuf,
     file: Option<File>,
@@ -1771,6 +1818,52 @@ struct StagedWriteSession {
 }
 
 impl StagedWriteSession {
+    // The session is private until the complete base has been verified. Hash the
+    // exact bytes copied to the temporary file, retaining the state for the delta.
+    fn seed(&mut self, size: u64, revision: &str) -> Result<(), AtomicWriteError> {
+        let start = self.timings.as_ref().map(|_| Instant::now());
+        let source = self.disallow_same_file_as.as_ref().unwrap_or(&self.target);
+        let changed = || {
+            if self.disallow_same_file_as.is_some() {
+                AtomicWriteError::SourceChanged
+            } else {
+                AtomicWriteError::Conflict("Original PDF changed since opening".into())
+            }
+        };
+        let source_error = |err: io::Error| match err.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof => changed(),
+            _ => classify_io_error(&err, "Failed to read the base PDF"),
+        };
+        let meta = fs::metadata(source).map_err(source_error)?;
+        if !meta.is_file() || meta.len() != size {
+            return Err(changed());
+        }
+        let mut input = File::open(source).map_err(source_error)?;
+        let output = self
+            .file
+            .as_mut()
+            .ok_or_else(|| AtomicWriteError::Io("Write handle already closed".into()))?;
+        let mut buf = vec![0; HASH_BUFFER_BYTES];
+        while self.written_bytes < size {
+            let n = (size - self.written_bytes).min(buf.len() as u64) as usize;
+            input.read_exact(&mut buf[..n]).map_err(source_error)?;
+            output
+                .write_all(&buf[..n])
+                .map_err(|e| classify_io_error(&e, "Failed to stage base PDF"))?;
+            self.hasher.update(&buf[..n]);
+            self.written_bytes += n as u64;
+        }
+        if input.metadata().map_err(source_error)?.len() != size
+            || !sha256_finalize_hex(self.hasher.clone()).eq_ignore_ascii_case(revision)
+        {
+            return Err(changed());
+        }
+        if let (Some(timings), Some(start)) = (&mut self.timings, start) {
+            timings.seed_ms = Some(elapsed_ms(start));
+        }
+        Ok(())
+    }
+
     fn cleanup_temp(&mut self) {
         let _ = self.file.take();
         let _ = fs::remove_file(&self.temp_path);
@@ -1850,6 +1943,76 @@ impl AtomicWriteManager {
         disallow_same_file_as: Option<&Path>,
         destination_state: Option<&DestinationState>,
     ) -> Result<String, AtomicWriteError> {
+        let session = self.stage(
+            path,
+            expected_revision,
+            expected_size,
+            disallow_same_file_as,
+            destination_state,
+        )?;
+        self.register(session)
+    }
+
+    pub fn begin_incremental(
+        &self,
+        path: &Path,
+        target: IncrementalTarget,
+        source_revision: String,
+        base_size: u64,
+        delta_size: u64,
+    ) -> Result<AtomicWriteBeginResult, AtomicWriteError> {
+        if base_size == 0
+            || source_revision.len() != 64
+            || !source_revision.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(AtomicWriteError::InvalidPayload("Invalid base PDF revision or size".into()));
+        }
+        let total = base_size
+            .checked_add(delta_size)
+            .ok_or_else(|| AtomicWriteError::InvalidPayload("Incremental PDF size overflow".into()))?;
+        let mut session = match target {
+            IncrementalTarget::Original if delta_size == 0 => {
+                // Even a no-op Save must detect a missing or externally modified PDF.
+                let locked =
+                    resolve_and_lock_target(&self.active_targets, path, Some(&source_revision), None)?;
+                let initial = locked
+                    .initial_snapshot
+                    .as_ref()
+                    .filter(|s| s.len == base_size)
+                    .ok_or_else(|| AtomicWriteError::Conflict("Base PDF size changed".into()))?;
+                verify_target_unchanged(&locked.target, initial, Some(&source_revision), true)?;
+                verify_target_unchanged(&locked.target, initial, None, false)?;
+                return Ok(AtomicWriteBeginResult {
+                    ok: true,
+                    revision: Some(source_revision),
+                    code: None,
+                    write_id: None,
+                    conflict: None,
+                    error: None,
+                });
+            }
+            IncrementalTarget::Original => {
+                self.stage(path, Some(source_revision.clone()), total, None, None)?
+            }
+            IncrementalTarget::Copy { source_path, destination_state } => {
+                if source_path.as_os_str().is_empty() {
+                    return Err(AtomicWriteError::InvalidPayload("Empty source PDF path".into()));
+                }
+                self.stage(path, None, total, Some(&source_path), Some(&destination_state))?
+            }
+        };
+        session.seed(base_size, &source_revision)?;
+        self.register(session).map(AtomicWriteBeginResult::success)
+    }
+
+    fn stage(
+        &self,
+        path: &Path,
+        expected_revision: Option<String>,
+        expected_size: u64,
+        disallow_same_file_as: Option<&Path>,
+        destination_state: Option<&DestinationState>,
+    ) -> Result<StagedWriteSession, AtomicWriteError> {
         if expected_size == 0 {
             return Err(AtomicWriteError::InvalidPayload(
                 "Refusing to write an empty PDF (0 bytes)".to_string(),
@@ -1878,9 +2041,9 @@ impl AtomicWriteManager {
         }
         let temp_path = target_parent(&resolved.target).join(format!("{}.tmp", unique_token(".veditor")));
         let file = open_temp_file(&temp_path)?;
-        let write_id = unique_token("w");
-
-        let session = StagedWriteSession {
+        Ok(StagedWriteSession {
+            timings: (option_env!("VITE_TAURI_SAVE_PROFILE") == Some("1"))
+                .then(WriteTimings::default),
             target: resolved.target,
             temp_path,
             file: Some(file),
@@ -1893,8 +2056,11 @@ impl AtomicWriteManager {
             disallow_same_file_as: disallow_same_file_as.map(Path::to_path_buf),
             existing: resolved.existing,
             _guard: resolved._guard,
-        };
+        })
+    }
 
+    fn register(&self, session: StagedWriteSession) -> Result<String, AtomicWriteError> {
+        let write_id = unique_token("w");
         let mut sessions = self
             .sessions
             .lock()
@@ -1935,6 +2101,7 @@ impl AtomicWriteManager {
                 return Err(err);
             }
 
+            let start = session.timings.as_ref().map(|_| Instant::now());
             let write_res = session
                 .file
                 .as_mut()
@@ -1949,6 +2116,9 @@ impl AtomicWriteManager {
             }
             session.written_bytes = next_written;
             session.hasher.update(chunk);
+            if let (Some(timings), Some(start)) = (&mut session.timings, start) {
+                timings.write_and_hash_ms += elapsed_ms(start);
+            }
         }
 
         let mut sessions = self
@@ -1960,6 +2130,13 @@ impl AtomicWriteManager {
     }
 
     pub fn commit(&self, write_id: &str) -> Result<String, AtomicWriteError> {
+        self.commit_with_timings(write_id).map(|(revision, _)| revision)
+    }
+
+    pub fn commit_with_timings(
+        &self,
+        write_id: &str,
+    ) -> Result<(String, Option<WriteTimings>), AtomicWriteError> {
         let mut session = {
             let mut sessions = self
                 .sessions
@@ -1993,8 +2170,12 @@ impl AtomicWriteManager {
                 preserve_unix_security_and_metadata(&session.target, &file)?;
             }
 
+            let sync_start = session.timings.as_ref().map(|_| Instant::now());
             file.sync_all()
                 .map_err(|e| classify_io_error(&e, "Failed to sync temporary PDF to disk"))?;
+            if let (Some(timings), Some(start)) = (&mut session.timings, sync_start) {
+                timings.sync_ms = elapsed_ms(start);
+            }
             let disk_len = file
                 .metadata()
                 .map_err(|e| classify_io_error(&e, "Failed to verify staged PDF size"))?
@@ -2015,6 +2196,7 @@ impl AtomicWriteManager {
                 }
             }
 
+            let mut publish_start = session.timings.as_ref().map(|_| Instant::now());
             if session.existing {
                 let initial_snapshot = session.initial_snapshot.ok_or_else(|| {
                     AtomicWriteError::Conflict("Missing initial destination snapshot".to_string())
@@ -2030,6 +2212,11 @@ impl AtomicWriteManager {
                     #[cfg(test)]
                     self.hooks.as_ref(),
                 )?;
+
+                if let (Some(timings), Some(start)) = (&mut session.timings, publish_start) {
+                    timings.backup_and_verify_ms = Some(elapsed_ms(start));
+                    publish_start = Some(Instant::now());
+                }
 
                 #[cfg(test)]
                 run_hook_before_commit_rename(
@@ -2056,13 +2243,16 @@ impl AtomicWriteManager {
             }
 
             session.committed = true;
+            if let (Some(timings), Some(start)) = (&mut session.timings, publish_start) {
+                timings.publish_ms = elapsed_ms(start);
+            }
             Ok(sha256_finalize_hex(session.hasher.clone()))
         })();
 
         if result.is_err() {
             session.cleanup_temp();
         }
-        result
+        result.map(|revision| (revision, session.timings.take()))
     }
 
     pub fn write_bytes(
@@ -2163,6 +2353,226 @@ mod tests {
         assert_eq!(fs::read(&file_path).unwrap(), bytes);
         assert!(list_tmp_files(&dir).is_empty());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn copy_target(source: &Path, dest: &Path) -> IncrementalTarget {
+        serde_json::from_value(serde_json::json!({
+            "kind": "copy",
+            "sourcePath": source,
+            "destinationState": capture_destination_state(dest).unwrap(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn incremental_saves_chain_revisions_and_keep_independent_backups() {
+        let dir = make_temp_dir("incremental");
+        let file = dir.join("متن.pdf");
+        let backup = dir.join(".متن.pdf.veditor.bak");
+        let manager = AtomicWriteManager::new();
+        let mut bytes = make_synthetic_pdf(b'0', HASH_BUFFER_BYTES + 15);
+        fs::write(&file, &bytes).unwrap();
+        for update in [b"\nfirst".as_slice(), b"\nsecond"] {
+            let begin = manager
+                .begin_incremental(
+                    &file,
+                    IncrementalTarget::Original,
+                    sha256_hex(&bytes),
+                    bytes.len() as u64,
+                    update.len() as u64,
+                )
+                .unwrap();
+            let id = begin.write_id.unwrap();
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            for part in update.chunks(2) {
+                manager.write_chunk(&id, part).unwrap();
+            }
+            let (revision, timings) = manager.commit_with_timings(&id).unwrap();
+            if let Some(t) = timings {
+                assert!(t.seed_ms.unwrap() >= 0.0);
+            }
+            assert_eq!(fs::read(&backup).unwrap(), bytes);
+            bytes.extend_from_slice(update);
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            assert_eq!(revision, sha256_hex(&bytes));
+        }
+        let previous = fs::read(&backup).unwrap();
+        let no_op = manager
+            .begin_incremental(
+                &file,
+                IncrementalTarget::Original,
+                sha256_hex(&bytes),
+                bytes.len() as u64,
+                0,
+            )
+            .unwrap();
+        assert_eq!(no_op.revision, Some(sha256_hex(&bytes)));
+        assert!(no_op.write_id.is_none());
+        assert_eq!(fs::read(&backup).unwrap(), previous);
+        assert!(list_tmp_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn incremental_copy_checks_source_and_destination_independently() {
+        let dir = make_temp_dir("incremental-copy");
+        let src = dir.join("src.pdf");
+        let dst = dir.join("copy.pdf");
+        let backup = dir.join(".copy.pdf.veditor.bak");
+        let original = b"%PDF-1.7\noriginal";
+        fs::write(&src, original).unwrap();
+        let manager = AtomicWriteManager::new();
+        let begin = |target, delta| {
+            manager.begin_incremental(&dst, target, sha256_hex(original), original.len() as u64, delta)
+        };
+        let id = begin(copy_target(&src, &dst), 0).unwrap().write_id.unwrap();
+        assert_eq!(manager.commit(&id).unwrap(), sha256_hex(original));
+        assert_eq!(fs::read(&dst).unwrap(), original);
+        assert!(!backup.exists());
+
+        fs::write(&dst, b"prior").unwrap();
+        let id = begin(copy_target(&src, &dst), 3).unwrap().write_id.unwrap();
+        manager.write_chunk(&id, b"new").unwrap();
+        let expected = [original.as_slice(), b"new"].concat();
+        assert_eq!(manager.commit(&id).unwrap(), sha256_hex(&expected));
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        assert_eq!(fs::read(&dst).unwrap(), expected);
+        assert_eq!(fs::read(&src).unwrap(), original);
+
+        let selected = copy_target(&src, &dst);
+        fs::write(&dst, b"external edit").unwrap();
+        assert!(matches!(begin(selected, 1), Err(AtomicWriteError::Conflict(_))));
+        let id = begin(copy_target(&src, &dst), 1).unwrap().write_id.unwrap();
+        fs::write(&dst, b"another edit").unwrap();
+        manager.write_chunk(&id, b"x").unwrap();
+        assert!(matches!(manager.commit(&id), Err(AtomicWriteError::Conflict(_))));
+        assert_eq!(fs::read(&dst).unwrap(), b"another edit");
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        assert!(list_tmp_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_a_stale_copy_source_allows_export_from_memory() {
+        let dir = make_temp_dir("stale-base");
+        let src = dir.join("src.pdf");
+        let dst = dir.join("dst.pdf");
+        let manager = AtomicWriteManager::new();
+        fs::write(&src, b"changed").unwrap();
+        let rev = sha256_hex(b"initial");
+        for delta in [0, 7] {
+            let err = manager
+                .begin_incremental(&src, IncrementalTarget::Original, rev.clone(), 7, delta)
+                .unwrap_err();
+            assert!(matches!(err, AtomicWriteError::Conflict(_)));
+        }
+        for content in [Some("changed"), Some("short"), None] {
+            if let Some(data) = content {
+                fs::write(&src, data).unwrap();
+            } else {
+                fs::remove_file(&src).unwrap();
+            }
+            let err =
+                manager.begin_incremental(&dst, copy_target(&src, &dst), rev.clone(), 7, 1).unwrap_err();
+            assert_eq!(AtomicWriteBeginResult::failure(err).code, Some("SOURCE_CHANGED"));
+            assert!(!dst.exists());
+            assert!(list_tmp_files(&dir).is_empty());
+        }
+        assert!(manager.active_targets.lock().unwrap().is_empty());
+        assert!(manager.sessions.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn incremental_rejects_alias_bad_sizes_and_stale_original_after_begin() {
+        let dir = make_temp_dir("incremental-guard");
+        let src = dir.join("src.pdf");
+        let alias = dir.join("link.pdf");
+        fs::write(&src, b"base").unwrap();
+        fs::hard_link(&src, &alias).unwrap();
+        let manager = AtomicWriteManager::new();
+        let rev = sha256_hex(b"base");
+        assert!(matches!(
+            manager.begin_incremental(&alias, copy_target(&src, &alias), rev.clone(), 4, 1),
+            Err(AtomicWriteError::Conflict(_))
+        ));
+        assert!(serde_json::from_str::<IncrementalTarget>(r#"{"kind":"copy","sourcePath":"src.pdf"}"#)
+            .is_err());
+        let begin =
+            |size| manager.begin_incremental(&src, IncrementalTarget::Original, rev.clone(), size, 2);
+        assert!(matches!(begin(u64::MAX), Err(AtomicWriteError::InvalidPayload(_))));
+        assert!(matches!(begin(3), Err(AtomicWriteError::Conflict(_))));
+        let id = begin(4).unwrap().write_id.unwrap();
+        assert!(matches!(begin(4), Err(AtomicWriteError::ConcurrentWrite(_))));
+        assert!(manager.abort(&id));
+        let id = begin(4).unwrap().write_id.unwrap();
+        assert!(manager.write_chunk(&id, b"abc").is_err());
+        let id = begin(4).unwrap().write_id.unwrap();
+        manager.write_chunk(&id, b"a").unwrap();
+        assert!(manager.commit(&id).is_err());
+        assert_eq!(fs::read(&src).unwrap(), b"base");
+        let id = begin(4).unwrap().write_id.unwrap();
+        manager.write_chunk(&id, b"ab").unwrap();
+        fs::write(&src, b"edit").unwrap();
+        assert!(matches!(manager.commit(&id), Err(AtomicWriteError::Conflict(_))));
+        assert_eq!(fs::read(&src).unwrap(), b"edit");
+        assert!(!dir.join(".src.pdf.veditor.bak").exists());
+        assert!(list_tmp_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn incremental_disk_full_after_staging_preserves_original_and_prior_backup() {
+        let dir = make_temp_dir("incremental-disk-full");
+        let src = dir.join("src.pdf");
+        let bak = dir.join(".src.pdf.veditor.bak");
+        fs::write(&src, b"base").unwrap();
+        fs::write(&bak, b"prior").unwrap();
+        let manager = AtomicWriteManager::with_hooks(TestHooks {
+            on_before_write_chunk: Some(Box::new(|| Err(AtomicWriteError::DiskFull("full".into())))),
+            ..Default::default()
+        });
+        let id = manager
+            .begin_incremental(&src, IncrementalTarget::Original, sha256_hex(b"base"), 4, 1)
+            .unwrap()
+            .write_id
+            .unwrap();
+        assert!(matches!(manager.write_chunk(&id, b"x"), Err(AtomicWriteError::DiskFull(_))));
+        assert_eq!(fs::read(&src).unwrap(), b"base");
+        assert_eq!(fs::read(&bak).unwrap(), b"prior");
+        assert!(list_tmp_files(&dir).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_timings_are_opt_in_and_scoped_to_the_session() {
+        let dir = make_temp_dir("timings");
+        let target = dir.join("sample.pdf");
+        let manager = AtomicWriteManager::new();
+        let data = b"%PDF-1.7\nexample\n%%EOF";
+        let mut expected = None;
+        for existing in [false, true] {
+            let id = manager.begin(&target, expected, data.len() as u64).unwrap();
+            for chunk in data.chunks(8) {
+                manager.write_chunk(&id, chunk).unwrap();
+            }
+            let (revision, timings) = manager.commit_with_timings(&id).unwrap();
+            assert_eq!(revision, sha256_hex(data));
+            expected = Some(revision.clone());
+            let response = AtomicWriteResult::success(revision, timings);
+            let json = serde_json::to_value(response).unwrap();
+            if option_env!("VITE_TAURI_SAVE_PROFILE") == Some("1") {
+                let metrics = &json["timings"];
+                for field in ["writeAndHashMs", "syncMs", "publishMs"] {
+                    assert!(metrics[field].as_f64().unwrap() >= 0.0);
+                }
+                assert_eq!(metrics["backupAndVerifyMs"].is_number(), existing);
+                assert_eq!(metrics.as_object().unwrap().len(), 4);
+            } else {
+                assert!(json.get("timings").is_none());
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2505,6 +2915,22 @@ mod tests {
         let payload = make_synthetic_pdf(b'N', 512 * 1024);
 
         match stage.as_str() {
+            "mid_delta" => {
+                let manager = AtomicWriteManager::new();
+                let id = manager
+                    .begin_incremental(
+                        &target,
+                        IncrementalTarget::Original,
+                        expected_rev,
+                        fs::metadata(&target).unwrap().len(),
+                        payload.len() as u64,
+                    )
+                    .unwrap()
+                    .write_id
+                    .unwrap();
+                manager.write_chunk(&id, &payload[..256 * 1024]).unwrap();
+                write_ready_and_wait_for_kill(&ready_file);
+            }
             "mid_chunk_write" => {
                 let manager = AtomicWriteManager::new();
                 let id = manager
@@ -2589,6 +3015,19 @@ mod tests {
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(status.signal(), Some(9), "expected real SIGKILL (signal 9)");
         }
+    }
+
+    #[test]
+    fn real_sigkill_mid_delta_preserves_original_and_previous_backup() {
+        let dir = make_temp_dir("sigkill-mid-delta");
+        let file = dir.join("src.pdf");
+        let backup = dir.join(".src.pdf.veditor.bak");
+        fs::write(&file, b"base").unwrap();
+        fs::write(&backup, b"prior").unwrap();
+        run_real_process_kill_at_stage("mid_delta", &file, &sha256_hex(b"base"), &dir.join("ready"));
+        assert_eq!(fs::read(&file).unwrap(), b"base");
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

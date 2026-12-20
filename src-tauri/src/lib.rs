@@ -829,6 +829,27 @@ async fn native_write_pdf_begin(
     .map_err(|e| e.to_string())
 }
 
+// A distinct command prevents an older full-write backend from accepting a
+// bare delta as a complete PDF. Base I/O stays off the WebView thread.
+#[tauri::command]
+async fn native_write_pdf_begin_incremental(
+    state: tauri::State<'_, Arc<AtomicWriteManager>>,
+    path: String,
+    target: atomic_write::IncrementalTarget,
+    source_revision: String,
+    base_size: u64,
+    delta_size: u64,
+) -> Result<AtomicWriteBeginResult, String> {
+    let manager = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .begin_incremental(Path::new(&path), target, source_revision, base_size, delta_size)
+            .unwrap_or_else(AtomicWriteBeginResult::failure)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn native_write_pdf_chunk(
     state: tauri::State<'_, Arc<AtomicWriteManager>>,
@@ -862,8 +883,8 @@ async fn native_write_pdf_commit(
     write_id: String,
 ) -> Result<AtomicWriteResult, String> {
     let manager = Arc::clone(&*state);
-    tauri::async_runtime::spawn_blocking(move || match manager.commit(&write_id) {
-        Ok(revision) => AtomicWriteResult::success(revision),
+    tauri::async_runtime::spawn_blocking(move || match manager.commit_with_timings(&write_id) {
+        Ok((revision, timings)) => AtomicWriteResult::success(revision, timings),
         Err(err) => AtomicWriteResult::failure(err),
     })
     .await
@@ -1196,6 +1217,7 @@ pub fn run() {
             native_paths_refer_to_same_file,
             native_capture_destination_state,
             native_write_pdf_begin,
+            native_write_pdf_begin_incremental,
             native_write_pdf_chunk,
             native_write_pdf_commit,
             native_write_pdf_abort,

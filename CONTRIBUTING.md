@@ -28,6 +28,8 @@ Save `test-results/summary.json` outside `test-results` before running Playwrigh
 
 The benchmark uses synthetic 700-page text and 256-page grayscale image PDFs. It measures the browser path, including automation overhead and a 300 ms settling interval after wheel input. Frame gaps measure animation callbacks, not hardware input latency. JS heap samples exclude native and GPU memory. Check native saves, stylus input and longer sessions on the target platform separately.
 
+For native Windows and macOS measurements, follow [Profiling Tauri PDF saves](docs/tauri-save-profiling.md).
+
 ## Before committing or pushing
 
 Review the changes since the last release. Record each user-visible change under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) in the same commit. Describe what users can do or what problem was fixed. Skip internal housekeeping and duplicate entries.
