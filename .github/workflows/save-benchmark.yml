@@ -42,15 +42,28 @@ jobs:
           sudo apt-get install -y xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
           npm --prefix electron ci --ignore-scripts
           node electron/node_modules/electron/install.js
+          # Let only this Electron binary create its Chromium sandbox on Ubuntu.
+          if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == 1 ]]; then
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          profile veditor-benchmark "$PWD/electron/node_modules/electron/dist/electron" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
       - name: Run desktop saves and validate PDFs
         shell: bash
         run: |
           args=(python scripts/save-benchmark.py --output save-metrics.json)
           if [[ "${{ inputs.smoke }}" == "true" ]]; then args+=(--smoke); fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            xvfb-run -a -s '-screen 0 1440x900x24' "${args[@]}"
-          else
-            "${args[@]}"
+            args=(xvfb-run -a -s '-screen 0 1440x900x24' "${args[@]}")
+          fi
+          log="$RUNNER_TEMP/save-benchmark.log"
+          if ! "${args[@]}" 2>&1 | tee "$log"; then
+            grep -Ei 'fatal|^error|^failed|^[[:alpha:]]+(Error|Exception):' "$log" |
+              tail -6 | cut -c1-350 | sed 's/^/::error::/' || true
+            exit 1
           fi
       - uses: actions/upload-artifact@v4
         with:

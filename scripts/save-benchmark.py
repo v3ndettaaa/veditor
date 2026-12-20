@@ -155,6 +155,7 @@ def main():
             cases = [("control", 3)] if args.smoke else [("control", 3), ("text", 700), ("scan", 680)]
             for name, pages in cases:
                 fixture = fixtures / f"{name}.pdf"
+                summary = []
                 for operation in ["save", "new", "overwrite"]:
                     runs = []
                     for i in range(1 if args.smoke else 4):
@@ -170,6 +171,11 @@ def main():
                                 worstGapMs=max(r["maxFrameGapMs"] for r in runs))
                     print(case, flush=True)
                     report["cases"].append(case)
+                    summary.append(f"{operation} {median['saveMs']:.1f} ms, "
+                                   f"worst gap {case['worstGapMs']:.1f} ms, "
+                                   f"peak {median['peakMiB']:.0f} MiB")
+                if os.getenv("GITHUB_ACTIONS"):
+                    print(f"::notice title={mode} {name}::" + " | ".join(summary), flush=True)
         with args.output.open("x") as file:
             json.dump(report, file, indent=2)
 
