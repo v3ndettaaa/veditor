@@ -42,13 +42,16 @@ require('./main.cjs');
     index = frontend / "index.html"
     tag = f'<script src="./benchmark-startup.js" data-root="{html.escape(str(root / "trial") + os.sep)}"></script>'
     index.write_text(index.read_text(encoding="utf8").replace("<head>", "<head>" + tag, 1), encoding="utf8")
+    # Tauri parses a Windows drive prefix as a URL scheme. A relative path
+    # embeds the frontend in the executable, just like the production build.
+    dist = Path(os.path.relpath(frontend, "src-tauri")).as_posix()
     config = root / "tauri.conf.json"
     # Exercise binary IPC in WKWebView with the exact native protocol origin.
     policy = json.loads(Path("src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
     config.write_text(json.dumps({
         "app": {"security": {"csp": policy.replace("connect-src ", "connect-src ipc://localhost ")}},
         "identifier": "com.v3ndettaaa.veditor.benchmark",
-        "build": {"beforeBuildCommand": "node --version", "frontendDist": str(root / "dist/desktop")}
+        "build": {"beforeBuildCommand": "node --version", "frontendDist": dist}
     }))
     probe = ["--features", "save-probe"] if smoke and platform.system() == "Windows" else []
     subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build", *probe,
@@ -73,11 +76,6 @@ def sample(command, trial, timeout, diagnose):
         profile = trial / "profile"
         profile.mkdir()
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
-        # Hosted Windows sessions can mark every window occluded. Keep the
-        # renderer scheduled so frame callbacks run on the virtual desktop.
-        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-            "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
-        )
     proc = psutil.Popen(command, env=env)
     try:
         deadline = time.monotonic() + timeout
@@ -171,7 +169,8 @@ def main():
     electron = platform.system() == "Linux"
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])
-    local = os.getenv("LOCALAPPDATA") if platform.system() == "Windows" else None
+    # A relative frontendDist requires the same drive as src-tauri.
+    local = Path.cwd() if platform.system() == "Windows" else None
     with tempfile.TemporaryDirectory(prefix="veditor-bench-", dir=local) as tmp:
         root = Path(tmp)
         index = 0
