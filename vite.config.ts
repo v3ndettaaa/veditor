@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import { dirname, resolve } from 'path';
+import { dirname, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 
@@ -33,7 +33,7 @@ export default defineConfig(({ command, mode }) => {
     },
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
-      __SAVE_BENCH_DIR__: JSON.stringify(scratch ?? '')
+      __SAVE_BENCH_DIR__: JSON.stringify(scratch ? resolve(scratch, 'trial') + sep : '')
     },
     build: {
       outDir,

@@ -3,7 +3,7 @@ import { store } from '../src/core/store';
 import { nativeReadFile, nativeWriteFileWithRevision } from '../src/io/native-fs';
 import { flushPendingSessionSave, saveActiveDocument, saveActiveDocumentAs } from '../src/io/save';
 
-const dir = __SAVE_BENCH_DIR__ + '/trial/';
+const dir = __SAVE_BENCH_DIR__;
 const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 

@@ -3,6 +3,11 @@ name: Desktop Save Benchmark (Manual)
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Desktop runner
+        type: choice
+        default: all
+        options: [all, windows-latest, macos-latest, ubuntu-latest]
       smoke:
         description: Check only the small PDF once per operation and build
         type: boolean
@@ -19,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: ${{ fromJSON(inputs.platform == 'all' && '["windows-latest","macos-latest","ubuntu-latest"]' || format('["{0}"]', inputs.platform)) }}
     steps:
       - uses: actions/checkout@v6
         with:

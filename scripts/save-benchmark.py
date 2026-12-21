@@ -40,7 +40,7 @@ require('./main.cjs');
     frontend = root / "dist/desktop"
     shutil.copy("scripts/benchmark-startup.js", frontend)
     index = frontend / "index.html"
-    tag = f'<script src="./benchmark-startup.js" data-root="{html.escape(root.as_posix())}"></script>'
+    tag = f'<script src="./benchmark-startup.js" data-root="{html.escape(str(root / "trial") + os.sep)}"></script>'
     index.write_text(index.read_text(encoding="utf8").replace("<head>", "<head>" + tag, 1), encoding="utf8")
     config = root / "tauri.conf.json"
     # Exercise binary IPC in WKWebView with the exact native protocol origin.
@@ -66,10 +66,12 @@ def tree_rss(proc):
     return round(total / 2**20, 2)
 
 
-def sample(command, trial, timeout):
+def sample(command, trial, timeout, diagnose):
     env = os.environ.copy()
     if platform.system() == "Windows":
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(trial / "profile")
+        if diagnose:
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--remote-debugging-port=0"
     proc = psutil.Popen(command, env=env)
     try:
         deadline = time.monotonic() + timeout
@@ -88,6 +90,13 @@ def sample(command, trial, timeout):
                 return dict(json.loads(result.read_text()), startMiB=baseline,
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
+        if diagnose and platform.system() == "Windows":
+            ports = list((trial / "profile").rglob("DevToolsActivePort"))
+            if ports:
+                port = int(ports[0].read_text().splitlines()[0])
+                subprocess.run(["node", "scripts/benchmark-webview.mjs", str(port)], timeout=15)
+            else:
+                print("::error::WebView2 did not publish its diagnostic port", flush=True)
         markers = {f.stem: json.loads(f.read_text()) for f in trial.glob("*.json")}
         children = sorted({child.name() for child in proc.children(recursive=True)})
         raise TimeoutError(f"Desktop benchmark stalled {children} {markers}")
@@ -119,7 +128,7 @@ def verify(target, pages):
                 raise ValueError("Missing page content")
 
 
-def run_case(root, command, fixture, pages, operation, index):
+def run_case(root, command, fixture, pages, operation, index, diagnose):
     trial = root / "trial"
     trial.mkdir()
     source = trial / f"{index}.pdf"
@@ -131,7 +140,7 @@ def run_case(root, command, fixture, pages, operation, index):
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
     try:
-        metrics = sample(command, trial, 60 if pages == 3 else 240)
+        metrics = sample(command, trial, 60 if pages == 3 else 240, diagnose)
     except Exception as error:
         raise RuntimeError(f"{fixture.stem} {operation} trial {index}: {error}") from error
     verify(target, pages)
@@ -179,7 +188,7 @@ def main():
                     for i in range(1 if args.smoke else 4):
                         index += 1
                         print(name, operation, i, flush=True)
-                        metrics, incremental = run_case(root, command, fixture, pages, operation, index)
+                        metrics, incremental = run_case(root, command, fixture, pages, operation, index, args.smoke)
                         if incremental != (mode == "default"):
                             raise ValueError("Unexpected benchmark build")
                         if i or args.smoke:

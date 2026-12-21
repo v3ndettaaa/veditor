@@ -5,10 +5,14 @@
   function mark(name, detail = '') {
     const bytes = Array.from(new TextEncoder().encode(JSON.stringify(detail.slice(0, 180))));
     return window.__TAURI_INTERNALS__.invoke('native_write_pdf_fast', {
-      path: root + '/trial/' + name + '.json', bytes, expectedRevision: null
+      path: root + name + '.json', bytes, expectedRevision: null
     });
   }
-  void mark('boot', document.visibilityState);
+  window.benchmarkBoot = 'loading';
+  void mark('boot', document.visibilityState).then(
+    () => { window.benchmarkBoot = 'ready'; },
+    error => { window.benchmarkBoot = String(error).slice(0, 140); }
+  );
   window.addEventListener('error', e => {
     if (e.message) void mark('exception', e.message);
   }, { once: true });
