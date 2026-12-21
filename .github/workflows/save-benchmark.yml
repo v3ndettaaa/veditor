@@ -87,7 +87,7 @@ jobs:
           fi
           log="$RUNNER_TEMP/save-benchmark.log"
           if ! "${args[@]}" 2>&1 | tee "$log"; then
-            grep -Ei 'fatal|^error|^failed|^[[:alpha:]]+(Error|Exception):' "$log" |
+            grep -Ei 'fatal|^[[:space:]]*error|^failed|^[[:alpha:]]+(Error|Exception):' "$log" |
               tail -6 | cut -c1-350 | sed 's/^/::error::/' || true
             exit 1
           fi

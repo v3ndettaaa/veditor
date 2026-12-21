@@ -21,7 +21,7 @@ pub fn attach(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
         })
         .setup(|app| {
             mark("setup.txt", "ready");
-            if let Some(view) = app.get_webview("main") {
+            if let Some(view) = app.get_webview_window("main") {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(12));
                     mark("inspect.txt", "requested");
