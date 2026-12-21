@@ -51,7 +51,10 @@ require('./main.cjs');
         "identifier": "com.v3ndettaaa.veditor.benchmark",
         "build": {"beforeBuildCommand": "node --version", "frontendDist": dist}
     }))
-    probe = ["--features", "save-probe"] if smoke and platform.system() == "Windows" else []
+    features = ["save-probe"] if smoke and platform.system() == "Windows" else []
+    if mode == "tune":
+        features.append("open-probe")
+    probe = ["--features", ",".join(features)] if features else []
     subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build", *probe,
                     "--no-bundle", "--config", str(config)], env=env, check=True)
     return [str((target / "release/veditor").with_suffix(
@@ -68,9 +71,10 @@ def tree_rss(proc):
     return round(total / 2**20, 2)
 
 
-def sample(command, trial, timeout, diagnose):
+def sample(command, trial, timeout, diagnose, open_mode):
     env = os.environ.copy()
     if platform.system() == "Windows":
+        env["VEDITOR_OPEN_MODE"] = open_mode
         profile = trial / "profile"
         profile.mkdir()
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
@@ -130,7 +134,7 @@ def verify(target, pages):
                 raise ValueError("Missing page content")
 
 
-def run_case(root, command, fixture, pages, operation, index, diagnose):
+def run_case(root, command, fixture, pages, operation, index, diagnose, open_mode=""):
     trial = root / "trial"
     trial.mkdir()
     source = trial / f"{index}.pdf"
@@ -142,7 +146,7 @@ def run_case(root, command, fixture, pages, operation, index, diagnose):
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
     try:
-        metrics = sample(command, trial, 60 if pages == 3 else 240, diagnose)
+        metrics = sample(command, trial, 60 if pages == 3 else 240, diagnose, open_mode)
     except Exception as error:
         raise RuntimeError(f"{fixture.stem} {operation} trial {index}: {error}") from error
     verify(target, pages)
@@ -199,16 +203,48 @@ def compare_open(root, fixtures, report):
                   f"open peak {median['openPeakMiB']:.0f} MiB, save {median['saveMs']:.1f} ms", flush=True)
 
 
+def tune_open(root, fixtures, report):
+    smoke = report["smoke"]
+    command = build(root, False, "tune", smoke)
+    modes = ["serial8", "ahead2", "ahead8", "ahead16"]
+    runs = {mode: [] for mode in modes}
+    name, pages = ("control", 3) if smoke else ("scan", 680)
+    index = 0
+    # Warm up each mode, then give each a turn in every position.
+    for turn in range(1 if smoke else 5):
+        for mode in modes[turn:] + modes[:turn]:
+            index += 1
+            print(name, mode, turn, flush=True)
+            metrics, incremental = run_case(root, command, fixtures / f"{name}.pdf",
+                                            pages, "save", index, smoke, mode)
+            observed = ("ahead" if metrics["ahead"] else "serial") + str(metrics["chunkSize"] // 2**20)
+            if observed != mode or not incremental or metrics["openPeakMiB"] <= 0:
+                raise ValueError(f"Invalid opening trial for {mode}, observed {observed}")
+            metrics["outsideTransferMs"] = metrics["inputReadyMs"] - metrics["transferMs"]
+            if turn or smoke:
+                runs[mode].append(metrics)
+    for mode, samples in runs.items():
+        median = {k: statistics.median(r[k] for r in samples) for k in samples[0]}
+        report["cases"].append(dict(mode=mode, fixture=name, operation="save", runs=samples, median=median))
+        times = ", ".join(f"{r['inputReadyMs']:.0f}" for r in samples)
+        fields = ("inputReadyMs", "pageMs", "openPeakMiB", "transferMs", "readMs",
+                  "hashMs", "copyMs", "outsideTransferMs", "saveMs")
+        summary = ", ".join(f"{k} {median[k]:.1f}" for k in fields)
+        print(f"::notice title={mode} {name}::{summary}, input [{times}]", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--compare-open", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--compare-open", action="store_true")
+    group.add_argument("--tune-open", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if platform.system() not in ("Linux", "Windows"):
         parser.error("The desktop benchmark supports Linux and Windows only")
     electron = platform.system() == "Linux"
-    if args.compare_open and electron:
+    if (args.compare_open or args.tune_open) and electron:
         parser.error("Opening comparison requires Windows")
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])
@@ -222,8 +258,9 @@ def main():
             generator.append("--smoke")
         output = subprocess.check_output(generator, text=True, env=dict(os.environ, VEDITOR_BENCH_DIR=tmp))
         fixtures = Path(output.splitlines()[0])
-        if args.compare_open:
-            compare_open(root, fixtures, report)
+        if args.compare_open or args.tune_open:
+            experiment = tune_open if args.tune_open else compare_open
+            experiment(root, fixtures, report)
             with args.output.open("x") as file:
                 json.dump(report, file, indent=2)
             return

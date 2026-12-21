@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{ipc::Response, Manager, ResourceId, Webview};
 
 // Bound the raw IPC response even when WebView2 makes temporary copies.
@@ -23,6 +23,11 @@ struct PdfReader {
     initial: (u64, SystemTime),
     offset: u64,
     hash: Sha256,
+    chunk_size: usize,
+    ahead: bool,
+    pending: Option<io::Result<Vec<u8>>>,
+    read_time: Duration,
+    hash_time: Duration,
 }
 
 impl PdfReader {
@@ -34,6 +39,11 @@ impl PdfReader {
             initial,
             offset: 0,
             hash: Sha256::new(),
+            chunk_size: CHUNK_SIZE,
+            ahead: false,
+            pending: None,
+            read_time: Duration::ZERO,
+            hash_time: Duration::ZERO,
         })
     }
 
@@ -41,12 +51,32 @@ impl PdfReader {
         if offset != self.offset || offset >= self.initial.0 {
             return Err(io::Error::other("Unexpected PDF read offset"));
         }
-        let length = (self.initial.0 - offset).min(CHUNK_SIZE as u64) as usize;
-        let mut bytes = vec![0; length];
-        self.file.read_exact(&mut bytes)?;
-        self.hash.update(&bytes);
-        self.offset += length as u64;
+        let bytes = match self.pending.take() {
+            Some(result) => result?,
+            None => self.read_chunk()?,
+        };
+        self.offset += bytes.len() as u64;
         Ok(bytes)
+    }
+
+    fn read_chunk(&mut self) -> io::Result<Vec<u8>> {
+        let length = (self.initial.0 - self.offset).min(self.chunk_size as u64) as usize;
+        let mut bytes = vec![0; length];
+        let start = Instant::now();
+        self.file.read_exact(&mut bytes)?;
+        self.read_time += start.elapsed();
+        let start = Instant::now();
+        self.hash.update(&bytes);
+        self.hash_time += start.elapsed();
+        Ok(bytes)
+    }
+
+    // The consumer may already have advanced while this task was queued.
+    // Only delivery advances offset, so a prefetched tail cannot finish a read.
+    fn prepare(&mut self, expected: u64) {
+        if self.offset == expected && expected < self.initial.0 && self.pending.is_none() {
+            self.pending = Some(self.read_chunk());
+        }
     }
 
     fn finish(&self) -> io::Result<String> {
@@ -81,12 +111,30 @@ async fn blocking<T: Send + 'static>(
 #[tauri::command]
 pub async fn native_open_pdf(webview: Webview, path: String) -> Result<OpenInfo, String> {
     let reader = blocking(move || PdfReader::open(Path::new(&path))).await?;
+    #[cfg(feature = "open-probe")]
+    let reader = {
+        let mut reader = reader;
+        let mode = std::env::var("VEDITOR_OPEN_MODE").unwrap_or_default();
+        let mib = match mode.as_str() {
+            "ahead2" => 2,
+            "ahead8" => 8,
+            "ahead16" => 16,
+            "serial8" | "" => 0,
+            _ => return Err("Unknown PDF opening experiment".into()),
+        };
+        if mib > 0 {
+            reader.chunk_size = mib * 1024 * 1024;
+            reader.ahead = true;
+        }
+        reader
+    };
     let size = reader.initial.0;
+    let chunk_size = reader.chunk_size;
     let rid = webview.resources_table().add(PdfRead(Mutex::new(reader)));
     Ok(OpenInfo {
         rid,
         size,
-        chunk_size: CHUNK_SIZE,
+        chunk_size,
     })
 }
 
@@ -101,13 +149,37 @@ pub async fn native_read_pdf_chunk(
         .get::<PdfRead>(rid)
         .map_err(|e| e.to_string())?;
     blocking(move || {
-        read.0
+        let mut reader = read
+            .0
             .lock()
-            .map_err(|_| io::Error::other("PDF reader unavailable"))?
-            .next(offset)
+            .map_err(|_| io::Error::other("PDF reader unavailable"))?;
+        let bytes = reader.next(offset)?;
+        if reader.ahead && reader.offset < reader.initial.0 {
+            let expected = reader.offset;
+            drop(reader);
+            let weak = std::sync::Arc::downgrade(&read);
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Some(read) = weak.upgrade() {
+                    if let Ok(mut reader) = read.0.lock() {
+                        reader.prepare(expected);
+                    }
+                }
+            });
+        }
+        Ok(bytes)
     })
     .await
     .map(Response::new)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadSummary {
+    revision: String,
+    read_ms: f64,
+    hash_ms: f64,
+    chunk_size: usize,
+    ahead: bool,
 }
 
 #[tauri::command]
@@ -115,7 +187,7 @@ pub async fn native_close_pdf(
     webview: Webview,
     rid: ResourceId,
     complete: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<ReadSummary>, String> {
     let read = webview
         .resources_table()
         .take::<PdfRead>(rid)
@@ -124,10 +196,17 @@ pub async fn native_close_pdf(
         return Ok(None);
     }
     blocking(move || {
-        read.0
+        let reader = read
+            .0
             .lock()
-            .map_err(|_| io::Error::other("PDF reader unavailable"))?
-            .finish()
+            .map_err(|_| io::Error::other("PDF reader unavailable"))?;
+        Ok(ReadSummary {
+            revision: reader.finish()?,
+            read_ms: reader.read_time.as_secs_f64() * 1000.,
+            hash_ms: reader.hash_time.as_secs_f64() * 1000.,
+            chunk_size: reader.chunk_size,
+            ahead: reader.ahead,
+        })
     })
     .await
     .map(Some)
@@ -161,6 +240,29 @@ mod tests {
         drop(reader);
         drop(file);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn prefetch_keeps_delivery_order_and_hashes_each_chunk_once() {
+        let path = Path::new(file!());
+        let mut reader = PdfReader::open(path).unwrap();
+        reader.chunk_size = 512;
+        let mut data = reader.next(0).unwrap();
+        while reader.offset < reader.initial.0 {
+            let offset = reader.offset;
+            reader.prepare(0);
+            assert!(reader.pending.is_none());
+            reader.prepare(offset);
+            reader.prepare(offset);
+            assert!(reader.finish().is_err());
+            assert!(reader.next(offset + 1).is_err());
+            data.extend(reader.next(offset).unwrap());
+        }
+        assert_eq!(data, std::fs::read(path).unwrap());
+        assert_eq!(
+            reader.finish().unwrap(),
+            crate::atomic_write::hash_file_sha256(path).unwrap()
+        );
     }
 
     #[test]

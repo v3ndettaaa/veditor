@@ -108,7 +108,8 @@ export async function runSaveBenchmark(open: (path: string) => Promise<string | 
       if (document.elementFromPoint(x, y) === canvas) break;
     }
     const inputReadyMs = performance.now() - start;
-    await signal('opened', { openMs, pageMs, inputReadyMs });
+    const read = performance.getEntriesByName('veditor-pdf-read', 'mark')[0] as PerformanceMark | undefined;
+    await signal('opened', { openMs, pageMs, inputReadyMs, ...read?.detail });
     addStroke();
     await pause(500);
     await flushPendingSessionSave();

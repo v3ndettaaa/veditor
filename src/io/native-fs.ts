@@ -99,6 +99,9 @@ export function getNativePathForDroppedFile(file: File | null | undefined): stri
 
 async function readTauriPdf(path: string, onProgress?: (loaded: number, total: number) => void) {
   const { invoke } = await import('@tauri-apps/api/core');
+  const profile = import.meta.env.MODE === 'save-benchmark';
+  const started = profile ? performance.now() : 0;
+  let copyMs = 0;
   let active: number | undefined;
   try {
     const { rid, size, chunkSize } = await invoke<{
@@ -116,14 +119,24 @@ async function readTauriPdf(path: string, onProgress?: (loaded: number, total: n
       if (!chunk || chunk.length !== Math.min(size - offset, chunkSize)) {
         throw new Error('Incomplete PDF read');
       }
-      if (bytes) bytes.set(chunk, offset);
-      else bytes = chunk;
+      if (bytes) {
+        const start = profile ? performance.now() : 0;
+        bytes.set(chunk, offset);
+        if (profile) copyMs += performance.now() - start;
+      } else bytes = chunk;
       offset += chunk.length;
       onProgress?.(offset, size);
     }
-    const revision = await invoke<string>('native_close_pdf', { rid, complete: true });
+    const { revision, readMs, hashMs, ahead } = await invoke<{
+      revision: string; readMs: number; hashMs: number; ahead: boolean
+    }>('native_close_pdf', { rid, complete: true });
     active = undefined;
     if (!bytes || !/^[0-9a-f]{64}$/.test(revision)) throw new Error('Missing PDF revision');
+    if (profile) {
+      performance.mark('veditor-pdf-read', {
+        detail: { readMs, hashMs, copyMs, chunkSize, ahead: Number(ahead), transferMs: performance.now() - started }
+      });
+    }
     return { bytes, revision };
   } catch (error) {
     console.warn('Tauri PDF read failed:', error);

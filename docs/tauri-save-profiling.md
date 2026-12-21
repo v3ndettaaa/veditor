@@ -100,6 +100,22 @@ trial launches a fresh process, opens a disposable PDF, adds a pen stroke,
 then runs Save, editable Save As to a new file, or editable Save As over an
 existing copy. The warm-up primes system caches across launches.
 
+To compare transfer strategies on one Windows runner, select **tune_open**
+alone and clear **smoke**. The diagnostic build uses the current serial 8 MiB
+reader and then tests one chunk of read-ahead at 2, 8 and 16 MiB. Only builds
+with the `open-probe` feature accept the experiment setting. Each trial opens
+a fresh copy of the scan and checks incremental Save and the backup. After
+a warm-up per mode, four rounds rotate the starting mode. With **smoke** this
+only checks one control PDF per mode. The experiment confirms the actual
+mode and chunk size reported by the app before accepting any results.
+
+- transferMs includes the entire native read, fingerprint, IPC, assembly and
+  close. readMs and hashMs sum Rust read and digest updates. copyMs totals
+  JavaScript buffer copies. These overlap with read-ahead enabled. Subtracting
+  them from transferMs cannot isolate IPC time.
+- outsideTransferMs is inputReadyMs minus transferMs. It includes setup,
+  session handling and rendering outside the transfer interval.
+
 For a Windows opening comparison, select **compare_open** and clear **smoke**.
 This overrides the platform selection. The runner builds the single-response revision
 `013233f` and the selected revision with the same timing harness. Each opens

@@ -22,7 +22,7 @@ it('uses the native revision and reuses a single chunk directly', async () => {
   const pdf = new Uint8Array([1, 2, 3]);
   invoke.mockResolvedValueOnce({ rid: 7, size: 3, chunkSize: 3 })
     .mockResolvedValueOnce(pdf.buffer)
-    .mockResolvedValueOnce(revision);
+    .mockResolvedValueOnce({ revision });
   const result = await readNativePdf(path);
   expect(result.bytes?.buffer).toBe(pdf.buffer);
   expect(result.revision).toBe(revision);
@@ -39,7 +39,7 @@ it('assembles sequential ranges including a short last chunk and reports progres
     .mockResolvedValueOnce(new Uint8Array([1, 2]).buffer)
     .mockResolvedValueOnce(new Uint8Array([3, 4]).buffer)
     .mockResolvedValueOnce(new Uint8Array([5]).buffer)
-    .mockResolvedValueOnce(revision);
+    .mockResolvedValueOnce({ revision });
   const result = await readNativePdf(path, progress);
   expect(result.bytes).toEqual(new Uint8Array([1, 2, 3, 4, 5]));
   expect(invoke.mock.calls.slice(1, 4)).toEqual([0, 2, 4].map(offset =>

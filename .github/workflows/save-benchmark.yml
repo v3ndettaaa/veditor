@@ -8,6 +8,10 @@ on:
         type: choice
         default: all
         options: [all, windows-latest, ubuntu-latest]
+      tune_open:
+        description: Test four Windows transfer strategies on one runner
+        type: boolean
+        default: false
       compare_open:
         description: Compare Windows PDF opening with 013233f (Windows only, incremental Save)
         type: boolean
@@ -28,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.compare_open && '["windows-latest"]' || inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((inputs.tune_open || inputs.compare_open) && '["windows-latest"]' || inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -97,6 +101,7 @@ jobs:
         shell: bash
         run: |
           args=(python scripts/save-benchmark.py --output save-metrics.json)
+          if [[ "${{ inputs.tune_open }}" == "true" ]]; then args+=(--tune-open); fi
           if [[ "${{ inputs.compare_open }}" == "true" ]]; then args+=(--compare-open); fi
           if [[ "${{ inputs.smoke }}" == "true" ]]; then args+=(--smoke); fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
