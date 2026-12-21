@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import socket
 import statistics
 import subprocess
 import tempfile
@@ -69,9 +70,16 @@ def tree_rss(proc):
 def sample(command, trial, timeout, diagnose):
     env = os.environ.copy()
     if platform.system() == "Windows":
-        env["WEBVIEW2_USER_DATA_FOLDER"] = str(trial / "profile")
+        profile = trial / "profile"
+        profile.mkdir()
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
         if diagnose:
-            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--remote-debugging-port=0"
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+                f"--remote-debugging-port={port} --enable-logging --log-file={trial / 'edge.log'}"
+            )
     proc = psutil.Popen(command, env=env)
     try:
         deadline = time.monotonic() + timeout
@@ -91,12 +99,20 @@ def sample(command, trial, timeout, diagnose):
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
         if diagnose and platform.system() == "Windows":
-            ports = list((trial / "profile").rglob("DevToolsActivePort"))
-            if ports:
-                port = int(ports[0].read_text().splitlines()[0])
-                subprocess.run(["node", "scripts/benchmark-webview.mjs", str(port)], timeout=15)
-            else:
-                print("::error::WebView2 did not publish its diagnostic port", flush=True)
+            roles = []
+            for child in proc.children(recursive=True):
+                try:
+                    roles.append(next((a[7:] for a in child.cmdline() if a.startswith("--type=")), "browser"))
+                except psutil.Error:
+                    roles.append("unknown")
+            print(f"::error::WebView2 roles {roles}, profile entries {len(list(profile.iterdir()))}", flush=True)
+            log = trial / "edge.log"
+            if log.exists():
+                errors = [line for line in log.read_text(errors="replace").splitlines()
+                          if "ERROR:" in line or "FATAL:" in line]
+                for line in errors[-3:]:
+                    print("::error::" + line[:230], flush=True)
+            subprocess.run(["node", "scripts/benchmark-webview.mjs", str(port)], timeout=15)
         markers = {f.stem: json.loads(f.read_text()) for f in trial.glob("*.json")}
         children = sorted({child.name() for child in proc.children(recursive=True)})
         raise TimeoutError(f"Desktop benchmark stalled {children} {markers}")
@@ -169,7 +185,8 @@ def main():
     electron = platform.system() == "Linux"
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])
-    with tempfile.TemporaryDirectory(prefix="veditor-bench-") as tmp:
+    local = os.getenv("LOCALAPPDATA") if platform.system() == "Windows" else None
+    with tempfile.TemporaryDirectory(prefix="veditor-bench-", dir=local) as tmp:
         root = Path(tmp)
         index = 0
         generator = ["node", "scripts/tauri-save-fixtures.mjs"]
