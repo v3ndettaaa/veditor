@@ -46,10 +46,7 @@ require('./main.cjs');
     # embeds the frontend in the executable, just like the production build.
     dist = Path(os.path.relpath(frontend, "src-tauri")).as_posix()
     config = root / "tauri.conf.json"
-    # Exercise binary IPC in WKWebView with the exact native protocol origin.
-    policy = json.loads(Path("src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
     config.write_text(json.dumps({
-        "app": {"security": {"csp": policy.replace("connect-src ", "connect-src ipc://localhost ")}},
         "identifier": "com.v3ndettaaa.veditor.benchmark",
         "build": {"beforeBuildCommand": "node --version", "frontendDist": dist}
     }))
@@ -166,6 +163,8 @@ def main():
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if platform.system() not in ("Linux", "Windows"):
+        parser.error("The desktop benchmark supports Linux and Windows only")
     electron = platform.system() == "Linux"
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])

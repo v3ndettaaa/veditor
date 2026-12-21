@@ -1,6 +1,6 @@
 # Profiling Tauri PDF saves
 
-Use a local diagnostic build on Windows (WebView2) or macOS (WKWebView).
+Use a local diagnostic build on Windows (WebView2).
 Start from a locked install as described in CONTRIBUTING.md. Generate disposable
 fixtures once with Node 26 and keep those same files for both builds.
 
@@ -17,12 +17,6 @@ temporary files and backups. Use a separate test account or profile.
 
 Set the flag in the parent shell so Vite and Cargo both see it. Use a release
 build with the inspector enabled for local testing only. Do not distribute it.
-
-macOS
-
-```sh
-VITE_TAURI_SAVE_PROFILE=1 npm run tauri -- build --no-bundle --features tauri/devtools
-```
 
 Windows PowerShell
 
@@ -106,7 +100,7 @@ trial launches a fresh process, opens a disposable PDF, adds a pen stroke,
 then runs Save, editable Save As to a new file, or editable Save As over an
 existing copy. The warm-up primes system caches across launches.
 
-Windows and macOS run the release Tauri executable with the default and full
+Windows runs the release Tauri executable with the default and full
 write paths on the same runner. The harness checks the transferred bytes to
 catch silent fallback. Linux runs the Electron host under Xvfb as a reference.
 The diagnostic build bypasses session restore and supplies the native picker
@@ -123,8 +117,8 @@ perceived parity using packaged builds on comparable physical machines.
   callbacks within that interval, including the partial first and last frames.
 - startMiB and peakMiB sample process-tree RSS around the save at roughly
   25 ms intervals. closedMiB is sampled about two seconds after tab close.
-  Shared pages may be counted twice, short spikes may be missed and separate
-  WebKit service processes can fall outside the tree.
+  Shared pages may be counted twice, short spikes may be missed and detached
+  processes can fall outside the tree.
 - payloadBytes counts PDF data passed to Tauri. It excludes native disk copies.
   Each case includes individual runs, medians and the worst frame gap.
 

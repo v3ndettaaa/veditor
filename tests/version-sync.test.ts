@@ -32,9 +32,6 @@ describe('Project version consistency', () => {
     const pkgbuild = readRepoFile('packaging/aur/PKGBUILD');
     expect(pkgbuild).toContain(`pkgver=${expected}`);
 
-    const homebrewRb = readRepoFile('packaging/homebrew/veditor.rb');
-    expect(homebrewRb).toContain(`version "${expected}"`);
-
     const scoopJson = JSON.parse(readRepoFile('packaging/scoop/veditor.json')) as {
       version: string;
       architecture: { '64bit': { url: string } };

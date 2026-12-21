@@ -917,13 +917,13 @@ fn normalized_nonexistent_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?;
     let parent = target_parent(path);
     let canon_parent = fs::canonicalize(&parent).ok()?;
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     let normalized_name = name.to_string_lossy().to_lowercase();
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     let normalized_name = name.to_os_string();
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     let normalized_parent = PathBuf::from(canon_parent.to_string_lossy().to_lowercase());
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     let normalized_parent = canon_parent;
     Some(normalized_parent.join(normalized_name))
 }
@@ -1209,18 +1209,6 @@ fn verify_target_unchanged(
 #[cfg(target_os = "linux")]
 const RENAME_NOREPLACE: libc::c_uint = 1;
 
-#[cfg(target_os = "macos")]
-const RENAME_EXCL: libc::c_uint = 0x0000_0004;
-
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn renamex_np(
-        from: *const libc::c_char,
-        to: *const libc::c_char,
-        flags: libc::c_uint,
-    ) -> libc::c_int;
-}
-
 /// Atomically publishes a staged file to a destination that did not exist at
 /// `begin()`. Never overwrites a destination created concurrently and never
 /// copies bytes directly into the final destination path (fails closed if the
@@ -1248,29 +1236,6 @@ fn atomic_publish_new_file(src: &Path, dst: &Path) -> Result<(), AtomicWriteErro
                     RENAME_NOREPLACE,
                 )
             };
-            if rc == 0 {
-                best_effort_sync_dir(&target_parent(dst));
-                return Ok(());
-            }
-            let err = io::Error::last_os_error();
-            let raw = err.raw_os_error();
-            if raw == Some(libc::EEXIST) {
-                return Err(AtomicWriteError::Conflict(
-                    "Destination PDF was created before save completed".to_string(),
-                ));
-            }
-            let rename_unsupported = matches!(
-                raw,
-                Some(libc::ENOSYS) | Some(libc::EINVAL) | Some(libc::ENOTSUP)
-            );
-            if !rename_unsupported {
-                return Err(classify_io_error(&err, "Failed to publish new PDF"));
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            let rc = unsafe { renamex_np(src_c.as_ptr(), dst_c.as_ptr(), RENAME_EXCL) };
             if rc == 0 {
                 best_effort_sync_dir(&target_parent(dst));
                 return Ok(());
@@ -1502,23 +1467,6 @@ fn atomic_replace_existing_file(
     }
 }
 
-#[cfg(target_os = "macos")]
-const COPYFILE_ACL: u32 = 1 << 0;
-#[cfg(target_os = "macos")]
-const COPYFILE_XATTR: u32 = 1 << 2;
-#[cfg(target_os = "macos")]
-const COPYFILE_CHECK: u32 = 1 << 16;
-
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn fcopyfile(
-        from: libc::c_int,
-        to: libc::c_int,
-        state: *mut core::ffi::c_void,
-        flags: u32,
-    ) -> libc::c_int;
-}
-
 /// Preserves Unix group ownership, mode bits, ACLs, and user xattrs on the
 /// staged temp file before syncing/renaming. Fails closed (never widens access)
 /// if group ownership or restrictive ACLs cannot be preserved.
@@ -1657,45 +1605,6 @@ fn preserve_unix_security_and_metadata(target: &Path, temp_file: &File) -> Resul
                 }
             }
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let check = unsafe {
-            fcopyfile(
-                target_fd,
-                temp_fd,
-                std::ptr::null_mut(),
-                COPYFILE_ACL | COPYFILE_CHECK,
-            )
-        };
-        if check < 0 {
-            let err = io::Error::last_os_error();
-            let unsupported = matches!(
-                err.raw_os_error(),
-                Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP)
-            );
-            if !unsupported {
-                let _ = temp_file.set_permissions(fs::Permissions::from_mode(safe_mode & 0o700));
-                return Err(AtomicWriteError::ReadOnly(format!(
-                    "Could not inspect macOS ACL on target PDF ({err})"
-                )));
-            }
-        } else if (check as u32 & COPYFILE_ACL) != 0 {
-            let rc = unsafe {
-                fcopyfile(target_fd, temp_fd, std::ptr::null_mut(), COPYFILE_ACL)
-            };
-            if rc != 0 {
-                let _ = temp_file.set_permissions(fs::Permissions::from_mode(safe_mode & 0o700));
-                return Err(AtomicWriteError::ReadOnly(
-                    "Could not preserve macOS ACL on target PDF".to_string(),
-                ));
-            }
-        }
-        // Best-effort copy of extended attributes (Finder tags, quarantine, etc.).
-        let _ = unsafe {
-            fcopyfile(target_fd, temp_fd, std::ptr::null_mut(), COPYFILE_XATTR)
-        };
     }
 
     Ok(())

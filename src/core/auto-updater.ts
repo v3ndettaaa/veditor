@@ -2,7 +2,7 @@
  * In-App Auto-Updater Controller & Release Asset Selector
  *
  * Handles safe release asset matching across runtime platforms (Linux AppImage/deb,
- * Windows NSIS/MSI, macOS DMG/App), trusted GitHub URL allowlisting, SHA-256 integrity
+ * Windows NSIS/MSI), trusted GitHub URL allowlisting, SHA-256 integrity
  * verification, strict connection timeouts, and reactive UI state management.
  */
 
@@ -108,7 +108,7 @@ function detectArchHint(): 'arm64' | 'x64' {
 
 export function selectReleaseAsset(
   assets: ReleaseAssetInfo[],
-  platform: 'linux' | 'windows' | 'macos' = 'linux',
+  platform: 'linux' | 'windows' = 'linux',
   archHint: 'arm64' | 'x64' = detectArchHint(),
   linuxPkgHint?: 'appimage' | 'deb'
 ): ReleaseAssetInfo | null {
@@ -117,9 +117,7 @@ export function selectReleaseAsset(
   const targetExts =
     platform === 'linux'
       ? (linuxPkgHint === 'deb' ? ['.deb', '.appimage'] : ['.appimage', '.deb'])
-      : platform === 'windows'
-      ? ['.exe', '.msi', '.zip']
-      : ['.dmg', '.tar.gz', '.app.zip'];
+      : ['.exe', '.msi'];
 
   for (const ext of targetExts) {
     const matches = assets.filter((a) => a.name.toLowerCase().endsWith(ext));
@@ -139,7 +137,7 @@ export function selectReleaseAsset(
 
     return matches[0];
   }
-  return assets[0] || null;
+  return null;
 }
 
 class AutoUpdaterController {
@@ -306,11 +304,8 @@ class AutoUpdaterController {
         );
       }
 
-      const detectedOs = detectUserOs();
-      const targetOs: 'linux' | 'windows' | 'macos' =
-        detectedOs === 'windows' || detectedOs === 'macos' || detectedOs === 'linux'
-          ? detectedOs
-          : 'linux';
+      const targetOs = detectUserOs();
+      if (targetOs === 'unknown') throw new Error('Unsupported operating system for automatic updates.');
       const electron = getElectronBridge();
       let archHint: 'arm64' | 'x64' = detectArchHint();
       let linuxPkgHint: 'appimage' | 'deb' | undefined;

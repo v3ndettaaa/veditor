@@ -841,7 +841,7 @@ export async function nativeSetDefaultPdfOpener(): Promise<DefaultPdfOpenerResul
     } catch (err) {
       return {
         ok: false,
-        os: electron.platform === 'win32' ? 'windows' : electron.platform === 'darwin' ? 'macos' : 'linux',
+        os: electron.platform === 'win32' ? 'windows' : electron.platform === 'linux' ? 'linux' : 'web',
         message: err instanceof Error ? err.message : String(err)
       };
     }

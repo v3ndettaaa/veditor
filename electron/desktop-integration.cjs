@@ -243,7 +243,7 @@ async function installLinuxUserIcons({ iconSourceDir, fallbackIconPath, xdgDataH
 }
 
 /**
- * Registers veditor as the OS default PDF opener across Linux, Windows, and macOS.
+ * Registers veditor as the OS default PDF opener on Linux and Windows.
  */
 async function registerDefaultPdfOpener({
   platform = process.platform,
@@ -341,15 +341,6 @@ async function registerDefaultPdfOpener({
       ok: true,
       os: 'windows',
       needsSystemConfirm: true
-    };
-  }
-
-  if (platform === 'darwin') {
-    const dutiOk = await runCommandSafe('duti', ['-s', 'com.v3ndettaaa.veditor', '.pdf', 'all']);
-    return {
-      ok: true,
-      os: 'macos',
-      needsSystemConfirm: !dutiOk
     };
   }
 

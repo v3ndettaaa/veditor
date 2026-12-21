@@ -2166,9 +2166,7 @@ function renderViewerTab(app: AppSettings): string {
       ? 'Linux'
       : detectedOs === 'windows'
         ? 'Windows'
-        : detectedOs === 'macos'
-          ? 'macOS'
-          : tr('Unknown OS', 'سیستم‌عامل نامشخص');
+        : tr('Unknown OS', 'سیستم‌عامل نامشخص');
 
   const defaultPdfDesc =
     detectedOs === 'linux'
@@ -2181,15 +2179,10 @@ function renderViewerTab(app: AppSettings): string {
             'Registers veditor for .pdf files and opens Windows Default Apps so you can confirm it as your primary PDF editor.',
             'ودیتور را برای فایل‌های PDF ثبت کرده و بخش برنامه‌های پیش‌فرض ویندوز را برای تأیید نهایی باز می‌کند.'
           )
-        : detectedOs === 'macos'
-          ? tr(
-              'Sets veditor as your default PDF application on macOS (or guides you through Finder “Open With → Change All”).',
-              'ودیتور را به‌عنوان برنامه پیش‌فرض PDF در مک تنظیم می‌کند.'
-            )
-          : tr(
-              'Install the veditor desktop app to register it as your operating system’s default PDF editor.',
-              'برای ثبت ودیتور به‌عنوان ویرایشگر پیش‌فرض PDF سیستم‌عامل، نسخه دسکتاپ را نصب کنید.'
-            );
+        : tr(
+            'Install the veditor desktop app to register it as your operating system’s default PDF editor.',
+            'برای ثبت ودیتور به‌عنوان ویرایشگر پیش‌فرض PDF سیستم‌عامل، نسخه دسکتاپ را نصب کنید.'
+          );
 
   return `
     <div class="sg-pane">

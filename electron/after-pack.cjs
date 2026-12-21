@@ -80,8 +80,9 @@ function buildWaylandWrapperScript(binaryName) {
 }
 
 async function afterPack(context) {
-  if (!context || context.electronPlatformName !== 'linux') {
-    return;
+  if (context?.electronPlatformName === 'win32') return;
+  if (context?.electronPlatformName !== 'linux') {
+    throw new Error('veditor packages are supported on Linux and Windows only');
   }
 
   const appOutDir = context.appOutDir;

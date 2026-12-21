@@ -4287,7 +4287,7 @@ class VeditorApp {
       }
     }, { passive: false });
 
-    // Instant finger-lift commit for Safari/macOS/WebKitGTK trackpad pinch gestures
+    // Instant finger-lift commit for WebKitGTK trackpad pinch gestures
     this._scrollContainer.addEventListener('gestureend', () => {
       if (this._isZoomGestureActive) {
         this.commitZoomPreview();

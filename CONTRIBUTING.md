@@ -28,7 +28,7 @@ Save `test-results/summary.json` outside `test-results` before running Playwrigh
 
 The benchmark uses synthetic 700-page text and 256-page grayscale image PDFs. It measures the browser path, including automation overhead and a 300 ms settling interval after wheel input. Frame gaps measure animation callbacks, not hardware input latency. JS heap samples exclude native and GPU memory. Check native saves, stylus input and longer sessions on the target platform separately.
 
-For native Windows and macOS measurements, follow [Profiling Tauri PDF saves](docs/tauri-save-profiling.md).
+For native Windows measurements, follow [Profiling Tauri PDF saves](docs/tauri-save-profiling.md).
 
 ## Before committing or pushing
 
@@ -40,7 +40,7 @@ Use the headings `### English` and `### فارسی`. Write one plain-text Markdo
 
 Pushing to `main` runs CI and the PDF performance benchmark without creating or updating a GitHub Release or overwriting existing release assets. Releases are published only when pushing a `vX.Y.Z` tag that matches `package.json` (mismatched tags are rejected before any release is created or modified) or by running the `Release` workflow manually via `workflow_dispatch`.
 
-To verify native Tauri atomic-write behavior on Windows and macOS without publishing, manually dispatch `Tauri Rust Tests (Manual)` (`.github/workflows/tauri-rust-tests.yml`) from `main`.
+To verify native Tauri atomic-write behavior on Windows without publishing, manually dispatch `Tauri Rust Tests (Manual)` (`.github/workflows/tauri-rust-tests.yml`) from `main`.
 
 1. Update the version in the app, desktop packages, distribution manifests, export metadata and version-specific tests. Preserve historical changelog entries.
 2. Move the pending notes into a new `## [X.Y.Z]` section matching `package.json`. Leave an empty `## [Unreleased]` heading at the top.

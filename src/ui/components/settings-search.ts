@@ -169,7 +169,7 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     descEn: 'Place close/minimize buttons on left, right, or follow OS style',
     descFa: 'چینش دکمه‌های بستن و کوچک‌کردن پنجره در سمت چپ، راست یا مطابق سیستم‌عامل',
     keywords: [
-      'window', 'controls', 'buttons', 'close', 'minimize', 'mac', 'windows', 'linux', 'titlebar',
+      'window', 'controls', 'buttons', 'close', 'minimize', 'windows', 'linux', 'titlebar',
       'دکمه پنجره', 'دسکتاپ', 'بستن', 'راست', 'چپ',
     ],
   },

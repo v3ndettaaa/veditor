@@ -13,7 +13,6 @@ on:
         options:
           - all
           - electron-only
-          - macos-only
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -168,51 +167,6 @@ jobs:
           echo "Uploading Electron Linux artifacts to release $TAG with --clobber:"
           printf '  - %s\n' "${ASSETS[@]}"
           gh release upload "$TAG" "${ASSETS[@]}" --clobber
-
-  build-tauri-macos:
-    needs: prepare-release
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'macos-only' }}
-    permissions:
-      contents: write
-    # Avoid GitHub's congested ARM64 `macos-latest` queue while still building both Apple Silicon and Intel targets.
-    runs-on: macos-15-intel
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build Tauri Desktop Application (Apple Silicon)
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPIMAGE_EXTRACT_AND_RUN: 1
-          NO_STRIP: "true"
-        with:
-          releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          args: '--target aarch64-apple-darwin -- --locked'
-
-      - name: Build Tauri Desktop Application (Intel)
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPIMAGE_EXTRACT_AND_RUN: 1
-          NO_STRIP: "true"
-        with:
-          releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          args: '--target x86_64-apple-darwin -- --locked'
 
   build-tauri-windows:
     needs: prepare-release

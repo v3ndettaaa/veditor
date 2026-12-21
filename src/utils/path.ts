@@ -1,11 +1,11 @@
 /**
  * Path canonicalization & Unicode normalization helpers.
  * Keeps library synchronization and recent-session matching idempotent across
- * Windows/macOS/Linux separators, redundant slashes, `.`/`..`, and NFC/NFD
+ * Windows/Linux separators, redundant slashes, `.`/`..`, and NFC/NFD
  * Unicode forms (e.g. Persian/Arabic filenames).
  */
 
-export type PathPlatform = 'win32' | 'darwin' | 'linux';
+export type PathPlatform = 'win32' | 'linux';
 
 function detectPlatform(rawPath: string): PathPlatform {
   if (/^[a-zA-Z]:[\\/]/.test(rawPath) || rawPath.startsWith('\\\\')) {
@@ -13,13 +13,11 @@ function detectPlatform(rawPath: string): PathPlatform {
   }
   if (typeof process !== 'undefined' && process?.platform) {
     if (process.platform === 'win32') return 'win32';
-    if (process.platform === 'darwin') return 'darwin';
     return 'linux';
   }
   if (typeof navigator !== 'undefined') {
     const plat = (navigator.platform || navigator.userAgent || '').toLowerCase();
-    if (plat.includes('win')) return 'win32';
-    if (plat.includes('mac')) return 'darwin';
+    if (/\bwin(?:dows|32|64)/.test(plat)) return 'win32';
   }
   return 'linux';
 }
@@ -32,7 +30,7 @@ export function canonicalizeFilePath(
   let p = rawPath.trim();
   if (!p) return '';
 
-  // Normalize decomposed/composed Unicode (critical for Persian/Arabic & macOS HFS+/APFS NFD)
+  // Normalize decomposed/composed Unicode (including Persian/Arabic filenames)
   try {
     p = p.normalize('NFC');
   } catch (_) {}
@@ -74,8 +72,8 @@ export function canonicalizeFilePath(
   let out = prefix + resolved.join('/');
   if (!out && prefix) out = prefix;
 
-  // Case-insensitive canonicalization on Windows & macOS
-  if (platform === 'win32' || platform === 'darwin') {
+  // Case-insensitive canonicalization on Windows
+  if (platform === 'win32') {
     out = out.toLowerCase();
   }
 

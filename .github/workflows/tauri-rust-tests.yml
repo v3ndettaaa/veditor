@@ -11,13 +11,9 @@ env:
 
 jobs:
   rust-atomic-write-tests:
-    name: Rust tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Rust tests (Windows)
+    runs-on: windows-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
 
     steps:
       - name: Checkout repository

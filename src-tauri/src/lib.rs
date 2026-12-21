@@ -189,22 +189,7 @@ async fn set_default_pdf_opener() -> Result<DefaultPdfResult, String> {
         });
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let ok_duti = std::process::Command::new("duti")
-            .args(["-s", "com.v3ndettaaa.veditor", ".pdf", "all"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        return Ok(DefaultPdfResult {
-            ok: true,
-            os: "macos",
-            needs_system_confirm: !ok_duti,
-            message: None,
-        });
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         Ok(DefaultPdfResult {
             ok: false,
@@ -264,15 +249,6 @@ fn open_external_url(url: String) -> Result<(), String> {
         return Ok(());
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(valid)
-            .spawn()
-            .map_err(|e| format!("Failed to open external URL: {e}"))?;
-        return Ok(());
-    }
-
     #[cfg(target_os = "linux")]
     {
         Command::new("xdg-open")
@@ -282,7 +258,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         return Ok(());
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = valid;
         Err("External URL opening is not supported on this platform".to_string())
@@ -639,15 +615,6 @@ async fn native_download_and_install_update(
             return Ok("installer_launched".to_string());
         }
 
-        #[cfg(target_os = "macos")]
-        {
-            Command::new("open")
-                .arg(&dest)
-                .spawn()
-                .map_err(|e| format!("Failed to open update package: {e}"))?;
-            return Ok("installer_launched".to_string());
-        }
-
         #[cfg(target_os = "linux")]
         {
             let lower = safe_name.to_ascii_lowercase();
@@ -661,7 +628,7 @@ async fn native_download_and_install_update(
             return Ok("installer_launched".to_string());
         }
 
-        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
             Ok("downloaded".to_string())
         }
@@ -741,9 +708,7 @@ async fn native_reveal_path(path: String) -> Result<bool, String> {
     let target = std::fs::canonicalize(path).map_err(|err| err.to_string())?;
     #[cfg(target_os = "windows")]
     let result = Command::new("explorer.exe").arg("/select,").arg(&target).spawn();
-    #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg("-R").arg(&target).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     let result = Command::new("xdg-open").arg(target.parent().unwrap_or(&target)).spawn();
     result.map(|_| true).map_err(|err| err.to_string())
 }

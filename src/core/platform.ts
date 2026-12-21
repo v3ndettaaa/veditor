@@ -15,11 +15,11 @@ export interface ElectronDirEntry {
   isDirectory: boolean;
 }
 
-export type UserOsType = 'linux' | 'windows' | 'macos' | 'unknown';
+export type UserOsType = 'linux' | 'windows' | 'unknown';
 
 export interface DefaultPdfOpenerResult {
   ok: boolean;
-  os: 'linux' | 'windows' | 'macos' | 'web';
+  os: 'linux' | 'windows' | 'web';
   needsSystemConfirm?: boolean;
   message?: string;
 }
@@ -142,13 +142,11 @@ export function detectUserOs(): UserOsType {
   const electronPlatform = getElectronBridge()?.platform;
   if (electronPlatform === 'linux') return 'linux';
   if (electronPlatform === 'win32') return 'windows';
-  if (electronPlatform === 'darwin') return 'macos';
 
   if (typeof navigator !== 'undefined') {
     const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
     const raw = `${nav.userAgentData?.platform || ''} ${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
-    if (raw.includes('win')) return 'windows';
-    if (raw.includes('mac') || raw.includes('darwin')) return 'macos';
+    if (/\bwin(?:dows|32|64)/.test(raw)) return 'windows';
     if (raw.includes('linux') || raw.includes('x11')) return 'linux';
   }
   return 'unknown';
@@ -160,7 +158,7 @@ let _tilingWmPromise: Promise<boolean> | null = null;
  * Detects whether the desktop app is running inside a Linux tiling window
  * manager (Hyprland, Sway, i3, Niri, River, bspwm, Awesome, dwm, etc.) where
  * traditional Min/Max/Close window buttons are redundant.
- * Always resolves to `false` on Windows, macOS, and the test harness.
+ * Always resolves to `false` on Windows and in the test harness.
  */
 export function detectTilingWM(): Promise<boolean> {
   if (_tilingWmPromise) return _tilingWmPromise;

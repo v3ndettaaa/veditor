@@ -54,15 +54,18 @@ describe('Auto-Updater Security & Asset Matching', () => {
       { name: 'veditor_7.1.0_x64-setup.exe', browserDownloadUrl: 'https://github.com/.../exe', size: 50000 },
       { name: 'veditor-electron-7.0.0-linux-x64.AppImage', browserDownloadUrl: 'https://github.com/.../AppImage', size: 85000 },
       { name: 'veditor_7.0.0_amd64.deb', browserDownloadUrl: 'https://github.com/.../deb', size: 80000 },
-      { name: 'veditor_7.1.0_x64.dmg', browserDownloadUrl: 'https://github.com/.../x64.dmg', size: 90000 },
-      { name: 'veditor_7.1.0_aarch64.dmg', browserDownloadUrl: 'https://github.com/.../arm.dmg', size: 91000 }
     ];
     expect(selectReleaseAsset(assets, 'linux')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
     expect(selectReleaseAsset(assets, 'linux', 'x64', 'appimage')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
     expect(selectReleaseAsset(assets, 'linux', 'x64', 'deb')?.name).toBe('veditor_7.0.0_amd64.deb');
     expect(selectReleaseAsset(assets, 'windows')?.name).toBe('veditor_7.1.0_x64-setup.exe');
-    expect(selectReleaseAsset(assets, 'macos', 'arm64')?.name).toBe('veditor_7.1.0_aarch64.dmg');
-    expect(selectReleaseAsset(assets, 'macos', 'x64')?.name).toBe('veditor_7.1.0_x64.dmg');
+  });
+
+  it('never substitutes another platform’s package when the installer is missing', () => {
+    const asset = { browserDownloadUrl: 'https://github.com/.../download', size: 80000 };
+    expect(selectReleaseAsset([{ ...asset, name: 'veditor.deb' }], 'windows')).toBeNull();
+    expect(selectReleaseAsset([{ ...asset, name: 'veditor.exe' }], 'linux')).toBeNull();
+    expect(selectReleaseAsset([{ ...asset, name: 'SHA256SUMS' }], 'windows')).toBeNull();
   });
 
   it('transitions to error state if desktop GitHub download hangs while connecting', async () => {

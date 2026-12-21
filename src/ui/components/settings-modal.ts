@@ -1426,22 +1426,10 @@ export class SettingsModalComponent {
             defaultPdfStatus.textContent = msg;
           }
           showToast(msg, 'info');
-        } else if (res.ok && res.os === 'macos') {
-          const msg = res.needsSystemConfirm
-            ? tr(
-                'On macOS, right-click any PDF in Finder → Get Info → Open with → veditor → Change All.',
-                'در مک روی یک فایل PDF راست‌کلیک کرده و از مسیر Get Info → Open with گزینه veditor و سپس Change All را بزنید.'
-              )
-            : tr('veditor is now set as your default PDF opener on macOS.', 'ودیتور به‌عنوان برنامه پیش‌فرض PDF در مک تنظیم شد.');
-          if (defaultPdfStatus) {
-            defaultPdfStatus.className = 'about-update-status is-visible is-up-to-date';
-            defaultPdfStatus.textContent = msg;
-          }
-          showToast(msg, res.needsSystemConfirm ? 'info' : 'success');
         } else if (res.os === 'web') {
           const msg = tr(
-            'Default PDF registration requires the veditor desktop app (Linux, Windows, or macOS).',
-            'تنظیم برنامه پیش‌فرض سیستم‌عامل در نسخه دسکتاپ ودیتور (لینوکس، ویندوز یا مک) فعال است.'
+            'Default PDF registration requires the veditor desktop app (Linux or Windows).',
+            'تنظیم برنامه پیش‌فرض سیستم‌عامل در نسخه دسکتاپ ودیتور (لینوکس یا ویندوز) فعال است.'
           );
           if (defaultPdfStatus) {
             defaultPdfStatus.className = 'about-update-status is-visible';

@@ -10,6 +10,11 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const afterPack = require('./after-pack.cjs');
 
+test('afterPack accepts Windows and rejects unsupported package targets', async () => {
+  await afterPack({ electronPlatformName: 'win32' });
+  await assert.rejects(afterPack({ electronPlatformName: 'unsupported' }), /Linux and Windows only/);
+});
+
 test('afterPack wraps Linux executable and launches native Wayland + pinch flags when WAYLAND_DISPLAY is set', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veditor-afterpack-'));
   try {

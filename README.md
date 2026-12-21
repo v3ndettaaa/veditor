@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/v3ndettaaa/veditor/releases/latest"><img src="docs/readme/desktop.svg" alt="Get veditor for Linux, Windows or macOS" width="194"></a>
+  <a href="https://github.com/v3ndettaaa/veditor/releases/latest"><img src="docs/readme/desktop.svg" alt="Get veditor for Linux or Windows" width="194"></a>
 </p>
 
 <p align="center">
@@ -30,7 +30,6 @@ Choose your installer from the [latest release](https://github.com/v3ndettaaa/ve
 | Linux · x86_64 | AppImage | Make the file executable and open it. Works on Arch and other distributions with AppImage support. |
 | Debian / Ubuntu · amd64 | .deb | Open the package with your software installer. |
 | Windows · x64 | .exe | Run the setup wizard. |
-| macOS · Apple silicon or Intel | .dmg | Choose `aarch64` for Apple silicon or `x64` for Intel. Drag veditor into Applications. |
 
 <details>
 <summary><strong>Linux terminal instructions</strong></summary>
@@ -160,7 +159,7 @@ npm --prefix electron ci
 npm run build:electron:linux
 ```
 
-**Windows and macOS · Tauri v2**
+**Windows · Tauri v2**
 
 Install Rust stable and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/).
 

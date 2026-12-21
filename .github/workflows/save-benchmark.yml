@@ -7,7 +7,7 @@ on:
         description: Desktop runner
         type: choice
         default: all
-        options: [all, windows-latest, macos-latest, ubuntu-latest]
+        options: [all, windows-latest, ubuntu-latest]
       smoke:
         description: Check only the small PDF once per operation and build
         type: boolean
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platform == 'all' && '["windows-latest","macos-latest","ubuntu-latest"]' || format('["{0}"]', inputs.platform)) }}
+        os: ${{ fromJSON(inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v6
         with:

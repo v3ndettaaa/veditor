@@ -528,7 +528,7 @@ function registerIpcHandlers() {
     } catch (err) {
       return {
         ok: false,
-        os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
+        os: process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'web',
         message: err instanceof Error ? err.message : String(err)
       };
     }
@@ -1266,7 +1266,5 @@ app.on('before-quit', () => {
 
 app.on('window-all-closed', () => {
   stopLibraryWatcher();
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  app.quit();
 });
