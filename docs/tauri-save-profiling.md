@@ -101,10 +101,17 @@ then runs Save, editable Save As to a new file, or editable Save As over an
 existing copy. The warm-up primes system caches across launches.
 
 To compare transfer strategies on one Windows runner, select **tune_open**
-alone and clear **smoke**. The diagnostic build uses the current serial 8 MiB
-reader and then tests one chunk of read-ahead at 2, 8 and 16 MiB. Only builds
-with the `open-probe` feature accept the experiment setting. Each trial opens
-a fresh copy of the scan and checks incremental Save and the backup. After
+alone and clear **smoke**. The diagnostic build compares serial 8 MiB reads,
+16 MiB reads with one chunk of read-ahead and binary Tauri channels with
+4 or 8 MiB messages. Only builds with the `open-probe` feature support the
+channel command. Electron fetch bodies and Tauri channels feed the same
+ReadableStream consumer. Tauri grants up to four messages per pull and waits
+for both ordered delivery and command completion before the next pull.
+WebView2 still uses Tauri IPC for each binary message.
+
+Each trial opens a fresh copy of the scan. After the opening measurement,
+the harness hashes the assembled document independently and compares it with
+the native digest before checking incremental Save and the backup. After
 a warm-up per mode, four rounds rotate the starting mode. With **smoke** this
 only checks one control PDF per mode. The experiment confirms the actual
 mode and chunk size reported by the app before accepting any results.

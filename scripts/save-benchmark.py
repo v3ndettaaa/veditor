@@ -142,7 +142,7 @@ def run_case(root, command, fixture, pages, operation, index, diagnose, open_mod
     shutil.copyfile(fixture, source)
     if operation == "overwrite":
         shutil.copyfile(fixture, target)
-    (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index}))
+    (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index, "verifyOpen": bool(open_mode)}))
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
     try:
@@ -206,7 +206,7 @@ def compare_open(root, fixtures, report):
 def tune_open(root, fixtures, report):
     smoke = report["smoke"]
     command = build(root, False, "tune", smoke)
-    modes = ["serial8", "ahead2", "ahead8", "ahead16"]
+    modes = ["serial8", "ahead16", "stream4", "stream8"]
     runs = {mode: [] for mode in modes}
     name, pages = ("control", 3) if smoke else ("scan", 680)
     index = 0
@@ -217,7 +217,8 @@ def tune_open(root, fixtures, report):
             print(name, mode, turn, flush=True)
             metrics, incremental = run_case(root, command, fixtures / f"{name}.pdf",
                                             pages, "save", index, smoke, mode)
-            observed = ("ahead" if metrics["ahead"] else "serial") + str(metrics["chunkSize"] // 2**20)
+            transport = "stream" if metrics["streamWindow"] else "ahead" if metrics["ahead"] else "serial"
+            observed = transport + str(metrics["chunkSize"] // 2**20)
             if observed != mode or not incremental or metrics["openPeakMiB"] <= 0:
                 raise ValueError(f"Invalid opening trial for {mode}, observed {observed}")
             metrics["outsideTransferMs"] = metrics["inputReadyMs"] - metrics["transferMs"]

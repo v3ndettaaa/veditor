@@ -9,6 +9,8 @@ use tauri::{ipc::Response, Manager, ResourceId, Webview};
 
 // Bound the raw IPC response even when WebView2 makes temporary copies.
 const CHUNK_SIZE: usize = 8 * 1024 * 1024;
+#[cfg(feature = "open-probe")]
+const STREAM_WINDOW: usize = 4;
 
 fn stamp(file: &File) -> io::Result<(u64, SystemTime)> {
     let meta = file.metadata()?;
@@ -25,6 +27,8 @@ struct PdfReader {
     hash: Sha256,
     chunk_size: usize,
     ahead: bool,
+    #[cfg(feature = "open-probe")]
+    stream: bool,
     pending: Option<io::Result<Vec<u8>>>,
     read_time: Duration,
     hash_time: Duration,
@@ -41,6 +45,8 @@ impl PdfReader {
             hash: Sha256::new(),
             chunk_size: CHUNK_SIZE,
             ahead: false,
+            #[cfg(feature = "open-probe")]
+            stream: false,
             pending: None,
             read_time: Duration::ZERO,
             hash_time: Duration::ZERO,
@@ -79,6 +85,26 @@ impl PdfReader {
         }
     }
 
+    // One pull grants a fixed number of sends. Do not queue the whole PDF
+    // when Chromium is slow to consume binary channel messages.
+    #[cfg(feature = "open-probe")]
+    fn send_window(
+        &mut self,
+        offset: u64,
+        mut send: impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !self.stream || self.offset != offset || offset >= self.initial.0 {
+            return Err(io::Error::other("Unexpected PDF stream request"));
+        }
+        for _ in 0..STREAM_WINDOW {
+            send(self.next(self.offset)?)?;
+            if self.offset == self.initial.0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&self) -> io::Result<String> {
         if self.offset != self.initial.0 || stamp(&self.file)? != self.initial {
             return Err(io::Error::other("PDF incomplete or changed during read"));
@@ -97,6 +123,8 @@ pub struct OpenInfo {
     rid: ResourceId,
     size: u64,
     chunk_size: usize,
+    #[cfg(feature = "open-probe")]
+    stream_window: usize,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -116,6 +144,8 @@ pub async fn native_open_pdf(webview: Webview, path: String) -> Result<OpenInfo,
         let mut reader = reader;
         let mode = std::env::var("VEDITOR_OPEN_MODE").unwrap_or_default();
         let mib = match mode.as_str() {
+            "stream4" => 4,
+            "stream8" => 8,
             "ahead2" => 2,
             "ahead8" => 8,
             "ahead16" => 16,
@@ -124,18 +154,49 @@ pub async fn native_open_pdf(webview: Webview, path: String) -> Result<OpenInfo,
         };
         if mib > 0 {
             reader.chunk_size = mib * 1024 * 1024;
-            reader.ahead = true;
+            reader.stream = mode.starts_with("stream");
+            reader.ahead = !reader.stream;
         }
         reader
     };
     let size = reader.initial.0;
     let chunk_size = reader.chunk_size;
+    #[cfg(feature = "open-probe")]
+    let stream_window = if reader.stream { STREAM_WINDOW } else { 0 };
     let rid = webview.resources_table().add(PdfRead(Mutex::new(reader)));
     Ok(OpenInfo {
         rid,
         size,
         chunk_size,
+        #[cfg(feature = "open-probe")]
+        stream_window,
     })
+}
+
+#[cfg(feature = "open-probe")]
+#[tauri::command]
+pub async fn native_stream_pdf(
+    webview: Webview,
+    rid: ResourceId,
+    offset: u64,
+    chunks: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<(), String> {
+    let read = webview
+        .resources_table()
+        .get::<PdfRead>(rid)
+        .map_err(|e| e.to_string())?;
+    blocking(move || {
+        let mut reader = read
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("PDF reader unavailable"))?;
+        reader.send_window(offset, |bytes| {
+            chunks
+                .send(tauri::ipc::InvokeResponseBody::Raw(bytes))
+                .map_err(|e| io::Error::other(e.to_string()))
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -257,6 +318,39 @@ mod tests {
             assert!(reader.finish().is_err());
             assert!(reader.next(offset + 1).is_err());
             data.extend(reader.next(offset).unwrap());
+        }
+        assert_eq!(data, std::fs::read(path).unwrap());
+        assert_eq!(
+            reader.finish().unwrap(),
+            crate::atomic_write::hash_file_sha256(path).unwrap()
+        );
+    }
+
+    #[cfg(feature = "open-probe")]
+    #[test]
+    fn stream_limits_each_pull_and_checks_the_tail_and_revision() {
+        let path = Path::new(file!());
+        let mut reader = PdfReader::open(path).unwrap();
+        reader.chunk_size = 127;
+        assert!(reader.send_window(0, |_| Ok(())).is_err());
+        reader.stream = true;
+        let mut data = Vec::new();
+        while reader.offset < reader.initial.0 {
+            let start = reader.offset;
+            let mut count = 0;
+            reader
+                .send_window(start, |bytes| {
+                    count += 1;
+                    data.extend(bytes);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(count <= STREAM_WINDOW);
+            assert!(reader.send_window(start, |_| Ok(())).is_err());
+            if reader.offset < reader.initial.0 {
+                assert_eq!(count, STREAM_WINDOW);
+                assert!(reader.finish().is_err());
+            }
         }
         assert_eq!(data, std::fs::read(path).unwrap());
         assert_eq!(

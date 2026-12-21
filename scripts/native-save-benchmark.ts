@@ -81,7 +81,7 @@ export async function runSaveBenchmark(open: (path: string) => Promise<string | 
   try {
     const config = await nativeReadFile(dir + 'case.json');
     if (!config) throw new Error();
-    const { copy, index } = JSON.parse(new TextDecoder().decode(config));
+    const { copy, index, verifyOpen } = JSON.parse(new TextDecoder().decode(config));
     if (!Number.isSafeInteger(index) || typeof copy !== 'boolean') throw new Error();
     stage = 'open';
     await pause(3500); // Separate file-open timing from cold window startup.
@@ -110,6 +110,15 @@ export async function runSaveBenchmark(open: (path: string) => Promise<string | 
     const inputReadyMs = performance.now() - start;
     const read = performance.getEntriesByName('veditor-pdf-read', 'mark')[0] as PerformanceMark | undefined;
     await signal('opened', { openMs, pageMs, inputReadyMs, ...read?.detail });
+    if (verifyOpen) {
+      // Verify the assembled bytes after the measured opening interval.
+      stage = 'verify-open';
+      const { fileData, diskRevision } = store.activeDocument;
+      if (!fileData || !diskRevision) throw new Error('Missing benchmark PDF or revision');
+      const digest = await crypto.subtle.digest('SHA-256', fileData as Uint8Array<ArrayBuffer>);
+      const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+      if (hex !== diskRevision) throw new Error('Received PDF differs from the native read');
+    }
     addStroke();
     await pause(500);
     await flushPendingSessionSave();

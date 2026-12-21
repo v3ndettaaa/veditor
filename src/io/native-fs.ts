@@ -13,6 +13,7 @@ import {
   type DefaultPdfOpenerResult
 } from '../core/platform';
 import { showAppConfirm } from '../ui/components/app-dialog';
+import { consumePdfStream, tauriPdfStream } from './pdf-read-stream';
 import { canonicalizeFilePath } from '../utils/path';
 
 export interface FileNode {
@@ -98,34 +99,46 @@ export function getNativePathForDroppedFile(file: File | null | undefined): stri
 }
 
 async function readTauriPdf(path: string, onProgress?: (loaded: number, total: number) => void) {
-  const { invoke } = await import('@tauri-apps/api/core');
+  const core = await import('@tauri-apps/api/core');
+  const { invoke } = core;
   const profile = import.meta.env.MODE === 'save-benchmark';
   const started = profile ? performance.now() : 0;
   let copyMs = 0;
   let active: number | undefined;
   try {
-    const { rid, size, chunkSize } = await invoke<{
-      rid: number; size: number; chunkSize: number
+    const { rid, size, chunkSize, streamWindow = 0 } = await invoke<{
+      rid: number; size: number; chunkSize: number; streamWindow?: number
     }>('native_open_pdf', { path });
     active = rid;
     if (!Number.isSafeInteger(size) || size <= 0 || !Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
       throw new Error('Invalid PDF read size');
     }
-    // Keep one destination and at most one IPC request in flight. A single
-    // chunk already owns the entire PDF, so reuse its buffer directly.
-    let bytes: Uint8Array | undefined = size > chunkSize ? new Uint8Array(size) : undefined;
-    for (let offset = 0; offset < size;) {
-      const chunk = toUint8Array(await invoke('native_read_pdf_chunk', { rid, offset }));
-      if (!chunk || chunk.length !== Math.min(size - offset, chunkSize)) {
-        throw new Error('Incomplete PDF read');
+    // Only the diagnostic build advertises a channel window.
+    let bytes: Uint8Array | undefined;
+    if (streamWindow) {
+      if (!Number.isSafeInteger(streamWindow) || streamWindow < 1 || streamWindow > 4) {
+        throw new Error('Invalid PDF stream window');
       }
-      if (bytes) {
-        const start = profile ? performance.now() : 0;
-        bytes.set(chunk, offset);
-        if (profile) copyMs += performance.now() - start;
-      } else bytes = chunk;
-      offset += chunk.length;
-      onProgress?.(offset, size);
+      bytes = new Uint8Array(size);
+      const source = tauriPdfStream(core, rid, size, chunkSize, streamWindow);
+      const result = await consumePdfStream(source, bytes, 0, onProgress, profile);
+      if (result.offset !== size) throw new Error('Incomplete PDF stream');
+      copyMs = result.copyMs;
+    } else {
+      bytes = size > chunkSize ? new Uint8Array(size) : undefined;
+      for (let offset = 0; offset < size;) {
+        const chunk = toUint8Array(await invoke('native_read_pdf_chunk', { rid, offset }));
+        if (!chunk || chunk.length !== Math.min(size - offset, chunkSize)) {
+          throw new Error('Incomplete PDF read');
+        }
+        if (bytes) {
+          const start = profile ? performance.now() : 0;
+          bytes.set(chunk, offset);
+          if (profile) copyMs += performance.now() - start;
+        } else bytes = chunk;
+        offset += chunk.length;
+        onProgress?.(offset, size);
+      }
     }
     const { revision, readMs, hashMs, ahead } = await invoke<{
       revision: string; readMs: number; hashMs: number; ahead: boolean
@@ -134,7 +147,7 @@ async function readTauriPdf(path: string, onProgress?: (loaded: number, total: n
     if (!bytes || !/^[0-9a-f]{64}$/.test(revision)) throw new Error('Missing PDF revision');
     if (profile) {
       performance.mark('veditor-pdf-read', {
-        detail: { readMs, hashMs, copyMs, chunkSize, ahead: Number(ahead), transferMs: performance.now() - started }
+        detail: { readMs, hashMs, copyMs, chunkSize, streamWindow, ahead: Number(ahead), transferMs: performance.now() - started }
       });
     }
     return { bytes, revision };
@@ -170,18 +183,7 @@ export async function readNativePdf(
           headers: { 'X-Veditor-Read': id }, cache: 'no-store', mode: 'same-origin'
         });
         if (!response.ok || !response.body) throw new Error('PDF stream unavailable');
-        const reader = response.body.getReader();
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            bytes.set(value, offset);
-            offset += value.byteLength;
-            onProgress?.(offset, bytes.length);
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-        }
+        offset = (await consumePdfStream(response.body, bytes, offset, onProgress)).offset;
       }
       if (!id) {
         if (offset !== bytes.length || !part.revision) throw new Error('Incomplete PDF read');
