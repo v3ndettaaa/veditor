@@ -73,12 +73,17 @@ def sample(command, trial, timeout, diagnose):
         profile = trial / "profile"
         profile.mkdir()
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
+        # Hosted Windows sessions can mark every window occluded. Keep the
+        # renderer scheduled so frame callbacks run on the virtual desktop.
+        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+        )
         if diagnose:
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
-            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-                f"--remote-debugging-port={port} --enable-logging --log-file={trial / 'edge.log'}"
+            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] += (
+                f" --remote-debugging-port={port} --enable-logging --log-file={trial / 'edge.log'}"
             )
     proc = psutil.Popen(command, env=env)
     try:
