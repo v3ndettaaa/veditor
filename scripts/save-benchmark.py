@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import socket
 import statistics
 import subprocess
 import tempfile
@@ -17,7 +16,7 @@ import fitz
 import psutil
 
 
-def build(root, electron, mode):
+def build(root, electron, mode, smoke):
     target = Path("src-tauri/target").resolve() if os.getenv("GITHUB_ACTIONS") else root / "target"
     env = dict(os.environ, VEDITOR_BENCH_DIR=str(root), CARGO_TARGET_DIR=str(target),
                VITE_TAURI_SAVE_PROFILE="1", VITE_TAURI_INCREMENTAL_SAVE="0" if mode == "full" else "1")
@@ -51,7 +50,8 @@ require('./main.cjs');
         "identifier": "com.v3ndettaaa.veditor.benchmark",
         "build": {"beforeBuildCommand": "node --version", "frontendDist": str(root / "dist/desktop")}
     }))
-    subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build",
+    probe = ["--features", "save-probe"] if smoke and platform.system() == "Windows" else []
+    subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build", *probe,
                     "--no-bundle", "--config", str(config)], env=env, check=True)
     return [str((target / "release/veditor").with_suffix(
         ".exe" if platform.system() == "Windows" else ""))]
@@ -78,13 +78,6 @@ def sample(command, trial, timeout, diagnose):
         env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
             "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
         )
-        if diagnose:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = sock.getsockname()[1]
-            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] += (
-                f" --remote-debugging-port={port} --enable-logging --log-file={trial / 'edge.log'}"
-            )
     proc = psutil.Popen(command, env=env)
     try:
         deadline = time.monotonic() + timeout
@@ -104,20 +97,8 @@ def sample(command, trial, timeout, diagnose):
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
         if diagnose and platform.system() == "Windows":
-            roles = []
-            for child in proc.children(recursive=True):
-                try:
-                    roles.append(next((a[7:] for a in child.cmdline() if a.startswith("--type=")), "browser"))
-                except psutil.Error:
-                    roles.append("unknown")
-            print(f"::error::WebView2 roles {roles}, profile entries {len(list(profile.iterdir()))}", flush=True)
-            log = trial / "edge.log"
-            if log.exists():
-                errors = [line for line in log.read_text(errors="replace").splitlines()
-                          if "ERROR:" in line or "FATAL:" in line]
-                for line in errors[-3:]:
-                    print("::error::" + line[:230], flush=True)
-            subprocess.run(["node", "scripts/benchmark-webview.mjs", str(port)], timeout=15)
+            for marker in sorted(trial.glob("*.txt")):
+                print(f"::error::{marker.stem} {marker.read_text(encoding='utf8')[:300]}", flush=True)
         markers = {f.stem: json.loads(f.read_text()) for f in trial.glob("*.json")}
         children = sorted({child.name() for child in proc.children(recursive=True)})
         raise TimeoutError(f"Desktop benchmark stalled {children} {markers}")
@@ -200,7 +181,7 @@ def main():
         output = subprocess.check_output(generator, text=True, env=dict(os.environ, VEDITOR_BENCH_DIR=tmp))
         fixtures = Path(output.splitlines()[0])
         for mode in (["default"] if electron else ["default", "full"]):
-            command = build(root, electron, mode)
+            command = build(root, electron, mode, args.smoke)
             cases = [("control", 3)] if args.smoke else [("control", 3), ("text", 700), ("scan", 680)]
             for name, pages in cases:
                 fixture = fixtures / f"{name}.pdf"

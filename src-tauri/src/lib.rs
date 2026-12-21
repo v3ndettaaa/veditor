@@ -1,4 +1,6 @@
 mod atomic_write;
+#[cfg(all(windows, feature = "save-probe"))]
+mod save_probe;
 
 use atomic_write::{AtomicWriteBeginResult, AtomicWriteManager, AtomicWriteResult};
 use serde::Serialize;
@@ -1241,6 +1243,9 @@ pub fn run() {
             let _ = window.unminimize();
         }
     }));
+
+    #[cfg(all(windows, feature = "save-probe"))]
+    let builder = save_probe::attach(builder);
 
     builder
         .run(tauri::generate_context!())
