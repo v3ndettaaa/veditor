@@ -9,7 +9,7 @@ on:
         default: all
         options: [all, windows-latest, ubuntu-latest]
       compare_open:
-        description: Compare Windows PDF opening with 4d3b536 (Windows only, incremental Save)
+        description: Compare Windows PDF opening with 013233f (Windows only, incremental Save)
         type: boolean
         default: false
       smoke:
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v6
         if: inputs.compare_open
         with:
-          ref: 4d3b536c948caf3394ad17fa4b2754e9c14dd605
+          ref: 013233f02824af13458343a064c50dfcaa6794bc
           path: baseline
           persist-credentials: false
       - uses: actions/setup-node@v6

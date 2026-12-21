@@ -97,19 +97,41 @@ export function getNativePathForDroppedFile(file: File | null | undefined): stri
   return undefined;
 }
 
-async function readTauriPdf(path: string) {
-  const { Channel, invoke } = await import('@tauri-apps/api/core');
-  let revision: string | undefined;
-  const events = new Channel<string>(digest => {
-    if (/^[0-9a-f]{64}$/.test(digest)) revision = digest;
-  });
+async function readTauriPdf(path: string, onProgress?: (loaded: number, total: number) => void) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  let active: number | undefined;
   try {
-    const data = await invoke<ArrayBuffer>('native_open_pdf', { path, events });
-    // If the digest message arrives late, resolveNativeOpen hashes these same bytes.
-    return { bytes: new Uint8Array(data), revision };
+    const { rid, size, chunkSize } = await invoke<{
+      rid: number; size: number; chunkSize: number
+    }>('native_open_pdf', { path });
+    active = rid;
+    if (!Number.isSafeInteger(size) || size <= 0 || !Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
+      throw new Error('Invalid PDF read size');
+    }
+    // Keep one destination and at most one IPC request in flight. A single
+    // chunk already owns the entire PDF, so reuse its buffer directly.
+    let bytes: Uint8Array | undefined = size > chunkSize ? new Uint8Array(size) : undefined;
+    for (let offset = 0; offset < size;) {
+      const chunk = toUint8Array(await invoke('native_read_pdf_chunk', { rid, offset }));
+      if (!chunk || chunk.length !== Math.min(size - offset, chunkSize)) {
+        throw new Error('Incomplete PDF read');
+      }
+      if (bytes) bytes.set(chunk, offset);
+      else bytes = chunk;
+      offset += chunk.length;
+      onProgress?.(offset, size);
+    }
+    const revision = await invoke<string>('native_close_pdf', { rid, complete: true });
+    active = undefined;
+    if (!bytes || !/^[0-9a-f]{64}$/.test(revision)) throw new Error('Missing PDF revision');
+    return { bytes, revision };
   } catch (error) {
     console.warn('Tauri PDF read failed:', error);
     return { bytes: null };
+  } finally {
+    if (active !== undefined) {
+      await invoke('native_close_pdf', { rid: active, complete: false }).catch(() => {});
+    }
   }
 }
 
@@ -117,7 +139,7 @@ export async function readNativePdf(
   path: string, onProgress?: (loaded: number, total: number) => void
 ): Promise<{ bytes: Uint8Array | null; revision?: string }> {
   const electron = getElectronBridge();
-  if (!electron && isTauri()) return readTauriPdf(path);
+  if (!electron && isTauri()) return readTauriPdf(path, onProgress);
   if (!electron?.readPdfChunk) return { bytes: await nativeReadFile(path) };
   let id: string | undefined;
   let offset = 0;

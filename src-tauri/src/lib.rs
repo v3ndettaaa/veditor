@@ -1182,6 +1182,8 @@ pub fn run() {
             native_reveal_path,
             native_read_pdf_fast,
             pdf_open::native_open_pdf,
+            pdf_open::native_read_pdf_chunk,
+            pdf_open::native_close_pdf,
             native_write_pdf_fast,
             native_paths_refer_to_same_file,
             native_capture_destination_state,

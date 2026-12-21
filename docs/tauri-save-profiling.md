@@ -101,8 +101,8 @@ then runs Save, editable Save As to a new file, or editable Save As over an
 existing copy. The warm-up primes system caches across launches.
 
 For a Windows opening comparison, select **compare_open** and clear **smoke**.
-This overrides the platform selection. The runner builds the pre-change revision
-`4d3b536` and the selected revision with the same timing harness. Each opens
+This overrides the platform selection. The runner builds the single-response revision
+`013233f` and the selected revision with the same timing harness. Each opens
 fresh copies of the same scan and text fixtures and performs incremental Save.
 The first pair per fixture is discarded. Four measured pairs alternate order.
 Compare the before and after medians and individual input times in the notices.
