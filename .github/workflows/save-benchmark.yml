@@ -8,6 +8,10 @@ on:
         type: choice
         default: all
         options: [all, windows-latest, ubuntu-latest]
+      compare_open:
+        description: Compare Windows PDF opening with 4d3b536 (Windows only, incremental Save)
+        type: boolean
+        default: false
       smoke:
         description: Check only the small PDF once per operation and build
         type: boolean
@@ -24,10 +28,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(inputs.compare_open && '["windows-latest"]' || inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        if: inputs.compare_open
+        with:
+          ref: 4d3b536c948caf3394ad17fa4b2754e9c14dd605
+          path: baseline
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -37,6 +47,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - name: Install the same timing harness in the baseline checkout
+        if: inputs.compare_open
+        shell: bash
+        run: |
+          npm --prefix baseline ci
+          cp scripts/native-save-benchmark.ts baseline/scripts/
       - run: python -m pip install psutil==7.2.2 PyMuPDF==1.26.6
       - uses: dtolnay/rust-toolchain@stable
         if: runner.os != 'Linux'
@@ -81,6 +97,7 @@ jobs:
         shell: bash
         run: |
           args=(python scripts/save-benchmark.py --output save-metrics.json)
+          if [[ "${{ inputs.compare_open }}" == "true" ]]; then args+=(--compare-open); fi
           if [[ "${{ inputs.smoke }}" == "true" ]]; then args+=(--smoke); fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             args=(xvfb-run -a -s '-screen 0 1440x900x24' "${args[@]}")

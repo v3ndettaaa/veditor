@@ -1,5 +1,6 @@
 """Run disposable desktop saves and independently check the files they produce."""
 import argparse
+from contextlib import chdir
 import hashlib
 import html
 import json
@@ -162,14 +163,53 @@ def run_case(root, command, fixture, pages, operation, index, diagnose):
     return metrics, incremental
 
 
+def compare_open(root, fixtures, report):
+    smoke = report["smoke"]
+    commands = {}
+    for label, checkout in [("before", "baseline"), ("after", ".")]:
+        work = root / label
+        work.mkdir()
+        with chdir(checkout):
+            commands[label] = build(work, False, "default", smoke)
+    if commands["before"] == commands["after"]:
+        raise ValueError("Expected separate Tauri executables")
+
+    index = 0
+    cases = [("control", 3)] if smoke else [("scan", 680), ("text", 700)]
+    for name, pages in cases:
+        runs = {label: [] for label in commands}
+        # Discard one warm-up per version, then balance which version runs first.
+        for pair in range(1 if smoke else 5):
+            for label in (commands if pair % 2 == 0 else reversed(commands)):
+                index += 1
+                print(name, label, pair, flush=True)
+                metrics, incremental = run_case(root / label, commands[label], fixtures / f"{name}.pdf",
+                                                pages, "save", index, smoke)
+                if not incremental or metrics["openPeakMiB"] <= 0:
+                    raise ValueError("Expected incremental Save and opening memory samples")
+                if pair or smoke:
+                    runs[label].append(metrics)
+        for label, samples in runs.items():
+            median = {k: statistics.median(r[k] for r in samples) for k in samples[0]}
+            report["cases"].append(dict(mode=label, fixture=name, operation="save",
+                                        runs=samples, median=median))
+            times = ", ".join(f"{r['inputReadyMs']:.0f}" for r in samples)
+            print(f"::notice title={label} {name}::open {median['openMs']:.0f} ms, "
+                  f"page {median['pageMs']:.0f} ms, input {median['inputReadyMs']:.0f} ms [{times}], "
+                  f"open peak {median['openPeakMiB']:.0f} MiB, save {median['saveMs']:.1f} ms", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--compare-open", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if platform.system() not in ("Linux", "Windows"):
         parser.error("The desktop benchmark supports Linux and Windows only")
     electron = platform.system() == "Linux"
+    if args.compare_open and electron:
+        parser.error("Opening comparison requires Windows")
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])
     # A relative frontendDist requires the same drive as src-tauri.
@@ -182,6 +222,11 @@ def main():
             generator.append("--smoke")
         output = subprocess.check_output(generator, text=True, env=dict(os.environ, VEDITOR_BENCH_DIR=tmp))
         fixtures = Path(output.splitlines()[0])
+        if args.compare_open:
+            compare_open(root, fixtures, report)
+            with args.output.open("x") as file:
+                json.dump(report, file, indent=2)
+            return
         for mode in (["default"] if electron else ["default", "full"]):
             command = build(root, electron, mode, args.smoke)
             cases = [("control", 3)] if args.smoke else [("control", 3), ("text", 700), ("scan", 680)]

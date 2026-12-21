@@ -100,7 +100,16 @@ trial launches a fresh process, opens a disposable PDF, adds a pen stroke,
 then runs Save, editable Save As to a new file, or editable Save As over an
 existing copy. The warm-up primes system caches across launches.
 
-Windows runs the release Tauri executable with the default and full
+For a Windows opening comparison, select **compare_open** and clear **smoke**.
+This overrides the platform selection. The runner builds the pre-change revision
+`4d3b536` and the selected revision with the same timing harness. Each opens
+fresh copies of the same scan and text fixtures and performs incremental Save.
+The first pair per fixture is discarded. Four measured pairs alternate order.
+Compare the before and after medians and individual input times in the notices.
+With **smoke** selected this runs just one control pair without a warm-up.
+The comparison omits Save As and full exports.
+
+By default Windows runs the release Tauri executable with the default and full
 write paths on the same runner. The harness checks the transferred bytes to
 catch silent fallback. Linux runs the Electron host under Xvfb as a reference.
 The diagnostic build bypasses session restore and supplies the native picker
