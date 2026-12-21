@@ -97,10 +97,27 @@ export function getNativePathForDroppedFile(file: File | null | undefined): stri
   return undefined;
 }
 
+async function readTauriPdf(path: string) {
+  const { Channel, invoke } = await import('@tauri-apps/api/core');
+  let revision: string | undefined;
+  const events = new Channel<string>(digest => {
+    if (/^[0-9a-f]{64}$/.test(digest)) revision = digest;
+  });
+  try {
+    const data = await invoke<ArrayBuffer>('native_open_pdf', { path, events });
+    // If the digest message arrives late, resolveNativeOpen hashes these same bytes.
+    return { bytes: new Uint8Array(data), revision };
+  } catch (error) {
+    console.warn('Tauri PDF read failed:', error);
+    return { bytes: null };
+  }
+}
+
 export async function readNativePdf(
   path: string, onProgress?: (loaded: number, total: number) => void
 ): Promise<{ bytes: Uint8Array | null; revision?: string }> {
   const electron = getElectronBridge();
+  if (!electron && isTauri()) return readTauriPdf(path);
   if (!electron?.readPdfChunk) return { bytes: await nativeReadFile(path) };
   let id: string | undefined;
   let offset = 0;

@@ -77,18 +77,22 @@ def sample(command, trial, timeout, diagnose):
     try:
         deadline = time.monotonic() + timeout
         peak = baseline = None
+        open_peak = 0
         result = trial / "result.json"
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 raise RuntimeError(f"Unexpected desktop exit {proc.returncode}")
             if (trial / "failed.json").exists():
                 raise RuntimeError((trial / "failed.json").read_text())
+            if (trial / "started.json").exists() and not (trial / "opened.json").exists():
+                open_peak = max(open_peak, tree_rss(proc))
             if (trial / "ready.json").exists() and (peak is None or not result.exists()):
                 rss = tree_rss(proc)
                 baseline = baseline or rss
                 peak = max(peak or 0, rss)
             if (trial / "closed.json").exists():
-                return dict(json.loads(result.read_text()), startMiB=baseline,
+                return dict(json.loads(result.read_text()), **json.loads((trial / "opened.json").read_text()),
+                            openPeakMiB=open_peak, startMiB=baseline,
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
         if diagnose and platform.system() == "Windows":
@@ -199,6 +203,10 @@ def main():
                                 worstGapMs=max(r["maxFrameGapMs"] for r in runs))
                     print(case, flush=True)
                     report["cases"].append(case)
+                    if operation == "save":
+                        print(f"::notice title={mode} {name} open::"
+                              f"page {median['pageMs']:.0f} ms, input {median['inputReadyMs']:.0f} ms, "
+                              f"peak {median['openPeakMiB']:.0f} MiB", flush=True)
                     summary.append(f"{operation} {median['saveMs']:.1f} ms, "
                                    f"worst gap {case['worstGapMs']:.1f} ms, "
                                    f"peak {median['peakMiB']:.0f} MiB")

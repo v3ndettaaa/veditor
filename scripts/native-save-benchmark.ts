@@ -79,15 +79,36 @@ function addStroke() {
 export async function runSaveBenchmark(open: (path: string) => Promise<string | null>) {
   let stage = 'config';
   try {
-    await signal('started');
     const config = await nativeReadFile(dir + 'case.json');
     if (!config) throw new Error();
     const { copy, index } = JSON.parse(new TextDecoder().decode(config));
     if (!Number.isSafeInteger(index) || typeof copy !== 'boolean') throw new Error();
     stage = 'open';
+    await pause(3500); // Separate file-open timing from cold window startup.
+    await signal('started');
+    const start = performance.now();
     const id = await open(dir + index + '.pdf');
     if (!id || store.activeDocument?.id !== id) throw new Error();
-    await signal('opened');
+    const openMs = performance.now() - start;
+    const overlay = document.querySelector('#pdf-loading-overlay')!;
+    let pageMs: number | undefined;
+    while (true) {
+      await frame();
+      const elapsed = performance.now() - start;
+      if (elapsed > 45000) throw new Error('First page timeout');
+      if (!overlay.classList.contains('is-hidden')) continue;
+      const page = document.querySelector('.pdf-page-container.is-page-rendered[data-page-index="0"]');
+      if (!page) continue;
+      pageMs ??= elapsed;
+      const canvas = page.querySelector('.scratchpad-canvas');
+      if (!canvas) continue;
+      const box = canvas.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = (Math.max(box.top, 0) + Math.min(box.bottom, innerHeight)) / 2;
+      if (document.elementFromPoint(x, y) === canvas) break;
+    }
+    const inputReadyMs = performance.now() - start;
+    await signal('opened', { openMs, pageMs, inputReadyMs });
     addStroke();
     await pause(500);
     await flushPendingSessionSave();

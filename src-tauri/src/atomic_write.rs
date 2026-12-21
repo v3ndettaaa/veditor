@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const HASH_BUFFER_BYTES: usize = 1024 * 1024;
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn sha256_finalize_hex(hasher: Sha256) -> String {
+pub(crate) fn sha256_finalize_hex(hasher: Sha256) -> String {
     let digest = hasher.finalize();
     let mut out = String::with_capacity(64);
     for b in digest {

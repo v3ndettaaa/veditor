@@ -112,6 +112,11 @@ Only save-metrics.json is uploaded per platform. Compare medians within one
 runner. Hardware and display scheduling vary across hosted runners. Confirm
 perceived parity using packaged builds on comparable physical machines.
 
+- Opening times start after a 3.5 second startup delay. openMs measures
+  the open call. pageMs waits for the rendered first page with the loading
+  overlay dismissed. inputReadyMs also checks that the drawing canvas
+  receives pointer hit tests. This does not measure physical pen latency.
+  openPeakMiB samples process-tree RSS until input is ready.
 - saveMs covers the editor save call through completion, including automated
   dialog handling for Save As. maxFrameGapMs measures time between animation
   callbacks within that interval, including the partial first and last frames.

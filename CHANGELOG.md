@@ -4,12 +4,14 @@
 
 ### English
 
+- On Windows, veditor calculates the PDF fingerprint as it reads the file to avoid a separate pass over large documents.
 - New desktop releases are available for Windows and Linux only. macOS support has ended.
 - On Windows, Save and editable Save As can now send just the changes to the native writer for supported PDF edits such as handwriting. Page changes still use a full export.
 - On Linux, Save As now checks whether the destination points to the original PDF or changed during export. Replacing an existing PDF keeps a separate backup of its previous contents.
 
 ### فارسی
 
+- در ویندوز، veditor هنگام خواندن PDF اثر انگشت فایل را هم محاسبه می‌کند تا نیازی به پردازش دوبارهٔ کل فایل برای این کار نباشد.
 - نسخه‌های جدید دسکتاپ فقط برای ویندوز و لینوکس منتشر می‌شوند. پشتیبانی از مک پایان یافته است.
 - در ویندوز، «ذخیره» و «ذخیره با نام دیگر» برای ویرایش‌های پشتیبانی‌شده مثل دست‌نویس، فقط تغییرات را برای ثبت در PDF قابل‌ویرایش به بخش بومی برنامه می‌فرستند. تغییر ترتیب یا حذف صفحات همچنان با ساخت دوبارهٔ فایل ذخیره می‌شود.
 - در لینوکس، «ذخیره با نام دیگر» اکنون بررسی می‌کند که مقصد به فایل اصلی اشاره نکند و هنگام ذخیره تغییر نکرده باشد. هنگام جایگزینی یک PDF، نسخهٔ پشتیبان مستقلی از محتوای قبلی آن نگه داشته می‌شود.

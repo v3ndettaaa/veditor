@@ -1,4 +1,5 @@
 mod atomic_write;
+mod pdf_open;
 #[cfg(all(windows, feature = "save-probe"))]
 mod save_probe;
 
@@ -1180,6 +1181,7 @@ pub fn run() {
             is_tiling_wm,
             native_reveal_path,
             native_read_pdf_fast,
+            pdf_open::native_open_pdf,
             native_write_pdf_fast,
             native_paths_refer_to_same_file,
             native_capture_destination_state,
