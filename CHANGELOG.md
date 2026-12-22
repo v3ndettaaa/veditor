@@ -4,6 +4,7 @@
 
 ### English
 
+- The logo ring turns once on hover and stays still while you read, reducing idle CPU use.
 - Wheel zoom stays smoother when ticks arrive slightly apart. Releasing Ctrl applies the final zoom immediately, even after a quick wheel movement.
 - A read-only view of an open PDF uses less memory. Closing a tab also releases PDF data that could stay in memory after the last view was closed.
 - On Windows, veditor streams large PDFs in groups of chunks and shows reading progress. If the stream stops, veditor checks for file changes before retrying one chunk at a time.
@@ -13,6 +14,7 @@
 
 ### فارسی
 
+- حلقهٔ لوگو با قرار گرفتن نشانگر روی آن یک دور می‌چرخد و هنگام مطالعه ثابت می‌ماند تا مصرف پردازنده در حالت بیکار کمتر شود.
 - وقتی بین حرکت‌های چرخ ماوس کمی فاصله می‌افتد، زوم روان‌تر می‌ماند. حتی پس از یک حرکت سریع، با رها کردن Ctrl زوم بلافاصله نهایی می‌شود.
 - باز کردن نمای فقط‌خواندنی از یک PDF باز، حافظهٔ کمتری مصرف می‌کند. داده‌هایی که گاهی پس از بستن آخرین تب فایل در حافظه می‌ماندند هم آزاد می‌شوند.
 - در ویندوز، veditor چند بخش از PDFهای حجیم را هم‌زمان منتقل می‌کند و پیشرفت خواندن فایل را نشان می‌دهد. اگر انتقال قطع شود، برنامه پس از بررسی تغییرات فایل، خواندن را از ابتدا و بخش‌به‌بخش امتحان می‌کند.

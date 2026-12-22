@@ -340,7 +340,12 @@ body.theme-light .header-logo-frame {
     rgba(255, 255, 255, 0.92) 325deg,
     transparent 360deg
   );
-  animation: logoRingOrbit 8s linear infinite;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .header-logo:hover .header-logo-ring::before {
+    animation: logoRingOrbit 8s linear;
+  }
 }
 
 body.theme-light .header-logo-ring {
