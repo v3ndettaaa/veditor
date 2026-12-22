@@ -4,10 +4,10 @@ import { resolve } from 'node:path';
 import { PalmRejectionEngine } from '../src/input/palm-rejection';
 import { GestureEngine } from '../src/input/gestures';
 import { buildFolderBreadcrumb, getParentFolderId } from '../src/ui/library-state';
-import { renderInkToolIconSvg } from '../src/utils/icons';
+import { editorToolIcon, renderInkToolIconSvg } from '../src/utils/icons';
 import { bytesMayContainAnnotationsOrVEditorState } from '../src/core/pdf-engine';
 import { store } from '../src/core/store';
-import { MIN_ZOOM } from '../src/core/types';
+import { MIN_ZOOM, TOOL_ICON_STYLES, isToolIconStyle } from '../src/core/types';
 import type { PDFFolder, DocumentSession } from '../src/core/types';
 
 function makePointer(
@@ -337,7 +337,23 @@ describe('Wiring guards (source-level)', () => {
     expect(modal).toContain("store.updateAppSettings({ tabDisplayMode: mode })");
   });
 
-  it('settings & toolbar: legacy vs colored tool icon style is wired end-to-end', () => {
+  it('renders the complete static tool set in each additional family', () => {
+    expect(isToolIconStyle('invalid')).toBe(false);
+    for (const style of TOOL_ICON_STYLES) {
+      if (style === 'colored' || style === 'legacy') continue;
+      for (const name of ['select', 'hand', 'lasso', 'eraser', 'text', 'sticky-note', 'link', 'stamp',
+        'measure', 'latex', 'fingerDraw', 'ruler', 'snapshot', 'signature', 'scratchpad']) {
+        expect(editorToolIcon(name, style)).toContain(`data-icon-family="${style}"`);
+      }
+      for (const name of ['pen', 'highlighter'] as const) {
+        const svg = renderInkToolIconSvg(name, '#204080', 18, 2, style);
+        expect(svg).toContain(`data-icon-family="${style}"`);
+        expect(svg).toContain('#204080');
+      }
+    }
+  });
+
+  it('settings & toolbar: preserves legacy and colored styles in the family picker', () => {
     const prevStyle = store.appSettings.toolIconStyle;
     expect(prevStyle === 'colored' || prevStyle === 'legacy').toBe(true);
     store.updateAppSettings({ toolIconStyle: 'legacy' });
@@ -347,16 +363,16 @@ describe('Wiring guards (source-level)', () => {
     if (prevStyle) store.updateAppSettings({ toolIconStyle: prevStyle });
 
     const templates = read('../src/ui/components/settings-templates.ts');
-    expect(templates).toContain('data-set-icon-style="colored"');
-    expect(templates).toContain('data-set-icon-style="legacy"');
-    expect(templates).toContain("app.toolIconStyle !== 'legacy'");
+    expect(TOOL_ICON_STYLES).toContain('colored');
+    expect(TOOL_ICON_STYLES).toContain('legacy');
+    expect(templates).toContain('data-set-icon-style="${style}"');
 
     const modal = read('../src/ui/components/settings-modal.ts');
     expect(modal).toContain('[data-set-icon-style]');
     expect(modal).toContain('store.updateAppSettings({ toolIconStyle: style })');
 
     const toolbar = read('../src/ui/components/toolbar.ts');
-    expect(toolbar).toContain("store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored'");
+    expect(toolbar).toContain("store.appSettings.toolIconStyle ?? 'colored'");
     expect(toolbar).toContain("renderInkToolIconSvg('pen', builtinS.penColor, 18, 2, toolIconStyle)");
     expect(toolbar).toContain("renderInkToolIconSvg('highlighter', builtinS.highlighterColor, 18, 2, toolIconStyle)");
     expect(toolbar).toContain('toolIconStyle !== this._lastToolIconStyle');

@@ -99,6 +99,12 @@ import { isElectron } from '../core/platform';
 import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
 
 export class PointerHandler {
+  constructor() {
+    store.onBeforeDocumentChange(() => {
+      this.cancelActiveStroke();
+    });
+  }
+
   private _isPointerDown: boolean = false;
   /**
    * Pointer that owns the in-progress stroke/drag. Simultaneous contacts
@@ -134,7 +140,7 @@ export class PointerHandler {
    * mutate the document directly with zero history/notify cost for instant
    * feedback; pointer-up commits ONE undo step for the whole drag.
    */
-  private _eraserSession: { pageIndex: number; original: Annotation[] } | null = null;
+  private _eraserSession: { docId: string; pageIndex: number; original: Annotation[] } | null = null;
   /** Batched eraser sweep points queued between rAF frames so 120–240Hz pointermove never stalls the main thread. */
   private _eraserPendingPts: Point[] = [];
   private _eraserPointerType: string = 'mouse';
@@ -145,6 +151,7 @@ export class PointerHandler {
    * handle. Mutates live (like the eraser) and commits ONE undo step.
    */
   private _selectDrag: {
+    docId: string;
     mode: 'move' | 'resize' | 'rotate';
     handle: Exclude<HandleType, null>;
     pageIndex: number;
@@ -250,6 +257,7 @@ export class PointerHandler {
   private _cachedShapeEdges: Array<{ a: Point; b: Point }> | null = null;
   /** Active drag of an embedded item inside an already-selected expanded Sticky Note. */
   private _stickyItemDrag: {
+    docId: string;
     pageIndex: number;
     noteId: string;
     itemId: string;
@@ -378,8 +386,6 @@ export class PointerHandler {
     if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;
     const c = this._pageScratchCtx;
     const cv = this._pageScratchCanvas;
-    const blendClass = (highlighterTool as any)._blendMode !== 'source-over';
-    cv.classList.toggle('is-highlighter-blending', blendClass);
     const dpr = this.renderDpr();
     const rs = store.zoom * dpr;
     const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
@@ -1904,7 +1910,9 @@ export class PointerHandler {
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
           const cv = this._pageScratchCanvas;
-          cv.classList.toggle('is-highlighter-blending', (tSettings.highlighterBlendMode || 'multiply') !== 'source-over');
+          // The saved mode controls pigment calibration. The PDF layer always
+          // composites with multiply (light paper) or screen (dark paper).
+          cv.classList.add('is-highlighter-blending');
           const dpr = this.renderDpr();
           const rs = store.zoom * dpr;
           const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
@@ -2405,6 +2413,7 @@ export class PointerHandler {
       const embeddedHit = hitTestStickyNoteEmbeddedItem(selected[0], pt);
       if (embeddedHit) {
         this._stickyItemDrag = {
+          docId: store.activeDocument?.id ?? '',
           pageIndex,
           noteId: selected[0].id,
           itemId: embeddedHit.id,
@@ -2436,6 +2445,7 @@ export class PointerHandler {
     const mode = hit === 'body' ? 'move' : hit === 'rot' ? 'rotate' : 'resize';
     this._scratchHasSmartGuides = false;
     this._selectDrag = {
+      docId: store.activeDocument?.id ?? '',
       mode,
       handle: hit,
       pageIndex,
@@ -4795,7 +4805,7 @@ export class PointerHandler {
     if (!idrag) return;
     const doc = store.activeDocument;
     const pageAnns = doc?.annotations[idrag.pageIndex];
-    if (!doc || !pageAnns) return;
+    if (!doc || doc.id !== idrag.docId || !pageAnns) return;
     const noteIdx = pageAnns.findIndex(
       (a): a is StickyNoteAnnotation => a.id === idrag.noteId && a.type === 'sticky-note'
     );
@@ -4847,7 +4857,7 @@ export class PointerHandler {
     if (!drag.hasLifted && !movedEnough) return false;
     const doc = store.activeDocument;
     const pageAnns = doc?.annotations[drag.pageIndex];
-    if (!doc || !pageAnns) return false;
+    if (!doc || doc.id !== drag.docId || !pageAnns) return false;
 
     const pairs: Array<{ prev: Annotation; next: Annotation }> = [];
     if (drag.mode === 'move') {
@@ -5466,6 +5476,7 @@ export class PointerHandler {
       this._eraserPendingPts.length = 0;
       this._stickyEraserPendingPts.length = 0;
       this._stickyEraserPendingNoteId = null;
+      this._activeStickyStroke = null;
       // A gesture takeover commits (never silently drops) a selection drag;
       // an uncommitted marquee/lasso is just a rubber band.
       this.commitSelectDrag();
@@ -5517,7 +5528,7 @@ export class PointerHandler {
     }
     // Shallow copy of the array; annotation objects themselves are treated as
     // immutable by the eraser (testErase creates new objects for splits).
-    this._eraserSession = { pageIndex, original: [...(doc.annotations[pageIndex] || [])] };
+    this._eraserSession = { docId: doc.id, pageIndex, original: [...(doc.annotations[pageIndex] || [])] };
   }
 
   /**
@@ -5529,6 +5540,7 @@ export class PointerHandler {
   private applyEraserDirect(points: Point[], pageIndex: number): BoundingBox | null {
     const doc = store.activeDocument;
     if (!doc || points.length === 0) return null;
+    if (this._eraserSession && this._eraserSession.docId !== doc.id) return null;
     const current = doc.annotations[pageIndex];
     if (!current || current.length === 0) return null;
 
@@ -5588,7 +5600,7 @@ export class PointerHandler {
     this._eraserSession = null;
     if (!session || session.pageIndex !== pageIndex) return;
     const doc = store.activeDocument;
-    if (!doc) return;
+    if (!doc || doc.id !== session.docId) return;
 
     const current = doc.annotations[pageIndex] || [];
     const original = session.original;

@@ -9,6 +9,7 @@ import { recordOpen } from './recent-opens';
 import { initialHidden, pinnedTools, profileName, readToolbarProfiles, importProfile, exportProfile, type ToolbarProfile } from './toolbar-profiles';
 import {
   ToolType,
+  isToolIconStyle,
   ShapeToolType,
   SHAPE_TOOLS,
   ShapeToolSettings,
@@ -116,55 +117,39 @@ function createDefaultShapeToolSettingsMap(
   return map;
 }
 
-export interface StoreChangeHint {
-  kind: 'incremental-annotation';
-  pageIndex: number;
-  annotation: Annotation;
+const GLOBAL_INPUT_TOOL_SETTING_KEYS: ReadonlyArray<keyof ToolSettings> = [
+  'palmRejectionEnabled',
+  'stylusInvertedEraserEnabled',
+  'touchPanEnabled',
+  'spacebarBehavior',
+];
+
+type BuiltinToolSnapshotMap = Record<
+  string,
+  {
+    settings: Partial<ToolSettings>;
+    options?: Partial<Record<ToolOptionKey, boolean>>;
+  }
+>;
+
+type TabSlotOverride = {
+  settings: Partial<ToolSettings>;
+  options?: Partial<Record<ToolOptionKey, boolean>>;
+};
+
+type TabSlotOverrideMap = Record<string, TabSlotOverride>;
+
+export interface TabToolState {
+  activeTool: ToolType;
+  activeToolbarSlotId: string | null;
+  textOnlySelection: boolean;
+  toolSettings: ToolSettings;
+  builtinToolSnapshots: BuiltinToolSnapshotMap;
+  slotOverrides: TabSlotOverrideMap;
 }
 
-export const DEFAULT_AUTORECOVER_INTERVAL_MINUTES = 5;
-export const MIN_AUTORECOVER_INTERVAL_MINUTES = 1;
-export const MAX_AUTORECOVER_INTERVAL_MINUTES = 30;
-
-export function clampAutoRecoverIntervalMinutes(value: unknown): number {
-  const num = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
-  if (!Number.isFinite(num)) return DEFAULT_AUTORECOVER_INTERVAL_MINUTES;
-  return Math.max(
-    MIN_AUTORECOVER_INTERVAL_MINUTES,
-    Math.min(MAX_AUTORECOVER_INTERVAL_MINUTES, Math.round(num))
-  );
-}
-
-export type StoreListener = () => void;
-
-class StateStore {
-  // Document State
-  private _activeDocument: DocumentSession | null = null;
-  private _documentTabs: Array<{ id: string; name: string }> = [];
-  private _openDocuments: Map<string, DocumentSession> = new Map();
-  private _closeTabListeners: Set<(tabId: string, closedDoc?: DocumentSession) => void> = new Set();
-
-  // Navigation & Viewport State
-  private _zoom: number = 1.0;
-  private _viewMode: ViewMode = 'continuous';
-  private _activePageIndex: number = 0;
-  /** Per-document user rotations: docId -> (pageIndex -> degrees). */
-  private _pageRotationsByDoc: Map<string, Record<number, number>> = new Map();
-  /**
-   * True while main.ts is rebuilding layout for a tab switch. Viewport scroll
-   * tracking must not overwrite the restored page in this window.
-   */
-  private _docSwitching: boolean = false;
-  /**
-   * True while a focal-anchored zoom step (double-click, marquee) is applying
-   * its scroll correction. Suppresses the intermediate scroll pass so one
-   * layout + mount pass happens instead of two.
-   */
-  private _zoomAdjusting: boolean = false;
-
-  // Tool State
-  private _activeTool: ToolType = 'pen';
-  private _toolSettings: ToolSettings = {
+function createDefaultToolSettings(): ToolSettings {
+  return {
     penColor: '#4f46e5',
     penWidth: 3,
     penOpacity: 1,
@@ -230,8 +215,89 @@ class StateStore {
     latexDisplayMode: true,
     latexBgColor: 'transparent',
     snapAngle15: {},
-    connectLines: {}
+    connectLines: {},
   };
+}
+
+function cloneToolSettings(src: ToolSettings): ToolSettings {
+  return structuredClone(src);
+}
+
+function applySnapshotsToToolSettings(
+  toolSettings: ToolSettings,
+  snapshots: BuiltinToolSnapshotMap
+): void {
+  for (const [group, snap] of Object.entries(snapshots)) {
+    Object.assign(toolSettings, structuredClone(snap.settings));
+    if (snap.options) {
+      const nextSnap15 = { ...toolSettings.snapAngle15 };
+      const nextConnect = { ...toolSettings.connectLines };
+      for (const segTool of SEGMENT_TOOLS) {
+        if (getToolSettingsGroup(segTool) === group) {
+          if (snap.options.snapAngle15 !== undefined) nextSnap15[segTool] = snap.options.snapAngle15;
+          if (snap.options.connectLines !== undefined) nextConnect[segTool] = snap.options.connectLines;
+        }
+      }
+      toolSettings.snapAngle15 = nextSnap15;
+      toolSettings.connectLines = nextConnect;
+    }
+  }
+}
+
+export interface StoreChangeHint {
+  kind: 'incremental-annotation';
+  pageIndex: number;
+  annotation: Annotation;
+}
+
+export const DEFAULT_AUTORECOVER_INTERVAL_MINUTES = 5;
+export const MIN_AUTORECOVER_INTERVAL_MINUTES = 1;
+export const MAX_AUTORECOVER_INTERVAL_MINUTES = 30;
+
+export function clampAutoRecoverIntervalMinutes(value: unknown): number {
+  const num = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(num)) return DEFAULT_AUTORECOVER_INTERVAL_MINUTES;
+  return Math.max(
+    MIN_AUTORECOVER_INTERVAL_MINUTES,
+    Math.min(MAX_AUTORECOVER_INTERVAL_MINUTES, Math.round(num))
+  );
+}
+
+export type StoreListener = () => void;
+
+class StateStore {
+  // Document State
+  private _activeDocument: DocumentSession | null = null;
+  private _documentTabs: Array<{ id: string; name: string }> = [];
+  private _openDocuments: Map<string, DocumentSession> = new Map();
+  private _closeTabListeners: Set<(tabId: string, closedDoc?: DocumentSession) => void> = new Set();
+  private _beforeDocumentChangeListeners: Set<(outgoingDoc: DocumentSession | null, nextDocId: string | null) => void> = new Set();
+
+  // Navigation & Viewport State
+  private _zoom: number = 1.0;
+  private _viewMode: ViewMode = 'continuous';
+  private _activePageIndex: number = 0;
+  /** Per-document user rotations: docId -> (pageIndex -> degrees). */
+  private _pageRotationsByDoc: Map<string, Record<number, number>> = new Map();
+  /**
+   * True while main.ts is rebuilding layout for a tab switch. Viewport scroll
+   * tracking must not overwrite the restored page in this window.
+   */
+  private _docSwitching: boolean = false;
+  /**
+   * True while a focal-anchored zoom step (double-click, marquee) is applying
+   * its scroll correction. Suppresses the intermediate scroll pass so one
+   * layout + mount pass happens instead of two.
+   */
+  private _zoomAdjusting: boolean = false;
+
+  // Tool State
+  private _activeTool: ToolType = 'pen';
+  private _defaultActiveTool: ToolType = 'pen';
+  private _toolSettings: ToolSettings = createDefaultToolSettings();
+  private _defaultToolSettings: ToolSettings = createDefaultToolSettings();
+  /** Independent per-tab tool state keyed by tab/document session ID (in-memory only). */
+  private _tabToolStates: Map<string, TabToolState> = new Map();
 
   // App Settings
   private _appSettings: AppSettings = {
@@ -292,13 +358,8 @@ class StateStore {
   private _toolbarHidden: string[] = initialHidden();
   private _customToolbarSlots: CustomToolbarSlot[] = [];
   private _activeToolbarSlotId: string | null = null;
-  private _builtinToolSnapshots: Record<
-    string,
-    {
-      settings: Partial<ToolSettings>;
-      options?: Partial<Record<ToolOptionKey, boolean>>;
-    }
-  > = {};
+  private _tabSlotOverrides: TabSlotOverrideMap = {};
+  private _builtinToolSnapshots: BuiltinToolSnapshotMap = {};
 
   // UI Panels State
   private _sidebarOpen: boolean = false;
@@ -392,10 +453,7 @@ class StateStore {
           ) {
             this._appSettings.tabDisplayMode = 'auto';
           }
-          if (
-            this._appSettings.toolIconStyle !== 'colored' &&
-            this._appSettings.toolIconStyle !== 'legacy'
-          ) {
+          if (!isToolIconStyle(this._appSettings.toolIconStyle)) {
             this._appSettings.toolIconStyle = 'colored';
           }
         }
@@ -418,6 +476,8 @@ class StateStore {
       console.warn('Failed to load toolbar layout from localStorage:', e);
     }
     if (this._toolbarHidden.includes(this._activeTool)) this._activeTool = 'hand';
+    this._defaultActiveTool = this._activeTool;
+    this._defaultToolSettings = cloneToolSettings(this._toolSettings);
   }
 
   public subscribe(listener: StoreListener): () => void {
@@ -483,6 +543,21 @@ class StateStore {
   public getCustomToolbarSlot(id: string): CustomToolbarSlot | undefined {
     return this._customToolbarSlots.find((s) => s.id === id);
   }
+  /**
+   * Returns a custom toolbar slot merged with the active tab's working
+   * overrides (if any), keeping global preset definitions untouched.
+   */
+  public getEffectiveCustomToolbarSlot(id: string): CustomToolbarSlot | undefined {
+    const slot = this.getCustomToolbarSlot(id);
+    if (!slot || !this._activeDocument) return slot;
+    const ov = this._tabSlotOverrides[id];
+    if (!ov) return slot;
+    return {
+      ...slot,
+      settings: { ...slot.settings, ...ov.settings },
+      ...(slot.options || ov.options ? { options: { ...(slot.options ?? {}), ...(ov.options ?? {}) } } : {}),
+    };
+  }
   get toolSettings() { return this._toolSettings; }
   /**
    * Returns built-in tool settings (unaffected by an active custom toolbar slot)
@@ -523,7 +598,7 @@ class StateStore {
   ): ShapeToolSettings {
     const base = this.getShapeToolSettings(shapeTool);
     if (slotId) {
-      const slot = this.getCustomToolbarSlot(slotId);
+      const slot = this.getEffectiveCustomToolbarSlot(slotId);
       if (slot && slot.tool === shapeTool) {
         return { ...base, ...extractShapePatch(slot.settings) };
       }
@@ -559,6 +634,18 @@ class StateStore {
 
     const targetSlot = slotId ? this.getCustomToolbarSlot(slotId) : undefined;
     if (targetSlot && targetSlot.tool === shapeTool) {
+      if (this._activeDocument) {
+        const prevOv = this._tabSlotOverrides[targetSlot.id];
+        this._tabSlotOverrides[targetSlot.id] = {
+          settings: { ...(prevOv?.settings ?? {}), ...cleanPatch },
+          ...(prevOv?.options ? { options: { ...prevOv.options } } : {}),
+        };
+        if (this._activeToolbarSlotId === targetSlot.id) {
+          this._toolSettings = { ...this._toolSettings, ...cleanPatch };
+        }
+        this.notify();
+        return;
+      }
       this.updateCustomToolbarSlot(targetSlot.id, { settings: cleanPatch });
       return;
     }
@@ -587,6 +674,9 @@ class StateStore {
       };
     }
     this.persistToolSettingsSafe();
+    if (!this._activeDocument) {
+      this._defaultToolSettings = cloneToolSettings(this.getBuiltinToolSettings());
+    }
     if (this._customToolbarSlots.length > 0) {
       this.persistToolbarLayout();
     }
@@ -625,6 +715,33 @@ class StateStore {
     const next = { ...(this._toolSettings[key] || {}), [tool]: value };
     this.updateToolSettings({ [key]: next } as Partial<ToolSettings>);
   }
+
+  /**
+   * Updates a segment option (`snapAngle15` / `connectLines`) for a custom
+   * toolbar slot. When a document tab is open, keeps the change scoped to the
+   * active tab's working configuration instead of mutating the shared preset.
+   */
+  public setCustomSlotOption(slotId: string, key: ToolOptionKey, value: boolean): void {
+    const slot = this.getCustomToolbarSlot(slotId);
+    if (!slot || !SEGMENT_TOOLS.includes(slot.tool)) return;
+    if (this._activeDocument) {
+      const prevOv = this._tabSlotOverrides[slotId];
+      this._tabSlotOverrides[slotId] = {
+        settings: { ...(prevOv?.settings ?? {}) },
+        options: { ...(prevOv?.options ?? {}), [key]: value },
+      };
+      if (this._activeToolbarSlotId === slotId) {
+        const next = { ...(this._toolSettings[key] || {}), [slot.tool]: value };
+        this._toolSettings = { ...this._toolSettings, [key]: next } as ToolSettings;
+      }
+      this.notify();
+      return;
+    }
+    this.updateCustomToolbarSlot(slotId, { options: { [key]: value } });
+    if (this._activeToolbarSlotId === slotId) {
+      this.setToolOption(slot.tool, key, value);
+    }
+  }
   get readingTint(): ReadingTintMode {
     return normalizeReadingTint(this._appSettings.readingTint, this._appSettings.invertDocumentOled);
   }
@@ -656,6 +773,29 @@ class StateStore {
     return () => this._closeTabListeners.delete(listener);
   }
 
+  /**
+   * Fires synchronously BEFORE the active document changes (tab switch, open,
+   * close, landing page, or close-all) while the outgoing document and its
+   * history context are still active.
+   */
+  public onBeforeDocumentChange(
+    listener: (outgoingDoc: DocumentSession | null, nextDocId: string | null) => void
+  ) {
+    this._beforeDocumentChangeListeners.add(listener);
+    return () => this._beforeDocumentChangeListeners.delete(listener);
+  }
+
+  private notifyBeforeDocumentChange(nextDocId: string | null): void {
+    const outgoingDoc = this._activeDocument;
+    for (const listener of this._beforeDocumentChangeListeners) {
+      try {
+        listener(outgoingDoc, nextDocId);
+      } catch (e) {
+        console.error('Error in beforeDocumentChange listener:', e);
+      }
+    }
+  }
+
   private persistActiveSessionId(docId: string | null): void {
     try {
       if (typeof window !== 'undefined' && window.sessionStorage) {
@@ -668,11 +808,152 @@ class StateStore {
     } catch (_) {}
   }
 
+  private saveActiveTabToolState(): void {
+    const id = this._activeDocument?.id;
+    if (!id) return;
+    this._tabToolStates.set(id, {
+      activeTool: this._activeTool,
+      activeToolbarSlotId: this._activeToolbarSlotId,
+      textOnlySelection: this.textOnlySelection,
+      toolSettings: cloneToolSettings(this._toolSettings),
+      builtinToolSnapshots: structuredClone(this._builtinToolSnapshots),
+      slotOverrides: structuredClone(this._tabSlotOverrides),
+    });
+  }
+
+  private createDefaultTabToolState(readOnly: boolean): TabToolState {
+    const toolSettings = cloneToolSettings(this._defaultToolSettings);
+    const activeTool: ToolType = readOnly
+      ? 'select'
+      : this._toolbarHidden.includes(this._defaultActiveTool)
+        ? 'hand'
+        : this._defaultActiveTool;
+    if (isShapeTool(activeTool)) {
+      const shapeSettings = toolSettings.shapeToolSettings?.[activeTool];
+      if (shapeSettings) {
+        Object.assign(toolSettings, extractShapePatch(shapeSettings));
+      }
+    }
+    return {
+      activeTool,
+      activeToolbarSlotId: null,
+      textOnlySelection: false,
+      toolSettings,
+      builtinToolSnapshots: {},
+      slotOverrides: {},
+    };
+  }
+
+  private layerCustomSlotSettings(slot: CustomToolbarSlot): {
+    toolSettings: ToolSettings;
+    activeTool: ToolType;
+  } {
+    const shapeBaseline = isShapeTool(slot.tool) ? this.getShapeToolSettings(slot.tool) : {};
+    const nextSettings: ToolSettings = {
+      ...this._toolSettings,
+      ...shapeBaseline,
+      ...structuredClone(slot.settings),
+    };
+    if (slot.options && SEGMENT_TOOLS.includes(slot.tool)) {
+      nextSettings.snapAngle15 = {
+        ...nextSettings.snapAngle15,
+        ...(slot.options.snapAngle15 !== undefined ? { [slot.tool]: slot.options.snapAngle15 } : {}),
+      };
+      nextSettings.connectLines = {
+        ...nextSettings.connectLines,
+        ...(slot.options.connectLines !== undefined ? { [slot.tool]: slot.options.connectLines } : {}),
+      };
+    }
+    const activeTool: ToolType =
+      slot.tool === 'measure-distance'
+        ? (slot.settings.measureMode || 'measure-distance')
+        : slot.tool;
+    return { toolSettings: nextSettings, activeTool };
+  }
+
+  private applyTabToolState(state: TabToolState, readOnly: boolean): void {
+    this._toolSettings = cloneToolSettings(state.toolSettings);
+    this._builtinToolSnapshots = structuredClone(state.builtinToolSnapshots);
+    this._tabSlotOverrides = structuredClone(state.slotOverrides);
+    this._activeTool = state.activeTool;
+    this._activeToolbarSlotId = state.activeToolbarSlotId;
+    this.textOnlySelection = state.textOnlySelection;
+
+    if (readOnly) {
+      if (this._activeToolbarSlotId !== null) {
+        const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+        this._activeToolbarSlotId = null;
+        if (prevSlot) this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
+      }
+      if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
+        this._activeTool = 'select';
+        this.textOnlySelection = false;
+      }
+      return;
+    }
+
+    if (this._activeToolbarSlotId !== null) {
+      const slot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
+      if (!slot) {
+        this._activeToolbarSlotId = null;
+        this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(this._activeTool));
+      } else {
+        // Reconcile any explicit shared preset edits with this tab's local working
+        // overrides while preserving built-in snapshots and local overrides.
+        const effectiveSlot = this.getEffectiveCustomToolbarSlot(slot.id) ?? slot;
+        this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(slot.tool));
+        const { toolSettings, activeTool } = this.layerCustomSlotSettings(effectiveSlot);
+        this._toolSettings = toolSettings;
+        this._activeTool = activeTool;
+      }
+    } else if (isShapeTool(this._activeTool)) {
+      const shapeSettings = this.getShapeToolSettings(this._activeTool);
+      this._toolSettings = { ...this._toolSettings, ...shapeSettings };
+    }
+  }
+
+  private restoreTabToolState(doc: DocumentSession | null): void {
+    if (!doc) {
+      this.applyTabToolState(this.createDefaultTabToolState(false), false);
+      return;
+    }
+    let state = this._tabToolStates.get(doc.id);
+    if (!state) {
+      state = this.createDefaultTabToolState(Boolean(doc.readOnly));
+      this._tabToolStates.set(doc.id, state);
+    }
+    this.applyTabToolState(state, Boolean(doc.readOnly));
+  }
+
+  private syncGlobalInputPrefsAcrossTabs(partial: Partial<ToolSettings>): void {
+    const globalPatch: Partial<ToolSettings> = {};
+    let hasGlobal = false;
+    for (const key of GLOBAL_INPUT_TOOL_SETTING_KEYS) {
+      if (partial[key] !== undefined) {
+        (globalPatch as Record<string, unknown>)[key] = partial[key];
+        hasGlobal = true;
+      }
+    }
+    if (!hasGlobal) return;
+    this._defaultToolSettings = { ...this._defaultToolSettings, ...globalPatch };
+    for (const tabState of this._tabToolStates.values()) {
+      tabState.toolSettings = { ...tabState.toolSettings, ...globalPatch };
+    }
+  }
+
   public setActiveDocument(doc: DocumentSession | null) {
-    if (this._activeDocument && this._activeDocument.id) {
+    const prevDocId = this._activeDocument?.id ?? null;
+    const nextDocId = doc?.id ?? null;
+    if (prevDocId !== nextDocId) {
+      this.notifyBeforeDocumentChange(nextDocId);
+    }
+    if (this._activeDocument && prevDocId) {
       this._activeDocument.activePageIndex = this._activePageIndex;
       this._activeDocument.savedZoom = this._zoom;
-      this._openDocuments.set(this._activeDocument.id, this._activeDocument);
+      this._openDocuments.set(prevDocId, this._activeDocument);
+      if (prevDocId !== nextDocId) {
+        this.saveActiveTabToolState();
+      }
     }
 
     this._activeDocument = doc;
@@ -689,7 +970,9 @@ class StateStore {
       if (typeof doc.savedZoom === 'number' && Number.isFinite(doc.savedZoom)) {
         this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, doc.savedZoom));
       }
-      if (doc.readOnly) {
+      if (prevDocId !== nextDocId) {
+        this.restoreTabToolState(doc);
+      } else if (doc.readOnly) {
         if (this._activeToolbarSlotId !== null) {
           const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
           this._activeToolbarSlotId = null;
@@ -697,13 +980,18 @@ class StateStore {
         }
         if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
           this._activeTool = 'select';
+          this.textOnlySelection = false;
         }
-      } else {
+      }
+      if (!doc.readOnly) {
         this.persistActiveSessionId(doc.id);
       }
     } else {
       this._sidebarOpen = false;
       this.persistActiveSessionId(null);
+      if (prevDocId !== null) {
+        this.restoreTabToolState(null);
+      }
     }
     this._viewControlsCollapsed = true;
     this._selectedAnnotationIds.clear();
@@ -797,43 +1085,44 @@ class StateStore {
 
   public switchDocumentTab(tabId: string) {
     if (this._activeDocument?.id === tabId) return;
+    const targetDoc = this._openDocuments.get(tabId);
+    if (!targetDoc) return;
+
+    this.notifyBeforeDocumentChange(targetDoc.id);
 
     if (this._activeDocument) {
       this._activeDocument.activePageIndex = this._activePageIndex;
       this._activeDocument.savedZoom = this._zoom;
       this._openDocuments.set(this._activeDocument.id, this._activeDocument);
+      this.saveActiveTabToolState();
     }
 
-    const targetDoc = this._openDocuments.get(tabId);
-    if (targetDoc) {
-      this._activeDocument = targetDoc;
-      if (!targetDoc.readOnly) recordOpen(tabId);
-      this._activePageIndex = targetDoc.activePageIndex || 0;
-      if (typeof targetDoc.savedZoom === 'number' && Number.isFinite(targetDoc.savedZoom)) {
-        this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetDoc.savedZoom));
-      }
-      if (targetDoc.readOnly) {
-        if (this._activeToolbarSlotId !== null) {
-          const prevSlot = this.getCustomToolbarSlot(this._activeToolbarSlotId);
-          this._activeToolbarSlotId = null;
-          if (prevSlot) this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
-        }
-        if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
-          this._activeTool = 'select';
-        }
-      } else {
-        this.persistActiveSessionId(targetDoc.id);
-      }
-      this._selectedAnnotationIds.clear();
-      this._searchMatches = [];
-      this._activeSearchMatchIndex = -1;
-      this._searchQuery = '';
-      this._textSelection = null;
-      this.notify();
+    this._activeDocument = targetDoc;
+    if (!targetDoc.readOnly) recordOpen(tabId);
+    this._activePageIndex = targetDoc.activePageIndex || 0;
+    if (typeof targetDoc.savedZoom === 'number' && Number.isFinite(targetDoc.savedZoom)) {
+      this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetDoc.savedZoom));
     }
+    this.restoreTabToolState(targetDoc);
+    if (!targetDoc.readOnly) {
+      this.persistActiveSessionId(targetDoc.id);
+    }
+    this._selectedAnnotationIds.clear();
+    this._searchMatches = [];
+    this._activeSearchMatchIndex = -1;
+    this._searchQuery = '';
+    this._textSelection = null;
+    this.notify();
   }
 
   public closeDocumentTab(tabId: string) {
+    const isClosingActive = this._activeDocument?.id === tabId;
+    if (isClosingActive) {
+      const remaining = this._documentTabs.filter(t => t.id !== tabId);
+      const nextDocId = remaining.length > 0 ? remaining[remaining.length - 1].id : null;
+      this.notifyBeforeDocumentChange(nextDocId);
+    }
+
     const closedDoc = this._openDocuments.get(tabId);
     this._documentTabs = this._documentTabs.filter(t => t.id !== tabId);
     this._openDocuments.delete(tabId);
@@ -848,8 +1137,9 @@ class StateStore {
       }
     }
     this._pageRotationsByDoc.delete(tabId);
+    this._tabToolStates.delete(tabId);
 
-    if (this._activeDocument?.id === tabId) {
+    if (isClosingActive) {
       if (this._documentTabs.length > 0) {
         const nextTab = this._documentTabs[this._documentTabs.length - 1];
         const nextDoc = this._openDocuments.get(nextTab.id) || null;
@@ -858,11 +1148,8 @@ class StateStore {
         if (nextDoc && typeof nextDoc.savedZoom === 'number' && Number.isFinite(nextDoc.savedZoom)) {
           this._zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextDoc.savedZoom));
         }
-        if (nextDoc?.readOnly) {
-          if (this._activeTool !== 'select' && this._activeTool !== 'hand') {
-            this._activeTool = 'select';
-          }
-        } else {
+        this.restoreTabToolState(nextDoc);
+        if (!nextDoc?.readOnly) {
           this.persistActiveSessionId(nextDoc?.id || null);
         }
       } else {
@@ -870,6 +1157,7 @@ class StateStore {
         this._activePageIndex = 0;
         this._sidebarOpen = false;
         this.persistActiveSessionId(null);
+        this.restoreTabToolState(null);
       }
     }
     this._selectedAnnotationIds.clear();
@@ -882,6 +1170,9 @@ class StateStore {
   }
 
   public closeAllDocumentTabs() {
+    if (this._activeDocument) {
+      this.notifyBeforeDocumentChange(null);
+    }
     for (const [id, doc] of this._openDocuments.entries()) {
       for (const listener of this._closeTabListeners) {
         try {
@@ -894,6 +1185,7 @@ class StateStore {
     this._documentTabs = [];
     this._openDocuments.clear();
     this._pageRotationsByDoc.clear();
+    this._tabToolStates.clear();
     this._activeDocument = null;
     this._activePageIndex = 0;
     this._sidebarOpen = false;
@@ -904,6 +1196,7 @@ class StateStore {
     this._searchQuery = '';
     this._textSelection = null;
     this.persistActiveSessionId(null);
+    this.restoreTabToolState(null);
     this.notify();
   }
 
@@ -1070,6 +1363,9 @@ class StateStore {
       }
       changed = true;
     }
+    if (!this._activeDocument) {
+      this._defaultActiveTool = this._activeTool;
+    }
     if (changed) {
       this.notify();
     }
@@ -1099,34 +1395,16 @@ class StateStore {
       }
     }
 
-    // Start from built-in defaults for this group, then layer the custom slot's saved settings
+    // Start from built-in defaults for this group, then layer the effective
+    // slot configuration (shared preset + this tab's working overrides, if any).
     this.restoreBuiltinSnapshotForGroup(targetGroup);
-    const shapeBaseline = isShapeTool(slot.tool) ? this.getShapeToolSettings(slot.tool) : {};
-    const nextSettings: ToolSettings = {
-      ...this._toolSettings,
-      ...shapeBaseline,
-      ...slot.settings,
-    };
-    if (slot.options && SEGMENT_TOOLS.includes(slot.tool)) {
-      nextSettings.snapAngle15 = {
-        ...nextSettings.snapAngle15,
-        ...(slot.options.snapAngle15 !== undefined ? { [slot.tool]: slot.options.snapAngle15 } : {}),
-      };
-      nextSettings.connectLines = {
-        ...nextSettings.connectLines,
-        ...(slot.options.connectLines !== undefined ? { [slot.tool]: slot.options.connectLines } : {}),
-      };
-    }
+    const effectiveSlot = this.getEffectiveCustomToolbarSlot(slot.id) ?? slot;
+    const { toolSettings: nextSettings, activeTool: resolvedTool } =
+      this.layerCustomSlotSettings(effectiveSlot);
 
     this._toolSettings = nextSettings;
     this.textOnlySelection = false;
     this._activeToolbarSlotId = slot.id;
-
-    const resolvedTool: ToolType =
-      slot.tool === 'measure-distance'
-        ? (slot.settings.measureMode || 'measure-distance')
-        : slot.tool;
-
     this._activeTool = resolvedTool;
     if (resolvedTool !== 'select') {
       this._selectedAnnotationIds.clear();
@@ -1145,7 +1423,14 @@ class StateStore {
     if (activeSlot) {
       const ownedKeys = new Set<keyof ToolSettings>(getToolSettingKeys(activeSlot.tool));
       let slotMutated = false;
-      const nextSlotSettings: Partial<ToolSettings> = { ...activeSlot.settings };
+      const prevTabOverride = this._tabSlotOverrides[activeSlot.id];
+      const nextSlotSettings: Partial<ToolSettings> = this._activeDocument
+        ? { ...(prevTabOverride?.settings ?? {}) }
+        : { ...activeSlot.settings };
+      const nextSlotOptions: Partial<Record<ToolOptionKey, boolean>> | undefined = this._activeDocument
+        ? (prevTabOverride?.options ? { ...prevTabOverride.options } : undefined)
+        : (activeSlot.options ? { ...activeSlot.options } : undefined);
+      let updatedOptions = nextSlotOptions;
       const builtinPatch: Partial<ToolSettings> = {};
 
       for (const [rawKey, val] of Object.entries(partial) as Array<[keyof ToolSettings, unknown]>) {
@@ -1156,8 +1441,8 @@ class StateStore {
           if (SEGMENT_TOOLS.includes(activeSlot.tool)) {
             const map = val as Partial<Record<ToolType, boolean>> | undefined;
             if (map && map[activeSlot.tool] !== undefined) {
-              activeSlot.options = {
-                ...(activeSlot.options ?? {}),
+              updatedOptions = {
+                ...(updatedOptions ?? {}),
                 [rawKey]: map[activeSlot.tool] === true,
               };
               slotMutated = true;
@@ -1169,8 +1454,16 @@ class StateStore {
       }
 
       if (slotMutated) {
-        activeSlot.settings = nextSlotSettings;
-        this.persistToolbarLayout();
+        if (this._activeDocument) {
+          this._tabSlotOverrides[activeSlot.id] = {
+            settings: nextSlotSettings,
+            ...(updatedOptions ? { options: updatedOptions } : {}),
+          };
+        } else {
+          activeSlot.settings = nextSlotSettings;
+          if (updatedOptions) activeSlot.options = updatedOptions;
+          this.persistToolbarLayout();
+        }
       }
       if (Object.keys(builtinPatch).length > 0) {
         // Also update built-in snapshots for any non-owned keys if they belong to another group
@@ -1217,6 +1510,10 @@ class StateStore {
         this.persistToolbarLayout();
       }
     }
+    this.syncGlobalInputPrefsAcrossTabs(partial);
+    if (!this._activeDocument) {
+      this._defaultToolSettings = cloneToolSettings(this.getBuiltinToolSettings());
+    }
     this.notify();
   }
 
@@ -1260,6 +1557,10 @@ class StateStore {
     }
     if (Object.keys(toolPatch).length > 0) {
       this._toolSettings = { ...this._toolSettings, ...toolPatch };
+      this._defaultToolSettings = { ...this._defaultToolSettings, ...toolPatch };
+      for (const tabState of this._tabToolStates.values()) {
+        tabState.toolSettings = { ...tabState.toolSettings, ...toolPatch };
+      }
       try {
         if (typeof window !== 'undefined' && window.localStorage) {
           localStorage.setItem('veditor_tool_settings', JSON.stringify(this._toolSettings));
@@ -1286,66 +1587,15 @@ class StateStore {
     } catch (e) {
       console.warn('Failed to clear settings from localStorage:', e);
     }
-    this._toolSettings = {
-      penColor: '#4f46e5',
-      penWidth: 3,
-      penOpacity: 1,
-      penMode: 'pressure',
-      penPresets: {},
-      highlighterColor: '#fef08a',
-      highlighterWidth: 20,
-      highlighterBlendMode: 'multiply',
-      eraserMode: 'stroke',
-      eraserWidth: 24,
-      eraserCursor: 'circle',
-      shapeColor: '#ef4444',
-      shapeFillColor: 'transparent',
-      shapeFillOpacity: 1.0,
-      shapeWidth: 2,
-      shapeOutline: true,
-      shapeHighlightMode: false,
-      shapeStyle: 'solid',
-      shapeCornerRadius: 0,
-      rectangleSquareMode: false,
-      ellipseCircleMode: false,
-      shapeToolSettings: createDefaultShapeToolSettingsMap(),
-      textColor: '#111827',
-      textBgColor: 'transparent',
-      fontSize: 16,
-      fontFamily: DEFAULT_APP_FONT,
-      textAlign: 'left',
-      measureMode: 'measure-distance',
-      measureUnit: 'mm',
-      measureScale: 1.0,
-      highlighterPressureEnabled: true,
-      mousePressureSimulation: true,
-      pressureCurve: 'linear',
-      pressureStrength: 'balanced',
-      strokeSmoothing: 'subtle',
-      palmRejectionEnabled: true,
-      stylusInvertedEraserEnabled: true,
-      touchPanEnabled: true,
-      spacebarBehavior: 'toggle-pan',
-      drawingCursor: 'pen',
-      highlighterStraightLine: false,
-      highlighterTipShape: 'round',
-      highlighterOpacity: 0.3,
-      highlighterCursor: 'rectangle',
-      stampPreset: 'APPROVED',
-      noteColor: '#ebd09e',
-      noteTextColor: '#3b2f1e',
-      noteFontSize: 24,
-      noteAuthor: '',
-      linkColor: '#2563eb',
-      linkStyle: 'button',
-      latexColor: '#111827',
-      latexFontSize: 22,
-      latexDisplayMode: true,
-      latexBgColor: 'transparent',
-      snapAngle15: {},
-      connectLines: {}
-    };
+    this._toolSettings = createDefaultToolSettings();
+    this._defaultToolSettings = createDefaultToolSettings();
+    this._defaultActiveTool = this._toolbarHidden.includes('pen') ? 'hand' : 'pen';
     this._builtinToolSnapshots = {};
+    this._tabSlotOverrides = {};
+    this._tabToolStates.clear();
+    if (this._activeDocument) {
+      this.saveActiveTabToolState();
+    }
     this._appSettings = {
       theme: 'system',
       accentColor: '#6366f1',
@@ -1607,6 +1857,14 @@ class StateStore {
     this._selectedAnnotationIds.clear();
     this._textSelection = null;
     this.textOnlySelection = false;
+    this._tabSlotOverrides = {};
+    for (const tabState of this._tabToolStates.values()) {
+      if (tabState.activeToolbarSlotId !== null) {
+        applySnapshotsToToolSettings(tabState.toolSettings, tabState.builtinToolSnapshots);
+        tabState.activeToolbarSlotId = null;
+      }
+      tabState.slotOverrides = {};
+    }
     this.loadProfile(next);
     this.persistToolbarLayout();
     this.notify();
@@ -1730,11 +1988,38 @@ class StateStore {
     nextList[idx] = updated;
     this._customToolbarSlots = nextList;
 
-    // If this custom slot is currently active, mirror its updated settings live
-    if (this._activeToolbarSlotId === slotId && patch.settings) {
-      this._toolSettings = { ...this._toolSettings, ...patch.settings };
-      if (updated.tool === 'measure-distance' && patch.settings.measureMode) {
-        this._activeTool = patch.settings.measureMode;
+    // If this custom slot is explicitly edited via shared preset management,
+    // clear matching keys from the active tab's working override and mirror live.
+    if (this._tabSlotOverrides[slotId]) {
+      const ov = this._tabSlotOverrides[slotId];
+      if (patch.settings) {
+        for (const k of Object.keys(patch.settings) as Array<keyof ToolSettings>) {
+          delete ov.settings[k];
+        }
+      }
+      if (patch.options && ov.options) {
+        for (const k of Object.keys(patch.options) as ToolOptionKey[]) {
+          delete ov.options[k];
+        }
+      }
+    }
+    if (this._activeToolbarSlotId === slotId) {
+      if (patch.settings) {
+        this._toolSettings = { ...this._toolSettings, ...patch.settings };
+        if (updated.tool === 'measure-distance' && patch.settings.measureMode) {
+          this._activeTool = patch.settings.measureMode;
+        }
+      }
+      if (patch.options && SEGMENT_TOOLS.includes(updated.tool)) {
+        this._toolSettings = {
+          ...this._toolSettings,
+          ...(patch.options.snapAngle15 !== undefined
+            ? { snapAngle15: { ...this._toolSettings.snapAngle15, [updated.tool]: patch.options.snapAngle15 } }
+            : {}),
+          ...(patch.options.connectLines !== undefined
+            ? { connectLines: { ...this._toolSettings.connectLines, [updated.tool]: patch.options.connectLines } }
+            : {}),
+        };
       }
     }
     this.persistToolbarLayout();
@@ -1749,6 +2034,10 @@ class StateStore {
     if (this._activeToolbarSlotId === slotId) {
       this._activeToolbarSlotId = null;
       this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(target.tool));
+    }
+    delete this._tabSlotOverrides[slotId];
+    for (const tabState of this._tabToolStates.values()) {
+      delete tabState.slotOverrides[slotId];
     }
 
     this._customToolbarSlots = this._customToolbarSlots.filter((s) => s.id !== slotId);
@@ -1772,8 +2061,18 @@ class StateStore {
     this._groupRevision++;
     this._toolbarHidden = initialHidden();
     this._activeTool = 'hand';
+    this._defaultActiveTool = 'hand';
     this.textOnlySelection = false;
     this._builtinToolSnapshots = {};
+    this._tabSlotOverrides = {};
+    for (const tabState of this._tabToolStates.values()) {
+      if (tabState.activeToolbarSlotId !== null) {
+        applySnapshotsToToolSettings(tabState.toolSettings, tabState.builtinToolSnapshots);
+      }
+      tabState.activeToolbarSlotId = null;
+      tabState.builtinToolSnapshots = {};
+      tabState.slotOverrides = {};
+    }
     this.persistToolbarLayout();
     this.notify();
   }

@@ -680,7 +680,11 @@ export type ToolbarDock = 'top' | 'bottom' | 'left' | 'right' | 'float';
 export type TabDisplayMode = 'auto' | 'dropdown';
 
 /** Toolbar tool icon rendering style: direct colored vector icons or legacy monochrome icons with a bottom color bar. */
-export type ToolIconStyle = 'colored' | 'legacy';
+export const TOOL_ICON_STYLES = ['colored', 'legacy', 'lucide', 'ph', 'material-symbols', 'tabler'] as const;
+export type ToolIconStyle = typeof TOOL_ICON_STYLES[number];
+export function isToolIconStyle(value: unknown): value is ToolIconStyle {
+  return TOOL_ICON_STYLES.some(style => style === value);
+}
 
 export interface ToolbarFloatPos {
   x: number;

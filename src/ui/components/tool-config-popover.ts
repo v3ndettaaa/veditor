@@ -10,7 +10,7 @@
 import { inkPreview, syncInkPreview, pressureRow } from './ink-preview';
 import { penModeMarkup, bindPenModes, syncPenModes } from './pen-modes';
 import { store } from '../../core/store';
-import { getIconSvg } from '../../utils/icons';
+import { editorToolIcon, getIconSvg } from '../../utils/icons';
 import { tr } from '../i18n';
 import {
   EraserMode,
@@ -311,7 +311,7 @@ export function openCustomToolConfigModal(
 
   const overlay = document.createElement('div');
   overlay.id = MODAL_OVERLAY_ID;
-  overlay.className = 'gn-config-modal-overlay';
+  overlay.className = 'gn-config-modal-overlay tool-preset-overlay';
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-label', tr(`Configure ${toolLabel}`, `تنظیم ${toolLabel}`));
@@ -1095,10 +1095,10 @@ export function openCustomToolConfigModal(
 
   const cleanupAndClose = (wasCancelled: boolean) => {
     window.removeEventListener('keydown', onEsc, true);
+    overlay.inert = true;
     overlay.classList.add('is-closing');
-    window.setTimeout(() => {
-      overlay.remove();
-    }, 150);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) overlay.remove();
+    else window.setTimeout(() => overlay.remove(), 150);
     if (wasCancelled) callbacks.onCancel?.();
   };
 
@@ -1130,7 +1130,7 @@ export function openCustomToolConfigModal(
       <div class="gn-popover gn-config-modal-card" data-tool-config="${tool}">
         <div class="gn-card-header gn-config-modal-head">
           <span class="gn-config-modal-title-wrap">
-            <span class="gn-config-modal-icon">${getIconSvg(TOOL_ICON_MAP[tool] ?? 'pen', 15)}</span>
+            <span class="gn-config-modal-icon">${editorToolIcon(TOOL_ICON_MAP[tool] ?? 'pen', store.appSettings.toolIconStyle, 15)}</span>
             <span class="gn-card-title">${escapeHtml(toolLabel)}</span>
           </span>
           <div class="gn-config-modal-head-right">

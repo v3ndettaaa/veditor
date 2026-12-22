@@ -140,9 +140,10 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     icon: 'pen',
     titleEn: 'Tool Icon Style',
     titleFa: 'سبک آیکون ابزارها',
-    descEn: 'Switch between outline-only pen icons or previous filled icons with accent outlines',
-    descFa: 'انتخاب بین آیکون‌های خطی فعلی قلم یا آیکون‌های توپر نسخه قبلی با خطوط حاشیه هم‌طیف',
+    descEn: 'Preview and choose an icon family for editor tools',
+    descFa: 'پیش‌نمایش و انتخاب مجموعهٔ آیکون ابزارهای ویرایشگر',
     keywords: [
+      'classic', 'lucide', 'phosphor', 'material symbols', 'tabler',
       'icon', 'icons', 'pen', 'highlighter', 'shape', 'legacy', 'previous', 'filled', 'accent', 'outline', 'colored', 'toolbar', 'style',
       'آیکون', 'قلم', 'هایلایتر', 'قبلی', 'توپر', 'خطی', 'رنگی', 'سبک', 'شکل',
     ],

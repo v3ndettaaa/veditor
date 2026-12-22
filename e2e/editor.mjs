@@ -12,7 +12,7 @@ export const test = base.extend({
     await page.addInitScript(() => {
       // Use a real writable file, isolated to this test's browser context.
       window.showOpenFilePicker = async () => [window.fixtureHandle];
-      localStorage.setItem('veditor_toolbar_layout', JSON.stringify({
+      if (!localStorage.getItem('veditor_toolbar_layout')) localStorage.setItem('veditor_toolbar_layout', JSON.stringify({
         order: ['hand', 'pen'], hidden: ['lasso'], customSlots: [],
       }));
     });

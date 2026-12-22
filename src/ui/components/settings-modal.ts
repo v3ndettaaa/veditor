@@ -9,7 +9,7 @@ import { store, clampAutoRecoverIntervalMinutes } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, isShapeTool } from '../../core/types';
+import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, isShapeTool, isToolIconStyle } from '../../core/types';
 import { DEFAULT_GUIDES_SETTINGS, type GuidesSettings } from '../../core/guides-config';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
@@ -764,12 +764,13 @@ export class SettingsModalComponent {
       });
     });
 
-    // Tool icon style (Current Colored vs Legacy Monochrome + Color Bar)
+    // The appearance panel is re-rendered synchronously when the preference changes.
     this._container.querySelectorAll<HTMLElement>('[data-set-icon-style]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const style = btn.getAttribute('data-set-icon-style') as AppSettings['toolIconStyle'] | null;
-        if (style === 'colored' || style === 'legacy') {
+        const style = btn.dataset.setIconStyle;
+        if (isToolIconStyle(style)) {
           store.updateAppSettings({ toolIconStyle: style });
+          this._container.querySelector<HTMLElement>(`[data-set-icon-style="${style}"]`)?.focus({ preventScroll: true });
         }
       });
     });

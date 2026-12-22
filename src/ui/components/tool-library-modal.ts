@@ -9,7 +9,7 @@
 import { store } from '../../core/store';
 import { CONFIGURABLE_CUSTOM_TOOLS } from '../../core/toolbar-slots';
 import { isShapeTool, type ToolType } from '../../core/types';
-import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
+import { editorToolIcon, getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { escapeHtml } from '../../utils/html';
 import { tr } from '../i18n';
 import { showToast } from './toast';
@@ -111,7 +111,7 @@ export function closeToolLibraryModal(): void {
 
 function renderToolPreviewIcon(tool: ToolType): string {
   const builtin = store.getBuiltinToolSettings();
-  const iconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+  const iconStyle = store.appSettings.toolIconStyle;
   if (tool === 'pen') {
     return renderInkToolIconSvg('pen', builtin.penColor, 19, 2, iconStyle);
   }
@@ -121,7 +121,7 @@ function renderToolPreviewIcon(tool: ToolType): string {
   if (isShapeTool(tool)) {
     return renderShapeToolIconSvg(tool, store.getShapeToolSettings(tool), 19);
   }
-  return getIconSvg(TOOL_ICON_MAP[tool] ?? 'pen', 19);
+  return editorToolIcon(TOOL_ICON_MAP[tool] ?? 'pen', iconStyle, 19);
 }
 
 export function openToolLibraryModal(options: ToolLibraryModalOptions = {}): void {

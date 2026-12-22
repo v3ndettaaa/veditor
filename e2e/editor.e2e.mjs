@@ -21,6 +21,39 @@ for (const language of ['en', 'fa']) {
   });
 }
 
+for (const [readingTint, blend] of [['normal', 'multiply'], ['oled-dark', 'screen']]) {
+  test(`Live PDF highlights match the committed layer on ${readingTint} paper`, async ({ editor: page }) => {
+    await page.evaluate(readingTint => {
+      localStorage.setItem('veditor_app_settings', JSON.stringify({ readingTint }));
+      localStorage.setItem('veditor_tool_settings', JSON.stringify({ highlighterBlendMode: 'source-over' }));
+      localStorage.setItem('veditor_toolbar_layout', JSON.stringify({
+        order: ['hand', 'highlighter'], hidden: ['lasso'], customSlots: [],
+      }));
+    }, readingTint);
+    await page.reload();
+    await prepareFile(page, 1);
+    await openFile(page);
+    await page.locator('.toolbar-main-row [data-tool="highlighter"]').first().click();
+    const sheet = page.locator('.pdf-page-container.is-page-rendered').first();
+    const live = sheet.locator('.scratchpad-canvas, .scratch-chunk-canvas:visible');
+    const activeBlend = () => live.evaluateAll(canvases =>
+      canvases.map(canvas => getComputedStyle(canvas).mixBlendMode).filter(mode => mode !== 'normal'));
+    const box = await sheet.boundingBox();
+    const x = box.x + box.width * 0.4;
+    const y = Math.max(box.y + 125, 300);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    expect(await activeBlend()).toEqual([blend]);
+    await page.mouse.move(x + 160, y, { steps: 8 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    expect(await activeBlend()).toEqual([blend]);
+    await page.mouse.up();
+    await expect(page.locator('#floating-undo-btn')).toBeEnabled();
+    await expect(sheet.locator('.highlighter-canvas')).toHaveCSS('mix-blend-mode', blend);
+    expect(await activeBlend()).toEqual([]);
+  });
+}
+
 test('Wheel zoom stays in preview across spaced ticks and commits on release or idle', async ({ editor: page }) => {
   const start = Date.UTC(2026, 0, 1);
   await page.clock.install({ time: start });

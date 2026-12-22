@@ -3238,7 +3238,7 @@ body.theme-light .tool-slot-badge {
   justify-content: center;
   opacity: 0.58;
   pointer-events: none;
-  transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 180ms ease;
+  transition: transform 160ms ease-out, opacity 140ms ease;
 }
 
 .tool-btn:hover .tool-chevron,
@@ -3251,7 +3251,14 @@ body.theme-light .tool-slot-badge {
   opacity: 1;
 }
 
-/* Tactile spring icon bounce & luminous aura ring on tool click */
+.theme-light .editor-icon.is-light-ink {
+  filter: drop-shadow(0 0 0.8px #0f172a);
+}
+
+body:not(.theme-light) .editor-icon.is-dark-ink {
+  filter: drop-shadow(0 0 0.9px #fff);
+}
+
 .tool-btn {
   overflow: visible;
 }
@@ -3284,23 +3291,14 @@ body.theme-light .tool-btn > svg.tool-shape-icon.is-dark-shape {
   filter: none;
 }
 
-.tool-btn.is-tool-clicked > svg {
-  animation: toolIconSpring 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.tool-btn.is-tool-clicked .tool-color-dot {
-  animation: toolDotPop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.tool-btn.is-tool-clicked::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 72%, transparent);
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 70%);
-  pointer-events: none;
-  animation: toolActiveRipple 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@media (prefers-reduced-motion: no-preference) {
+  .tool-btn > svg {
+    transition: scale 90ms ease-out;
+  }
+  .tool-btn:active:not(:disabled) > svg {
+    scale: .96;
+    transition-duration: 50ms;
+  }
 }
 
 .tool-hover-card.gn-popover {
@@ -3313,7 +3311,7 @@ body.theme-light .tool-btn > svg.tool-shape-icon.is-dark-shape {
   width: 320px;
   max-width: calc(100vw - 24px);
   transform-origin: var(--gn-arrow-pos) top;
-  transform: translateY(-4px);
+  --popover-offset: translateY(-6px);
   background: var(--gn-popover-bg);
   border: 1px solid var(--gn-popover-border);
   border-radius: 20px;
@@ -3330,7 +3328,6 @@ body.theme-light .tool-btn > svg.tool-shape-icon.is-dark-shape {
   z-index: 100;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
   white-space: normal;
   -webkit-font-smoothing: subpixel-antialiased;
   text-rendering: optimizeLegibility;
@@ -3432,7 +3429,7 @@ body.theme-light .tool-hover-card.gn-popover {
   opacity: 1;
   pointer-events: auto;
   transform: none;
-  animation: gnPopoverOpenDown 150ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: gnPopoverOpen 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .floating-toolbar[data-dock='bottom'] .tool-hover-card.gn-popover,
@@ -3440,7 +3437,7 @@ body.theme-light .tool-hover-card.gn-popover {
   top: auto;
   bottom: calc(100% + 12px);
   transform-origin: var(--gn-arrow-pos) bottom;
-  transform: translateY(4px);
+  --popover-offset: translateY(6px);
 }
 
 .floating-toolbar[data-dock='bottom'] .gn-popover-arrow,
@@ -3457,18 +3454,6 @@ body.theme-light .tool-hover-card.gn-popover {
   clip-path: polygon(90% 0, 100% 0, 100% 100%, 0 100%, 0 90%);
 }
 
-.floating-toolbar[data-dock='bottom'] .tool-btn-wrapper.is-pinned .tool-hover-card.gn-popover,
-.floating-toolbar[data-dock='bottom'] .tool-btn-wrapper.is-slider-dragging .tool-hover-card.gn-popover,
-.floating-toolbar[data-dock='bottom'] .tool-hover-card.gn-popover.is-pinned,
-.floating-toolbar[data-dock='bottom'] .tool-hover-card.gn-popover.is-slider-dragging,
-.floating-toolbar[data-dock='float'] .tool-btn-wrapper.is-pinned .tool-hover-card.gn-popover[data-popover-side='above'],
-.floating-toolbar[data-dock='float'] .tool-btn-wrapper.is-slider-dragging .tool-hover-card.gn-popover[data-popover-side='above'],
-.floating-toolbar[data-dock='float'] .tool-hover-card.gn-popover.is-pinned[data-popover-side='above'],
-.floating-toolbar[data-dock='float'] .tool-hover-card.gn-popover.is-slider-dragging[data-popover-side='above'] {
-  transform: none;
-  animation: gnPopoverOpenUp 150ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-
 .floating-toolbar[data-dock='left'] .tool-hover-card.gn-popover,
 .floating-toolbar[data-dock='right'] .tool-hover-card.gn-popover {
   top: 0;
@@ -3480,7 +3465,7 @@ body.theme-light .tool-hover-card.gn-popover {
   left: calc(100% + 12px);
   right: auto;
   transform-origin: left var(--gn-arrow-pos, 44px);
-  transform: translateX(-4px);
+  --popover-offset: translateX(-6px);
 }
 
 .floating-toolbar[data-dock='left'] .gn-popover-arrow {
@@ -3501,7 +3486,7 @@ body.theme-light .tool-hover-card.gn-popover {
   right: calc(100% + 12px);
   left: auto;
   transform-origin: right var(--gn-arrow-pos, 44px);
-  transform: translateX(4px);
+  --popover-offset: translateX(6px);
 }
 
 .floating-toolbar[data-dock='right'] .gn-popover-arrow {
@@ -3517,22 +3502,6 @@ body.theme-light .tool-hover-card.gn-popover {
   border-top-left-radius: 0;
   border-top-right-radius: 3px;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 90% 100%, 0 10%);
-}
-
-.floating-toolbar[data-dock='left'] .tool-btn-wrapper.is-pinned .tool-hover-card.gn-popover,
-.floating-toolbar[data-dock='left'] .tool-btn-wrapper.is-slider-dragging .tool-hover-card.gn-popover,
-.floating-toolbar[data-dock='left'] .tool-hover-card.gn-popover.is-pinned,
-.floating-toolbar[data-dock='left'] .tool-hover-card.gn-popover.is-slider-dragging {
-  transform: none;
-  animation: gnPopoverOpenRight 150ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-
-.floating-toolbar[data-dock='right'] .tool-btn-wrapper.is-pinned .tool-hover-card.gn-popover,
-.floating-toolbar[data-dock='right'] .tool-btn-wrapper.is-slider-dragging .tool-hover-card.gn-popover,
-.floating-toolbar[data-dock='right'] .tool-hover-card.gn-popover.is-pinned,
-.floating-toolbar[data-dock='right'] .tool-hover-card.gn-popover.is-slider-dragging {
-  transform: none;
-  animation: gnPopoverOpenLeft 150ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 /* Studio Popover Header */
@@ -4254,7 +4223,6 @@ body.theme-light .gn-icon-tile.active {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
   color: var(--text-primary);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 18%, transparent);
-  animation: toolSelectPop 160ms ease-out;
 }
 
 /* Document Scroll Area — the primary reading surface gets a wider,
@@ -7003,89 +6971,14 @@ html.platform-desktop .jump-back-pill {
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
-/* 6. Physics-Inspired Elastic Spring Popover, Tactile Tool Bounce, & Stage Sheen Keyframes */
-@keyframes toolIconSpring {
-  0% {
-    transform: scale(1) translateY(0);
-  }
-  22% {
-    transform: scale(0.84) translateY(1px);
-  }
-  58% {
-    transform: scale(1.13) translateY(-1.5px);
-  }
-  82% {
-    transform: scale(0.97) translateY(0.3px);
-  }
-  100% {
-    transform: scale(1) translateY(0);
-  }
-}
-
-@keyframes toolDotPop {
-  0% {
-    transform: scaleX(0.75);
-  }
-  55% {
-    transform: scaleX(1.16);
-  }
-  100% {
-    transform: scaleX(1);
-  }
-}
-
-@keyframes toolActiveRipple {
-  0% {
-    opacity: 0.65;
-    transform: scale(0.68);
-  }
-  100% {
+@keyframes gnPopoverOpen {
+  from {
     opacity: 0;
-    transform: scale(1.26);
+    transform: var(--popover-offset) scale(.96);
   }
-}
-
-@keyframes gnPopoverOpenDown {
-  0% {
-    opacity: 0;
-    transform: translateY(-5px);
-  }
-  100% {
+  to {
     opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes gnPopoverOpenUp {
-  0% {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes gnPopoverOpenRight {
-  0% {
-    opacity: 0;
-    transform: translateX(-5px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes gnPopoverOpenLeft {
-  0% {
-    opacity: 0;
-    transform: translateX(5px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0);
+    transform: none;
   }
 }
 
@@ -7141,9 +7034,8 @@ html.platform-desktop .jump-back-pill {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tool-btn.is-tool-clicked > svg,
-  .tool-btn.is-tool-clicked .tool-color-dot,
-  .tool-btn.is-tool-clicked::after,
+  .tool-btn,
+  .tool-chevron,
   .tool-hover-card.gn-popover,
   .tool-hover-card.gn-popover > *,
   .tool-hover-card.gn-popover > .gn-preview-stage::after,
@@ -7216,15 +7108,6 @@ html.platform-desktop .jump-back-pill {
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-@keyframes toolSelectPop {
-  0% {
-    opacity: 0.85;
-  }
-  100% {
-    opacity: 1;
   }
 }
 

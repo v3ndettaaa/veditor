@@ -5,11 +5,11 @@
  * diagrams, and practical switch notes across English (LTR) and Persian (RTL).
  */
 
-import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
+import { editorToolIcon, getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { store } from '../../core/store';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ToolSettings, ToolType, isShapeTool } from '../../core/types';
+import { AppSettings, ToolSettings, ToolType, isShapeTool, TOOL_ICON_STYLES } from '../../core/types';
 import { DEFAULT_ACCENT } from '../theme';
 import { resolveRenderDpr, clampRenderMultiplier } from '../../utils/dpi';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
@@ -935,54 +935,32 @@ function renderAppearanceTab(app: AppSettings): string {
           <div class="sg-row sg-row-stacked" data-setting-key="tool-icon-style">
             <div class="sg-row-body">
               <div class="sg-row-title">${tr('Tool Icon Style', 'سبک آیکون ابزارها')}</div>
-              <div class="sg-row-desc">${tr('Choose between outline-only pen and highlighter icons or the previous filled icons with hue-matched accent outlines.', 'انتخاب بین آیکون‌های خطوط ظریف فعلی برای قلم و هایلایتر یا آیکون‌های توپر نسخه قبلی با خطوط حاشیه هم‌طیف رنگ.')}</div>
+              <div class="sg-row-desc">${tr('Choose icons for the editor toolbar. Shapes keep their live previews.', 'مجموعهٔ آیکون نوار ابزار ویرایشگر را انتخاب کنید. شکل‌ها پیش‌نمایش زندهٔ خود را حفظ می‌کنند.')}</div>
             </div>
             <div class="sg-tab-mode-grid sg-icon-style-grid" role="group" aria-label="${tr('Tool Icon Style', 'سبک آیکون ابزارها')}">
-              <button
-                type="button"
-                class="sg-theme-card sg-icon-style-card ${app.toolIconStyle !== 'legacy' ? 'is-selected' : ''}"
-                data-set-icon-style="colored"
-                aria-pressed="${app.toolIconStyle !== 'legacy'}"
-              >
-                <div class="sg-icon-style-preview is-colored" aria-hidden="true">
-                  <div class="sg-icon-prev-capsule">
-                    <span class="sg-icon-prev-btn is-active">${renderInkToolIconSvg('pen', '#4f46e5', 16, 2, 'colored')}</span>
-                    <span class="sg-icon-prev-btn">${renderInkToolIconSvg('highlighter', '#fef08a', 16, 2, 'colored')}</span>
-                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('rectangle', { shapeColor: '#ef4444', shapeOutline: true }, 16)}</span>
-                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('ellipse', { shapeColor: '#3b82f6', shapeOutline: true }, 16)}</span>
-                  </div>
-                </div>
-                <div class="sg-theme-foot">
-                  <div class="sg-theme-meta">
-                    <span class="sg-theme-name">${tr('Outline (Current)', 'خطی (فعلی)')}</span>
-                    <span class="sg-theme-caption">${tr('Clean outline-only pen and highlighter strokes in your exact active ink color', 'خطوط ظریف و شفاف برای قلم و هایلایتر دقیقاً با رنگ انتخابی شما')}</span>
-                  </div>
-                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                class="sg-theme-card sg-icon-style-card ${app.toolIconStyle === 'legacy' ? 'is-selected' : ''}"
-                data-set-icon-style="legacy"
-                aria-pressed="${app.toolIconStyle === 'legacy'}"
-              >
-                <div class="sg-icon-style-preview is-legacy" aria-hidden="true">
-                  <div class="sg-icon-prev-capsule">
-                    <span class="sg-icon-prev-btn is-active">${renderInkToolIconSvg('pen', '#4f46e5', 16, 2, 'legacy')}</span>
-                    <span class="sg-icon-prev-btn">${renderInkToolIconSvg('highlighter', '#fef08a', 16, 2, 'legacy')}</span>
-                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('rectangle', { shapeColor: '#ef4444', shapeOutline: true }, 16)}</span>
-                    <span class="sg-icon-prev-btn">${renderShapeToolIconSvg('ellipse', { shapeColor: '#3b82f6', shapeOutline: true }, 16)}</span>
-                  </div>
-                </div>
-                <div class="sg-theme-foot">
-                  <div class="sg-theme-meta">
-                    <span class="sg-theme-name">${tr('Filled & Accent (Previous)', 'توپر و هم‌طیف (نسخه قبلی)')}</span>
-                    <span class="sg-theme-caption">${tr('Previous filled pen and highlighter icons with theme-adaptive accent outlines', 'آیکون‌های توپر نسخه قبلی به همراه خطوط حاشیه هم‌طیف رنگ متناسب با تم')}</span>
-                  </div>
-                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
-                </div>
-              </button>
+              ${TOOL_ICON_STYLES.map(style => {
+                const label = {
+                  colored: tr('Classic', 'کلاسیک'), legacy: tr('Filled', 'توپر'),
+                  lucide: 'Lucide', ph: 'Phosphor', 'material-symbols': 'Material Symbols', tabler: 'Tabler',
+                }[style];
+                const selected = (app.toolIconStyle ?? 'colored') === style;
+                return `
+                  <button type="button" class="sg-theme-card sg-icon-style-card ${selected ? 'is-selected' : ''}"
+                    data-set-icon-style="${style}" aria-pressed="${selected}">
+                    <span class="sg-icon-style-preview" aria-hidden="true">
+                      <span class="sg-icon-prev-capsule">
+                        <span class="sg-icon-prev-btn is-active">${renderInkToolIconSvg('pen', '#6366f1', 18, 2, style)}</span>
+                        <span class="sg-icon-prev-btn">${renderInkToolIconSvg('highlighter', '#e8aa13', 18, 2, style)}</span>
+                        ${['eraser', 'select', 'text', 'sticky-note'].map(name =>
+                          `<span class="sg-icon-prev-btn">${editorToolIcon(name, style)}</span>`).join('')}
+                      </span>
+                    </span>
+                    <span class="sg-theme-foot">
+                      <span class="sg-theme-name" dir="auto">${label}</span>
+                      <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                    </span>
+                  </button>`;
+              }).join('')}
             </div>
           </div>
         </div>
@@ -1065,10 +1043,10 @@ function renderToolbarTab(
               : store.getBuiltinToolSettings().highlighterColor),
         size,
         2,
-        app.toolIconStyle === 'legacy' ? 'legacy' : 'colored'
+        app.toolIconStyle
       );
     }
-    return `${getIconSvg(TOOLBAR_ICONS[tool] ?? 'pen', size)}${
+    return `${editorToolIcon(TOOLBAR_ICONS[tool] ?? 'pen', app.toolIconStyle, size)}${
       slotColor ? `<span class="sg-tool-color-dot" style="background:${slotColor};"></span>` : ''
     }`;
   };

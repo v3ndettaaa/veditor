@@ -4,6 +4,26 @@
  */
 
 import type { ShapeToolSettings, ShapeToolType, ToolIconStyle } from '../core/types';
+import editorPaths from './editor-icon-paths.json' with { type: 'json' };
+
+// Only editor tools use these local SVG subsets. See public/editor-icon-licenses.txt.
+// Shape tools keep their live geometry, fill and stroke previews.
+function familyIcon(name: string, style: ToolIconStyle, size: number, ink?: string): string | undefined {
+  if (style === 'colored' || style === 'legacy') return;
+  const paths = editorPaths[style];
+  const key = name === 'stickyNote' ? 'sticky-note' : name;
+  if (!paths || !Object.hasOwn(paths, key)) return;
+  const extent = style === 'ph' ? 256 : 24;
+  const color = ink ? ` color="${ink}"` : '';
+  const lum = ink && getHexRelativeLuminance(ink);
+  const contrast = typeof lum === 'number' && lum >= 0.55 ? ' is-light-ink'
+    : typeof lum === 'number' && lum <= 0.1 ? ' is-dark-ink' : '';
+  return `<svg aria-hidden="true" class="editor-icon${contrast}" data-icon-family="${style}" width="${size}" height="${size}" viewBox="0 0 ${extent} ${extent}"${color}>${paths[key as keyof typeof paths]}</svg>`;
+}
+
+export function editorToolIcon(name: string, style: ToolIconStyle = 'colored', size = 18): string {
+  return familyIcon(name, style, size) ?? getIconSvg(name, size);
+}
 
 function sanitizeSvgColorAttr(raw: string | undefined, fallback: string): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -130,6 +150,8 @@ export function renderInkToolIconSvg(
 ): string {
   const fallback = tool === 'highlighter' ? '#fef08a' : '#4f46e5';
   const safeColor = sanitizeSvgColorAttr(color, fallback);
+  const family = familyIcon(tool, iconStyle, size, safeColor);
+  if (family) return family;
   const lum = getHexRelativeLuminance(safeColor);
 
   const body = tool === 'pen'

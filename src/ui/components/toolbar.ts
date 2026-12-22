@@ -11,7 +11,7 @@ import { setupToolLibrary, syncGroupFaces } from './tool-library';
 import { showToast } from './toast';
 import { store } from '../../core/store';
 import { history, DeleteAnnotationsCommand, ModifyAnnotationCommand } from '../../core/history';
-import { getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
+import { editorToolIcon, getIconSvg, renderInkToolIconSvg, renderShapeToolIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
 import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolIconStyle, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
@@ -233,6 +233,7 @@ export class ToolbarComponent {
   private _lastActiveTool: ToolType | null = null;
   private _lastActiveSlotId: string | null = null;
   private _lastSelectedCount: number = 0;
+  private _lastActiveDocId: string | null = null;
   private _lastHasDoc: boolean = false;
   private _lastLayoutKey: string = '';
   private _lastDock: ToolbarDock | null = null;
@@ -242,7 +243,8 @@ export class ToolbarComponent {
   private _lastToolIconStyle: ToolIconStyle = 'colored';
   private _lastReadOnly: boolean = false;
   private _pinnedKey: string | null = null;
-  private _justClickedKey: string | null = null;
+  private _activatingButton = false;
+  private _closingPopover: Animation | null = null;
   private _lastToolClick: { key: string; time: number } | null = null;
   private static readonly POPOVER_DBLCLICK_MS = 400;
   private _renderSeq: number = 0;
@@ -265,6 +267,13 @@ export class ToolbarComponent {
         this._lastToolClick = null;
         this.unpinAll();
       }
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || !this._pinnedKey || e.defaultPrevented || isSliderDragging()) return;
+      if (document.getElementById(COLOR_PICKER_POPOVER_ID)) return;
+      this._lastToolClick = null;
+      this.unpinAll();
     });
 
     window.addEventListener('resize', () => {
@@ -290,7 +299,9 @@ export class ToolbarComponent {
   }
 
   private onStoreUpdate(): void {
-    const hasDoc = store.activeDocument !== null;
+    const activeDocId = store.activeDocument?.id ?? null;
+    const docChanged = activeDocId !== this._lastActiveDocId;
+    const hasDoc = activeDocId !== null;
     const activeTool = store.activeTool;
     const activeSlotId = store.activeToolbarSlotId;
     const selectedCount = store.selectedAnnotationIds.size;
@@ -299,8 +310,15 @@ export class ToolbarComponent {
     const edgeBar = isToolbarEdgeBarActive(dock, store.appSettings.toolbarEdgeBar);
     const floatKey = dock === 'float' ? JSON.stringify(store.appSettings.toolbarFloatPos ?? null) : '';
     const lang = store.appSettings.language;
-    const toolIconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+    const toolIconStyle = store.appSettings.toolIconStyle ?? 'colored';
     const readOnly = store.isActiveDocumentReadOnly;
+
+    if (docChanged) {
+      this._lastActiveDocId = activeDocId;
+      this._activatingButton = false;
+      this._lastToolClick = null;
+      this.unpinAll(false);
+    }
 
     const isStructuralChange =
       hasDoc !== this._lastHasDoc ||
@@ -329,7 +347,7 @@ export class ToolbarComponent {
     } else if (
       !isSliderDragging() &&
       hasDoc &&
-      (activeTool !== this._lastActiveTool || activeSlotId !== this._lastActiveSlotId)
+      (docChanged || activeTool !== this._lastActiveTool || activeSlotId !== this._lastActiveSlotId)
     ) {
       this.syncActiveToolInPlace(activeTool, activeSlotId);
     } else {
@@ -380,11 +398,7 @@ export class ToolbarComponent {
       focusedBtn.blur();
     }
 
-    if (this._justClickedKey) {
-      const clickedKey = this._justClickedKey;
-      this._justClickedKey = null;
-      this.triggerButtonSpring(clickedKey);
-    } else if (this._pinnedKey) {
+    if (!this._activatingButton && this._pinnedKey) {
       this.unpinAll();
     }
 
@@ -483,22 +497,12 @@ export class ToolbarComponent {
     }
   }
 
-  private triggerButtonSpring(key: string): void {
-    const btn =
-      this._container.querySelector<HTMLElement>(`.tool-btn-wrapper[data-wrapper-key="${key}"] > .tool-btn`) ||
-      this._container.querySelector<HTMLElement>(`.tool-btn[data-tool="${key}"]`);
-    if (!btn) return;
-    btn.classList.remove('is-tool-clicked');
-    void btn.offsetWidth;
-    btn.classList.add('is-tool-clicked');
-    window.setTimeout(() => {
-      if (btn.isConnected) btn.classList.remove('is-tool-clicked');
-    }, 360);
-  }
-
   private restoreHostedPopover(): void {
+    this._closingPopover?.cancel();
+    this._closingPopover = null;
     if (!this._hostedPopover) return;
     const { card, homeParent } = this._hostedPopover;
+    card.inert = false;
     card.classList.remove('is-pinned', 'is-slider-dragging');
     card.removeAttribute('data-popover-side');
     card.style.position = '';
@@ -516,14 +520,30 @@ export class ToolbarComponent {
     this._hostedPopover = null;
   }
 
-  private unpinAll(): void {
-    this.restoreHostedPopover();
+  private unpinAll(animate = true): void {
     if (this._pinnedKey) {
       this._pinnedKey = null;
       this._container.querySelectorAll('.tool-btn-wrapper.is-pinned').forEach(el => {
         el.classList.remove('is-pinned');
       });
     }
+    const card = this._hostedPopover?.card;
+    if (!animate || !card || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.restoreHostedPopover();
+      return;
+    }
+    if (this._closingPopover) return;
+    // Keep the positioned card in its layer during exit, but release all input immediately.
+    card.inert = true;
+    const current = getComputedStyle(card);
+    const from = { opacity: current.opacity, transform: current.transform };
+    card.classList.remove('is-pinned', 'is-slider-dragging');
+    const exit = card.animate([from, { opacity: 0, transform: 'var(--popover-offset) scale(.97)' }],
+      { duration: 150, easing: 'ease-in', fill: 'both' });
+    this._closingPopover = exit;
+    exit.onfinish = () => {
+      if (this._closingPopover === exit) this.restoreHostedPopover();
+    };
   }
 
   private applyFloatingPosition(): void {
@@ -563,6 +583,7 @@ export class ToolbarComponent {
    * while clamping horizontally/vertically so it never clips off the screen.
    */
   private positionPopover(wrapper: HTMLElement): void {
+    if (this._closingPopover) this.restoreHostedPopover();
     const canonicalTool = wrapper.dataset.wrapperTool;
     const card =
       this._hostedPopover?.wrapper === wrapper
@@ -703,7 +724,7 @@ export class ToolbarComponent {
     const isPinned = this._pinnedKey === slot.id;
     const displayName = getCustomSlotDisplayName(slot, allSlots);
     const iconName = TOOL_ICON_MAP[slot.tool] ?? 'pen';
-    const toolIconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+    const toolIconStyle = store.appSettings.toolIconStyle;
     const isShape = isShapeTool(slot.tool);
     const isInk = slot.tool === 'pen' || slot.tool === 'highlighter';
     const primaryColor = isShape ? null : getSlotPrimaryColor(slot);
@@ -711,7 +732,7 @@ export class ToolbarComponent {
       ? renderShapeToolIconSvg(slot.tool as ShapeToolType, store.getEffectiveShapeSettings(slot.tool as ShapeToolType, slot.id), 18)
       : isInk
         ? renderInkToolIconSvg(slot.tool as 'pen' | 'highlighter', primaryColor ?? undefined, 18, 2, toolIconStyle)
-        : getIconSvg(iconName);
+        : editorToolIcon(iconName, toolIconStyle);
     const showColorDot = !isShape && !isInk && Boolean(primaryColor);
     const badge = getSlotMicroBadge(slot);
     const hasPopover = POPOVER_TOOLS.has(slot.tool);
@@ -737,7 +758,7 @@ export class ToolbarComponent {
 
   public render(): void {
     this._renderSeq++;
-    this._hostedPopover = null;
+    this.restoreHostedPopover();
     const prevScrollArea = this._container.querySelector<HTMLElement>('.toolbar-scroll-area');
     const prevScrollTop = prevScrollArea?.scrollTop ?? 0;
     const prevScrollLeft = prevScrollArea?.scrollLeft ?? 0;
@@ -759,7 +780,9 @@ export class ToolbarComponent {
 
     const activeTool = store.activeTool;
     const activeSlotId = store.activeToolbarSlotId;
-    const customSlots = store.customToolbarSlots;
+    const customSlots = store.customToolbarSlots.map(
+      slot => store.getEffectiveCustomToolbarSlot(slot.id) ?? slot
+    );
     const s = store.toolSettings;
     const builtinS = store.getBuiltinToolSettings();
     const selectedIds = Array.from(store.selectedAnnotationIds);
@@ -769,6 +792,7 @@ export class ToolbarComponent {
     if (readOnly && this._pinnedKey) {
       this.unpinAll();
     }
+    this._lastActiveDocId = store.activeDocument?.id ?? null;
     this._lastReadOnly = readOnly;
     this._lastActiveTool = activeTool;
     this._lastActiveSlotId = activeSlotId;
@@ -780,7 +804,8 @@ export class ToolbarComponent {
       ? JSON.stringify(store.appSettings.toolbarFloatPos ?? null)
       : '';
     this._lastLang = store.appSettings.language;
-    const toolIconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+    const toolIconStyle = store.appSettings.toolIconStyle ?? 'colored';
+    const toolIcon = (name: string) => editorToolIcon(name, toolIconStyle);
     this._lastToolIconStyle = toolIconStyle;
 
     const handleTitle = isEdgeDocked
@@ -829,7 +854,7 @@ export class ToolbarComponent {
         <!-- Selection Tool -->
         <div class="tool-btn-wrapper ${this._pinnedKey === 'select' ? 'is-pinned' : ''}" data-wrapper-key="select" data-wrapper-tool="select">
           <button class="tool-btn ${activeTool === 'select' && !store.textOnlySelection ? 'active' : ''}" data-tool="select" title="${t('tools.select')}">
-            ${getIconSvg('select')}
+            ${toolIcon('select')}
           </button>
           ${selectedIds.length > 0 ? `
             <div class="tool-hover-card gn-popover gn-popover-compact" data-popover-for="select">
@@ -848,12 +873,12 @@ export class ToolbarComponent {
 
         <!-- Hand / Pan Tool -->
         <button class="tool-btn ${!activeSlotId && activeTool === 'hand' ? 'active' : ''}" data-tool="hand" title="${t('tools.hand')}" style="cursor:grab;">
-          ${getIconSvg('hand')}
+          ${toolIcon('hand')}
         </button>
 
         <!-- Lasso Select Tool -->
         <button class="tool-btn ${!activeSlotId && activeTool === 'lasso' ? 'active' : ''}" data-tool="lasso" title="${t('tools.lasso')}">
-          ${getIconSvg('lasso')}
+          ${toolIcon('lasso')}
         </button>
 
         <div class="toolbar-separator"></div>
@@ -1091,7 +1116,7 @@ export class ToolbarComponent {
           <!-- Eraser with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'eraser' ? 'is-pinned' : ''}" data-wrapper-key="eraser" data-wrapper-tool="eraser">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'eraser' ? 'active' : ''}" data-tool="eraser" title="${t('tools.eraser')}">
-              ${getIconSvg('eraser')}
+              ${toolIcon('eraser')}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="eraser">
@@ -1218,7 +1243,7 @@ export class ToolbarComponent {
           <!-- Text Tool with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'text' ? 'is-pinned' : ''}" data-wrapper-key="text" data-wrapper-tool="text">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'text' ? 'active' : ''}" data-tool="text" title="${t('tools.text')}">
-              ${getIconSvg('text')}
+              ${toolIcon('text')}
               <span class="tool-color-dot text-dot" style="background-color:${builtinS.textColor};"></span>
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
@@ -1305,7 +1330,7 @@ export class ToolbarComponent {
           <!-- Sticky Note Tool with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'sticky-note' ? 'is-pinned' : ''}" data-wrapper-key="sticky-note" data-wrapper-tool="sticky-note">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'sticky-note' ? 'active' : ''}" data-tool="sticky-note" title="${t('tools.stickyNote')}">
-              ${getIconSvg('sticky-note')}
+              ${toolIcon('sticky-note')}
               <span class="tool-color-dot note-dot" style="background-color:${builtinS.noteColor || '#ebd09e'};"></span>
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
@@ -1405,13 +1430,13 @@ export class ToolbarComponent {
 
           <!-- Link Button Tool -->
           <button class="tool-btn ${!activeSlotId && activeTool === 'link' ? 'active' : ''}" data-tool="link" title="${t('tools.link')}">
-            ${getIconSvg('link')}
+            ${toolIcon('link')}
           </button>
 
           <!-- Stamp with Goodnotes Popover Card -->
           <div class="tool-btn-wrapper ${this._pinnedKey === 'stamp' ? 'is-pinned' : ''}" data-wrapper-key="stamp" data-wrapper-tool="stamp">
             <button class="tool-btn has-popover ${!activeSlotId && activeTool === 'stamp' ? 'active' : ''}" data-tool="stamp" title="${t('tools.stamp')}">
-              ${getIconSvg('stamp')}
+              ${toolIcon('stamp')}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="stamp">
@@ -1451,7 +1476,7 @@ export class ToolbarComponent {
             return `
           <div class="tool-btn-wrapper ${this._pinnedKey === 'measure-distance' ? 'is-pinned' : ''}" data-wrapper-key="measure-distance" data-wrapper-tool="measure-distance">
             <button class="tool-btn has-popover ${!activeSlotId && isMeasureActive ? 'active' : ''}" data-tool="measure-distance" title="${t('tools.measure')}">
-              ${getIconSvg('measure')}
+              ${toolIcon('measure')}
               <span class="tool-chevron">${getIconSvg('chevronDown', 9, 2.5)}</span>
             </button>
             <div class="tool-hover-card gn-popover" data-popover-for="measure-distance">
@@ -1525,32 +1550,32 @@ export class ToolbarComponent {
 
           <!-- Offline LaTeX Formula Tool -->
           <button class="tool-btn ${!activeSlotId && activeTool === 'latex' ? 'active' : ''}" id="toolbar-latex-btn" data-tool="latex" title="${tr('LaTeX Formula (offline KaTeX)', 'فرمول ریاضی LaTeX (آفلاین)')}">
-            ${getIconSvg('latex')}
+            ${toolIcon('latex')}
           </button>
 
           <button type="button" class="tool-btn ${s.touchPanEnabled === false ? 'active' : ''}" data-tool="finger-draw"
             aria-pressed="${s.touchPanEnabled === false}" title="${getToolShortLabel('finger-draw')}">
-            ${getIconSvg('fingerDraw')}
+            ${toolIcon('fingerDraw')}
           </button>
 
           <!-- Virtual Drafting Ruler Overlay Toggle -->
           <button class="tool-btn ${store.rulerOpen ? 'active' : ''}" id="toolbar-ruler-btn" data-tool="ruler" title="${tr('Virtual Ruler (magnetic edge snapping)', 'خط‌کش مجازی (آهنربایی برای قلم و خط)')}">
-            ${getIconSvg('ruler')}
+            ${toolIcon('ruler')}
           </button>
 
           <!-- Snapshot Area Capture Tool -->
           <button class="tool-btn ${!activeSlotId && activeTool === 'snapshot' ? 'active' : ''}" id="toolbar-snapshot-btn" data-tool="snapshot" title="${tr('Snapshot Area Capture', 'اسنپ‌شات (برش و ارسال تصویر صفحه)')}">
-            ${getIconSvg('snapshot')}
+            ${toolIcon('snapshot')}
           </button>
 
           <!-- Signature Pad Trigger -->
           <button class="tool-btn ${!activeSlotId && activeTool === 'signature' ? 'active' : ''}" id="toolbar-signature-btn" data-tool="signature" title="${t('tools.signature')}">
-            ${getIconSvg('signature')}
+            ${toolIcon('signature')}
           </button>
 
           <!-- Floating Scratchpad -->
           <button class="tool-btn ${!activeSlotId && activeTool === 'scratchpad' ? 'active' : ''}" data-tool="scratchpad" title="${t('tools.scratchpad')}">
-            ${getIconSvg('scratchpad')}
+            ${toolIcon('scratchpad')}
           </button>
         </div>
 
@@ -1590,12 +1615,6 @@ export class ToolbarComponent {
     if (nextScrollArea && (prevScrollTop !== 0 || prevScrollLeft !== 0)) {
       if (prevScrollTop !== 0) nextScrollArea.scrollTop = prevScrollTop;
       if (prevScrollLeft !== 0) nextScrollArea.scrollLeft = prevScrollLeft;
-    }
-
-    if (this._justClickedKey) {
-      const clickedKey = this._justClickedKey;
-      this._justClickedKey = null;
-      this.triggerButtonSpring(clickedKey);
     }
 
     if (store.isActiveDocumentReadOnly) {
@@ -1770,7 +1789,7 @@ export class ToolbarComponent {
     if (!btn) return;
     const oldSvg = btn.querySelector<SVGElement>(':scope > svg');
     if (oldSvg) {
-      const iconStyle: ToolIconStyle = store.appSettings.toolIconStyle === 'legacy' ? 'legacy' : 'colored';
+      const iconStyle = store.appSettings.toolIconStyle;
       oldSvg.outerHTML = renderInkToolIconSvg(tool, color, 18, 2, iconStyle);
     }
   }
@@ -1814,7 +1833,7 @@ export class ToolbarComponent {
     this._container.querySelectorAll<HTMLElement>('.tool-btn-wrapper.is-custom-slot').forEach(slotWrapper => {
       const slotId = slotWrapper.dataset.slotId;
       if (!slotId) return;
-      const slot = store.getCustomToolbarSlot(slotId);
+      const slot = store.getEffectiveCustomToolbarSlot(slotId);
       if (!slot) return;
       if (isShapeTool(slot.tool)) {
         const btn = slotWrapper.querySelector<HTMLElement>(':scope > .tool-btn');
@@ -1826,7 +1845,7 @@ export class ToolbarComponent {
       } else if (slot.tool === 'pen' || slot.tool === 'highlighter') {
         const btn = slotWrapper.querySelector<HTMLElement>(':scope > .tool-btn');
         this.updateInkIconElement(btn, slot.tool, getSlotPrimaryColor(slot) ?? undefined);
-      } else if (store.activeToolbarSlotId === slot.id) {
+      } else {
         const slotDot = slotWrapper.querySelector<HTMLElement>('.custom-slot-dot');
         const primaryColor = getSlotPrimaryColor(slot);
         if (slotDot && primaryColor) {
@@ -1834,12 +1853,10 @@ export class ToolbarComponent {
           slotDot.style.opacity = '1';
         }
       }
-      if (store.activeToolbarSlotId === slot.id) {
-        const slotBadge = slotWrapper.querySelector<HTMLElement>('.tool-slot-badge');
-        const badgeText = getSlotMicroBadge(slot);
-        if (slotBadge && badgeText !== null) {
-          slotBadge.textContent = badgeText;
-        }
+      const slotBadge = slotWrapper.querySelector<HTMLElement>('.tool-slot-badge');
+      const badgeText = getSlotMicroBadge(slot);
+      if (slotBadge && badgeText !== null) {
+        slotBadge.textContent = badgeText;
       }
     });
 
@@ -2331,7 +2348,7 @@ export class ToolbarComponent {
     card.querySelectorAll<HTMLElement>('[data-shape-opt]').forEach(el => {
       const key = el.getAttribute('data-shape-opt') as ToolOptionKey | null;
       if (!key) return;
-      const slot = slotId ? store.getCustomToolbarSlot(slotId) : undefined;
+      const slot = slotId ? store.getEffectiveCustomToolbarSlot(slotId) : undefined;
       const isOn = slot && slot.tool === shapeTool && slot.options?.[key] !== undefined
         ? slot.options[key] === true
         : store.toolOption(shapeTool, key);
@@ -2780,13 +2797,11 @@ export class ToolbarComponent {
           if (enableDrawing && (store.activeTool === 'hand' || store.activeTool === 'select')) {
             showToast(tr('Choose a drawing tool to draw with your finger.', 'برای ترسیم با انگشت، یکی از ابزارهای رسم را انتخاب کنید.'));
           }
-          this.triggerButtonSpring('finger-draw');
           return;
         }
         if (rawTool === 'ruler') {
           this.unpinAll();
           store.toggleRuler();
-          this.triggerButtonSpring('ruler');
           this.updateIndicators();
           return;
         }
@@ -2830,34 +2845,30 @@ export class ToolbarComponent {
         }
 
         const shouldPinNow = this._pinnedKey === wrapperKey;
-        this._justClickedKey = wrapperKey;
         const seqBefore = this._renderSeq;
-
-        if (slotId) {
-          store.activateToolbarSlot(slotId);
-        } else {
-          store.setActiveTool(tool);
+        this._activatingButton = true;
+        try {
+          if (slotId) store.activateToolbarSlot(slotId);
+          else store.setActiveTool(tool);
+        } finally {
+          this._activatingButton = false;
         }
 
         if (tool === 'signature') {
-          this._justClickedKey = null;
           this._lastToolClick = null;
           store.setSignatureModalOpen(true);
           return;
         }
 
         if (tool === 'scratchpad') {
-          this._justClickedKey = null;
           this._lastToolClick = null;
           store.setScratchpadOpen(true);
           return;
         }
 
         // If store activation did NOT trigger a full re-render (e.g. clicking or double-clicking
-        // the already-active tool), update popover pinning & tactile spring directly.
+        // the already-active tool), update popover pinning directly.
         if (this._renderSeq === seqBefore) {
-          this._justClickedKey = null;
-          this.triggerButtonSpring(wrapperKey);
           const liveWrapper = this._container.querySelector<HTMLElement>(`.tool-btn-wrapper[data-wrapper-key="${wrapperKey}"]`);
           if (liveWrapper && shouldPinNow && !store.isActiveDocumentReadOnly) {
             liveWrapper.classList.add('is-pinned');
@@ -3551,13 +3562,10 @@ export class ToolbarComponent {
         const target = this.resolveShapeCardTarget(el);
         if (!key || !target) return;
         if (target.slotId) {
-          const slot = store.getCustomToolbarSlot(target.slotId);
+          const slot = store.getEffectiveCustomToolbarSlot(target.slotId);
           if (slot && slot.tool === target.shapeTool) {
             const cur = slot.options?.[key] ?? store.toolOption(target.shapeTool, key);
-            store.updateCustomToolbarSlot(target.slotId, { options: { [key]: !cur } });
-            if (store.activeToolbarSlotId === target.slotId) {
-              store.setToolOption(target.shapeTool, key, !cur);
-            }
+            store.setCustomSlotOption(target.slotId, key, !cur);
             this.updateIndicators();
             return;
           }

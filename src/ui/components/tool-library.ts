@@ -1,6 +1,6 @@
 import { moveGroup, selectionIds } from '../../core/toolbar-groups';
 import { store } from '../../core/store';
-import { getIconSvg as icon } from '../../utils/icons';
+import { editorToolIcon, getIconSvg as icon } from '../../utils/icons';
 import { escapeHtml as esc } from '../../utils/html';
 import { tr } from '../i18n';
 import { openContextMenu } from './context-menu';
@@ -416,7 +416,7 @@ export function setupToolLibrary(
   text.className = 'tool-btn' + (store.textOnlySelection ? ' active' : '');
   text.dataset.tool = 'text-select';
   text.title = tr('Text select', 'انتخاب متن');
-  text.innerHTML = icon('text', 18);
+  text.innerHTML = editorToolIcon('text', store.appSettings.toolIconStyle);
   text.onclick = () => {
     store.clearSelection();
     store.setActiveTool('select', true);

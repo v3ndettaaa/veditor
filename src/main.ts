@@ -325,6 +325,8 @@ class VeditorApp {
   /** Remembered non-hand tool + custom slot for Spacebar Toggle Pan (or held Space temporary hand). */
   private _spacePrevTool: ToolType | null = null;
   private _spacePrevSlotId: string | null = null;
+  private _spacePrevTextOnly: boolean = false;
+  private _spaceHoldActive: boolean = false;
 
   private switchAdjacentDocumentTab(delta: 1 | -1): boolean {
     const targetId = getAdjacentTabId(
@@ -337,11 +339,30 @@ class VeditorApp {
     return true;
   }
 
-  private activateToolOrSlot(tool: ToolType, slotId: string | null): void {
+  private activateToolOrSlot(tool: ToolType, slotId: string | null, textOnly = false): void {
     if (slotId && store.getCustomToolbarSlot(slotId)) {
       store.activateToolbarSlot(slotId);
     } else {
-      store.setActiveTool(tool);
+      store.setActiveTool(tool, textOnly);
+    }
+  }
+
+  /**
+   * Resolves any active temporary Spacebar hold-hand override BEFORE the
+   * outgoing tab's tool state is captured, and clears remembered toggle-pan
+   * state so stale keyups or toggle memory never affect the destination tab.
+   */
+  private finalizeSpaceOverrideBeforeDocChange(): void {
+    const wasHold = this._spaceHoldActive;
+    const prevTool = this._spacePrevTool;
+    const prevSlotId = this._spacePrevSlotId;
+    const prevTextOnly = this._spacePrevTextOnly;
+    this._spaceHoldActive = false;
+    this._spacePrevTool = null;
+    this._spacePrevSlotId = null;
+    this._spacePrevTextOnly = false;
+    if (wasHold && prevTool && store.activeTool === 'hand') {
+      this.activateToolOrSlot(prevTool, prevSlotId, prevTextOnly);
     }
   }
   /** Last hand-tool press, for manual double-press quick-select detection. */
@@ -544,6 +565,10 @@ class VeditorApp {
   }
 
   private setupTabCleanup() {
+    store.onBeforeDocumentChange(() => {
+      this.finalizeSpaceOverrideBeforeDocChange();
+    });
+
     // Clean up cached PDF documents and history when a tab is closed
     store.onTabClosed((tabId, closedDoc) => {
       if (this._structureBytes?.doc.id === tabId) this._structureBytes = null;
@@ -2623,15 +2648,7 @@ class VeditorApp {
         if (mySeq === this._docSwitchSeq) {
           this._switchingToDocId = null;
           store.endDocSwitch();
-          if (restoredStash) {
-            window.requestAnimationFrame(() => {
-              if (store.activeDocument?.id === targetDoc.id) {
-                this.updateCanvasCursors();
-              }
-            });
-          } else {
-            this.updateCanvasCursors();
-          }
+          this.updateCanvasCursors();
           // One sync pass so center-page tracking matches the restored offset.
           viewportManager.handleScroll(true);
         }
@@ -7836,14 +7853,18 @@ class VeditorApp {
       if (
         e.key === ' ' &&
         store.toolSettings.spacebarBehavior === 'hold-hand' &&
+        this._spaceHoldActive &&
         this._spacePrevTool
       ) {
         const prev = this._spacePrevTool;
         const prevSlotId = this._spacePrevSlotId;
+        const prevTextOnly = this._spacePrevTextOnly;
+        this._spaceHoldActive = false;
         this._spacePrevTool = null;
         this._spacePrevSlotId = null;
+        this._spacePrevTextOnly = false;
         // If the user picked another tool mid-hold, don't override it.
-        if (store.activeTool === 'hand') this.activateToolOrSlot(prev, prevSlotId);
+        if (store.activeTool === 'hand') this.activateToolOrSlot(prev, prevSlotId, prevTextOnly);
       }
     }, { capture: true });
 
@@ -7973,18 +7994,24 @@ class VeditorApp {
           if (store.activeTool !== 'hand' && this._spacePrevTool === null) {
             this._spacePrevTool = store.activeTool;
             this._spacePrevSlotId = store.activeToolbarSlotId;
+            this._spacePrevTextOnly = store.textOnlySelection;
+            this._spaceHoldActive = true;
             store.setActiveTool('hand');
           }
         } else {
+          const prevTextOnly = this._spacePrevTextOnly;
+          const enteringHand = store.activeTool !== 'hand';
           const { nextTool, nextPrevTool, nextSlotId, nextPrevSlotId } = resolveSpacebarTogglePan(
             store.activeTool,
             this._spacePrevTool,
             store.activeToolbarSlotId,
             this._spacePrevSlotId
           );
+          this._spaceHoldActive = false;
           this._spacePrevTool = nextPrevTool;
           this._spacePrevSlotId = nextPrevSlotId;
-          this.activateToolOrSlot(nextTool, nextSlotId);
+          this._spacePrevTextOnly = enteringHand ? store.textOnlySelection : false;
+          this.activateToolOrSlot(nextTool, nextSlotId, !enteringHand && prevTextOnly);
         }
         return;
       }

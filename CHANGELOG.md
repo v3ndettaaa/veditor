@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [10.6.0]
+
+### English
+
+- Highlighting a PDF keeps the text underneath readable as you draw, even with older highlighter presets.
+- Preview and switch editor icons in Settings → Appearance. Lucide, Phosphor, Material Symbols and Tabler join the existing Classic and Filled styles.
+- Tool buttons respond with a lighter press. Tool settings open from the button and close smoothly, respecting reduced motion.
+- Each PDF tab remembers its active tool and settings, including color, width, opacity, pressure, brush mode, shapes and text. Switching tabs restores them without opening a popup.
+
+### فارسی
+
+- هنگام هایلایت کردن PDF، متن زیر خط از همان لحظهٔ شروع خوانا می‌ماند، حتی اگر از پیش‌تنظیم‌های قدیمی هایلایتر استفاده کنید.
+- در تنظیمات ← ظاهر، آیکون‌های ابزارهای ویرایشگر را پیش‌نمایش و انتخاب کنید. مجموعه‌های Lucide، Phosphor، Material Symbols و Tabler به دو سبک قبلی کلاسیک و توپر اضافه شده‌اند.
+- حرکت دکمه‌ها هنگام کلیک ملایم‌تر شده است. پنجرهٔ تنظیمات هر ابزار از سمت دکمهٔ آن باز می‌شود و به‌آرامی بسته می‌شود. تنظیم کاهش حرکت سیستم هم رعایت می‌شود.
+- هر تب PDF ابزار فعال و تنظیمات آن، از جمله رنگ، ضخامت، شفافیت، فشار، حالت قلم و گزینه‌های شکل و متن را جداگانه نگه می‌دارد. با بازگشت به تب، همان تنظیمات بدون باز شدن پنجرهٔ ابزار بازیابی می‌شوند.
+
 ## [10.5.0]
 
 ### English

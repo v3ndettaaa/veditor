@@ -2649,12 +2649,21 @@ body.theme-light .sg-tab-preview {
 }
 
 /* 1. Appearance — Tool Icon Style Preview Cards */
+.sg-icon-style-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr));
+}
+
+.sg-icon-style-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .sg-icon-style-preview {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 76px;
-  padding: 10px 12px;
+  height: 66px;
+  padding: 8px;
   background: var(--bg-app);
   overflow: hidden;
 }
@@ -2666,8 +2675,8 @@ body.theme-light .sg-icon-style-preview {
 .sg-icon-prev-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 2px;
+  padding: 5px;
   border-radius: 11px;
   background: var(--bg-surface);
   border: 1px solid var(--border-medium);
@@ -2683,8 +2692,8 @@ body.theme-light .sg-icon-prev-capsule {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 27px;
+  height: 27px;
   border-radius: 8px;
   color: var(--text-primary);
   background: transparent;
@@ -4094,6 +4103,32 @@ body.theme-light .gn-config-modal-overlay {
   animation: gnConfigCardBloom 260ms var(--ease-spring-pop) backwards;
   -webkit-font-smoothing: subpixel-antialiased;
   text-rendering: optimizeLegibility;
+}
+
+.tool-preset-overlay.gn-config-modal-overlay {
+  animation-fill-mode: backwards;
+}
+
+.tool-preset-overlay .gn-config-modal-card[data-tool-config] {
+  animation: toolPresetOpen 240ms cubic-bezier(.22, 1, .36, 1) backwards;
+}
+
+.tool-preset-overlay.is-closing,
+.tool-preset-overlay.is-closing .gn-config-modal-card[data-tool-config] {
+  pointer-events: none;
+  animation: none;
+}
+
+@keyframes toolPresetOpen {
+  from { opacity: 0; transform: translateY(6px) scale(.96); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-preset-overlay.gn-config-modal-overlay,
+  .tool-preset-overlay .gn-config-modal-card[data-tool-config] {
+    animation: none;
+    transition: none;
+  }
 }
 
 body.theme-light .gn-popover.gn-config-modal-card {
