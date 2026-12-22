@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       compare_open:
-        description: Compare Windows PDF opening with 013233f (Windows only, incremental Save)
+        description: Compare Windows PDF opening with bec4013 (Windows only, incremental Save)
         type: boolean
         default: false
       smoke:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v6
         if: inputs.compare_open
         with:
-          ref: 013233f02824af13458343a064c50dfcaa6794bc
+          ref: bec40135a70cf48c5045945980f21717883c53e7
           path: baseline
           persist-credentials: false
       - uses: actions/setup-node@v6

@@ -134,7 +134,7 @@ def verify(target, pages):
                 raise ValueError("Missing page content")
 
 
-def run_case(root, command, fixture, pages, operation, index, diagnose, open_mode=""):
+def run_case(root, command, fixture, pages, operation, index, diagnose, open_mode="", verify_open=False):
     trial = root / "trial"
     trial.mkdir()
     source = trial / f"{index}.pdf"
@@ -142,7 +142,7 @@ def run_case(root, command, fixture, pages, operation, index, diagnose, open_mod
     shutil.copyfile(fixture, source)
     if operation == "overwrite":
         shutil.copyfile(fixture, target)
-    (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index, "verifyOpen": bool(open_mode)}))
+    (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index, "verifyOpen": verify_open or bool(open_mode)}))
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
     try:
@@ -188,7 +188,10 @@ def compare_open(root, fixtures, report):
                 index += 1
                 print(name, label, pair, flush=True)
                 metrics, incremental = run_case(root / label, commands[label], fixtures / f"{name}.pdf",
-                                                pages, "save", index, smoke)
+                                                pages, "save", index, smoke, verify_open=True)
+                expected_window = 4 if name == "scan" and label == "after" else 0
+                if metrics["streamWindow"] != expected_window:
+                    raise ValueError(f"Unexpected PDF transport or fallback for {label} {name}")
                 if not incremental or metrics["openPeakMiB"] <= 0:
                     raise ValueError("Expected incremental Save and opening memory samples")
                 if pair or smoke:

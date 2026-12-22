@@ -113,19 +113,28 @@ async function readTauriPdf(path: string, onProgress?: (loaded: number, total: n
     if (!Number.isSafeInteger(size) || size <= 0 || !Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
       throw new Error('Invalid PDF read size');
     }
-    // Only the diagnostic build advertises a channel window.
+    let streamed = false;
     let bytes: Uint8Array | undefined;
     if (streamWindow) {
       if (!Number.isSafeInteger(streamWindow) || streamWindow < 1 || streamWindow > 4) {
         throw new Error('Invalid PDF stream window');
       }
       bytes = new Uint8Array(size);
-      const source = tauriPdfStream(core, rid, size, chunkSize, streamWindow);
-      const result = await consumePdfStream(source, bytes, 0, onProgress, profile);
-      if (result.offset !== size) throw new Error('Incomplete PDF stream');
-      copyMs = result.copyMs;
-    } else {
-      bytes = size > chunkSize ? new Uint8Array(size) : undefined;
+      try {
+        const source = tauriPdfStream(core, rid, size, chunkSize, streamWindow);
+        const result = await consumePdfStream(source, bytes, 0, onProgress, profile);
+        if (result.offset !== size) throw new Error('Incomplete PDF stream');
+        copyMs = result.copyMs;
+        streamed = true;
+      } catch (error) {
+        // Rewind only an unchanged source and overwrite every byte from zero.
+        // Keep final revision checks outside the retry path.
+        console.warn('PDF stream interrupted, retrying sequentially:', error);
+        await invoke('native_restart_pdf', { rid });
+      }
+    }
+    if (!streamed) {
+      if (!bytes && size > chunkSize) bytes = new Uint8Array(size);
       for (let offset = 0; offset < size;) {
         const chunk = toUint8Array(await invoke('native_read_pdf_chunk', { rid, offset }));
         if (!chunk || chunk.length !== Math.min(size - offset, chunkSize)) {
@@ -147,7 +156,7 @@ async function readTauriPdf(path: string, onProgress?: (loaded: number, total: n
     if (!bytes || !/^[0-9a-f]{64}$/.test(revision)) throw new Error('Missing PDF revision');
     if (profile) {
       performance.mark('veditor-pdf-read', {
-        detail: { readMs, hashMs, copyMs, chunkSize, streamWindow, ahead: Number(ahead), transferMs: performance.now() - started }
+        detail: { readMs, hashMs, copyMs, chunkSize, streamWindow: streamed ? streamWindow : 0, ahead: Number(ahead), transferMs: performance.now() - started }
       });
     }
     return { bytes, revision };

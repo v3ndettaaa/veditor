@@ -1183,8 +1183,8 @@ pub fn run() {
             native_read_pdf_fast,
             pdf_open::native_open_pdf,
             pdf_open::native_read_pdf_chunk,
-            #[cfg(feature = "open-probe")]
             pdf_open::native_stream_pdf,
+            pdf_open::native_restart_pdf,
             pdf_open::native_close_pdf,
             native_write_pdf_fast,
             native_paths_refer_to_same_file,

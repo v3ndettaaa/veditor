@@ -103,8 +103,11 @@ existing copy. The warm-up primes system caches across launches.
 To compare transfer strategies on one Windows runner, select **tune_open**
 alone and clear **smoke**. The diagnostic build compares serial 8 MiB reads,
 16 MiB reads with one chunk of read-ahead and binary Tauri channels with
-4 or 8 MiB messages. Only builds with the `open-probe` feature support the
-channel command. Electron fetch bodies and Tauri channels feed the same
+4 or 8 MiB messages. The regular Windows build streams PDFs of at least
+16 MiB using 8 MiB messages. Smaller PDFs use sequential reads. If delivery
+fails, the reader checks the file metadata and rewinds the same descriptor
+once, restarting the hash and filling the destination from offset zero.
+Only `open-probe` builds allow overriding the transfer strategy. Electron fetch bodies and Tauri channels feed the same
 ReadableStream consumer. Tauri grants up to four messages per pull and waits
 for both ordered delivery and command completion before the next pull.
 WebView2 still uses Tauri IPC for each binary message.
@@ -124,10 +127,11 @@ mode and chunk size reported by the app before accepting any results.
   session handling and rendering outside the transfer interval.
 
 For a Windows opening comparison, select **compare_open** and clear **smoke**.
-This overrides the platform selection. The runner builds the single-response revision
-`013233f` and the selected revision with the same timing harness. Each opens
+This overrides the platform selection. The runner builds the sequential 8 MiB revision
+`bec4013` and the selected revision with the same timing harness. Each opens
 fresh copies of the same scan and text fixtures and performs incremental Save.
-The first pair per fixture is discarded. Four measured pairs alternate order.
+The harness verifies the assembled bytes and fails if the new scan reader
+falls back to sequential transfer. The first pair per fixture is discarded. Four measured pairs alternate order.
 Compare the before and after medians and individual input times in the notices.
 With **smoke** selected this runs just one control pair without a warm-up.
 The comparison omits Save As and full exports.

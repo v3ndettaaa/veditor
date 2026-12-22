@@ -97,7 +97,7 @@ it('streams bounded windows and waits for both the last message and the native r
   expect(progress.mock.calls).toEqual([[2, 9], [4, 9], [6, 9], [8, 9], [9, 9]]);
 });
 
-it.each(['truncated', 'failed', 'stalled'])('closes a %s stream without returning partial data', async fault => {
+it.each(['truncated', 'failed', 'stalled'])('discards a %s stream if the source cannot restart', async fault => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.useFakeTimers();
   try {
@@ -106,10 +106,11 @@ it.each(['truncated', 'failed', 'stalled'])('closes a %s stream without returnin
         chunks.onmessage(new ArrayBuffer(2));
         if (fault === 'truncated') chunks.onmessage(new ArrayBuffer(1));
         if (fault === 'failed') throw new Error('File unavailable');
-      }).mockResolvedValueOnce(null);
+      }).mockRejectedValueOnce(new Error('Source changed')).mockResolvedValueOnce(null);
     const result = readNativePdf(path);
     await vi.advanceTimersByTimeAsync(31000);
     expect(await result).toEqual({ bytes: null });
+    expect(invoke).toHaveBeenNthCalledWith(3, 'native_restart_pdf', { rid: 4 });
     expect(invoke).toHaveBeenLastCalledWith('native_close_pdf', { rid: 4, complete: false });
   } finally {
     vi.useRealTimers();
@@ -135,4 +136,34 @@ it('uses Tauri channel ordering when binary responses arrive out of order', asyn
   expect((await consumePdfStream(source, bytes, 0)).offset).toBe(3);
   expect(bytes).toEqual(Uint8Array.of(1, 2, 3));
   expect(unregisterCallback).toHaveBeenCalledWith(42);
+});
+
+it('restarts on the same descriptor and replaces the entire partial buffer', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  invoke.mockResolvedValueOnce({ rid: 6, size: 3, chunkSize: 2, streamWindow: 4 })
+    .mockImplementationOnce(async (_, { chunks }) => {
+      chunks.onmessage(Uint8Array.of(99, 99).buffer);
+      throw new Error('Channel disconnected');
+    })
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(Uint8Array.of(1, 2).buffer)
+    .mockResolvedValueOnce(Uint8Array.of(3).buffer)
+    .mockResolvedValueOnce({ revision });
+  expect(await readNativePdf(path)).toEqual({ bytes: Uint8Array.of(1, 2, 3), revision });
+  expect(invoke.mock.calls.slice(2)).toEqual([
+    ['native_restart_pdf', { rid: 6 }],
+    ['native_read_pdf_chunk', { rid: 6, offset: 0 }],
+    ['native_read_pdf_chunk', { rid: 6, offset: 2 }],
+    ['native_close_pdf', { rid: 6, complete: true }]
+  ]);
+});
+
+it('never retries a failed final revision check after streaming', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  invoke.mockResolvedValueOnce({ rid: 2, size: 2, chunkSize: 2, streamWindow: 4 })
+    .mockImplementationOnce(async (_, { chunks }) => chunks.onmessage(new ArrayBuffer(2)))
+    .mockRejectedValueOnce(new Error('PDF changed during read'))
+    .mockResolvedValueOnce(null);
+  expect(await readNativePdf(path)).toEqual({ bytes: null });
+  expect(invoke.mock.calls.map(([name]) => name)).not.toContain('native_restart_pdf');
 });
