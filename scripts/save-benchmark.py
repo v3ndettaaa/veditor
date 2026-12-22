@@ -216,23 +216,48 @@ def save_breakdown(samples, median):
 
 
 def measure_tabs(root, fixtures, report):
+    tab_trials(root, fixtures, report, compare=False)
+
+
+def compare_tabs(root, fixtures, report):
+    tab_trials(root, fixtures, report, compare=True)
+
+
+def tab_trials(root, fixtures, report, compare):
     smoke = report["smoke"]
-    command = build(root, report["host"] == "electron", "default", smoke)
     name, pages = ("control", 3) if smoke else ("scan", 680)
-    runs = []
-    for index in range(1 if smoke else 3):
-        metrics, incremental = run_case(root, command, fixtures / f"{name}.pdf",
-                                        pages, "save", index, smoke, save_mode="tabs")
-        if not incremental:
-            raise ValueError("Expected incremental save after switching tabs")
-        runs.append(metrics)
+    commands = {}
+    versions = {"before": "baseline", "after": "."} if compare else {"tabs": "."}
+    for label, checkout in versions.items():
+        work = root / label
+        work.mkdir()
+        with chdir(checkout):
+            commands[label] = build(work, report["host"] == "electron", "default", smoke)
+    runs = {label: [] for label in versions}
+    # Discard one warm-up per version and alternate which executable goes first.
+    rounds = 1 if smoke else (5 if compare else 3)
+    for index in range(rounds):
+        for label in (versions if index % 2 == 0 else reversed(versions)):
+            print(name, label, index, flush=True)
+            metrics, incremental = run_case(root / label, commands[label], fixtures / f"{name}.pdf",
+                                            pages, "save", index, smoke, save_mode="tabs")
+            if not incremental or metrics["sharedBase"] != int(label != "before"):
+                raise ValueError(f"Unexpected PDF buffer ownership or save strategy for {label}")
+            if index or smoke or not compare:
+                runs[label].append(metrics)
+    for label, samples in runs.items():
+        report_tabs(report, label, name, samples)
+
+
+def report_tabs(report, label, name, runs):
     median = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
-    report["cases"].append(dict(mode="tabs", fixture=name, operation="save", runs=runs, median=median))
+    report["cases"].append(dict(mode=label, fixture=name, operation="save", runs=runs, median=median))
     switches = [r[f"switch{i}Ms"] for r in runs for i in range(6)]
     fields = ("oneTabMiB", "twoTabsMiB", "threeTabsMiB", "switchedMiB", "backToOneMiB",
               "closedMiB", "viewMs", "saveMs")
     summary = ", ".join(f"{k} {median[k]:.1f}" for k in fields)
-    print(f"::notice title=tabs {name}::{summary}, switch median {statistics.median(switches):.1f} ms, "
+    closed = ", ".join(f"{r['closedMiB']:.0f}" for r in runs)
+    print(f"::notice title={label} {name}::{summary}, closed MiB [{closed}], switch median {statistics.median(switches):.1f} ms, "
           f"worst {max(switches):.1f} ms", flush=True)
 
 
@@ -326,6 +351,7 @@ def tune_open(root, fixtures, report):
 def main():
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--compare-tabs", dest="experiment", action="store_const", const=compare_tabs)
     group.add_argument("--tabs", dest="experiment", action="store_const", const=measure_tabs)
     group.add_argument("--compare-save", dest="experiment", action="store_const", const=compare_save)
     group.add_argument("--compare-open", dest="experiment", action="store_const", const=compare_open)
@@ -336,7 +362,7 @@ def main():
     if platform.system() not in ("Linux", "Windows"):
         parser.error("The desktop benchmark supports Linux and Windows only")
     electron = platform.system() == "Linux"
-    if args.experiment and args.experiment != measure_tabs and electron:
+    if args.experiment and args.experiment not in (measure_tabs, compare_tabs) and electron:
         parser.error("Paired and transfer comparisons require Windows")
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])

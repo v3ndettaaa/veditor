@@ -111,6 +111,15 @@ the last tab. Garbage collection is not forced. These measurements include
 worker and rendering caches. Switch time ends when the correct first page
 is rendered and its drawing surface passes hit testing.
 
+For a paired tab comparison select **compare_tabs** alone and clear **smoke**.
+Each runner builds the selected revision and the pre-sharing baseline
+`567dfad` with the same benchmark scripts. The baseline uses the original tab
+handlers and must allocate a separate read-only buffer. The selected build
+must share the source buffer. Both must preserve an independent ink snapshot.
+The driver discards one warm-up pair and alternates order for four measured
+pairs. Compare medians within each OS. Switch statistics cover 24 switches
+per version. With **smoke** each version runs the small control once.
+
 To compare transfer strategies on one Windows runner, select **tune_open**
 alone and clear **smoke**. The diagnostic build compares serial 8 MiB reads,
 16 MiB reads with one chunk of read-ahead and binary Tauri channels with

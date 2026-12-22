@@ -8,6 +8,10 @@ on:
         type: choice
         default: all
         options: [all, windows-latest, ubuntu-latest]
+      compare_tabs:
+        description: Compare tab memory and switching with 567dfad on the same runner
+        type: boolean
+        default: false
       tabs:
         description: Measure two PDFs and a read-only view through switching, saving and closing
         type: boolean
@@ -46,9 +50,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/checkout@v6
-        if: inputs.compare_open
+        if: inputs.compare_open || inputs.compare_tabs
         with:
-          ref: bec40135a70cf48c5045945980f21717883c53e7
+          ref: ${{ inputs.compare_tabs && '567dfad44cbc654cfe4f95bb2c8a23da21cbe5ae' || 'bec40135a70cf48c5045945980f21717883c53e7' }}
           path: baseline
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -60,7 +64,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - name: Install the same timing harness in the baseline checkout
-        if: inputs.compare_open
+        if: inputs.compare_open || inputs.compare_tabs
         shell: bash
         run: |
           npm --prefix baseline ci
@@ -109,6 +113,7 @@ jobs:
         shell: bash
         run: |
           args=(python scripts/save-benchmark.py --output save-metrics.json)
+          if [[ "${{ inputs.compare_tabs }}" == "true" ]]; then args+=(--compare-tabs); fi
           if [[ "${{ inputs.tabs }}" == "true" ]]; then args+=(--tabs); fi
           if [[ "${{ inputs.tune_open }}" == "true" ]]; then args+=(--tune-open); fi
           if [[ "${{ inputs.compare_save }}" == "true" ]]; then args+=(--compare-save); fi

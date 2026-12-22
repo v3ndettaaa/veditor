@@ -119,8 +119,8 @@ async function exerciseTabs(first: string, open: OpenFile, readOnly: ReadOnlyVie
   const view = store.activeDocument;
   const original = store.openDocuments.get(first);
   if (!view?.readOnly || view.sourceDocId !== first || !original?.fileData ||
-      view.fileData !== original.fileData || store.openDocuments.size !== 3) {
-    throw new Error('Expected three tabs sharing two PDF sources');
+      view.fileData?.byteLength !== original.fileData.byteLength || store.openDocuments.size !== 3) {
+    throw new Error('Expected three tabs with matching PDF sizes');
   }
   const viewMs = (await waitForPage(view.id, start)).inputReadyMs;
   const ink = original.annotations[0][0];
@@ -130,7 +130,7 @@ async function exerciseTabs(first: string, open: OpenFile, readOnly: ReadOnlyVie
     throw new Error('Read-only ink snapshot is missing or shared');
   }
   await checkpoint('threeTabs');
-  const times: Record<string, number> = { viewMs };
+  const times: Record<string, number> = { viewMs, sharedBase: Number(view.fileData.buffer === original.fileData.buffer) };
   let index = 0;
   for (const id of [first, second, view.id, first, second, view.id]) {
     const before = performance.now();
@@ -149,7 +149,15 @@ async function exerciseTabs(first: string, open: OpenFile, readOnly: ReadOnlyVie
   return times;
 }
 
-export async function runSaveBenchmark(open: OpenFile, setupTabs: () => ReadOnlyView) {
+// The baseline predates the tab benchmark callback. Use its existing tab
+// handlers without changing any application code in that checkout.
+function setupBaselineTabs(): ReadOnlyView {
+  const app = window.app!;
+  store.subscribe(() => { void app['handleStoreUpdate'](); });
+  return id => app['openDocumentReadOnly'](id);
+}
+
+export async function runSaveBenchmark(open: OpenFile, setupTabs = setupBaselineTabs) {
   let stage = 'config';
   try {
     const config = await nativeReadFile(dir + 'case.json');
