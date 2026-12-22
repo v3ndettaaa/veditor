@@ -49,6 +49,8 @@ pub struct WriteTimings {
     write_and_hash_ms: f64,
     sync_ms: f64,
     backup_and_verify_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlapped: Option<bool>,
     publish_ms: f64,
 }
 
@@ -220,6 +222,9 @@ fn classify_io_error(err: &io::Error, context: &str) -> AtomicWriteError {
 #[cfg(test)]
 #[derive(Default)]
 struct TestHooks {
+    overlap: bool,
+    on_before_sync: Option<Box<dyn Fn() -> Result<(), AtomicWriteError> + Send + Sync>>,
+    on_backup_staged: Option<Box<dyn Fn() + Send + Sync>>,
     on_before_write_chunk: Option<Box<dyn Fn() -> Result<(), AtomicWriteError> + Send + Sync>>,
     on_after_hash_before_backup: Option<Box<dyn Fn(&Path) + Send + Sync>>,
     on_before_backup_replace: Option<Box<dyn Fn(&Path, &Path) -> Result<(), AtomicWriteError> + Send + Sync>>,
@@ -1654,12 +1659,27 @@ fn copy_and_hash_to_temp_backup(
     Ok(())
 }
 
-fn backup_and_verify_original(
+// Only a successfully staged copy owns its temporary path. Dropping it on
+// either side of a failed join must never remove a previous healthy backup.
+struct StagedBackup {
+    temp: PathBuf,
+    destination: PathBuf,
+    published: bool,
+}
+
+impl Drop for StagedBackup {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.temp);
+        }
+    }
+}
+
+fn stage_backup(
     target: &Path,
     initial_snapshot: &FileSnapshot,
     expected_revision: &str,
-    #[cfg(test)] hooks: Option<&TestHooks>,
-) -> Result<(), AtomicWriteError> {
+) -> Result<StagedBackup, AtomicWriteError> {
     // Reject any modification or file replacement that happened between begin() and commit()
     // before reading or touching the existing healthy `.veditor.bak`.
     verify_target_unchanged(target, initial_snapshot, None, false)?;
@@ -1676,25 +1696,22 @@ fn backup_and_verify_original(
     // hard link) verified against the expected revision captured at begin() or open().
     copy_and_hash_to_temp_backup(target, &temp_backup, expected_revision)?;
 
+    Ok(StagedBackup { temp: temp_backup, destination: backup_path, published: false })
+}
+
+fn publish_backup(
+    mut backup: StagedBackup,
+    target: &Path,
+    initial_snapshot: &FileSnapshot,
+    #[cfg(test)] hooks: Option<&TestHooks>,
+) -> Result<(), AtomicWriteError> {
     #[cfg(test)]
     run_hook_after_hash_before_backup(hooks, target);
-
-    if let Err(err) = verify_target_unchanged(target, initial_snapshot, None, false) {
-        let _ = fs::remove_file(&temp_backup);
-        return Err(err);
-    }
-
+    verify_target_unchanged(target, initial_snapshot, None, false)?;
     #[cfg(test)]
-    if let Err(err) = run_hook_before_backup_replace(hooks, &temp_backup, &backup_path) {
-        let _ = fs::remove_file(&temp_backup);
-        return Err(err);
-    }
-
-    if let Err(err) = atomic_replace_backup_file(&temp_backup, &backup_path) {
-        let _ = fs::remove_file(&temp_backup);
-        return Err(err);
-    }
-
+    run_hook_before_backup_replace(hooks, &backup.temp, &backup.destination)?;
+    atomic_replace_backup_file(&backup.temp, &backup.destination)?;
+    backup.published = true;
     Ok(())
 }
 
@@ -2038,6 +2055,99 @@ impl AtomicWriteManager {
         Ok(())
     }
 
+    fn overlap_guard(&self, session: &StagedWriteSession) -> Option<File> {
+        // Only large incremental saves to the original in the diagnostic build.
+        let requested = cfg!(feature = "save-overlap-probe")
+            && session.initial_snapshot.is_some_and(|s| s.len >= 16 * 1024 * 1024)
+            && session.timings.as_ref().is_some_and(|t| t.seed_ms.is_some())
+            && std::env::var("VEDITOR_SAVE_MODE").as_deref() == Ok("overlap");
+        #[cfg(test)]
+        let requested = requested || self.hooks.as_ref().is_some_and(|h| h.overlap);
+        if !requested || !session.existing || session.disallow_same_file_as.is_some() {
+            return None;
+        }
+
+        // On Windows exclude writers and renames while reading the original
+        // earlier than usual. If unavailable, stay serial.
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        options.open(&session.target).ok()
+    }
+
+    fn sync_for_commit(
+        &self,
+        session: &mut StagedWriteSession,
+        file: &File,
+    ) -> Result<Option<StagedBackup>, AtomicWriteError> {
+        let sync = |session: &mut StagedWriteSession| {
+            #[cfg(test)]
+            if let Some(hook) = self.hooks.as_ref().and_then(|h| h.on_before_sync.as_ref()) {
+                hook()?;
+            }
+            let sync_start = session.timings.as_ref().map(|_| Instant::now());
+            file.sync_all()
+                .map_err(|e| classify_io_error(&e, "Failed to sync temporary PDF to disk"))?;
+            if let (Some(timings), Some(start)) = (&mut session.timings, sync_start) {
+                timings.sync_ms = elapsed_ms(start);
+            }
+            let disk_len = file
+                .metadata()
+                .map_err(|e| classify_io_error(&e, "Failed to verify staged PDF size"))?
+                .len();
+            if disk_len != session.expected_size {
+                return Err(AtomicWriteError::InvalidPayload(format!(
+                    "Staged PDF size mismatch: {disk_len} != {}",
+                    session.expected_size
+                )));
+            }
+            Ok(())
+        };
+
+        let Some(_guard) = self.overlap_guard(session) else {
+            sync(session)?;
+            return Ok(None);
+        };
+        let snapshot = session.initial_snapshot.ok_or_else(|| {
+            AtomicWriteError::Conflict("Missing initial destination snapshot".into())
+        })?;
+        let revision = session.expected_revision.clone().ok_or_else(|| {
+            AtomicWriteError::Conflict("Missing initial destination revision".into())
+        })?;
+        let target = session.target.clone();
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().spawn_scoped(scope, || {
+                let start = Instant::now();
+                let backup = stage_backup(&target, &snapshot, &revision)?;
+                #[cfg(test)]
+                if let Some(hook) = self.hooks.as_ref().and_then(|h| h.on_backup_staged.as_ref()) {
+                    hook();
+                }
+                Ok::<_, AtomicWriteError>((backup, elapsed_ms(start)))
+            });
+            let Ok(worker) = worker else {
+                sync(session)?;
+                return Ok(None);
+            };
+            let synced = sync(session);
+            // Always join before releasing the guard or returning an error.
+            let staged = worker.join().map_err(|_| {
+                AtomicWriteError::Io("Backup staging thread failed".into())
+            })?;
+            synced?;
+            let (backup, elapsed) = staged?;
+            if let Some(t) = &mut session.timings {
+                t.overlapped = Some(true);
+                t.backup_and_verify_ms = Some(elapsed);
+            }
+            Ok(Some(backup))
+        })
+    }
+
     pub fn commit(&self, write_id: &str) -> Result<String, AtomicWriteError> {
         self.commit_with_timings(write_id).map(|(revision, _)| revision)
     }
@@ -2079,22 +2189,7 @@ impl AtomicWriteManager {
                 preserve_unix_security_and_metadata(&session.target, &file)?;
             }
 
-            let sync_start = session.timings.as_ref().map(|_| Instant::now());
-            file.sync_all()
-                .map_err(|e| classify_io_error(&e, "Failed to sync temporary PDF to disk"))?;
-            if let (Some(timings), Some(start)) = (&mut session.timings, sync_start) {
-                timings.sync_ms = elapsed_ms(start);
-            }
-            let disk_len = file
-                .metadata()
-                .map_err(|e| classify_io_error(&e, "Failed to verify staged PDF size"))?
-                .len();
-            if disk_len != session.expected_size {
-                return Err(AtomicWriteError::InvalidPayload(format!(
-                    "Staged PDF size mismatch: {disk_len} != {}",
-                    session.expected_size
-                )));
-            }
+            let staged_backup = self.sync_for_commit(&mut session, &file)?;
             drop(file);
 
             if let Some(ref source) = session.disallow_same_file_as {
@@ -2114,16 +2209,20 @@ impl AtomicWriteManager {
                     AtomicWriteError::Conflict("Missing initial destination revision".to_string())
                 })?;
 
-                backup_and_verify_original(
+                let backup = match staged_backup {
+                    Some(backup) => backup,
+                    None => stage_backup(&session.target, &initial_snapshot, expected_revision)?,
+                };
+                publish_backup(
+                    backup,
                     &session.target,
                     &initial_snapshot,
-                    expected_revision,
                     #[cfg(test)]
                     self.hooks.as_ref(),
                 )?;
 
                 if let (Some(timings), Some(start)) = (&mut session.timings, publish_start) {
-                    timings.backup_and_verify_ms = Some(elapsed_ms(start));
+                    *timings.backup_and_verify_ms.get_or_insert(0.0) += elapsed_ms(start);
                     publish_start = Some(Instant::now());
                 }
 
@@ -2452,6 +2551,132 @@ mod tests {
         assert_eq!(fs::read(&bak).unwrap(), b"prior");
         assert!(list_tmp_files(&dir).is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn overlapped_sync_failure_discards_ready_backup_and_allows_retry() {
+        let dir = make_temp_dir("overlap-sync");
+        let target = dir.join("original.pdf");
+        let backup = dir.join(".original.pdf.veditor.bak");
+        fs::write(&target, b"base").unwrap();
+        fs::write(&backup, b"prior").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rx = Mutex::new(rx);
+        let first = AtomicBool::new(true);
+        let manager = AtomicWriteManager::with_hooks(TestHooks {
+            overlap: true,
+            on_backup_staged: Some(Box::new(move || tx.send(()).unwrap())),
+            on_before_sync: Some(Box::new(move || {
+                // Require actual overlap, with no assumptions about disk speed.
+                rx.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                if first.swap(false, Ordering::SeqCst) {
+                    return Err(AtomicWriteError::DiskFull("injected sync failure".into()));
+                }
+                Ok(())
+            })),
+            ..Default::default()
+        });
+        let save = || {
+            let id = manager
+                .begin_incremental(&target, IncrementalTarget::Original, sha256_hex(b"base"), 4, 3)
+                .unwrap().write_id.unwrap();
+            manager.write_chunk(&id, b"ink").unwrap();
+            manager.commit_with_timings(&id)
+        };
+        assert!(matches!(save(), Err(AtomicWriteError::DiskFull(_))));
+        assert_eq!(fs::read(&target).unwrap(), b"base");
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        assert!(list_tmp_files(&dir).is_empty());
+
+        let (revision, timings) = save().unwrap();
+        assert_eq!(revision, sha256_hex(b"baseink"));
+        if let Some(t) = timings {
+            assert_eq!(t.overlapped, Some(true));
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"baseink");
+        assert_eq!(fs::read(&backup).unwrap(), b"base");
+        assert!(list_tmp_files(&dir).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overlapped_backup_failure_never_publishes_the_synced_pdf() {
+        let dir = make_temp_dir("overlap-backup-error");
+        let target = dir.join("original.pdf");
+        let backup = dir.join(".original.pdf.veditor.bak");
+        fs::write(&target, b"base").unwrap();
+        fs::write(&backup, b"prior").unwrap();
+        let manager = AtomicWriteManager::with_hooks(TestHooks {
+            overlap: true,
+            ..Default::default()
+        });
+        let id = manager
+            .begin_incremental(&target, IncrementalTarget::Original, sha256_hex(b"base"), 4, 3)
+            .unwrap().write_id.unwrap();
+        manager.write_chunk(&id, b"ink").unwrap();
+        // A same-size external edit must fail even if timestamps match.
+        fs::write(&target, b"edit").unwrap();
+        assert!(matches!(manager.commit(&id), Err(AtomicWriteError::Conflict(_))));
+        assert_eq!(fs::read(&target).unwrap(), b"edit");
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        assert!(list_tmp_files(&dir).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_writer_disables_overlap_without_blocking_serial_save() {
+        let dir = make_temp_dir("overlap-fallback");
+        let target = dir.join("original.pdf");
+        fs::write(&target, b"base").unwrap();
+        let writer = OpenOptions::new().write(true).open(&target).unwrap();
+        let manager = AtomicWriteManager::with_hooks(TestHooks {
+            overlap: true,
+            on_backup_staged: Some(Box::new(|| panic!("expected serial fallback"))),
+            on_before_sync: Some(Box::new({
+                let held = Mutex::new(Some(writer));
+                move || {
+                    drop(held.lock().unwrap().take());
+                    Ok(())
+                }
+            })),
+            ..Default::default()
+        });
+        let id = manager
+            .begin_incremental(&target, IncrementalTarget::Original, sha256_hex(b"base"), 4, 3)
+            .unwrap().write_id.unwrap();
+        manager.write_chunk(&id, b"ink").unwrap();
+        manager.commit(&id).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"baseink");
+        assert_eq!(fs::read(dir.join(".original.pdf.veditor.bak")).unwrap(), b"base");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overlapped_backup_rechecks_target_after_join() {
+        let dir = make_temp_dir("overlap-conflict");
+        let target = dir.join("original.pdf");
+        let backup = dir.join(".original.pdf.veditor.bak");
+        fs::write(&target, b"base").unwrap();
+        fs::write(&backup, b"prior").unwrap();
+        let staged = Arc::new(AtomicBool::new(false));
+        let seen = staged.clone();
+        let manager = AtomicWriteManager::with_hooks(TestHooks {
+            overlap: true,
+            on_backup_staged: Some(Box::new(move || seen.store(true, Ordering::SeqCst))),
+            on_after_hash_before_backup: Some(Box::new(|path| fs::write(path, b"external").unwrap())),
+            ..Default::default()
+        });
+        let id = manager
+            .begin_incremental(&target, IncrementalTarget::Original, sha256_hex(b"base"), 4, 3)
+            .unwrap().write_id.unwrap();
+        manager.write_chunk(&id, b"ink").unwrap();
+        assert!(matches!(manager.commit(&id), Err(AtomicWriteError::Conflict(_))));
+        assert!(staged.load(Ordering::SeqCst));
+        assert_eq!(fs::read(&target).unwrap(), b"external");
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        assert!(list_tmp_files(&dir).is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2824,8 +3049,17 @@ mod tests {
         let payload = make_synthetic_pdf(b'N', 512 * 1024);
 
         match stage.as_str() {
-            "mid_delta" => {
-                let manager = AtomicWriteManager::new();
+            "mid_delta" | "overlap_staged" => {
+                let manager = if stage == "overlap_staged" {
+                    let ready = ready_file.clone();
+                    AtomicWriteManager::with_hooks(TestHooks {
+                        overlap: true,
+                        on_backup_staged: Some(Box::new(move || write_ready_and_wait_for_kill(&ready))),
+                        ..Default::default()
+                    })
+                } else {
+                    AtomicWriteManager::new()
+                };
                 let id = manager
                     .begin_incremental(
                         &target,
@@ -2837,6 +3071,11 @@ mod tests {
                     .unwrap()
                     .write_id
                     .unwrap();
+                if stage == "overlap_staged" {
+                    manager.write_chunk(&id, &payload).unwrap();
+                    manager.commit(&id).unwrap();
+                    panic!("worker should have been killed during backup staging");
+                }
                 manager.write_chunk(&id, &payload[..256 * 1024]).unwrap();
                 write_ready_and_wait_for_kill(&ready_file);
             }
@@ -2924,6 +3163,23 @@ mod tests {
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(status.signal(), Some(9), "expected real SIGKILL (signal 9)");
         }
+    }
+
+    #[test]
+    fn real_sigkill_during_overlap_keeps_both_previous_files() {
+        let dir = make_temp_dir("sigkill-overlap");
+        let file = dir.join("src.pdf");
+        let backup = dir.join(".src.pdf.veditor.bak");
+        fs::write(&file, b"base").unwrap();
+        fs::write(&backup, b"prior").unwrap();
+        run_real_process_kill_at_stage("overlap_staged", &file, &sha256_hex(b"base"), &dir.join("ready"));
+        assert_eq!(fs::read(&file).unwrap(), b"base");
+        assert_eq!(fs::read(&backup).unwrap(), b"prior");
+        assert!(list_tmp_files(&dir).len() >= 2);
+        write_pdf_atomically(&file, b"next", Some(&sha256_hex(b"base"))).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"next");
+        assert_eq!(fs::read(&backup).unwrap(), b"base");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

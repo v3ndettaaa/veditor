@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 save-probe = []
 open-probe = []
+save-overlap-probe = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

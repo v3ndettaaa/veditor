@@ -150,6 +150,10 @@ it.each([false, true])('captures incremental benchmark phases with existing=%s',
   });
   expect(() => saveMetrics(line, !existing, false)).toThrow('Invalid save metric');
   const invalid = JSON.parse(line);
+  if (existing) {
+    invalid.native.overlapped = true;
+    expect(saveMetrics(JSON.stringify(invalid), false, true).overlapped).toBe(1);
+  }
   invalid.native.seedMs = null;
   expect(() => saveMetrics(JSON.stringify(invalid), !existing, true)).toThrow('seedMs');
 });

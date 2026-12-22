@@ -126,6 +126,22 @@ mode and chunk size reported by the app before accepting any results.
 - outsideTransferMs is inputReadyMs minus transferMs. It includes setup,
   session handling and rendering outside the transfer interval.
 
+To compare incremental Save strategies on Windows, select **compare_save**
+alone and clear **smoke**. Both modes use one executable with the
+`save-overlap-probe` feature and the same PDF reader. One warm-up pair precedes
+four measured pairs per fixture in alternating order. The scan compares serial
+Save with staging the independent backup while the new PDF syncs. Both text
+trials remain serial. With **smoke** the small control only checks the serial path.
+
+The experiment requires an incremental Save to the original of at least 16 MiB.
+A Windows read handle excludes writers and renames during overlap. Failure to
+obtain the handle or start the worker falls back to serial execution. The driver
+rejects a scan trial if the requested strategy was not used. Both files must
+sync and the target must pass its conflict checks before backup promotion.
+Only then can the original be replaced. Compare saveMs and commitMs directly.
+With overlapped set to 1, syncMs and backupAndVerifyMs can run concurrently.
+Ordinary builds always use serial Save.
+
 For a Windows opening comparison, select **compare_open** and clear **smoke**.
 This overrides the platform selection. The runner builds the sequential 8 MiB revision
 `bec4013` and the selected revision with the same timing harness. Each opens

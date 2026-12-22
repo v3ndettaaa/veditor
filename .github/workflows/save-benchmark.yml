@@ -12,6 +12,10 @@ on:
         description: Test four Windows transfer strategies on one runner
         type: boolean
         default: false
+      compare_save:
+        description: Compare serial and overlapping incremental saves on Windows
+        type: boolean
+        default: false
       compare_open:
         description: Compare Windows PDF opening with bec4013 (Windows only, incremental Save)
         type: boolean
@@ -32,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.tune_open || inputs.compare_open) && '["windows-latest"]' || inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((inputs.tune_open || inputs.compare_open || inputs.compare_save) && '["windows-latest"]' || inputs.platform == 'all' && '["windows-latest","ubuntu-latest"]' || inputs.platform == 'windows-latest' && '["windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -102,6 +106,7 @@ jobs:
         run: |
           args=(python scripts/save-benchmark.py --output save-metrics.json)
           if [[ "${{ inputs.tune_open }}" == "true" ]]; then args+=(--tune-open); fi
+          if [[ "${{ inputs.compare_save }}" == "true" ]]; then args+=(--compare-save); fi
           if [[ "${{ inputs.compare_open }}" == "true" ]]; then args+=(--compare-open); fi
           if [[ "${{ inputs.smoke }}" == "true" ]]; then args+=(--smoke); fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then

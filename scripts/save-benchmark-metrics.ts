@@ -17,6 +17,7 @@ export function saveMetrics(line: string | undefined, copy: boolean, incremental
     streamMs: phasesMs.stream, writeAndHashMs: native.writeAndHashMs,
     commitMs: phasesMs.commit, syncMs: native.syncMs,
     ...(existing ? { backupAndVerifyMs: native.backupAndVerifyMs } : {}),
+    ...(native.overlapped === true ? { overlapped: 1 } : {}),
     publishMs: native.publishMs, finishMs: phasesMs.finish
   };
   for (const [name, value] of Object.entries(metrics)) {

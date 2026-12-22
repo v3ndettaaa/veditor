@@ -54,6 +54,8 @@ require('./main.cjs');
     features = ["save-probe"] if smoke and platform.system() == "Windows" else []
     if mode == "tune":
         features.append("open-probe")
+    if mode == "compare-save":
+        features.append("save-overlap-probe")
     probe = ["--features", ",".join(features)] if features else []
     subprocess.run(["node", "node_modules/@tauri-apps/cli/tauri.js", "build", *probe,
                     "--no-bundle", "--config", str(config)], env=env, check=True)
@@ -71,10 +73,11 @@ def tree_rss(proc):
     return round(total / 2**20, 2)
 
 
-def sample(command, trial, timeout, diagnose, open_mode):
+def sample(command, trial, timeout, diagnose, open_mode, save_mode):
     env = os.environ.copy()
     if platform.system() == "Windows":
         env["VEDITOR_OPEN_MODE"] = open_mode
+        env["VEDITOR_SAVE_MODE"] = save_mode
         profile = trial / "profile"
         profile.mkdir()
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
@@ -148,7 +151,8 @@ def verify(target, pages):
                 raise ValueError("Missing page content")
 
 
-def run_case(root, command, fixture, pages, operation, index, diagnose, open_mode="", verify_open=False):
+def run_case(root, command, fixture, pages, operation, index, diagnose,
+             open_mode="", verify_open=False, save_mode=""):
     trial = root / "trial"
     trial.mkdir()
     source = trial / f"{index}.pdf"
@@ -160,7 +164,7 @@ def run_case(root, command, fixture, pages, operation, index, diagnose, open_mod
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
     try:
-        metrics = sample(command, trial, 60 if pages == 3 else 240, diagnose, open_mode)
+        metrics = sample(command, trial, 60 if pages == 3 else 240, diagnose, open_mode, save_mode)
     except Exception as error:
         raise RuntimeError(f"{fixture.stem} {operation} trial {index}: {error}") from error
     verify(target, pages)
@@ -209,6 +213,18 @@ def compare_open(root, fixtures, report):
     if commands["before"] == commands["after"]:
         raise ValueError("Expected separate Tauri executables")
 
+    paired_trials(fixtures, report, {label: (root / label, cmd) for label, cmd in commands.items()})
+
+
+def compare_save(root, fixtures, report):
+    # Use one executable so opening, build settings and hardware stay identical.
+    command = build(root, False, "compare-save", report["smoke"])
+    paired_trials(fixtures, report, {mode: (root, command) for mode in ("serial", "overlap")},
+                  compare_saves=True)
+
+
+def paired_trials(fixtures, report, commands, compare_saves=False):
+    smoke = report["smoke"]
     index = 0
     cases = [("control", 3)] if smoke else [("scan", 680), ("text", 700)]
     for name, pages in cases:
@@ -218,9 +234,14 @@ def compare_open(root, fixtures, report):
             for label in (commands if pair % 2 == 0 else reversed(commands)):
                 index += 1
                 print(name, label, pair, flush=True)
-                metrics, incremental = run_case(root / label, commands[label], fixtures / f"{name}.pdf",
-                                                pages, "save", index, smoke, verify_open=True)
-                expected_window = 4 if name == "scan" and label == "after" else 0
+                work, command = commands[label]
+                metrics, incremental = run_case(work, command, fixtures / f"{name}.pdf",
+                                                pages, "save", index, smoke, verify_open=True,
+                                                save_mode=label if compare_saves else "")
+                expected_window = 4 if name == "scan" and (compare_saves or label == "after") else 0
+                expected_overlap = label == "overlap" and name == "scan"
+                if metrics.get("overlapped", 0) != int(expected_overlap):
+                    raise ValueError(f"Unexpected save strategy for {label} {name}")
                 if metrics["streamWindow"] != expected_window:
                     raise ValueError(f"Unexpected PDF transport or fallback for {label} {name}")
                 if not incremental or metrics["openPeakMiB"] <= 0:
@@ -271,16 +292,17 @@ def tune_open(root, fixtures, report):
 def main():
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--compare-open", action="store_true")
-    group.add_argument("--tune-open", action="store_true")
+    group.add_argument("--compare-save", dest="experiment", action="store_const", const=compare_save)
+    group.add_argument("--compare-open", dest="experiment", action="store_const", const=compare_open)
+    group.add_argument("--tune-open", dest="experiment", action="store_const", const=tune_open)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if platform.system() not in ("Linux", "Windows"):
         parser.error("The desktop benchmark supports Linux and Windows only")
     electron = platform.system() == "Linux"
-    if (args.compare_open or args.tune_open) and electron:
-        parser.error("Opening comparison requires Windows")
+    if args.experiment and electron:
+        parser.error("Paired and transfer comparisons require Windows")
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])
     # A relative frontendDist requires the same drive as src-tauri.
@@ -293,9 +315,8 @@ def main():
             generator.append("--smoke")
         output = subprocess.check_output(generator, text=True, env=dict(os.environ, VEDITOR_BENCH_DIR=tmp))
         fixtures = Path(output.splitlines()[0])
-        if args.compare_open or args.tune_open:
-            experiment = tune_open if args.tune_open else compare_open
-            experiment(root, fixtures, report)
+        if args.experiment:
+            args.experiment(root, fixtures, report)
             with args.output.open("x") as file:
                 json.dump(report, file, indent=2)
             return
