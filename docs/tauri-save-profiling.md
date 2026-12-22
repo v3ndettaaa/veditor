@@ -132,13 +132,18 @@ This overrides the platform selection. The runner builds the sequential 8 MiB re
 fresh copies of the same scan and text fixtures and performs incremental Save.
 The harness verifies the assembled bytes and fails if the new scan reader
 falls back to sequential transfer. The first pair per fixture is discarded. Four measured pairs alternate order.
-Compare the before and after medians and individual input times in the notices.
+Compare the before and after medians and individual input and Save times in
+the notices. The lists for input, Save, staging, sync and backup all follow the
+measured pair order. Each notice also shows the median Save phases, peak
+memory during Save and worst frame gap.
 With **smoke** selected this runs just one control pair without a warm-up.
 The comparison omits Save As and full exports.
 
 By default Windows runs the release Tauri executable with the default and full
 write paths on the same runner. The harness checks the transferred bytes to
-catch silent fallback. Linux runs the Electron host under Xvfb as a reference.
+catch silent fallback. For incremental Tauri saves it checks that the file grew
+by exactly the payload size and hashes the entire original prefix of the output
+after timing and memory sampling. Linux runs the Electron host under Xvfb as a reference.
 The diagnostic build bypasses session restore and supplies the native picker
 result. The regular Save As dialog, conflict checks, writes and tab cleanup
 still run. PyMuPDF checks page count, text, rendering and editable ink.
@@ -161,7 +166,13 @@ perceived parity using packaged builds on comparable physical machines.
   Shared pages may be counted twice, short spikes may be missed and detached
   processes can fall outside the tree.
 - payloadBytes counts PDF data passed to Tauri. It excludes native disk copies.
-  Each case includes individual runs, medians and the worst frame gap.
+  Each case includes individual runs and medians.
+- Tauri profileMs covers the profiled interval after any picker. beginMs is
+  incrementalBegin for incremental output and begin for full export. seedMs
+  falls inside beginMs. writeAndHashMs falls inside streamMs. syncMs,
+  backupAndVerifyMs and publishMs fall inside commitMs. Compare these components
+  separately to avoid counting time twice. Inapplicable fields are omitted.
+  Missing required timings fail the trial.
 
 Use a disposable runner. The harness ends the launched host after each trial.
 It uses temporary build and PDF directories and a dedicated Tauri identifier.

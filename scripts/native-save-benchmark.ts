@@ -2,8 +2,10 @@ import { isTauri } from '../src/core/platform';
 import { store } from '../src/core/store';
 import { nativeReadFile, nativeWriteFileWithRevision } from '../src/io/native-fs';
 import { flushPendingSessionSave, saveActiveDocument, saveActiveDocumentAs } from '../src/io/save';
+import { saveMetrics } from './save-benchmark-metrics';
 
 const dir = __SAVE_BENCH_DIR__;
+const incremental = import.meta.env.VITE_TAURI_INCREMENTAL_SAVE !== '0';
 const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -32,7 +34,7 @@ async function measure(copy: boolean) {
     handle = requestAnimationFrame(tick);
   }
   handle = requestAnimationFrame(tick);
-  let payloadBytes: number | undefined;
+  let profile: string | undefined;
   const info = console.info;
   const warn = console.warn;
   let writeError = '';
@@ -44,7 +46,7 @@ async function measure(copy: boolean) {
       warn(tag, reason);
     };
     console.info = (tag, json) => {
-      if (tag === '[veditor:tauri-save]') payloadBytes = JSON.parse(json).payloadBytes;
+      if (tag === '[veditor:tauri-save]') profile = json;
     };
   }
   try {
@@ -54,8 +56,8 @@ async function measure(copy: boolean) {
     if (!await pending) throw new Error(writeError || document.querySelector('.toast.is-error .toast-label')?.textContent || 'Save failed');
     const saveMs = performance.now() - start;
     maxFrameGapMs = Math.max(maxFrameGapMs, performance.now() - last);
-    if (isTauri() && !payloadBytes) throw new Error('Missing save profile');
-    return { saveMs, maxFrameGapMs, payloadBytes };
+    const metrics = isTauri() ? saveMetrics(profile, copy, incremental) : {};
+    return { saveMs, maxFrameGapMs, ...metrics };
   } finally {
     console.info = info;
     console.warn = warn;
@@ -124,7 +126,7 @@ export async function runSaveBenchmark(open: (path: string) => Promise<string | 
     await flushPendingSessionSave();
     stage = 'save';
     await frame();
-    await signal('ready', { incremental: import.meta.env.VITE_TAURI_INCREMENTAL_SAVE !== '0' });
+    await signal('ready', { incremental });
     await signal('result', await measure(copy));
     stage = 'close';
     await flushPendingSessionSave();

@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           npm --prefix baseline ci
-          cp scripts/native-save-benchmark.ts baseline/scripts/
+          cp scripts/native-save-benchmark.ts scripts/save-benchmark-metrics.ts baseline/scripts/
       - run: python -m pip install psutil==7.2.2 PyMuPDF==1.26.6
       - uses: dtolnay/rust-toolchain@stable
         if: runner.os != 'Linux'

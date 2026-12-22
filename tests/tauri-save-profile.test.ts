@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { saveMetrics } from '../scripts/save-benchmark-metrics';
 import { store } from '../src/core/store';
 import { pdfExporter } from '../src/io/export-pdf';
 import { saveActiveDocument, saveActiveDocumentAs, forgetSavedSnapshot, flushPendingSessionSave } from '../src/io/save';
@@ -81,6 +82,9 @@ it.each(['save', 'saveAs'])('reports %s once, excluding picker time and private 
   expect(console.info).toHaveBeenCalledTimes(1);
   const [tag, line] = vi.mocked(console.info).mock.calls[0];
   expect(tag).toBe('[veditor:tauri-save]');
+  expect(saveMetrics(line, copy, false)).toMatchObject({
+    payloadBytes: bytes, exportMs: 20, beginMs: 1, streamMs: 2, commitMs: 1, ...timings
+  });
   expect(line).not.toMatch(/private|[bcd]{64}/);
   expect(JSON.parse(line)).toEqual({
     operation, existing: true, ok: true, totalMs: copy ? 26 : 24, chunks: 2, payloadBytes: bytes,
@@ -124,4 +128,28 @@ it('preserves a successful write even if the diagnostic console fails', async ()
   expect(await saveActiveDocument()).toBe(true);
   expect(store.activeDocument?.lastSavedAt).toBe(2);
   expect(invoke.mock.calls.filter(([cmd]) => cmd === 'native_write_pdf_commit')).toHaveLength(1);
+});
+
+it.each([false, true])('captures incremental benchmark phases with existing=%s', existing => {
+  const profile = createSaveProfile(existing ? 'save' : 'saveAs')!;
+  profile.existing = existing;
+  if (!existing) profile.phase('destination');
+  for (const phase of ['prepare', 'delta', 'incrementalBegin', 'stream', 'commit', 'finish'] as const) {
+    profile.phase(phase);
+    now += 5;
+  }
+  profile.acknowledged(100);
+  profile.native = { ...timings, seedMs: 4, backupAndVerifyMs: existing ? 3 : null };
+  profile.finish(true);
+  const line = vi.mocked(console.info).mock.calls[0][1];
+  const metrics = saveMetrics(line, !existing, true);
+  expect(metrics).toEqual({
+    payloadBytes: 100, profileMs: 30, prepareMs: 5, deltaMs: 5, beginMs: 5, seedMs: 4,
+    streamMs: 5, writeAndHashMs: 2, commitMs: 5, syncMs: 1, publishMs: 1, finishMs: 5,
+    ...(existing ? { backupAndVerifyMs: 3 } : { destinationMs: 0 })
+  });
+  expect(() => saveMetrics(line, !existing, false)).toThrow('Invalid save metric');
+  const invalid = JSON.parse(line);
+  invalid.native.seedMs = null;
+  expect(() => saveMetrics(JSON.stringify(invalid), !existing, true)).toThrow('seedMs');
 });

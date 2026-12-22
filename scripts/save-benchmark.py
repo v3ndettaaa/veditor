@@ -123,6 +123,20 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").digest()
 
 
+def verify_base(target, size, expected):
+    # Incremental output must preserve every original byte, including unrendered pages.
+    hasher = hashlib.sha256()
+    with target.open("rb") as file:
+        while size:
+            block = file.read(min(size, 1024 * 1024))
+            if not block:
+                raise ValueError("Truncated incremental PDF base")
+            hasher.update(block)
+            size -= len(block)
+    if hasher.digest() != expected:
+        raise ValueError("Modified incremental PDF base")
+
+
 def verify(target, pages):
     with fitz.open(target) as pdf:
         first = pdf[0]
@@ -160,11 +174,28 @@ def run_case(root, command, fixture, pages, operation, index, diagnose, open_mod
         raise ValueError("Incorrect backup")
     incremental = json.loads((trial / "ready.json").read_text())["incremental"]
     if "payloadBytes" in metrics:
-        partial = metrics["payloadBytes"] < target.stat().st_size
-        if partial != incremental:
+        if ("backupAndVerifyMs" in metrics) != (operation != "new"):
+            raise ValueError("Unexpected backup profile")
+        base_size = fixture.stat().st_size if incremental else 0
+        if metrics["payloadBytes"] + base_size != target.stat().st_size:
             raise ValueError("Unexpected Tauri transfer size")
+        if incremental:
+            verify_base(target, base_size, original)
     shutil.rmtree(trial)
     return metrics, incremental
+
+
+def save_breakdown(samples, median):
+    def series(key):
+        return ", ".join(f"{r[key]:.0f}" for r in samples)
+
+    fields = ("prepareMs", "deltaMs", "beginMs", "seedMs", "streamMs", "writeAndHashMs",
+              "commitMs", "syncMs", "backupAndVerifyMs", "publishMs", "finishMs")
+    detailed = {"seedMs", "syncMs", "backupAndVerifyMs"}
+    phases = ", ".join(f"{k} {median[k]:.1f}" + (f" [{series(k)}]" if k in detailed else "") for k in fields)
+    worst = max(r["maxFrameGapMs"] for r in samples)
+    return (f"save {median['saveMs']:.1f} ms [{series('saveMs')}], {phases}, worst frame gap {worst:.1f} ms, "
+            f"peak {median['peakMiB']:.0f} MiB, payload {median['payloadBytes']:.0f} B")
 
 
 def compare_open(root, fixtures, report):
@@ -203,7 +234,7 @@ def compare_open(root, fixtures, report):
             times = ", ".join(f"{r['inputReadyMs']:.0f}" for r in samples)
             print(f"::notice title={label} {name}::open {median['openMs']:.0f} ms, "
                   f"page {median['pageMs']:.0f} ms, input {median['inputReadyMs']:.0f} ms [{times}], "
-                  f"open peak {median['openPeakMiB']:.0f} MiB, save {median['saveMs']:.1f} ms", flush=True)
+                  f"open peak {median['openPeakMiB']:.0f} MiB, {save_breakdown(samples, median)}", flush=True)
 
 
 def tune_open(root, fixtures, report):
