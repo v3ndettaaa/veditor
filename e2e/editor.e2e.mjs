@@ -343,3 +343,34 @@ for (const language of ['en', 'fa']) {
     await expect(mirror.locator('text')).toHaveCount(0);
   });
 }
+
+test('A read-only tab shares the PDF base and leaves the editable tab and its ink usable', async ({ editor: page }) => {
+  const size = await prepareFile(page);
+  await page.evaluate(() => {
+    const app = window.app;
+    const load = app.loadPDF.bind(app);
+    app.loadPDF = async (...args) => {
+      if (args[4]?.readOnly) {
+        window.sharedPdf = args[1] === window.originalPdf;
+      } else {
+        window.originalPdf = args[1];
+      }
+      return load(...args);
+    };
+  });
+  await openFile(page);
+  await draw(page, 4);
+  const id = await page.locator('.doc-tab.active[data-tab-id]').first().getAttribute('data-tab-id');
+  await page.evaluate(id => window.app.openDocumentReadOnly(id), id);
+  await expect(page.locator('.doc-tab.active[data-tab-id^="readonly:"]').first()).toBeVisible();
+  expect(await page.evaluate(() => window.sharedPdf)).toBe(true);
+  await page.locator('.doc-tab.active [data-close-tab]').first().click();
+  await expect(page.locator('.doc-tab.active').first()).toHaveAttribute('data-tab-id', id);
+  await expect(page.locator('#floating-undo-btn')).toBeEnabled();
+  await save(page, size);
+  const saved = await PDFDocument.load(Uint8Array.from(await page.evaluate(async () =>
+    Array.from(new Uint8Array(await (await window.fixtureHandle.getFile()).arrayBuffer())))));
+  const ink = saved.getPage(0).node.Annots().asArray().map(ref => saved.context.lookup(ref))
+    .filter(dict => dict.get(PDFName.of('Subtype')) === PDFName.of('Ink'));
+  expect(ink).toHaveLength(1);
+});

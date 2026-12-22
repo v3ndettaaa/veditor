@@ -4,6 +4,7 @@
 
 ### English
 
+- A read-only view of an open PDF uses less memory. Closing a tab also releases PDF data that could stay in memory after the last view was closed.
 - On Windows, veditor streams large PDFs in groups of chunks and shows reading progress. If the stream stops, veditor checks for file changes before retrying one chunk at a time.
 - New desktop releases are available for Windows and Linux only. macOS support has ended.
 - On Windows, Save and editable Save As can now send just the changes to the native writer for supported PDF edits such as handwriting. Page changes still use a full export.
@@ -11,6 +12,7 @@
 
 ### فارسی
 
+- باز کردن نمای فقط‌خواندنی از یک PDF باز، حافظهٔ کمتری مصرف می‌کند. داده‌هایی که گاهی پس از بستن آخرین تب فایل در حافظه می‌ماندند هم آزاد می‌شوند.
 - در ویندوز، veditor چند بخش از PDFهای حجیم را هم‌زمان منتقل می‌کند و پیشرفت خواندن فایل را نشان می‌دهد. اگر انتقال قطع شود، برنامه پس از بررسی تغییرات فایل، خواندن را از ابتدا و بخش‌به‌بخش امتحان می‌کند.
 - نسخه‌های جدید دسکتاپ فقط برای ویندوز و لینوکس منتشر می‌شوند. پشتیبانی از مک پایان یافته است.
 - در ویندوز، «ذخیره» و «ذخیره با نام دیگر» برای ویرایش‌های پشتیبانی‌شده مثل دست‌نویس، فقط تغییرات را برای ثبت در PDF قابل‌ویرایش به بخش بومی برنامه می‌فرستند. تغییر ترتیب یا حذف صفحات همچنان با ساخت دوبارهٔ فایل ذخیره می‌شود.

@@ -546,6 +546,7 @@ class VeditorApp {
   private setupTabCleanup() {
     // Clean up cached PDF documents and history when a tab is closed
     store.onTabClosed((tabId, closedDoc) => {
+      if (this._structureBytes?.doc.id === tabId) this._structureBytes = null;
       this.destroyPageDomStash(tabId);
       pdfEngine.unloadDoc(tabId);
       clearFormFieldsCache(tabId);
@@ -903,7 +904,10 @@ class VeditorApp {
     if (__SAVE_BENCH_DIR__) {
       this.setupTabCleanup();
       const { runSaveBenchmark } = await import('../scripts/native-save-benchmark');
-      await runSaveBenchmark(path => this.openNativeFile(path));
+      await runSaveBenchmark(path => this.openNativeFile(path), () => {
+        store.subscribe(() => { void this.handleStoreUpdate(); });
+        return id => this.openDocumentReadOnly(id);
+      });
       return;
     }
 
@@ -1273,7 +1277,7 @@ class VeditorApp {
     const stored = (!liveDoc?.fileData || liveDoc.fileData.byteLength < 8)
       ? await getDocumentSession(docId)
       : undefined;
-    const bytes = liveDoc?.fileData ?? stored?.fileData;
+    const bytes = liveDoc?.fileData && liveDoc.fileData.byteLength >= 8 ? liveDoc.fileData : stored?.fileData;
     const name = liveDoc?.name ?? stored?.name;
     if (!bytes || bytes.byteLength < 8 || !name) {
       showToast(tr('Could not open a Read-Only copy of this PDF', 'باز کردن نسخه فقط‌خواندنی این PDF انجام نشد'), 'error');
@@ -1291,7 +1295,9 @@ class VeditorApp {
     const readOnlyId = `readonly:${docId}:${Date.now()}`;
     await this.loadPDF(
       name,
-      bytes.slice(0),
+      // Page operations replace the immutable base. Only the editable state
+      // below needs a private snapshot for the read-only tab.
+      bytes,
       readOnlyId,
       liveDoc?.notebook ?? stored?.notebook,
       {
@@ -2577,6 +2583,7 @@ class VeditorApp {
           let loadBytes = targetDoc.fileData;
           if ((!loadBytes || loadBytes.byteLength < 8) && targetDoc.nativeFilePath) {
             const diskBytes = await nativeReadFile(targetDoc.nativeFilePath);
+            if (store.openDocuments.get(targetDoc.id) !== targetDoc) return;
             if (diskBytes && diskBytes.byteLength >= 8) {
               targetDoc.fileData = diskBytes;
               loadBytes = diskBytes;
@@ -4719,6 +4726,7 @@ class VeditorApp {
               let bytesToLoad = doc.fileData;
               if ((!bytesToLoad || bytesToLoad.byteLength < 8) && doc.nativeFilePath) {
                 const diskBytes = await nativeReadFile(doc.nativeFilePath);
+                if (store.openDocuments.get(docId) !== doc) return;
                 if (diskBytes && diskBytes.byteLength >= 8) {
                   doc.fileData = diskBytes;
                   bytesToLoad = diskBytes;

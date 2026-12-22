@@ -100,6 +100,17 @@ trial launches a fresh process, opens a disposable PDF, adds a pen stroke,
 then runs Save, editable Save As to a new file, or editable Save As over an
 existing copy. The warm-up primes system caches across launches.
 
+Select **tabs** alone on Windows or Linux to measure two independent copies
+of the scan and a read-only view of the first. Three fresh processes each open
+the two files, check that the view shares the first PDF buffer but has its own
+ink snapshot, switch six times, close the other tabs and save the first.
+The driver checks the untouched second file, the ink and the backup.
+The smoke variant runs once with the small control. Tab checkpoints sample
+process-tree RSS after 1.5 seconds of settling, then 10 seconds after closing
+the last tab. Garbage collection is not forced. These measurements include
+worker and rendering caches. Switch time ends when the correct first page
+is rendered and its drawing surface passes hit testing.
+
 To compare transfer strategies on one Windows runner, select **tune_open**
 alone and clear **smoke**. The diagnostic build compares serial 8 MiB reads,
 16 MiB reads with one chunk of read-ahead and binary Tauri channels with

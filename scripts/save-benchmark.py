@@ -74,6 +74,8 @@ def tree_rss(proc):
 
 
 def sample(command, trial, timeout, diagnose, open_mode, save_mode):
+    checkpoints = ["oneTab", "twoTabs", "threeTabs", "switched", "backToOne"] if save_mode == "tabs" else []
+    memory = {}
     env = os.environ.copy()
     if platform.system() == "Windows":
         env["VEDITOR_OPEN_MODE"] = open_mode
@@ -92,6 +94,8 @@ def sample(command, trial, timeout, diagnose, open_mode, save_mode):
                 raise RuntimeError(f"Unexpected desktop exit {proc.returncode}")
             if (trial / "failed.json").exists():
                 raise RuntimeError((trial / "failed.json").read_text())
+            if checkpoints and (trial / (checkpoints[0] + ".json")).exists():
+                memory[checkpoints.pop(0) + "MiB"] = tree_rss(proc)
             if (trial / "started.json").exists() and not (trial / "opened.json").exists():
                 open_peak = max(open_peak, tree_rss(proc))
             if (trial / "ready.json").exists() and (peak is None or not result.exists()):
@@ -99,7 +103,9 @@ def sample(command, trial, timeout, diagnose, open_mode, save_mode):
                 baseline = baseline or rss
                 peak = max(peak or 0, rss)
             if (trial / "closed.json").exists():
-                return dict(json.loads(result.read_text()), **json.loads((trial / "opened.json").read_text()),
+                if checkpoints:
+                    raise ValueError("Missing tab measurements")
+                return dict(memory, **json.loads(result.read_text()), **json.loads((trial / "opened.json").read_text()),
                             openPeakMiB=open_peak, startMiB=baseline,
                             peakMiB=peak, closedMiB=tree_rss(proc))
             time.sleep(0.025)
@@ -160,15 +166,22 @@ def run_case(root, command, fixture, pages, operation, index, diagnose,
     shutil.copyfile(fixture, source)
     if operation == "overwrite":
         shutil.copyfile(fixture, target)
-    (trial / "case.json").write_text(json.dumps({"copy": target != source, "index": index, "verifyOpen": verify_open or bool(open_mode)}))
+    tabs = save_mode == "tabs"
+    if tabs:
+        shutil.copyfile(fixture, trial / "second.pdf")
+    (trial / "case.json").write_text(json.dumps({
+        "copy": target != source, "index": index, "verifyOpen": verify_open or bool(open_mode), "tabs": tabs
+    }))
     if platform.system() == "Linux":
         command = [*command, f"--user-data-dir={trial / 'profile'}"]
     try:
-        metrics = sample(command, trial, 60 if pages == 3 else 240, diagnose, open_mode, save_mode)
+        metrics = sample(command, trial, 60 if pages == 3 and not tabs else 240, diagnose, open_mode, save_mode)
     except Exception as error:
         raise RuntimeError(f"{fixture.stem} {operation} trial {index}: {error}") from error
     verify(target, pages)
     original = digest(fixture)
+    if tabs and digest(trial / "second.pdf") != original:
+        raise ValueError("Tab switch changed the second PDF")
     if target != source and digest(source) != original:
         raise ValueError("Save As changed source")
     backup = trial / f".{target.name}.veditor.bak"
@@ -200,6 +213,27 @@ def save_breakdown(samples, median):
     worst = max(r["maxFrameGapMs"] for r in samples)
     return (f"save {median['saveMs']:.1f} ms [{series('saveMs')}], {phases}, worst frame gap {worst:.1f} ms, "
             f"peak {median['peakMiB']:.0f} MiB, payload {median['payloadBytes']:.0f} B")
+
+
+def measure_tabs(root, fixtures, report):
+    smoke = report["smoke"]
+    command = build(root, report["host"] == "electron", "default", smoke)
+    name, pages = ("control", 3) if smoke else ("scan", 680)
+    runs = []
+    for index in range(1 if smoke else 3):
+        metrics, incremental = run_case(root, command, fixtures / f"{name}.pdf",
+                                        pages, "save", index, smoke, save_mode="tabs")
+        if not incremental:
+            raise ValueError("Expected incremental save after switching tabs")
+        runs.append(metrics)
+    median = {k: statistics.median(r[k] for r in runs) for k in runs[0]}
+    report["cases"].append(dict(mode="tabs", fixture=name, operation="save", runs=runs, median=median))
+    switches = [r[f"switch{i}Ms"] for r in runs for i in range(6)]
+    fields = ("oneTabMiB", "twoTabsMiB", "threeTabsMiB", "switchedMiB", "backToOneMiB",
+              "closedMiB", "viewMs", "saveMs")
+    summary = ", ".join(f"{k} {median[k]:.1f}" for k in fields)
+    print(f"::notice title=tabs {name}::{summary}, switch median {statistics.median(switches):.1f} ms, "
+          f"worst {max(switches):.1f} ms", flush=True)
 
 
 def compare_open(root, fixtures, report):
@@ -292,6 +326,7 @@ def tune_open(root, fixtures, report):
 def main():
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--tabs", dest="experiment", action="store_const", const=measure_tabs)
     group.add_argument("--compare-save", dest="experiment", action="store_const", const=compare_save)
     group.add_argument("--compare-open", dest="experiment", action="store_const", const=compare_open)
     group.add_argument("--tune-open", dest="experiment", action="store_const", const=tune_open)
@@ -301,7 +336,7 @@ def main():
     if platform.system() not in ("Linux", "Windows"):
         parser.error("The desktop benchmark supports Linux and Windows only")
     electron = platform.system() == "Linux"
-    if args.experiment and electron:
+    if args.experiment and args.experiment != measure_tabs and electron:
         parser.error("Paired and transfer comparisons require Windows")
     report = dict(smoke=args.smoke, system=platform.system(), arch=platform.machine(),
                   host="electron" if electron else "tauri", cases=[])

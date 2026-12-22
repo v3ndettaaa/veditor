@@ -554,8 +554,10 @@ export class PDFEngine {
   private _idleDocCleanupTimer: ReturnType<typeof setTimeout> | null = null;
   private _docSessions: Map<string, CachedDocSession> = new Map();
   private _strippedPdfDocs: WeakSet<pdfjsLib.PDFDocumentProxy> = new WeakSet();
-  private _prefetchedPdfLibExtraction: {
-    bytesRef: Uint8Array;
+  private readonly pendingLoads = new Set<{ docId?: string }>();
+  // Restored and read-only tabs can skip annotation import. An unconsumed
+  // result must not pin the PDF after its last tab closes.
+  private readonly prefetched = new WeakMap<Uint8Array, {
     userBookmarks: UserBookmarkItem[];
     compositeAnnotations: Array<{ pageIndex: number; annotation: Annotation }>;
     formValues: Record<string, string | boolean>;
@@ -564,7 +566,7 @@ export class PDFEngine {
     metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }>;
     inkNames: ReadonlyMap<string, string>;
     inkPages: number[];
-  } | null = null;
+  }>();
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
   private readonly cleanScans = new WeakSet<Uint8Array>();
@@ -739,6 +741,17 @@ export class PDFEngine {
       return this._docSessions.get(docId)!.meta;
     }
 
+    const load = { docId };
+    this.pendingLoads.add(load);
+    try {
+      return await this.loadUncached(data, load, password);
+    } finally {
+      this.pendingLoads.delete(load);
+    }
+  }
+
+  private async loadUncached(data: Uint8Array, load: { docId?: string }, password?: string) {
+    const { docId } = load;
     // Claim an activation slot: if a newer tab switch activates another
     // document while this load is in flight, this load becomes superseded
     // and will cache-only instead of swapping live references (see below).
@@ -755,7 +768,7 @@ export class PDFEngine {
 
     // On large files read the page tree and annotation objects directly.
     // An in-memory incremental update hides editable marks in the base raster.
-    this._prefetchedPdfLibExtraction = null;
+    this.prefetched.delete(data);
     let strippedRenderBytes: Uint8Array | null = null;
     const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
     let renderDelta: Uint8Array | undefined;
@@ -789,9 +802,9 @@ export class PDFEngine {
           strippedRenderBytes = await doc.save({ useObjectStreams: false });
         }
       }
-      this._prefetchedPdfLibExtraction = {
-        bytesRef: data, ...state, importedNative, toolMap, metaMap, inkNames, inkPages
-      };
+      this.prefetched.set(data, {
+        ...state, importedNative, toolMap, metaMap, inkNames, inkPages
+      });
     };
 
     let prepared = false;
@@ -831,6 +844,7 @@ export class PDFEngine {
       verbosity: 0
     };
 
+    if (!this.pendingLoads.has(load)) throw new DOMException('PDF closed during load', 'AbortError');
     // Stripped bytes are disposable, so PDF.js can take ownership directly.
     const newPdfDoc = strippedRenderBytes
       ? await pdfjsLib.getDocument({ data: strippedRenderBytes, ...commonPdfOptions }).promise
@@ -859,6 +873,13 @@ export class PDFEngine {
       defaultRotation = vp.rotation;
     } catch (e) {
       console.warn('Error loading first page dimensions:', e);
+    }
+
+    // A switch can still warm an inactive tab. A closed tab must never
+    // recreate a cache entry, even if its ID has already been reopened.
+    if (!this.pendingLoads.has(load)) {
+      try { await newPdfDoc.loadingTask.destroy(); } catch {}
+      throw new DOMException('PDF closed during load', 'AbortError');
     }
 
     for (let i = 1; i <= pageCount; i++) {
@@ -980,6 +1001,7 @@ export class PDFEngine {
   ): Promise<void> {
     try {
       const session = docId ? this._docSessions.get(docId) : undefined;
+      const stillOpen = () => !docId || this._docSessions.get(docId) === session;
       const doc = session?.doc ?? ephemeral?.doc ?? null;
       const meta = session?.meta ?? ephemeral?.meta ?? null;
       if (!doc || !meta) return;
@@ -994,7 +1016,7 @@ export class PDFEngine {
           await new Promise(r => setTimeout(r, initialDelayMs));
         }
         while (true) {
-          if (docId && !this._docSessions.has(docId)) return false;
+          if (!stillOpen()) return false;
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
           if (now < Math.max(this.scrollingActiveUntil, this.displayYieldUntil) || this.isDisplayRenderBusy) {
             await new Promise(r => setTimeout(r, 120));
@@ -1005,10 +1027,11 @@ export class PDFEngine {
       };
 
       const fetchOne = async (pageNum: number): Promise<void> => {
-        if (docId && !this._docSessions.has(docId)) return;
+        if (!stillOpen()) return;
         try {
           const cached = session?.pageCache.get(pageNum - 1);
           const p = cached ?? await doc.getPage(pageNum);
+          if (!stillOpen()) return;
           const vp = p.getViewport({ scale: 1.0 });
           if (session && !session.pageCache.has(pageNum - 1)) {
             if (session.isHeavyDocument) {
@@ -1068,6 +1091,7 @@ export class PDFEngine {
       if (pageCount >= 2) {
         if (!(await waitForIdleWorker(350))) return;
         await batch(2, headLimit);
+        if (!stillOpen()) return;
         if (dimsChanged && docId) {
           this.emitDimensionsUpdated(docId);
           dimsChanged = false;
@@ -1081,6 +1105,7 @@ export class PDFEngine {
           const end = Math.min(pageCount, start + 19);
           await batch(start, end);
           await new Promise(r => setTimeout(r, 16));
+          if (!stillOpen()) return;
           if (dimsChanged && docId) {
             this.emitDimensionsUpdated(docId);
             dimsChanged = false;
@@ -1093,8 +1118,11 @@ export class PDFEngine {
       try {
         if (!(await waitForIdleWorker(0))) return;
         const outline = await doc.getOutline();
+        if (!stillOpen()) return;
         if (outline && Array.isArray(outline)) {
-          meta.bookmarks = await this.resolveOutlineItems(doc, outline, () => waitForIdleWorker(0));
+          const bookmarks = await this.resolveOutlineItems(doc, outline, () => waitForIdleWorker(0));
+          if (!stillOpen()) return;
+          meta.bookmarks = bookmarks;
           if (docId) {
             const openDoc = store.openDocuments.get(docId);
             if (openDoc) {
@@ -1240,9 +1268,9 @@ export class PDFEngine {
     password?: string,
     reuseLoadedDoc: boolean = false
   ) {
-    if (this._prefetchedPdfLibExtraction && this._prefetchedPdfLibExtraction.bytesRef === bytes) {
-      const prefetched = this._prefetchedPdfLibExtraction;
-      this._prefetchedPdfLibExtraction = null;
+    const prefetched = this.prefetched.get(bytes);
+    if (prefetched) {
+      this.prefetched.delete(bytes);
       this._lastExtractedBookmarks = prefetched.userBookmarks;
       this._lastExtractedFormValues = prefetched.formValues;
       const inkStrokes = await this.extractNativeInkStrokes(
@@ -3013,6 +3041,9 @@ export class PDFEngine {
     // Supersede any in-flight load for this document so it cannot
     // resurrect live references after the tab was closed.
     this._activationSeq++;
+    for (const load of this.pendingLoads) {
+      if (load.docId === docId) this.pendingLoads.delete(load);
+    }
     this.clearLinkCache(docId);
     if (this._docSessions.has(docId)) {
       const session = this._docSessions.get(docId)!;
@@ -3045,6 +3076,7 @@ export class PDFEngine {
     }
 
     if (this._currentDocId === docId) {
+      this.clearIdleDocCleanupTimer();
       for (const [, task] of this._activeRenderTasks) {
         try { task.cancel(); } catch (e) {}
       }
@@ -3067,6 +3099,7 @@ export class PDFEngine {
    * Cleans up all document instances and caches.
    */
   public destroy() {
+    this.pendingLoads.clear();
     this.clearLinkCache();
     for (const [id] of this._docSessions) {
       this.unloadDoc(id);

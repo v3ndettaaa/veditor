@@ -607,6 +607,8 @@ export interface NotebookSpec {
 export interface DocumentSession {
   id: string;
   name: string;
+  /** Immutable PDF base shared with snapshots and read-only tabs. Replace it on
+   * edits. Never mutate it in place or transfer its backing buffer to a worker. */
   fileData?: Uint8Array;
   pageCount: number;
   pages: PageInfo[];

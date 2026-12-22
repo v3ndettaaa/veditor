@@ -8,6 +8,10 @@ on:
         type: choice
         default: all
         options: [all, windows-latest, ubuntu-latest]
+      tabs:
+        description: Measure two PDFs and a read-only view through switching, saving and closing
+        type: boolean
+        default: false
       tune_open:
         description: Test four Windows transfer strategies on one runner
         type: boolean
@@ -105,6 +109,7 @@ jobs:
         shell: bash
         run: |
           args=(python scripts/save-benchmark.py --output save-metrics.json)
+          if [[ "${{ inputs.tabs }}" == "true" ]]; then args+=(--tabs); fi
           if [[ "${{ inputs.tune_open }}" == "true" ]]; then args+=(--tune-open); fi
           if [[ "${{ inputs.compare_save }}" == "true" ]]; then args+=(--compare-save); fi
           if [[ "${{ inputs.compare_open }}" == "true" ]]; then args+=(--compare-open); fi

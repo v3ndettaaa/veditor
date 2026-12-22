@@ -394,3 +394,51 @@ it('cancels a sidebar render without touching the document render for the same p
     vi.unstubAllGlobals();
   }
 });
+
+it('does not cache a closed PDF if a new tab reuses its ID while it loads', async () => {
+  const engine = new PDFEngine();
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const bytes = await pdf.save();
+  const closed = engine.loadFromBytes(bytes, 'reopened');
+  engine.unloadDoc('reopened');
+  const reopened = engine.loadFromBytes(bytes, 'reopened');
+  try {
+    await expect(closed).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(reopened).resolves.toMatchObject({ pageCount: 1 });
+    expect(engine.activateCachedDocument('reopened')).toBe(true);
+    engine.unloadDoc('reopened');
+    expect(engine.activateCachedDocument('reopened')).toBe(false);
+    expect(engine['pendingLoads'].size).toBe(0);
+    expect(bytes.byteLength).toBeGreaterThan(0);
+  } finally {
+    engine.destroy();
+  }
+});
+
+it('destroys the late PDF.js task when the tab closes during first-page measurement', async () => {
+  const engine = new PDFEngine();
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const bytes = await pdf.save();
+  await engine.loadFromBytes(bytes, 'kept');
+  const prototype = Object.getPrototypeOf(engine['_pdfDoc']!) as pdfjsLib.PDFDocumentProxy;
+  const getPage = prototype.getPage;
+  let task: pdfjsLib.PDFDocumentLoadingTask | undefined;
+  const page = vi.spyOn(prototype, 'getPage').mockImplementationOnce(function (
+    this: pdfjsLib.PDFDocumentProxy, pageNumber: number
+  ) {
+    task = this.loadingTask;
+    engine.unloadDoc('closed');
+    return getPage.call(this, pageNumber);
+  });
+  try {
+    await expect(engine.loadFromBytes(bytes, 'closed')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(task?.destroyed).toBe(true);
+    expect(engine.activateCachedDocument('closed')).toBe(false);
+    expect(engine.currentDocId).toBe('kept');
+  } finally {
+    page.mockRestore();
+    engine.destroy();
+  }
+});
