@@ -3048,18 +3048,12 @@ class VeditorApp {
   }
 
   private scheduleZoomCommit(): void {
-    // During a two-finger touch pinch the commit must wait for finger lift
-    // (handled in the global touch-end path). Arming the 65ms settle timer
-    // mid-pinch forced a full layout + re-raster whenever the user paused
-    // fingers briefly — perceived as severe pinch stutter/lag.
+    // Touch pinches commit on finger lift, even after a pause.
     if (gestureEngine.isGestureActive) return;
     if (this._zoomCommitTimer !== null) window.clearTimeout(this._zoomCommitTimer);
-    // Commit right after the last tick/finger move so zoom snaps immediately
-    // back to full native resolution with zero lingering blur.
-    // Electron touchpad pinch delivers lower-frequency Wayland bursts, so a 120ms
-    // settle window prevents choppy mid-pinch re-rasterization while committing
-    // promptly before the user places the pen down.
-    const commitDelayMs = pdfEngine.isCurrentDocHeavy ? 165 : isElectron() ? 120 : 65;
+    // Spaced wheel ticks can arrive more than 65 ms apart on both runtimes.
+    // Keep one preview across the burst; modifier release still commits immediately.
+    const commitDelayMs = pdfEngine.isCurrentDocHeavy ? 165 : 120;
     this._zoomCommitTimer = window.setTimeout(() => this.commitZoomPreview(), commitDelayMs);
   }
 
@@ -4303,7 +4297,8 @@ class VeditorApp {
 
     // Instant commit when releasing Ctrl/Meta after a Ctrl+Wheel zoom gesture
     window.addEventListener('keyup', (e) => {
-      if ((e.key === 'Control' || e.key === 'Meta') && this._isZoomGestureActive) {
+      // A quick release can precede the first preview frame.
+      if ((e.key === 'Control' || e.key === 'Meta') && (this._isZoomGestureActive || this._zoomCommitTimer !== null)) {
         this.commitZoomPreview();
       }
     });

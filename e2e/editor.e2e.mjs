@@ -21,6 +21,43 @@ for (const language of ['en', 'fa']) {
   });
 }
 
+test('Wheel zoom stays in preview across spaced ticks and commits on release or idle', async ({ editor: page }) => {
+  const start = Date.UTC(2026, 0, 1);
+  await page.clock.install({ time: start });
+  await page.reload();
+  await prepareFile(page);
+  await openFile(page);
+  await page.clock.pauseAt(start + 60_000);
+  const scroll = page.locator('#document-scroll-container');
+  const wrapper = page.locator('.document-pages-wrapper');
+  const first = page.locator('.pdf-page-container[data-page-index="0"]');
+  const width = () => first.evaluate(el => el.offsetWidth);
+  const preview = () => wrapper.evaluate(el => el.classList.contains('is-zoom-previewing'));
+  const wheel = deltaY => scroll.dispatchEvent('wheel', { ctrlKey: true, deltaY, clientX: 620, clientY: 430 });
+  const initial = await width();
+  await page.keyboard.down('Control');
+  await wheel(-10);
+  await page.clock.runFor(80);
+  expect(await preview()).toBe(true);
+  expect(await width()).toBe(initial);
+  await wheel(-10);
+  await page.keyboard.up('Control');
+  expect(await preview()).toBe(false);
+  expect(await width()).toBeGreaterThan(initial);
+
+  // A trackpad pinch can send Ctrl+wheel without a corresponding keyup.
+  await wheel(20);
+  await page.clock.runFor(200);
+  expect(await preview()).toBe(false);
+  expect(await width()).toBe(initial);
+
+  // Release before the first animation frame.
+  await page.keyboard.down('Control');
+  await wheel(-10);
+  await page.keyboard.up('Control');
+  expect(await width()).toBeGreaterThan(initial);
+});
+
 test('Pen strokes can be undone and redone with shortcuts', async ({ editor: page }) => {
   await prepareFile(page);
   await openFile(page);
