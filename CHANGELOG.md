@@ -2,23 +2,29 @@
 
 ## [Unreleased]
 
+## [10.5.0]
+
 ### English
 
+- **Before uninstalling the Chrome or Firefox extension, export your notebooks and annotated PDFs.** Local notebooks do not transfer automatically. New releases are available only for Windows and Linux. Support for browser extensions and macOS has ended.
+- Press Backspace in a library folder to go up one level.
+- Flip built-in notebook covers when creating or editing a notebook. New covers default to a right spine in Persian and a left spine in English. Each notebook keeps its own direction.
 - The logo ring turns once on hover and stays still while you read, reducing idle CPU use.
 - Wheel zoom stays smoother when ticks arrive slightly apart. Releasing Ctrl applies the final zoom immediately, even after a quick wheel movement.
 - A read-only view of an open PDF uses less memory. Closing a tab also releases PDF data that could stay in memory after the last view was closed.
 - On Windows, veditor streams large PDFs in groups of chunks and shows reading progress. If the stream stops, veditor checks for file changes before retrying one chunk at a time.
-- New desktop releases are available for Windows and Linux only. macOS support has ended.
 - On Windows, Save and editable Save As can now send just the changes to the native writer for supported PDF edits such as handwriting. Page changes still use a full export.
 - On Linux, Save As now checks whether the destination points to the original PDF or changed during export. Replacing an existing PDF keeps a separate backup of its previous contents.
 
 ### فارسی
 
+- **پیش از حذف افزونهٔ کروم یا فایرفاکس، از دفترچه‌ها و PDFهای حاشیه‌نویسی‌شده خروجی بگیرید.** دفترچه‌های محلی به‌طور خودکار منتقل نمی‌شوند. نسخه‌های جدید فقط برای ویندوز و لینوکس منتشر می‌شوند. پشتیبانی از افزونه‌های مرورگر و مک پایان یافته است.
+- در پوشه‌های کتابخانه با کلید Backspace یک سطح به عقب برگردید.
+- هنگام ساخت یا ویرایش دفترچه می‌توانید جهت عطف قالب‌های جلد را تغییر دهید. عطف دفترچه‌های جدید در فارسی سمت راست و در انگلیسی سمت چپ است. انتخاب شما برای هر دفترچه حفظ می‌شود.
 - حلقهٔ لوگو با قرار گرفتن نشانگر روی آن یک دور می‌چرخد و هنگام مطالعه ثابت می‌ماند تا مصرف پردازنده در حالت بیکار کمتر شود.
 - وقتی بین حرکت‌های چرخ ماوس کمی فاصله می‌افتد، زوم روان‌تر می‌ماند. حتی پس از یک حرکت سریع، با رها کردن Ctrl زوم بلافاصله نهایی می‌شود.
 - باز کردن نمای فقط‌خواندنی از یک PDF باز، حافظهٔ کمتری مصرف می‌کند. داده‌هایی که گاهی پس از بستن آخرین تب فایل در حافظه می‌ماندند هم آزاد می‌شوند.
 - در ویندوز، veditor چند بخش از PDFهای حجیم را هم‌زمان منتقل می‌کند و پیشرفت خواندن فایل را نشان می‌دهد. اگر انتقال قطع شود، برنامه پس از بررسی تغییرات فایل، خواندن را از ابتدا و بخش‌به‌بخش امتحان می‌کند.
-- نسخه‌های جدید دسکتاپ فقط برای ویندوز و لینوکس منتشر می‌شوند. پشتیبانی از مک پایان یافته است.
 - در ویندوز، «ذخیره» و «ذخیره با نام دیگر» برای ویرایش‌های پشتیبانی‌شده مثل دست‌نویس، فقط تغییرات را برای ثبت در PDF قابل‌ویرایش به بخش بومی برنامه می‌فرستند. تغییر ترتیب یا حذف صفحات همچنان با ساخت دوبارهٔ فایل ذخیره می‌شود.
 - در لینوکس، «ذخیره با نام دیگر» اکنون بررسی می‌کند که مقصد به فایل اصلی اشاره نکند و هنگام ذخیره تغییر نکرده باشد. هنگام جایگزینی یک PDF، نسخهٔ پشتیبان مستقلی از محتوای قبلی آن نگه داشته می‌شود.
 

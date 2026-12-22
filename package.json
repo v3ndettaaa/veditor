@@ -1,6 +1,6 @@
 {
   "name": "veditor",
-  "version": "10.4.0",
+  "version": "10.5.0",
   "description": "Desktop PDF editor and annotation studio",
   "scripts": {
     "dev": "vite",
