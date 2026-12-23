@@ -111,11 +111,9 @@ body.theme-dark .shelf-app,
   --tile-trash-bg: rgba(255, 255, 255, 0.055);
   --tile-active-bg: #f3f1ec;
   --tile-active-fg: #0d0d11;
-  --tile-hover-ring: rgba(255, 255, 255, 0.15);
 
   /* Templates showcase banner */
   --templates-bg: rgba(45, 138, 120, 0.13);
-  --templates-bg-hover: rgba(45, 138, 120, 0.19);
   --templates-title: #7dd3c0;
   --templates-sub: rgba(164, 224, 211, 0.78);
   --templates-sheet-bg: #191d1f;
@@ -123,15 +121,12 @@ body.theme-dark .shelf-app,
 
   /* Quick action cards */
   --action-card-bg: #111116;
-  --action-card-hover: #17171f;
   --action-card-border: rgba(255, 255, 255, 0.08);
   --action-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
 
   /* Book cover elevation & popover */
   --cover-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
-  --cover-shadow-hover: 0 20px 38px rgba(0, 0, 0, 0.68), 0 4px 12px rgba(0, 0, 0, 0.4);
   --shelf-popover-bg: #15151c;
-  --shelf-hover-wash: rgba(255, 255, 255, 0.06);
   --shelf-active-wash: rgba(255, 255, 255, 0.1);
   --shelf-star-gold: #f5b83d;
 }
@@ -152,11 +147,9 @@ body.theme-light .shelf-app {
   --tile-trash-bg: #efece6;
   --tile-active-bg: #141416;
   --tile-active-fg: #faf9f5;
-  --tile-hover-ring: rgba(20, 20, 22, 0.14);
 
   /* Noteshelf sage linen Templates banner */
   --templates-bg: #eaf2ec;
-  --templates-bg-hover: #e1ece4;
   --templates-title: #246a61;
   --templates-sub: #477b73;
   --templates-sheet-bg: #ffffff;
@@ -164,15 +157,12 @@ body.theme-light .shelf-app {
 
   /* Crisp white/alabaster quick action cards */
   --action-card-bg: #faf9f6;
-  --action-card-hover: #ffffff;
   --action-card-border: rgba(24, 23, 20, 0.08);
   --action-card-shadow: 0 2px 8px rgba(24, 22, 16, 0.04);
 
   /* Tactile paper shadows */
   --cover-shadow: 0 10px 24px rgba(32, 28, 20, 0.11), 0 2px 5px rgba(32, 28, 20, 0.06);
-  --cover-shadow-hover: 0 18px 36px rgba(32, 28, 20, 0.16), 0 5px 12px rgba(32, 28, 20, 0.08);
   --shelf-popover-bg: #ffffff;
-  --shelf-hover-wash: rgba(24, 23, 20, 0.045);
   --shelf-active-wash: rgba(24, 23, 20, 0.08);
   --shelf-star-gold: #d99b26;
 }
@@ -295,6 +285,7 @@ body.theme-light .shelf-app {
 }
 
 .shelf-tile {
+  --tile-bg: var(--tile-home-bg);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -304,7 +295,7 @@ body.theme-light .shelf-app {
   padding: 12px 13px;
   border-radius: 14px;
   border: 1px solid transparent;
-  background: var(--tile-home-bg);
+  background: var(--tile-bg);
   color: var(--shelf-ink);
   font-family: var(--font-display);
   cursor: pointer;
@@ -314,33 +305,23 @@ body.theme-light .shelf-app {
     background-color 180ms var(--ease-spring),
     color 180ms var(--ease-spring),
     border-color 170ms var(--ease-spring),
-    box-shadow 180ms var(--ease-spring),
-    filter 170ms ease;
+    box-shadow 180ms var(--ease-spring);
 }
 
-.shelf-tile.is-tone-home {
-  background: var(--tile-home-bg);
-}
 .shelf-tile.is-tone-starred {
-  background: var(--tile-starred-bg);
+  --tile-bg: var(--tile-starred-bg);
 }
 .shelf-tile.is-tone-unfiled {
-  background: var(--tile-unfiled-bg);
+  --tile-bg: var(--tile-unfiled-bg);
 }
 .shelf-tile.is-tone-trash {
-  background: var(--tile-trash-bg);
+  --tile-bg: var(--tile-trash-bg);
 }
 
 .shelf-tile:hover:not(.is-active) {
+  background: color-mix(in srgb, var(--tile-bg) 95%, var(--shelf-ink));
   border-color: var(--hover-rim);
-  filter: brightness(1.08);
-  transform: translateY(-1.5px);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
-}
-
-body.theme-light .shelf-tile:hover:not(.is-active) {
-  filter: brightness(1.025);
-  box-shadow: 0 6px 16px -6px rgba(24, 23, 20, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-tile:active {
@@ -412,8 +393,8 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
 }
 
 .shelf-templates-banner:hover {
-  background: var(--templates-bg-hover);
-  border-color: var(--templates-sheet-border);
+  border-color: var(--hover-rim);
+  background: color-mix(in srgb, var(--templates-bg) 95%, var(--shelf-ink));
 }
 
 .shelf-templates-banner:active {
@@ -517,9 +498,11 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
   padding: 4px 4px 10px;
   background: transparent;
   border: none;
+  border-radius: 10px;
   color: var(--shelf-ink);
   cursor: pointer;
   text-align: start;
+  transition: background-color 140ms ease;
 }
 
 .shelf-categories-heading {
@@ -532,7 +515,15 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
 .shelf-categories-chevron {
   display: inline-flex;
   color: var(--shelf-ink-muted);
-  transition: transform 200ms var(--ease-spring);
+  transition: transform 200ms var(--ease-spring), color 140ms ease;
+}
+
+.shelf-categories-header:hover {
+  background: var(--hover-wash);
+}
+
+.shelf-categories-header:hover .shelf-categories-chevron {
+  color: var(--shelf-ink);
 }
 
 .shelf-categories-header:not(.is-expanded) .shelf-categories-chevron {
@@ -561,7 +552,7 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
 }
 
 .shelf-category-item:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
 }
 
 .shelf-category-item.is-active {
@@ -586,7 +577,7 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
 }
 
 .shelf-tree-toggle:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -646,8 +637,7 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
 }
 
 .shelf-new-category-btn:hover {
-  background: var(--hover-surface-tint);
-  box-shadow: var(--hover-specular);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -680,10 +670,6 @@ body.theme-light .shelf-tile:hover:not(.is-active) {
 .shelf-new-category-btn {
   margin-top: 6px;
   color: var(--shelf-ink-muted);
-}
-
-.shelf-new-category-btn:hover {
-  color: var(--shelf-ink);
 }
 
 .shelf-new-category-icon {
@@ -800,7 +786,7 @@ body.theme-light .shelf-library-dock {
   height: 17px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   border: 1px solid var(--shelf-border);
   color: var(--shelf-ink-muted);
   font-family: var(--font-num);
@@ -834,7 +820,6 @@ body.theme-light .shelf-library-dock {
 .shelf-library-icon-btn:hover:not(:disabled) {
   background-color: var(--hover-surface-tint);
   border-color: var(--hover-rim);
-  box-shadow: var(--hover-specular);
   color: var(--shelf-ink);
 }
 
@@ -876,11 +861,9 @@ body.theme-light .shelf-library-dock {
 
 .shelf-library-empty-btn:hover {
   background-color: var(--hover-surface-tint);
-  background-image: var(--hover-sheen);
   border-style: solid;
   border-color: var(--hover-rim);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
-  transform: translateY(-1px);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-library-empty-badge {
@@ -969,7 +952,6 @@ body.theme-light .shelf-library-dock {
 .shelf-library-item:hover {
   background-color: var(--hover-surface-tint);
   border-color: var(--hover-rim);
-  box-shadow: var(--hover-specular);
 }
 
 .shelf-library-item.is-active {
@@ -1128,6 +1110,7 @@ body.theme-light .shelf-library-item-status {
 
 .shelf-library-item-remove:hover {
   background: var(--hover-danger-bg);
+  box-shadow: inset 0 0 0 1px var(--hover-danger-rim);
   color: var(--danger);
 }
 
@@ -1212,7 +1195,6 @@ body.theme-light .shelf-library-item-status {
 .shelf-crumb-btn:hover {
   background-color: var(--hover-surface-tint);
   color: var(--shelf-ink);
-  box-shadow: var(--hover-specular);
 }
 
 .shelf-crumb-dot {
@@ -1286,7 +1268,7 @@ body.theme-light .shelf-library-item-status {
 .shelf-back-btn:hover {
   background-color: var(--hover-surface-tint);
   border-color: var(--hover-rim);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
+  box-shadow: var(--hover-shadow-sm);
   color: var(--shelf-ink);
 }
 
@@ -1344,6 +1326,10 @@ body.theme-light .shelf-library-item-status {
   min-width: 0;
 }
 
+:where(.shelf-icon-btn) {
+  position: relative;
+}
+
 .shelf-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -1370,7 +1356,6 @@ body.theme-light .shelf-library-item-status {
 
 .shelf-icon-btn:hover {
   background-color: var(--hover-surface-tint);
-  box-shadow: var(--hover-specular);
   color: var(--shelf-ink);
 }
 
@@ -1461,7 +1446,7 @@ body.theme-light .shelf-library-item-status {
 }
 
 .shelf-search-close:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -1523,15 +1508,13 @@ body.theme-light .shelf-library-item-status {
 }
 
 .shelf-action-card:hover {
-  background-color: var(--action-card-hover);
-  background-image: var(--hover-sheen);
+  background-color: var(--hover-surface-tint);
   border-color: var(--hover-rim);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
-  transform: translateY(-1.5px);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-action-card:active {
-  background: var(--action-card-hover);
+  background: var(--hover-surface-strong);
 }
 
 .shelf-action-badge {
@@ -1545,8 +1528,49 @@ body.theme-light .shelf-library-item-status {
   transition: background-color 150ms ease;
 }
 
-.shelf-action-card:hover .shelf-action-badge {
-  opacity: 1;
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .shelf-tile-icon, .shelf-action-badge {
+    transition: translate var(--hover-return), rotate var(--hover-return), scale var(--hover-return);
+  }
+
+  .shelf-tile:hover:not(:active, :disabled) .shelf-tile-icon,
+  .shelf-action-card:hover:not(:active, :disabled) .shelf-action-badge {
+    translate: 0 -2px;
+    scale: 1.08;
+    transition: translate var(--hover-enter), rotate var(--hover-enter), scale var(--hover-enter);
+  }
+
+  .shelf-tile.is-tone-starred:hover:not(:active) .shelf-tile-icon { rotate: 15deg; }
+  .shelf-action-card:hover:not(:active) .is-notebook { rotate: -8deg; }
+  .shelf-action-card:hover:not(:active) .is-subfolder { rotate: 6deg; }
+  .shelf-action-card:hover:not(:active) .is-import > svg {
+    animation: shelfImportArrow 410ms var(--ease-spring);
+  }
+
+  /* A short highlight traces the top edge without covering the label or badge. */
+  .shelf-action-card { position: relative; }
+  :is(.shelf-action-card, .shelf-tile)::before {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    inset: -1px 14px auto;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0;
+    scale: .15 1;
+    transition: opacity var(--hover-return), scale var(--hover-return);
+  }
+  :is(.shelf-action-card, .shelf-tile):hover:not(:disabled, .is-active, :active)::before {
+    opacity: .55;
+    scale: 1 1;
+    transition: opacity 140ms ease, scale 350ms var(--ease-spring);
+  }
+}
+
+@keyframes shelfImportArrow {
+  0% { translate: 0 0; }
+  40% { translate: 0 3px; }
+  100% { translate: 0 0; }
 }
 
 .shelf-action-badge.is-quick-note {
@@ -1634,9 +1658,7 @@ body.theme-dark .shelf-action-badge.is-subfolder {
 .shelf-trash-empty-btn:hover:not(:disabled) {
   background: var(--hover-danger-bg);
   border-color: var(--hover-danger-rim);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 20px -6px rgba(239, 68, 68, 0.55);
-  filter: brightness(1.07);
-  transform: translateY(-1px);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-trash-empty-btn:active:not(:disabled) {
@@ -1697,7 +1719,7 @@ body.theme-dark .shelf-action-badge.is-subfolder {
 }
 
 .shelf-recents-toggle:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
 }
 
 .shelf-recents-icon {
@@ -1806,15 +1828,9 @@ body.theme-dark .shelf-action-badge.is-subfolder {
 }
 
 .shelf-recent-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--shelf-border-strong);
-  background: color-mix(in srgb, var(--shelf-surface) 84%, var(--shelf-hover-wash));
-  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.08);
-}
-
-body.theme-light .shelf-recent-card:hover {
-  background: #ffffff;
-  box-shadow: 0 10px 22px -10px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+  border-color: var(--hover-rim);
+  background: var(--hover-wash);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-recent-card:active {
@@ -1833,7 +1849,7 @@ body.theme-light .shelf-recent-card:hover {
   border-radius: 5px;
   overflow: hidden;
   flex-shrink: 0;
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   box-shadow:
     0 3px 8px rgba(0, 0, 0, 0.22),
     0 0 0 1px rgba(128, 128, 128, 0.16);
@@ -2051,7 +2067,7 @@ body.theme-dark .shelf-folder-emblem {
 
 .shelf-doc-card:hover .shelf-cover-frame {
   transform: translateY(-2px);
-  box-shadow: var(--cover-shadow-hover);
+  box-shadow: var(--cover-shadow), var(--hover-shadow-sm);
 }
 
 .shelf-doc-card:active .shelf-cover-frame {
@@ -2077,26 +2093,19 @@ body.theme-dark .shelf-folder-emblem {
   );
 }
 
-/* Subtle diagonal paper sheen sweep on hover */
+/* Matte hover veil over the cover art */
 .shelf-cover-sheen {
   position: absolute;
   inset: 0;
   z-index: 4;
   pointer-events: none;
-  background: linear-gradient(
-    118deg,
-    transparent 20%,
-    rgba(255, 255, 255, 0.16) 46%,
-    transparent 70%
-  );
+  background: var(--hover-wash);
   opacity: 0;
-  transform: translateX(-35%);
-  transition: opacity 220ms var(--ease-spring), transform 460ms var(--ease-spring);
+  transition: opacity 180ms ease;
 }
 
 .shelf-doc-card:hover .shelf-cover-sheen {
   opacity: 1;
-  transform: translateX(35%);
 }
 
 /* Cover Art Variants */
@@ -2289,9 +2298,8 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-star-btn:hover {
-  transform: scale(1.08);
   background: rgba(24, 24, 30, 0.72);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-star-btn.is-popping {
@@ -2489,7 +2497,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-chevron-btn:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -2556,7 +2564,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-list-row:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
 }
 
 .shelf-list-row.is-trashed {
@@ -2634,7 +2642,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-list-star-btn:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-star-gold);
 }
 
@@ -2665,10 +2673,8 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 
 .shelf-inline-pill-btn:hover {
   background-color: var(--hover-surface-strong);
-  background-image: var(--hover-sheen);
   border-color: var(--hover-rim-strong);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
-  transform: translateY(-1px);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 /* ==========================================================================
@@ -2739,7 +2745,9 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-empty-btn:hover {
-  background: var(--action-card-hover);
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .shelf-empty-btn.is-primary {
@@ -2886,7 +2894,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-pop-item:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
 }
 
 .shelf-pop-item.is-selected {
@@ -2898,7 +2906,7 @@ body.theme-dark .shelf-cover-art.is-pdf-sheet {
 }
 
 .shelf-pop-item.is-danger:hover {
-  background: var(--danger-subtle);
+  background: var(--hover-danger-bg);
 }
 
 .shelf-pop-check {
@@ -3526,7 +3534,8 @@ body.theme-light .cat-color-dot {
 }
 
 .cat-color-dot:hover {
-  transform: scale(1.12);
+  border-color: var(--hover-rim-strong);
+  box-shadow: 0 0 0 2px var(--hover-rim);
 }
 
 .cat-color-dot.is-active {
@@ -3708,7 +3717,7 @@ body.theme-light .cat-color-dot {
 }
 
 .cat-icon-search-clear:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -3749,7 +3758,7 @@ body.theme-light .cat-color-dot {
 }
 
 .cat-icon-tab:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -3832,9 +3841,9 @@ body.theme-light .cat-color-dot {
 
 .cat-icon-tile:hover {
   color: var(--shelf-ink);
-  border-color: var(--shelf-border-strong);
-  background: var(--shelf-hover-wash);
-  transform: translateY(-1.5px);
+  border-color: var(--hover-rim);
+  background: var(--hover-wash);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .cat-icon-tile.is-selected {
@@ -3912,7 +3921,7 @@ body.theme-light .cat-icon-tile.is-selected {
 }
 
 .cat-icon-empty-btn:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
 }
 
 .cat-icon-empty-btn:focus-visible {
@@ -4006,7 +4015,7 @@ body.theme-light .cat-icon-tile.is-selected {
 }
 
 .cat-btn-ghost:hover {
-  background: var(--shelf-hover-wash);
+  background: var(--hover-wash);
   color: var(--shelf-ink);
 }
 
@@ -4040,45 +4049,16 @@ body.theme-light .cat-icon-tile.is-selected {
     border-color 160ms ease;
 }
 
-.cat-btn-primary::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    115deg,
-    transparent 20%,
-    rgba(255, 255, 255, 0.28) 48%,
-    transparent 76%
-  );
-  transform: translateX(-115%);
-  transition: transform 520ms var(--ease-spring);
-  pointer-events: none;
-}
-
 .cat-btn-primary-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: transform 180ms var(--ease-spring);
 }
 
-.cat-btn-primary:hover {
-  filter: brightness(1.06);
-  transform: translateY(-1.5px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
-    0 10px 24px -3px color-mix(in srgb, var(--cat-color, var(--accent)) 54%, transparent),
-    0 3px 8px rgba(0, 0, 0, 0.24);
-}
-
-.cat-btn-primary:hover::before {
-  transform: translateX(115%);
-}
-
-.cat-btn-primary:hover .cat-btn-primary-icon {
-  transform: scale(1.08);
+.cat-btn-primary:hover:where(:not(:disabled)) {
+  filter: brightness(0.94);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .cat-btn-primary:active {

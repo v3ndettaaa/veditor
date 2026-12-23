@@ -1,5 +1,72 @@
 import { expect } from '@playwright/test';
-import { test, prepareFile, openFile } from './editor.mjs';
+import { test, prepareFile, openFile, openSidebar } from './editor.mjs';
+
+for (const theme of ['dark', 'light']) {
+  test(`hover preserves button shapes, ink colors and disabled states in ${theme} mode`, async ({ editor: page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(theme => localStorage.setItem('veditor_app_settings', JSON.stringify({
+      theme, language: theme === 'light' ? 'fa' : 'en'
+    })), theme);
+    await page.reload();
+    await expect(page.locator('body')).toHaveClass(new RegExp(`theme-${theme}`));
+    await prepareFile(page, 1);
+    await openFile(page);
+
+    const hover = async (selector, change = 'background-color') => {
+      const button = page.locator(selector).first();
+      const read = el => {
+        const s = getComputedStyle(el);
+        return { radius: s.borderRadius, 'background-color': s.backgroundColor, image: s.backgroundImage,
+          'box-shadow': s.boxShadow, border: s.borderColor, color: s.color };
+      };
+      const before = await button.evaluate(read);
+      await button.hover();
+      if (change) await expect(button).not.toHaveCSS(change, before[change]);
+      const after = await button.evaluate(read);
+      expect(after.radius).toBe(before.radius);
+      expect(after.image).toBe('none');
+      return { before, after };
+    };
+
+    await hover('.doc-tab-add');
+    await hover('#header-saveas-btn');
+    const save = await hover('#header-save-btn:disabled', null);
+    expect(save.after).toEqual(save.before);
+
+    await openSidebar(page);
+    const close = await hover('.sidebar-close-btn');
+    expect(parseFloat(close.after.radius)).toBeGreaterThanOrEqual(15);
+    await page.locator('.sidebar-close-btn').click();
+    await page.locator('.toolbar-main-row [data-tool="pen"]').first().dblclick();
+    const swatch = await hover('.is-pinned .color-swatch:not(.active)', 'box-shadow');
+    expect(swatch.after.radius).toBe('50%');
+    expect(swatch.after['background-color']).toBe(swatch.before['background-color']);
+  });
+}
+
+test('hover motion follows the pointer without moving toolbar targets and respects reduced motion', async ({ editor: page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await prepareFile(page, 1);
+  await openFile(page);
+  const pen = page.locator('.toolbar-main-row [data-tool="pen"]').first();
+  const glyph = pen.locator(':scope > svg');
+  const hand = page.locator('.toolbar-main-row [data-tool="hand"]').first();
+  await hand.hover();
+  const bounds = await pen.boundingBox();
+  await pen.hover();
+  await expect(glyph).toHaveCSS('translate', '0px -2px');
+  expect(await pen.boundingBox()).toEqual(bounds);
+  await hand.hover();
+  await pen.hover();
+  await hand.hover();
+  await expect(glyph).toHaveCSS('translate', 'none');
+  await expect(glyph).toHaveCSS('rotate', 'none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await pen.hover();
+  await expect(glyph).toHaveCSS('translate', 'none');
+  await expect(glyph).toHaveCSS('rotate', 'none');
+  expect(await pen.evaluate(el => getComputedStyle(el, '::before').content)).toBe('none');
+});
 
 test('editor icon previews match the toolbar and persist across reloads', async ({ editor: page }) => {
   await prepareFile(page);

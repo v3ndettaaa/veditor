@@ -377,7 +377,6 @@ export class HeaderComponent {
         <div class="header-logo" id="header-logo-btn" role="button" tabindex="0" aria-label="${escapeHtml(t('appName'))}">
           <span class="header-logo-frame" aria-hidden="true">
             <span class="header-logo-ring"></span>
-            <span class="header-logo-sheen"></span>
             <img src="${APP_LOGO_DATA_URL}" alt="" class="header-logo-icon" decoding="sync">
           </span>
           <span class="header-logo-wordmark">${t('appName')}</span>

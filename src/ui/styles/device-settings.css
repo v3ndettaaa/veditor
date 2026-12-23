@@ -48,8 +48,7 @@
 .dc-panel .dc-detect:enabled:hover {
   background: var(--accent-hover);
   color: var(--accent-contrast);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 6px 16px -4px var(--accent-glow);
-  transform: translateY(-1px);
+  box-shadow: var(--hover-shadow-sm);
 }
 .dc-panel button:disabled {
   opacity: 0.5;
@@ -86,8 +85,6 @@
 .dc-panel .dc-combo:hover {
   border-color: var(--hover-rim-strong);
   background-color: var(--hover-surface-tint);
-  background-image: var(--hover-sheen);
-  box-shadow: var(--hover-specular), var(--hover-shadow-sm);
 }
 .dc-field > svg {
   position: absolute;
@@ -260,7 +257,7 @@
 }
 .dc-reset:hover {
   color: var(--text-primary);
-  background: var(--bg-surface-hover);
+  background: var(--hover-wash);
 }
 .dc-source {
   padding-bottom: 12px;
@@ -278,7 +275,6 @@
   background: var(--hover-surface-strong);
   border-color: var(--hover-rim);
   color: var(--text-primary);
-  box-shadow: var(--hover-specular);
 }
 .dc-gesture {
   display: flex;

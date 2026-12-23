@@ -97,6 +97,7 @@ body:not(.theme-light) :is(.markup-sample, .markup-item:has(+ .markup-edit-btn))
 .tl-panel.markup-edit form:not([hidden]) { gap: 14px; }
 .markup-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .tl-panel.markup-edit [data-delete] { margin-inline-end: auto; background: none; color: var(--danger, #e35b61); }
+.tl-panel.markup-edit [data-delete]:enabled:hover { background: var(--hover-danger-bg); }
 .markup-ghost {
   position: fixed;
   top: 0;

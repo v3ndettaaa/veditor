@@ -70,6 +70,8 @@
   --transition-fast: 0.16s cubic-bezier(0.22, 1, 0.36, 1);
   --transition-normal: 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   --transition-spring: 0.22s cubic-bezier(0.34, 1.32, 0.64, 1);
+  --hover-enter: 260ms cubic-bezier(0.2, 1.42, 0.42, 1);
+  --hover-return: 140ms cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Brand hue. Overridden at runtime from AppSettings.accentColor. */
   --accent: #6366f1;
@@ -108,7 +110,7 @@ body.theme-dark, :root {
   --warning: #fbbf24;
 
   /* Accent mixes - all derived from --accent so a new hue restyles the whole UI */
-  --accent-hover: color-mix(in srgb, var(--accent) 82%, white);
+  --accent-hover: color-mix(in srgb, var(--accent) 90%, black);
   --accent-subtle: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-glow: color-mix(in srgb, var(--accent) 28%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -120,18 +122,16 @@ body.theme-dark, :root {
   --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.85);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08);
 
-  /* Unified crisp luminous hover language (no harsh blue borders, no muddy gray) */
-  --hover-surface-tint: color-mix(in srgb, var(--bg-surface-elevated) 86%, color-mix(in srgb, #ffffff 78%, var(--accent) 22%));
-  --hover-surface-strong: color-mix(in srgb, var(--bg-surface-elevated) 76%, color-mix(in srgb, #ffffff 72%, var(--accent) 28%));
-  --hover-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.015) 100%);
-  --hover-rim: color-mix(in srgb, var(--accent) 18%, rgba(255, 255, 255, 0.22));
-  --hover-rim-strong: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.3));
-  --hover-specular: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-  --hover-shadow-sm: 0 5px 14px -5px color-mix(in srgb, var(--accent) 24%, rgba(0, 0, 0, 0.65)), 0 1px 3px rgba(0, 0, 0, 0.35);
-  --hover-shadow-md: 0 10px 26px -8px color-mix(in srgb, var(--accent) 28%, rgba(0, 0, 0, 0.72)), 0 2px 6px rgba(0, 0, 0, 0.38);
-  --hover-danger-bg: color-mix(in srgb, var(--bg-surface-elevated) 78%, #f87171 22%);
-  --hover-danger-rim: rgba(248, 113, 113, 0.42);
-  --hover-danger-shadow: 0 6px 18px -5px rgba(248, 113, 113, 0.34);
+  /* Wash follows the parent surface; opaque fills keep raised controls distinct. */
+  --hover-wash: rgba(235, 239, 255, 0.06);
+  --hover-highlight: rgba(226, 232, 255, 0.085);
+  --hover-surface-tint: #222228;
+  --hover-surface-strong: #292930;
+  --hover-rim: var(--border-medium);
+  --hover-rim-strong: var(--border-strong);
+  --hover-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.24);
+  --hover-danger-bg: rgba(248, 113, 113, 0.17);
+  --hover-danger-rim: rgba(248, 113, 113, 0.38);
 
   --pdf-canvas-bg: #09090b;
   --canvas-page-shadow: 0 12px 36px rgba(0, 0, 0, 0.9);
@@ -163,8 +163,7 @@ body.theme-light {
   --success: #059669;
   --warning: #d97706;
 
-  /* Light theme darkens rather than lightens on hover, and needs weaker tints */
-  --accent-hover: color-mix(in srgb, var(--accent) 85%, black);
+  --accent-hover: color-mix(in srgb, var(--accent) 90%, black);
   --accent-subtle: color-mix(in srgb, var(--accent) 10%, transparent);
   --accent-glow: color-mix(in srgb, var(--accent) 22%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 38%, transparent);
@@ -176,18 +175,15 @@ body.theme-light {
   --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.12);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
 
-  /* Unified crisp luminous hover language (no harsh blue borders, no muddy gray) */
-  --hover-surface-tint: color-mix(in srgb, #ffffff 94%, var(--accent) 6%);
-  --hover-surface-strong: color-mix(in srgb, #ffffff 89%, var(--accent) 11%);
-  --hover-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.35) 100%);
-  --hover-rim: color-mix(in srgb, var(--accent) 16%, rgba(15, 23, 42, 0.14));
-  --hover-rim-strong: color-mix(in srgb, var(--accent) 22%, rgba(15, 23, 42, 0.2));
-  --hover-specular: inset 0 1px 0 #ffffff;
-  --hover-shadow-sm: 0 5px 14px -5px color-mix(in srgb, var(--accent) 20%, rgba(15, 23, 42, 0.14)), 0 1px 3px rgba(15, 23, 42, 0.06);
-  --hover-shadow-md: 0 10px 26px -8px color-mix(in srgb, var(--accent) 24%, rgba(15, 23, 42, 0.18)), 0 2px 6px rgba(15, 23, 42, 0.08);
-  --hover-danger-bg: color-mix(in srgb, #ffffff 86%, #dc2626 14%);
-  --hover-danger-rim: rgba(220, 38, 38, 0.34);
-  --hover-danger-shadow: 0 6px 18px -5px rgba(220, 38, 38, 0.26);
+  --hover-wash: rgba(15, 23, 42, 0.06);
+  --hover-highlight: rgba(255, 255, 255, 0.55);
+  --hover-surface-tint: #edf0f5;
+  --hover-surface-strong: #e5eaf1;
+  --hover-rim: var(--border-medium);
+  --hover-rim-strong: var(--border-strong);
+  --hover-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.09);
+  --hover-danger-bg: rgba(220, 38, 38, 0.13);
+  --hover-danger-rim: rgba(220, 38, 38, 0.32);
 
   --pdf-canvas-bg: #e2e8f0;
   --canvas-page-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);

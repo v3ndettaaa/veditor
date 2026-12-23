@@ -18,35 +18,30 @@ function extractRuleBody(css: string, selector: string): string {
 }
 
 describe('Unified tactile hover tokens & stylesheet hygiene', () => {
-  it('defines neutral hover tokens for both dark and light themes in tokens.css', () => {
+  it('resolves shared motion and theme-specific hover tokens in both themes', () => {
     const tokens = readStyle('tokens.css');
+    const shared = extractRuleBody(tokens, ':root');
     const darkBlock = tokens.slice(tokens.indexOf('body.theme-dark, :root'), tokens.indexOf('body.theme-light'));
     const lightBlock = tokens.slice(tokens.indexOf('body.theme-light'));
 
-    for (const token of [
-      '--hover-surface-tint',
-      '--hover-surface-strong',
-      '--hover-sheen',
-      '--hover-rim',
-      '--hover-rim-strong',
-      '--hover-specular',
-      '--hover-shadow-sm',
-      '--hover-danger-bg',
-      '--hover-danger-rim'
-    ]) {
-      expect(darkBlock).toContain(token);
-      expect(lightBlock).toContain(token);
-      expect(darkBlock).not.toContain('rgba(255, 255, 255, 0.065)');
-      expect(lightBlock).not.toContain('rgba(15, 23, 42, 0.085)');
+    const styles = ['main', 'components', 'device-settings', 'tool-library', 'landing', 'markup-library']
+      .map(name => readStyle(`${name}.css`)).join('\n');
+    const used = new Set(styles.match(/(?<=var\()--hover-[\w-]+/g));
+    expect(used.has('--hover-wash')).toBe(true);
+    for (const token of used) {
+      if (shared.includes(`${token}:`)) continue;
+      expect(darkBlock).toContain(`${token}:`);
+      expect(lightBlock).toContain(`${token}:`);
     }
+    expect(styles).not.toMatch(/--hover-(sheen|specular)/);
   });
 
   it('removes harsh blue/accent border-color and flat opacity-only hovers across components.css', () => {
     const css = readStyle('components.css');
 
-    const selectedBtnHover = extractRuleBody(css, '.secondary-btn.is-selected:hover');
-    expect(selectedBtnHover).toContain('border-color: var(--hover-rim-strong)');
-    expect(selectedBtnHover).not.toContain('border-color: var(--accent)');
+    const selectedBtnHover = extractRuleBody(css, '.secondary-btn.is-selected:hover:not(:disabled)');
+    expect(selectedBtnHover).toContain('var(--accent)');
+    expect(selectedBtnHover).not.toContain('border-color:');
 
     const neutralHoverSelectors = [
       '.sg-search-result:hover',
@@ -71,7 +66,7 @@ describe('Unified tactile hover tokens & stylesheet hygiene', () => {
 
     const aboutDlBody = extractRuleBody(css, '.about-update-download-link:hover');
     expect(aboutDlBody).not.toContain('opacity: 0.9');
-    expect(aboutDlBody).toContain('transform');
+    expect(aboutDlBody).toContain('var(--accent-hover)');
   });
 
   it('removes blue/accent hover borders across device-settings.css and main.css', () => {
@@ -110,7 +105,7 @@ describe('Unified tactile hover tokens & stylesheet hygiene', () => {
 
     const tileHover = extractRuleBody(landingCss, '.shelf-tile:hover:not(.is-active)');
     expect(tileHover).toContain('--hover-rim');
-    expect(tileHover).toContain('--hover-specular');
+    expect(tileHover).not.toContain('gradient');
   });
 });
 

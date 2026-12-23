@@ -24,8 +24,7 @@
     background-color 170ms ease,
     border-color 170ms ease,
     color 170ms ease,
-    box-shadow 180ms ease,
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    box-shadow 180ms ease;
 }
 
 /* Tool Profile Pill — crisp two-stage capsule morph (expand first, then fade label as a single solid unit) */
@@ -53,9 +52,7 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  transition:
-    transform 210ms cubic-bezier(0.2, 0.9, 0.25, 1),
-    color 160ms ease;
+  transition: color 160ms ease;
 }
 
 .tl-profile-reveal {
@@ -105,18 +102,17 @@
 .tl-trigger.tl-profile:is(:hover, :focus-visible, [aria-expanded='true']) {
   padding: 0 10px 0 9px;
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
-  border-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 8%, transparent);
+  background: var(--hover-wash);
+  border-color: var(--hover-rim);
+  box-shadow: none;
 }
 
 .tl-trigger.tl-profile[aria-expanded='true'] {
-  background: color-mix(in srgb, var(--text-primary) 11%, transparent);
-  border-color: color-mix(in srgb, var(--text-primary) 16%, transparent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
 }
 
 .tl-trigger.tl-profile:is(:hover, :focus-visible, [aria-expanded='true']) .tl-profile-ico {
-  transform: scale(1.03);
   color: var(--text-primary);
 }
 
@@ -169,7 +165,7 @@
     0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
-body.theme-light .tl-trigger.tl-add {
+:where(body.theme-light) .tl-trigger.tl-add {
   background: color-mix(in srgb, #0f172a 5.5%, #ffffff);
   border-color: color-mix(in srgb, #0f172a 13%, transparent);
   box-shadow:
@@ -181,27 +177,21 @@ body.theme-light .tl-trigger.tl-add {
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .tl-trigger.tl-add:hover:where(:enabled):not([aria-expanded='true']) svg {
+    transform: rotate(90deg);
+  }
+}
+
 .tl-trigger.tl-add:hover {
-  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
-  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
   color: var(--text-primary);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 14%, transparent),
-    0 4px 12px -4px rgba(0, 0, 0, 0.24);
-}
-
-body.theme-light .tl-trigger.tl-add:hover {
-  background: color-mix(in srgb, #0f172a 9%, #ffffff);
-  border-color: color-mix(in srgb, #0f172a 20%, transparent);
-  box-shadow: 0 3px 10px -4px rgba(15, 23, 42, 0.14);
-}
-
-.tl-trigger.tl-add:hover svg {
-  transform: rotate(90deg) scale(1.04);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .tl-trigger.tl-add:active {
-  transform: scale(0.95);
+  background: var(--bg-surface-active);
 }
 
 .tl-trigger.tl-add[aria-expanded='true'] {
@@ -219,15 +209,14 @@ body.theme-light .tl-trigger.tl-add:hover {
   color: var(--accent-contrast, white);
 }
 
-.tl-panel form button:hover {
-  filter: brightness(1.08);
+.tl-panel form button:hover:not(:disabled, [data-delete]) {
+  background: var(--accent-hover);
 }
 
-/* Calm, neutral frosted hover across tool triggers and panel buttons (no harsh bright blue) */
-.tl-trigger:not(.tl-add, .tl-profile):hover,
-.tl-panel button:not(:disabled, :is(form button)):hover {
-  background: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
-  border-color: color-mix(in srgb, var(--text-primary) 10%, transparent);
+.tl-trigger:not(.tl-add, .tl-profile, :disabled, [aria-expanded='true']):hover,
+.tl-panel button:not(:disabled, form button, [aria-pressed='true'], [data-op='delete']):hover {
+  background: var(--hover-wash);
+  border-color: var(--hover-rim);
   color: var(--text-primary);
 }
 
@@ -301,14 +290,7 @@ body.theme-light .tl-trigger.tl-add:hover {
   overflow-wrap: anywhere;
   transition:
     background-color 160ms ease,
-    border-color 160ms ease,
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tl-groups button:not(:disabled):hover {
-  transform: translateY(-1px);
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  border-color: color-mix(in srgb, var(--text-primary) 12%, transparent);
-  color: var(--text-primary);
+    border-color 160ms ease;
 }
 .tl-groups button svg:first-child {
   color: var(--accent);
@@ -356,7 +338,10 @@ body.theme-light .tl-trigger.tl-add:hover {
 }
 .tl-panel [data-op='delete'],
 .tl-panel small {
-  color: #e1565c;
+  color: var(--danger);
+}
+.tl-panel [data-op='delete']:enabled:hover {
+  background: var(--hover-danger-bg);
 }
 .tl-panel form:not([hidden]) {
   padding: 8px 0 0;
@@ -893,7 +878,7 @@ body.theme-light .tlm-search-box {
 }
 
 .tlm-search-clear:hover {
-  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  background: var(--hover-surface-strong);
   color: var(--text-primary);
 }
 
@@ -926,19 +911,15 @@ body.theme-light .tlm-search-box {
 }
 
 .tlm-cat-tab:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: var(--hover-wash);
+  border-color: var(--hover-rim);
   color: var(--text-primary);
 }
 
 .tlm-cat-tab.is-active {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
-  border-color: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
   color: var(--text-primary);
-}
-
-body.theme-light .tlm-cat-tab.is-active {
-  background: #eef1f6;
-  border-color: rgba(15, 23, 42, 0.1);
 }
 
 .tlm-body {
@@ -997,29 +978,22 @@ body.theme-light .tlm-cat-tab.is-active {
   transition:
     background-color 160ms ease,
     border-color 160ms ease,
-    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 170ms ease;
 }
 
-body.theme-light .tlm-tool-card {
+:where(body.theme-light) .tlm-tool-card {
   background: #f9fafc;
 }
 
 .tlm-tool-card:not(:disabled):hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-surface));
-  border-color: var(--border-medium);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px -10px rgba(0, 0, 0, 0.28);
-}
-
-body.theme-light .tlm-tool-card:not(:disabled):hover {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.16);
-  box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.12);
+  background: var(--hover-surface-tint);
+  border-color: var(--hover-rim);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .tlm-tool-card:not(:disabled):active {
-  transform: translateY(0);
+  background: var(--hover-surface-strong);
+  border-color: var(--hover-rim-strong);
 }
 
 .tlm-tool-card.is-on-toolbar {
@@ -1027,7 +1001,7 @@ body.theme-light .tlm-tool-card:not(:disabled):hover {
   background: color-mix(in srgb, var(--text-primary) 4.5%, var(--bg-surface));
 }
 
-body.theme-light .tlm-tool-card.is-on-toolbar {
+:where(body.theme-light) .tlm-tool-card.is-on-toolbar {
   background: #f2f4f8;
 }
 
@@ -1047,7 +1021,7 @@ body.theme-light .tlm-tool-card.is-on-toolbar {
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   flex-shrink: 0;
-  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease;
+  transition: border-color 150ms ease;
 }
 
 body.theme-light .tlm-tool-icon {
@@ -1056,8 +1030,7 @@ body.theme-light .tlm-tool-icon {
 }
 
 .tlm-tool-card:not(:disabled):hover .tlm-tool-icon {
-  transform: scale(1.04);
-  border-color: var(--border-medium);
+  border-color: var(--hover-rim);
 }
 
 .tlm-tool-card[data-tlm-cat='review'] .tlm-tool-icon {
@@ -1098,6 +1071,10 @@ body.theme-light .tlm-tool-icon {
   text-overflow: ellipsis;
 }
 
+.tlm-tool-card:enabled:hover .tlm-tool-desc {
+  color: var(--text-secondary);
+}
+
 .tlm-tool-desc.is-active-meta {
   color: var(--text-secondary);
   font-weight: 500;
@@ -1124,8 +1101,8 @@ body.theme-light .tlm-tool-icon {
 
 .tlm-tool-card:not(:disabled):hover .tlm-card-action {
   color: var(--text-primary);
-  border-color: var(--border-medium);
-  background: color-mix(in srgb, var(--text-primary) 9%, var(--bg-surface));
+  border-color: var(--hover-rim-strong);
+  background: var(--hover-surface-strong);
 }
 
 .tlm-card-action.is-preset {

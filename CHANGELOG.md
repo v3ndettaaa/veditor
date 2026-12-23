@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [10.8.0]
+
+### English
+
+- Hover over a tool to see its icon lift, a color swatch to see a ring expand, or a pressure curve to see it traced. Both themes use softer highlights and respect reduced motion.
+
+### فارسی
+
+- با بردن نشانگر روی ابزارها، آیکون‌ها کمی بالا می‌آیند. دور نمونه‌رنگ‌ها حلقه‌ای باز می‌شود و در تنظیمات قلم، منحنی فشار پیش چشمتان رسم می‌شود. در هر دو تم، نور پس‌زمینه ملایم‌تر شده و تنظیم کاهش حرکت سیستم رعایت می‌شود.
+
 ## [10.7.0]
 
 ### English

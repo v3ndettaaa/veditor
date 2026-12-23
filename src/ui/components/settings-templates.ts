@@ -1809,6 +1809,7 @@ function renderInputTab(tools: ToolSettings): string {
                     <line x1="4" y1="18" x2="52" y2="18" class="sg-curve-gridline" />
                     <line x1="28" y1="4" x2="28" y2="32" class="sg-curve-gridline" />
                     <path d="${c.path}" class="sg-curve-line" />
+                    <path d="${c.path}" class="sg-curve-trace" pathLength="1" />
                     <circle cx="52" cy="4" r="2.2" class="sg-curve-end" />
                   </svg>
                   <span class="sg-curve-name">${c.label}</span>
