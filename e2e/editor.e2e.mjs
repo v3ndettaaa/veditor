@@ -22,6 +22,41 @@ for (const language of ['en', 'fa']) {
 }
 
 for (const [readingTint, blend] of [['normal', 'multiply'], ['oled-dark', 'screen']]) {
+  for (const straight of [false, true]) {
+    test(`Rectangle highlight matches after release on ${readingTint} paper (straight: ${straight})`, async ({ editor: page }) => {
+      await page.evaluate(({ readingTint, straight }) => {
+        localStorage.setItem('veditor_app_settings', JSON.stringify({ readingTint }));
+        localStorage.setItem('veditor_tool_settings', JSON.stringify({
+          highlighterTipShape: 'rectangle', highlighterStraightLine: straight,
+          highlighterPressureEnabled: false, highlighterWidth: 24,
+        }));
+        localStorage.setItem('veditor_toolbar_layout', JSON.stringify({
+          order: ['hand', 'highlighter'], hidden: ['lasso'], customSlots: [],
+        }));
+      }, { readingTint, straight });
+      await page.reload();
+      await prepareFile(page, 1);
+      await openFile(page);
+      await page.locator('.toolbar-main-row [data-tool="highlighter"]').first().click();
+      const sheet = page.locator('.pdf-page-container.is-page-rendered').first();
+      const box = await sheet.boundingBox();
+      const x = Math.round(box.x + box.width * 0.4);
+      const y = Math.round(Math.max(box.y + 125, 300));
+      const capture = () => page.screenshot({ clip: { x: x - 24, y: y - 36, width: 140, height: 110 } });
+      const beforeStart = () => page.screenshot({ clip: { x: x - 8, y: y - 3, width: 6, height: 6 } });
+      const blank = await capture();
+      const margin = straight && await beforeStart();
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 180, y + (straight ? 0 : 66), { steps: 12 });
+      const live = await capture();
+      expect(live.equals(blank)).toBe(false);
+      await page.mouse.up();
+      await expect(page.locator('#floating-undo-btn')).toBeEnabled();
+      expect((await capture()).equals(live)).toBe(true);
+      if (straight) expect((await beforeStart()).equals(margin)).toBe(true);
+    });
+  }
   test(`Live PDF highlights match the committed layer on ${readingTint} paper`, async ({ editor: page }) => {
     await page.evaluate(readingTint => {
       localStorage.setItem('veditor_app_settings', JSON.stringify({ readingTint }));

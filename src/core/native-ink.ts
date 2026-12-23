@@ -10,7 +10,8 @@
  */
 
 import { pdfNib } from '../annotations/calligraphy';
-import { addChiselTapToPath, addChiselSegmentToPath, prepareHighlighterPoints } from '../annotations/ink-engine';
+import { addChiselTapToPath, addChiselSegmentToPath, prepareHighlighterPoints, traceUnifiedHighlighterStroke } from '../annotations/ink-engine';
+import { calculateStrokeWidth } from '../annotations/spline';
 import { PDFArray, PDFRef, PDFDocument, PDFHexString, PDFName, PDFDict, PDFString, PDFNumber } from 'pdf-lib';
 import type { PenAnnotation, HighlighterAnnotation, StrokePoint } from './types';
 
@@ -252,6 +253,11 @@ export function computeInkFingerprint(
   mixStr(ann.type);
   mixStr(ann.color || '');
   mixStr(ann.type === 'highlighter' ? ((ann as HighlighterAnnotation).tipShape || '') : '');
+  const pressureTip = ann.type === 'highlighter' && ann.tipShape === 'rectangle' && ann.pressureEnabled !== false;
+  if (pressureTip) {
+    mixStr(ann.pressureCurve ?? 'linear');
+    mixStr(ann.pressureStrength ?? 'balanced');
+  }
   if(ann.type==='pen'&&ann.penMode==='calligraphy')mix(35);
   mix(ann.strokeWidth || 1.5);
   mix(ann.opacity ?? -1);
@@ -265,6 +271,7 @@ export function computeInkFingerprint(
   for (let i = 0; i < pts.length; i++) {
     mix(pts[i].x);
     mix(pts[i].y);
+    if (pressureTip) mix((pts[i].pressure ?? 0.5) * 10000);
   }
   return `v1_${(h >>> 0).toString(36)}_${pts.length}`;
 }
@@ -423,11 +430,10 @@ export function syncNativeInkAnnotations(
 
       // EMIT_ISO: Generate /AP /N FormXObject appearance stream
       let streamContent = `${capJoin}\n/GS gs\n${strokeWidth} w\n${r} ${g} ${b} RG\n`;
-      if (isChisel) {
-        const chiselPts = prepareHighlighterPoints(rawPoints, 'chisel');
+      if (isChisel || (ann.type === 'highlighter' && ann.tipShape === 'rectangle')) {
         const ops: string[] = [];
         let openStart: [number, number] | null = null;
-        const chiselPathAdapter = {
+        const pathAdapter = {
           moveTo(x: number, y: number) {
             const [rx, ry] = screenToPdfPoint(x, y, pageWidth, pageHeight, rotation);
             const px = boxX + rx;
@@ -447,12 +453,16 @@ export function syncNativeInkAnnotations(
           },
         } as unknown as CanvasPath;
 
-        if (chiselPts.length === 1) {
-          addChiselTapToPath(chiselPathAdapter, chiselPts[0].x, chiselPts[0].y, strokeWidth);
+        if (ann.type === 'highlighter' && ann.tipShape === 'rectangle') {
+          traceUnifiedHighlighterStroke(pathAdapter, rawPoints, strokeWidth, ann.tipShape,
+            ann.pressureCurve, ann.pressureEnabled !== false, ann.pressureStrength, calculateStrokeWidth);
+        } else if (rawPoints.length === 1) {
+          addChiselTapToPath(pathAdapter, rawPoints[0].x, rawPoints[0].y, strokeWidth);
         } else {
+          const chiselPts = prepareHighlighterPoints(rawPoints, 'chisel');
           for (let i = 0; i < chiselPts.length - 1; i++) {
             addChiselSegmentToPath(
-              chiselPathAdapter,
+              pathAdapter,
               chiselPts[i].x,
               chiselPts[i].y,
               chiselPts[i + 1].x,
@@ -589,8 +599,8 @@ export function extractNativeInkToolMap(pdfDoc: PDFDocument): Map<string, 'pen' 
   return toolMap;
 }
 
-export function extractNativeInkMetaMap(pdfDoc: PDFDocument): Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }> {
-  const metaMap = new Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }>();
+export function extractNativeInkMetaMap(pdfDoc: PDFDocument) {
+  const metaMap = new Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: HighlighterAnnotation['tipShape']; calligraphy?:boolean; opacity?: number }>();
   for (const page of pdfDoc.getPages()) {
     const annots = page.node.Annots();
     if (!annots) continue;
@@ -606,7 +616,7 @@ export function extractNativeInkMetaMap(pdfDoc: PDFDocument): Map<string, { tool
       metaMap.set(nm, {
         calligraphy:readPdfDictText(dict,'VEditorNib')==='calligraphy',
         tool: tool === 'highlighter' || tool === 'pen' ? tool : undefined,
-        tipShape: tipShape === 'chisel' || tipShape === 'round' ? tipShape : undefined,
+        tipShape: tipShape === 'chisel' || tipShape === 'round' || tipShape === 'rectangle' ? tipShape : undefined,
         opacity: typeof ca === 'number' && Number.isFinite(ca) ? ca : undefined
       });
     }

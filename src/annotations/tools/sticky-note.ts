@@ -7,6 +7,7 @@
 import {
   Point,
   StrokePoint,
+  HighlighterTip,
   BoundingBox,
   Annotation,
   ShapeAnnotation,
@@ -1085,7 +1086,7 @@ export class StickyNoteTool {
     pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
     pressureEnabled: boolean = true,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
-    tipShape: 'chisel' | 'round' = 'round',
+    tipShape: HighlighterTip = 'round',
     smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'subtle',
     blendMode: 'multiply' | 'source-over' = 'multiply'
   ): void {
@@ -1162,12 +1163,12 @@ export class StickyNoteTool {
           pressureStrength?: 'light' | 'balanced' | 'strong';
           smoothing?: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy';
           blendMode?: 'multiply' | 'source-over';
-          tipShape?: 'chisel' | 'round';
+          tipShape?: HighlighterTip;
         },
     pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
     pressureEnabled: boolean = true,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
-    tipShape: 'chisel' | 'round' = 'round',
+    tipShape: HighlighterTip = 'round',
     smoothing: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy' = 'subtle'
   ): void {
     if (typeof optionsOrIsHighlighter === 'object' && optionsOrIsHighlighter !== null) {

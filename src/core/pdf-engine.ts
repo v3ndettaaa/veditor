@@ -563,7 +563,7 @@ export class PDFEngine {
     formValues: Record<string, string | boolean>;
     importedNative: Array<{ pageIndex: number; annotation: Annotation }>;
     toolMap?: Map<string, 'pen' | 'highlighter'>;
-    metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?: boolean; opacity?: number }>;
+    metaMap?: ReturnType<typeof extractNativeInkMetaMap>;
     inkNames: ReadonlyMap<string, string>;
     inkPages: number[];
   }>();
@@ -1297,7 +1297,7 @@ export class PDFEngine {
       return [];
     }
     let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
-    let metaMap: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }> | undefined;
+    let metaMap: ReturnType<typeof extractNativeInkMetaMap> | undefined;
     const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
     if (bytesMayContainInkAnnotations(bytes)) {
       try {
@@ -1315,7 +1315,7 @@ export class PDFEngine {
   public async extractNativeInkStrokes(
     bytes: Uint8Array,
     toolMap?: Map<string, 'pen' | 'highlighter'>,
-    metaMap?: Map<string, { tool?: 'pen' | 'highlighter'; tipShape?: 'chisel' | 'round'; calligraphy?:boolean; opacity?: number }>,
+    metaMap?: ReturnType<typeof extractNativeInkMetaMap>,
     password?: string,
     reuseLoadedDoc: boolean = false,
     inkNames?: ReadonlyMap<string, string>,

@@ -430,14 +430,18 @@ export function openCustomToolConfigModal(
         ${inkPreview('highlighter')}
 
         <div class="gn-section">
-          <div class="gn-tile-grid cols-2">
+          <div class="gn-tile-grid cols-3">
             <button type="button" class="gn-icon-tile mode-toggle-btn ${(draft.highlighterTipShape || 'round') === 'round' ? 'active' : ''}" data-m-hl-tip="round">
               <span class="gn-tile-icon">${getIconSvg('tipRound', 22)}</span>
               <span class="gn-tile-label">${tr('Round Tip', 'نوک گرد')}</span>
             </button>
             <button type="button" class="gn-icon-tile mode-toggle-btn ${draft.highlighterTipShape === 'chisel' ? 'active' : ''}" data-m-hl-tip="chisel">
               <span class="gn-tile-icon">${getIconSvg('tipChisel', 22)}</span>
-              <span class="gn-tile-label">${tr('Chisel Tip', 'نوک تخت')}</span>
+              <span class="gn-tile-label">${tr('Chisel Tip', 'نوک مورب')}</span>
+            </button>
+            <button type="button" class="gn-icon-tile mode-toggle-btn ${draft.highlighterTipShape === 'rectangle' ? 'active' : ''}" data-m-hl-tip="rectangle">
+              <span class="gn-tile-icon">${getIconSvg('tipRectangle', 22)}</span>
+              <span class="gn-tile-label">${tr('Rectangle', 'مستطیلی')}</span>
             </button>
           </div>
         </div>
@@ -1453,7 +1457,8 @@ export function openCustomToolConfigModal(
     // Highlighter controls
     overlay.querySelectorAll<HTMLElement>('[data-m-hl-tip]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        draft.highlighterTipShape = btn.dataset.mHlTip === 'chisel' ? 'chisel' : 'round';
+        const tip = btn.dataset.mHlTip;
+        draft.highlighterTipShape = tip === 'chisel' || tip === 'rectangle' ? tip : 'round';
         overlay.querySelectorAll<HTMLElement>('[data-m-hl-tip]').forEach((b) => {
           b.classList.toggle('active', b === btn);
         });

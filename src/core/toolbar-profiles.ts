@@ -59,7 +59,7 @@ const choices: Record<string, string[]> = {
   drawingCursor: ['pen', 'dot', 'circle', 'crosshair'],
   highlighterCursor: ['rectangle', 'chisel', 'circle', 'crosshair', 'dot'],
   highlighterBlendMode: ['multiply', 'source-over'],
-  highlighterTipShape: ['round', 'chisel'],
+  highlighterTipShape: ['round', 'chisel', 'rectangle'],
   eraserCursor: ['circle', 'dot', 'crosshair', 'eraser'],
   eraserMode: ['stroke', 'object', 'pixel'],
   shapeStyle: ['solid', 'dotted', 'dashed'],

@@ -4,7 +4,7 @@
  * smooth pressure sensitivity, and subtle causal stroke filtering.
  */
 
-import { StrokePoint, HighlighterAnnotation, BoundingBox } from '../../core/types';
+import { StrokePoint, HighlighterAnnotation, HighlighterTip, BoundingBox } from '../../core/types';
 import { renderSmoothStroke, normalizeHighlighterColor, calculateStrokeWidth } from '../spline';
 import { OneEuroStrokeFilter, StreamingHighlighterRenderer } from '../ink-engine';
 import { computePointsBoundingBox } from '../../utils/geometry';
@@ -16,7 +16,7 @@ export class HighlighterTool {
   private _width: number = 20;
   private _blendMode: 'multiply' | 'source-over' = 'multiply';
   private _straightLine: boolean = false;
-  private _tipShape: 'chisel' | 'round' = 'round';
+  private _tipShape: HighlighterTip = 'round';
   private _opacity: number = 0.3;
   private _pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear';
   private _pressureEnabled: boolean = true;
@@ -37,7 +37,7 @@ export class HighlighterTool {
     width: number,
     blendMode: 'multiply' | 'source-over' = 'multiply',
     straightLine: boolean = false,
-    tipShape: 'chisel' | 'round' = 'round',
+    tipShape: HighlighterTip = 'round',
     opacity: number = 0.3,
     pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
     pressureEnabled: boolean = true,

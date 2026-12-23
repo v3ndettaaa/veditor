@@ -40,6 +40,7 @@ import {
   addChiselTapToPath,
   addChiselSegmentToPath,
   addChiselJoinToPath,
+  traceRectangleHighlighter,
   addTangentCapsuleToPath
 } from '../annotations/ink-engine';
 import { calculateStrokeWidth, prepareHighlighterPoints } from '../annotations/spline';
@@ -579,7 +580,7 @@ export function flattenVectorAnnotationsToPage(
         }
         const hasVariation = pEnabled && pts.length >= 2 && (maxW - minW > 0.05);
 
-        if (hl.tipShape === 'chisel' || hasVariation) {
+        if (hl.tipShape === 'chisel' || hl.tipShape === 'rectangle' || hasVariation) {
           let pathOps = '';
           const pdfPath = {
             moveTo(x: number, y: number) {
@@ -597,7 +598,9 @@ export function flattenVectorAnnotationsToPage(
             }
           } as unknown as CanvasPath;
 
-          if (hl.tipShape === 'chisel') {
+          if (hl.tipShape === 'rectangle') {
+            traceRectangleHighlighter(pdfPath, pts, widths);
+          } else if (hl.tipShape === 'chisel') {
             if (pts.every(p => p.x === pts[0].x && p.y === pts[0].y)) {
               addChiselTapToPath(pdfPath, pts[0].x, pts[0].y, widths[0]);
             } else {

@@ -991,14 +991,18 @@ export class ToolbarComponent {
 
               <!-- Tip Shape Visual Cards -->
               <div class="gn-section">
-                <div class="gn-tile-grid cols-2" role="group" aria-label="${tr('Highlighter tip shape', 'شکل نوک هایلایتر')}">
+                <div class="gn-tile-grid cols-3" role="group" aria-label="${tr('Highlighter tip shape', 'شکل نوک هایلایتر')}">
                   <button type="button" class="gn-icon-tile mode-toggle-btn hl-tip-btn ${(s.highlighterTipShape || 'round') === 'round' ? 'active' : ''}" data-hl-tip="round" title="${tr('Round Marker Tip', 'نوک گرد')}">
                     <span class="gn-tile-icon">${getIconSvg('tipRound', 22)}</span>
                     <span class="gn-tile-label">${tr('Round Tip', 'نوک گرد')}</span>
                   </button>
                   <button type="button" class="gn-icon-tile mode-toggle-btn hl-tip-btn ${s.highlighterTipShape === 'chisel' ? 'active' : ''}" data-hl-tip="chisel" title="${tr('Chisel Marker Tip', 'نوک تخت (ماژیکی)')}">
                     <span class="gn-tile-icon">${getIconSvg('tipChisel', 22)}</span>
-                    <span class="gn-tile-label">${tr('Chisel Tip', 'نوک تخت')}</span>
+                    <span class="gn-tile-label">${tr('Chisel Tip', 'نوک مورب')}</span>
+                  </button>
+                  <button type="button" class="gn-icon-tile mode-toggle-btn hl-tip-btn ${s.highlighterTipShape === 'rectangle' ? 'active' : ''}" data-hl-tip="rectangle" title="${tr('Rectangular Marker Tip', 'نوک مستطیلی')}">
+                    <span class="gn-tile-icon">${getIconSvg('tipRectangle', 22)}</span>
+                    <span class="gn-tile-label">${tr('Rectangle', 'مستطیلی')}</span>
                   </button>
                 </div>
               </div>
@@ -3050,8 +3054,8 @@ export class ToolbarComponent {
     this._container.querySelectorAll('[data-hl-tip]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        const tip = el.getAttribute('data-hl-tip') as any;
-        if (tip) {
+        const tip = el.getAttribute('data-hl-tip');
+        if (tip === 'round' || tip === 'chisel' || tip === 'rectangle') {
           store.updateToolSettings({ highlighterTipShape: tip });
           this.updateIndicators();
         }

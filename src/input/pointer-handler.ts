@@ -284,7 +284,7 @@ export class PointerHandler {
     pressureStrength?: 'light' | 'balanced' | 'strong';
     smoothing?: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy';
     blendMode?: 'multiply' | 'source-over';
-    tipShape?: 'round' | 'chisel';
+    tipShape?: StickyNoteStroke['tipShape'];
     straightLine?: boolean;
     modified?: boolean;
     originalNote: StickyNoteAnnotation;

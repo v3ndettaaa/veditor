@@ -2,6 +2,48 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { shapesTool } from '../src/annotations/tools/shapes';
 import { highlighterTool } from '../src/annotations/tools/highlighter';
 import { store } from '../src/core/store';
+import { traceRectangleHighlighter } from '../src/annotations/ink-engine';
+import { PDFDocument } from 'pdf-lib';
+import { syncNativeInkAnnotations, extractNativeInkMetaMap } from '../src/core/native-ink';
+import { flattenVectorAnnotationsToPage, getPageBoxMetrics } from '../src/core/pdf-flatten';
+
+describe('Rectangle highlighter', () => {
+  it('paints a tap even when consecutive samples coincide', () => {
+    const vertices: number[][] = [];
+    const record = (x: number, y: number) => vertices.push([x, y]);
+    const point = { x: 20, y: 30, pressure: 0.5 };
+    traceRectangleHighlighter({ moveTo: record, lineTo: record, closePath() {} }, [point, point], [20, 20]);
+    expect(vertices).toEqual([[15, 20], [25, 20], [25, 40], [15, 40]]);
+  });
+
+  it.each([[50, 0], [0, 50], [30, 40], [-30, 40]])('keeps caps perpendicular along %i,%i', (x, y) => {
+    const vertices: number[][] = [];
+    const record = (a: number, b: number) => vertices.push([a, b]);
+    traceRectangleHighlighter({ moveTo: record, lineTo: record, closePath() {} },
+      [{ x: 0, y: 0, pressure: 0 }, { x, y, pressure: 1 }], [10, 20]);
+    expect(vertices).toHaveLength(4);
+    for (const [i, [a, b]] of vertices.entries()) {
+      const end = i === 1 || i === 2;
+      expect(a * x + b * y).toBeCloseTo(end ? 2500 : 0);
+      expect(Math.hypot(a - (end ? x : 0), b - (end ? y : 0))).toBeCloseTo(end ? 10 : 5);
+    }
+  });
+
+  it('round-trips a rectangle tip and invalidates its PDF appearance on pressure changes', async () => {
+    highlighterTool.start({ x: 30, y: 50, pressure: 0.2 }, 0, '#ffff00', 20, 'multiply', true, 'rectangle');
+    highlighterTool.move({ x: 120, y: 55, pressure: 0.8 });
+    const stroke = highlighterTool.finish('ink')!;
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([300, 400]);
+    expect(syncNativeInkAnnotations(doc, { 0: [stroke] })).toBe(true);
+    const restored = await PDFDocument.load(await doc.save());
+    expect(extractNativeInkMetaMap(restored).get(stroke.id)?.tipShape).toBe('rectangle');
+    expect(syncNativeInkAnnotations(restored, { 0: [stroke] })).toBe(false);
+    stroke.points[0].pressure = 1;
+    expect(syncNativeInkAnnotations(restored, { 0: [stroke] })).toBe(true);
+    expect(flattenVectorAnnotationsToPage(doc, page, [stroke], getPageBoxMetrics(page))).toBe(true);
+  });
+});
 
 describe('Polygon Multi-Point Shape Tool', () => {
   beforeEach(() => {

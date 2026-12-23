@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [10.7.0]
+
+### English
+
+- Choose Rectangle alongside Round and Chisel in the highlighter settings. Both ends stay flat and perpendicular to the stroke, even on diagonal lines.
+- Use the rectangular tip for freehand or straight highlights. With pressure sensitivity off, the width stays the same in every direction.
+
+### فارسی
+
+- در تنظیمات هایلایتر، حالا می‌توانید در کنار نوک گرد و مورب، نوک مستطیلی را هم انتخاب کنید. ابتدا و انتهای خط حتی هنگام رسم مورب، صاف و عمود بر مسیر قلم می‌مانند.
+- نوک مستطیلی در هر دو حالت رسم آزاد و خط مستقیم کار می‌کند. با خاموش کردن حساسیت به فشار قلم، ضخامت خط در همهٔ جهت‌ها یکسان می‌ماند.
+
 ## [10.6.0]
 
 ### English

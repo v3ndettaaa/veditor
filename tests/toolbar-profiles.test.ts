@@ -14,7 +14,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe('Tool library profiles', () => {
   it('round trips all supported preset types', () => {
     const customSlots = CONFIGURABLE_CUSTOM_TOOLS.map((tool) =>
-      createCustomToolbarSlot(tool, [], store.toolSettings)
+      createCustomToolbarSlot(tool, [], { ...store.toolSettings, highlighterTipShape: 'rectangle' })
     );
     const tools = customSlots.map((s) => s.id);
     expect(importProfile(JSON.stringify({ name: 'All', tools, customSlots })).layout.customSlots).toEqual(

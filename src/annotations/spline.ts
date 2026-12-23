@@ -3,7 +3,7 @@
  * Generates organic, fluid, pressure-sensitive strokes using Centripetal Catmull-Rom splines.
  */
 
-import { StrokePoint, Point, BoundingBox } from '../core/types';
+import { StrokePoint, Point, BoundingBox, HighlighterTip } from '../core/types';
 import {
   buildAnalyticalRibbonPath2D,
   buildUnifiedPenPathPlan,
@@ -957,7 +957,7 @@ export function renderSmoothStroke(
   isHighlighter = false,
   pressureEnabled = true,
   strength: 'light' | 'balanced' | 'strong' = 'balanced',
-  tipShape: 'chisel' | 'round' = 'round',
+  tipShape: HighlighterTip = 'round',
   smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle',
   preSmoothed = false,
   darkModeOverride?: boolean,

@@ -160,6 +160,7 @@ describe('Phase 1: Independent per-tab tool state', () => {
       penColor: '#ef4444',
       penWidth: 5,
       penOpacity: 0.9,
+      highlighterTipShape: 'rectangle',
       penMode: 'calligraphy',
       pressureCurve: 'firm',
       pressureStrength: 'light',
@@ -198,6 +199,7 @@ describe('Phase 1: Independent per-tab tool state', () => {
       expect(store.toolSettings.penColor).toBe('#ef4444');
       expect(store.toolSettings.penWidth).toBe(5);
       expect(store.toolSettings.penOpacity).toBe(0.9);
+      expect(store.toolSettings.highlighterTipShape).toBe('rectangle');
       expect(store.toolSettings.penMode).toBe('calligraphy');
       expect(store.toolSettings.pressureCurve).toBe('firm');
       expect(store.toolSettings.pressureStrength).toBe('light');

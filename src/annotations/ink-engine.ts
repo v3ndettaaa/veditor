@@ -18,7 +18,7 @@
  *    drawing + canvas CSS opacity so overlapping joints never darken.
  */
 
-import { StrokePoint, BoundingBox } from '../core/types';
+import { StrokePoint, BoundingBox, HighlighterTip } from '../core/types';
 import { resolveHighlighterPaint } from './highlighter-color';
 
 /**
@@ -1275,7 +1275,7 @@ export interface UnifiedHighlighterTraceResult {
  */
 export function prepareHighlighterPoints(
   points: readonly StrokePoint[],
-  tipShape: 'chisel' | 'round' = 'round'
+  tipShape: HighlighterTip = 'round'
 ): StrokePoint[] {
   if (points.length <= 2) return [...points];
   const minStep = tipShape === 'chisel' ? 1.6 : 0.65;
@@ -1394,6 +1394,50 @@ export function traceHighlighterSpinePath(
   target.lineTo(last.x, last.y);
 }
 
+// Keep all segments and bevels wound alike so one nonzero fill covers overlaps once.
+export function traceRectangleHighlighter(
+  path: Pick<CanvasPath, 'moveTo' | 'lineTo' | 'closePath'>,
+  pts: readonly StrokePoint[],
+  widths: readonly number[]
+): void {
+  let prevX = 0, prevY = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+    const nx = -dy / length, ny = dx / length;
+    const r = widths[i - 1] / 2, s = widths[i] / 2;
+    const turn = prevX * ny - prevY * nx;
+    if (turn) {
+      path.moveTo(a.x, a.y);
+      if (turn > 0) {
+        path.lineTo(a.x - prevX * r, a.y - prevY * r);
+        path.lineTo(a.x - nx * r, a.y - ny * r);
+      } else {
+        path.lineTo(a.x + nx * r, a.y + ny * r);
+        path.lineTo(a.x + prevX * r, a.y + prevY * r);
+      }
+      path.closePath();
+    }
+    path.moveTo(a.x - nx * r, a.y - ny * r);
+    path.lineTo(b.x - nx * s, b.y - ny * s);
+    path.lineTo(b.x + nx * s, b.y + ny * s);
+    path.lineTo(a.x + nx * r, a.y + ny * r);
+    path.closePath();
+    prevX = nx;
+    prevY = ny;
+  }
+  if (pts.length && !prevX && !prevY) {
+    const { x, y } = pts[0], r = widths[0] / 2;
+    path.moveTo(x - r / 2, y - r);
+    path.lineTo(x + r / 2, y - r);
+    path.lineTo(x + r / 2, y + r);
+    path.lineTo(x - r / 2, y + r);
+    path.closePath();
+  }
+}
+
 /**
  * Shared single-pass vector path builder used by BOTH live `StreamingHighlighterRenderer`
  * and committed `renderSmoothStroke` so live drawing and committed strokes match 1:1.
@@ -1402,7 +1446,7 @@ export function traceUnifiedHighlighterStroke(
   target: CanvasPath,
   rawPoints: readonly StrokePoint[],
   baseWidth: number,
-  tipShape: 'chisel' | 'round' = 'round',
+  tipShape: HighlighterTip = 'round',
   pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
   pressureEnabled: boolean = false,
   pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',
@@ -1421,6 +1465,11 @@ export function traceUnifiedHighlighterStroke(
     if (w > maxW) maxW = w;
   }
   const hasVariation = pressureEnabled && pts.length >= 2 && (maxW - minW > 0.05);
+
+  if (tipShape === 'rectangle') {
+    traceRectangleHighlighter(target, pts, widths);
+    return { mode: 'fill', strokeWidth: widths[0] };
+  }
 
   if (tipShape === 'chisel') {
     if (pts.length === 1) {
@@ -1475,7 +1524,7 @@ export class StreamingHighlighterRenderer {
   private _lastScale = 0;
   private _lastOffsetX = 0;
   private _lastOffsetY = 0;
-  private _lastTipShape: 'chisel' | 'round' = 'round';
+  private _lastTipShape: HighlighterTip = 'round';
   private _lastPressureSig = '';
   private _appliedOpacityCanvas: HTMLCanvasElement | null = null;
   private _dirtyMinX = Infinity;
@@ -1543,7 +1592,7 @@ export class StreamingHighlighterRenderer {
     offsetPxX: number,
     offsetPxY: number,
     clipCallback?: ((ctx: CanvasRenderingContext2D) => void) | null,
-    tipShape: 'chisel' | 'round' = 'round',
+    tipShape: HighlighterTip = 'round',
     pressureCurve: 'linear' | 'soft' | 'firm' | 'exponential' = 'linear',
     pressureEnabled: boolean = false,
     pressureStrength: 'light' | 'balanced' | 'strong' = 'balanced',

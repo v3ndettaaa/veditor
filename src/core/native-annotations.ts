@@ -141,7 +141,7 @@ function validModel(value: unknown): value is NativeAnnotation {
       Array.isArray(value.quadPoints) && value.quadPoints.length > 0 && value.quadPoints.length <= 12500 &&
       value.quadPoints.every(q => Array.isArray(q) && q.length === 4 && q.every(p => point(p) && unit(p.x) && unit(p.y)) && quadArea(q) > 1e-12) &&
       (value.straightLine === undefined || typeof value.straightLine === 'boolean') &&
-      (value.tipShape === undefined || ['chisel', 'round'].includes(value.tipShape as string));
+      (value.tipShape === undefined || ['chisel', 'round', 'rectangle'].includes(value.tipShape as string));
   }
   if (value.type === 'stamp') {
     return positive(b.width) && positive(b.height) &&

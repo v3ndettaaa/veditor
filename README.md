@@ -55,7 +55,7 @@ sudo apt install ./veditor-electron-*-linux-*.deb
 
 ### Write and highlight
 
-Adjust the pressure curve to your pen, then map the buttons your tablet reports in **Settings → Devices**. Hold the pen at the end of a rough shape to straighten it. Switch to a chisel or round highlighter for passages you want to revisit.
+Adjust the pressure curve to your pen, then map the buttons your tablet reports in **Settings → Devices**. Hold the pen at the end of a rough shape to straighten it. Choose a round, chisel, or rectangular highlighter tip. The rectangular tip keeps both ends flat and perpendicular to the stroke.
 
 | Pen and pressure controls | Highlighter and swatches |
 | :---: | :---: |

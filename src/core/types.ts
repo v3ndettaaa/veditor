@@ -157,6 +157,8 @@ export interface PenAnnotation extends BaseAnnotation {
   preSmoothed?: boolean;
 }
 
+export type HighlighterTip = 'chisel' | 'round' | 'rectangle';
+
 export interface HighlighterAnnotation extends BaseAnnotation {
   type: 'highlighter';
   points: StrokePoint[];
@@ -165,7 +167,7 @@ export interface HighlighterAnnotation extends BaseAnnotation {
   blendMode: 'multiply' | 'source-over';
   straightLine?: boolean;
   quadPoints?: Point[][];
-  tipShape?: 'chisel' | 'round';
+  tipShape?: HighlighterTip;
   pressureEnabled?: boolean;
   pressureCurve?: 'linear' | 'soft' | 'firm' | 'exponential';
   pressureStrength?: 'light' | 'balanced' | 'strong';
@@ -247,7 +249,7 @@ export interface StickyNoteStroke {
   strokeSmoothing?: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy';
   smoothing?: 'none' | 'subtle' | 'medium' | 'high' | 'light' | 'heavy';
   blendMode?: 'multiply' | 'source-over';
-  tipShape?: 'chisel' | 'round';
+  tipShape?: HighlighterTip;
   straightLine?: boolean;
   /** Creation timestamp so strokes and embedded items render in chronological order. */
   createdAt?: number;
@@ -735,7 +737,7 @@ export interface ToolSettings {
   highlighterWidth: number;
   highlighterBlendMode: 'multiply' | 'source-over';
   highlighterStraightLine: boolean;
-  highlighterTipShape: 'chisel' | 'round';
+  highlighterTipShape: HighlighterTip;
   highlighterOpacity: number;
   highlighterCursor: 'rectangle' | 'chisel' | 'circle' | 'crosshair' | 'dot';
   eraserMode: EraserMode;

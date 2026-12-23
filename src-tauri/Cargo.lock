@@ -3691,7 +3691,7 @@ dependencies = [
 
 [[package]]
 name = "veditor"
-version = "10.6.0"
+version = "10.7.0"
 dependencies = [
  "libc",
  "serde",
