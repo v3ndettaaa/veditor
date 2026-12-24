@@ -1414,13 +1414,13 @@ function renderToolbarTab(
                   <div class="sg-profile-form-btns">
                     <button
                       type="submit"
-                      class="${comp.profileAction === 'delete' ? 'sg-danger-btn' : 'sg-primary-btn'} sg-profile-submit-btn"
+                      class="${comp.profileAction === 'delete' ? 'sg-danger-btn' : 'sg-primary-btn'}"
                     >${
                       comp.profileAction === 'delete'
                         ? tr('Confirm Delete', 'تأیید حذف')
                         : tr('Save', 'ذخیره')
                     }</button>
-                    <button type="button" class="sg-inline-btn" data-profile-cancel>
+                    <button type="button" class="sg-secondary-btn" data-profile-cancel>
                       ${tr('Cancel', 'انصراف')}
                     </button>
                   </div>

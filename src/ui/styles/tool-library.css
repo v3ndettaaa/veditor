@@ -221,8 +221,8 @@
 }
 
 .tl-panel button[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: var(--selected-surface);
+  border: 1px solid var(--selected-border);
   color: var(--text-primary);
 }
 
@@ -816,16 +816,6 @@ body:has(dialog.tl-panel[open], .toolbar-main-row.tl-sorting) .floating-toolbar 
   border: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-app) 45%, var(--bg-surface));
   transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
-}
-
-body.theme-light .tlm-search-box {
-  background: #f5f7fb;
-}
-
-.tlm-search-box:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-medium));
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .tlm-search-icon {

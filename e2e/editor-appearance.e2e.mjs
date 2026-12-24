@@ -44,7 +44,7 @@ for (const theme of ['dark', 'light']) {
   });
 }
 
-test('hover motion follows the pointer without moving toolbar targets and respects reduced motion', async ({ editor: page }) => {
+test('hover animates only the tool surface and respects reduced motion', async ({ editor: page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await prepareFile(page, 1);
   await openFile(page);
@@ -54,7 +54,9 @@ test('hover motion follows the pointer without moving toolbar targets and respec
   await hand.hover();
   const bounds = await pen.boundingBox();
   await pen.hover();
-  await expect(glyph).toHaveCSS('translate', '0px -2px');
+  await expect.poll(() => pen.evaluate(el => getComputedStyle(el, '::before').opacity)).toBe('1');
+  await expect(glyph).toHaveCSS('translate', 'none');
+  await expect(glyph).toHaveCSS('rotate', 'none');
   expect(await pen.boundingBox()).toEqual(bounds);
   await hand.hover();
   await pen.hover();
@@ -66,6 +68,85 @@ test('hover motion follows the pointer without moving toolbar targets and respec
   await expect(glyph).toHaveCSS('translate', 'none');
   await expect(glyph).toHaveCSS('rotate', 'none');
   expect(await pen.evaluate(el => getComputedStyle(el, '::before').content)).toBe('none');
+});
+
+for (const language of ['en', 'fa']) {
+  test(`sidebar tabs, multi-select alignment and bookmark contrast in ${language}`, async ({ editor: page }) => {
+    await page.evaluate(language => localStorage.setItem('veditor_app_settings', JSON.stringify({
+      language, theme: language === 'en' ? 'dark' : 'light', uiDensity: 'compact', accentColor: '#db5445',
+    })), language);
+    await page.reload();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await prepareFile(page, 2);
+    await openFile(page);
+    await openSidebar(page);
+    const toggle = page.locator('#sidebar-select-toggle');
+    await toggle.hover();
+    await expect(toggle).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const offset = await toggle.evaluate(el => {
+      const button = el.getBoundingClientRect();
+      const icon = el.querySelector('svg').getBoundingClientRect();
+      return [icon.x - button.x + (icon.width - button.width) / 2, icon.y - button.y + (icon.height - button.height) / 2];
+    });
+    expect(offset).toEqual([0, 0]);
+    const bookmark = page.locator('.thumbnail-bookmark-btn').first();
+    await expect(bookmark).toHaveCSS('opacity', '1');
+    await expect(bookmark).toHaveCSS('background-color', /^rgb\(/);
+    await bookmark.click();
+    await expect(bookmark).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('#sidebar-tab-thumbnails').press(language === 'en' ? 'ArrowRight' : 'ArrowLeft');
+    await expect(page.locator('#sidebar-tab-outline')).toBeFocused();
+    await expect(page.locator('.bookmark-item')).toHaveCount(1);
+    await expect(page.locator('#sidebar-tab-content')).toHaveCSS('animation-name', 'sidebarReveal');
+    await expect(page.locator('#app-sidebar')).toHaveCSS('--tab-delta', language === 'fa' ? '-1' : '1');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.locator('#sidebar-tab-annotations').hover();
+    for (const id of ['outline', 'annotations']) {
+      const tab = page.locator(`#sidebar-tab-${id}`);
+      const shape = await tab.evaluate(el => {
+        const surface = getComputedStyle(el, '::before');
+        return [parseFloat(surface.width), parseFloat(surface.height), el.clientWidth];
+      });
+      expect(shape[0]).toBe(shape[1]);
+      expect(shape[0]).toBeLessThan(shape[2]);
+    }
+    const title = page.locator('#custom-bookmark-input');
+    const restingBorder = await title.evaluate(el => getComputedStyle(el).borderColor);
+    await title.click();
+    await expect(title).toHaveCSS('outline-style', 'none');
+    await expect(title).not.toHaveCSS('border-color', restingBorder);
+    await title.press('Tab');
+    await expect(page.locator('#add-page-bookmark-btn')).toBeFocused();
+    for (const tab of ['annotations', 'search', 'history']) {
+      await page.locator(`#sidebar-tab-${tab}`).click();
+      await expect(page.locator(`#sidebar-tab-${tab}`)).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('#sidebar-tab-content')).toHaveCSS('animation-name', 'none');
+    }
+    await toggle.click();
+    await expect(page.locator('.thumbnail-list')).toHaveClass(/is-selection-mode/);
+  });
+}
+
+test('zoom trigger keeps just the chevron and percentage, and profile actions have equal size', async ({ editor: page }) => {
+  await prepareFile(page, 1);
+  await openFile(page);
+  const trigger = page.locator('#view-expand-btn');
+  await expect(trigger.locator('svg')).toHaveCount(1);
+  await expect(trigger.locator('.view-expand-chevron svg')).toBeVisible();
+  await expect(trigger).toHaveText(/^\s*\d+%\s*$/);
+  await trigger.click();
+  await expect(page.locator('#view-zoom-input')).toBeVisible();
+  await trigger.click();
+  await page.locator('#header-settings-btn').click();
+  await page.locator('.settings-tab-btn[data-tab="toolbar"]').click();
+  await page.locator('[data-profile-op="rename"]').click();
+  await expect(page.locator('#sg-profile-name-input')).toBeFocused();
+  const actions = page.locator('#sg-profile-form button');
+  await expect(actions).toHaveCount(2);
+  const [save, cancel] = await actions.evaluateAll(buttons => buttons.map(b => [b.offsetWidth, b.offsetHeight]));
+  expect(save).toEqual(cancel);
+  await page.locator('[data-profile-cancel]').click();
+  await expect(page.locator('#sg-profile-form')).toHaveCount(0);
 });
 
 test('editor icon previews match the toolbar and persist across reloads', async ({ editor: page }) => {

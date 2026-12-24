@@ -89,8 +89,8 @@ export function openInlineEditor(options: InlineEditorOptions): void {
     resize: options.fixedSize ? 'none' : 'both',
     overflow: options.fixedSize ? 'auto' : 'hidden',
     boxSizing: 'border-box',
-    border: options.seamlessCard ? '1.5px dashed rgba(59, 47, 30, 0.35)' : '2px solid var(--accent, #6366f1)',
-    borderRadius: options.seamlessCard ? '8px' : '6px',
+    border: options.seamlessCard ? '1.5px dashed rgba(59, 47, 30, 0.35)' : '2px solid var(--field-focus)',
+    borderRadius: '8px',
     padding: `${pad}px`,
     background: editorBg,
     color: textColor,
@@ -100,7 +100,7 @@ export function openInlineEditor(options: InlineEditorOptions): void {
     outline: 'none',
     boxShadow: options.seamlessCard
       ? 'none'
-      : '0 10px 28px rgba(0, 0, 0, 0.28), 0 0 0 3px rgba(99, 102, 241, 0.22)'
+      : '0 4px 14px rgba(0, 0, 0, 0.16)'
   });
 
   let done = false;

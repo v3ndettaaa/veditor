@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [10.8.1]
+
+### English
+
+- Text and number fields have a softer focus indicator. Sidebar icons have separate square highlights, the zoom pill shows just the arrow and percentage, and Save and Cancel match in size when renaming a toolbar profile.
+- Active documents and tools now use a neutral surface with a small accent marker. Tool icons stay in place on hover.
+- Switch between the five sidebar tabs with a sliding indicator or the arrow keys. Page bookmarks are opaque, and the search, annotation, bookmark and history panels have clearer layouts.
+
+### فارسی
+
+- نشانگر فوکوس فیلدهای متن و عدد ملایم‌تر شد. هاور آیکون‌های تب‌های نوار کناری مربعی و از هم جداست. کنار درصد بزرگ‌نمایی فقط فلش دیده می‌شود و دکمه‌های ذخیره و انصراف هنگام تغییر نام پروفایل نوار ابزار هم‌اندازه‌اند.
+- تب سند و ابزار فعال با زمینه‌ای خنثی و نشانه‌ای کوچک مشخص می‌شوند. آیکون ابزارها هنگام هاور ثابت می‌مانند.
+- بین پنج تب نوار کناری با نشانگر متحرک یا کلیدهای جهت‌دار جابه‌جا شوید. دکمهٔ نشانک روی صفحات مات شده و چیدمان جستجو، حاشیه‌نویسی‌ها، نشانک‌ها و تاریخچه تغییر کرده است.
+
 ## [10.8.0]
 
 ### English

@@ -80,13 +80,6 @@ const ICON_INVERT_DROP = `
   </svg>
 `;
 
-const ICON_PILL_PAGE = `
-  <svg width="12" height="13" viewBox="0 0 16 18" fill="none" aria-hidden="true">
-    <path d="M2.5 1.5h11A1.5 1.5 0 0 1 15 3v9.2a1.3 1.3 0 0 1-.38.92l-3 3a1.3 1.3 0 0 1-.92.38H2.5A1.5 1.5 0 0 1 1 15V3a1.5 1.5 0 0 1 1.5-1.5Z" fill="currentColor"/>
-    <path d="M10.5 16.5v-3.2a.6.6 0 0 1 .6-.6h3.4" stroke="var(--bg-surface)" stroke-width="1.5" stroke-linecap="round"/>
-  </svg>
-`;
-
 const ICON_SWITCH_CHECK = `
   <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <polyline points="2.5 6.2 5 8.7 9.6 3.5"/>
@@ -416,7 +409,6 @@ export class ViewControlsComponent {
         <span class="view-expand-chevron" aria-hidden="true">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
         </span>
-        <span class="view-expand-icon" aria-hidden="true">${ICON_PILL_PAGE}</span>
         <span id="view-expand-label" class="view-expand-label tabular-nums">${zoomPct}%</span>
       </button>
     `;

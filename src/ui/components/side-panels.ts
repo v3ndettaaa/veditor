@@ -11,7 +11,7 @@ import { viewportManager } from '../../core/viewport';
 import { pdfEngine } from '../../core/pdf-engine';
 import { pageActions } from '../../core/page-actions';
 import { onPageStructureChanged } from '../../core/page-ops';
-import { Annotation, DocumentSession, PDFBookmarkItem } from '../../core/types';
+import { Annotation, DocumentSession, PDFBookmarkItem, SidebarTab } from '../../core/types';
 import { getIconSvg } from '../../utils/icons';
 import { escapeHtml } from '../../utils/html';
 import { t, tr } from '../i18n';
@@ -268,13 +268,21 @@ export class SidePanelsComponent {
     }
 
     const lang = store.appSettings.language;
-    const tabTitleMap: Record<string, string> = {
+    const tabTitleMap: Record<SidebarTab, string> = {
       thumbnails: t('sidebar.thumbnails'),
       outline: t('sidebar.outline'),
       annotations: lang === 'fa' ? 'حاشیه‌نویسی‌ها و هایلایت‌ها' : 'Annotations & Highlights',
       search: t('sidebar.search'),
       history: t('sidebar.history')
     };
+    const tabIcons = { thumbnails: 'gridView', outline: 'bookmark', annotations: 'annotations', search: 'search', history: 'history' } as const;
+    const tabs = Object.keys(tabTitleMap) as SidebarTab[];
+    const previousIndex = tabs.findIndex(tab => tab === this._lastRenderedTab);
+    const direction = lang === 'fa' ? -1 : 1;
+    const delta = previousIndex < 0 || wasCollapsed ? 0 : direction * (tabs.indexOf(activeTab) - previousIndex);
+    this._container.classList.toggle('sidebar-tab-enter', delta !== 0);
+    this._container.style.setProperty('--tab-delta', String(delta));
+    this._lastRenderedTab = activeTab;
     const activeTabTitle = tabTitleMap[activeTab] || t('sidebar.thumbnails');
     let activeTabBadge = '';
     if (activeTab === 'thumbnails') {
@@ -303,24 +311,16 @@ export class SidePanelsComponent {
                 aria-pressed="${this._selectionMode ? 'true' : 'false'}"
                 title="${escapeHtml(selectModeLabel)}"
                 aria-label="${escapeHtml(selectModeLabel)}">
-          ${getIconSvg('checkCircle', 16, 1.8)}
+          ${getIconSvg('checkCircle', 18, 1.8)}
         </button>
-        <div class="sidebar-tabs-nav" role="tablist">
-          <button class="sidebar-tab-btn ${activeTab === 'thumbnails' ? 'active' : ''}" data-tab="thumbnails" role="tab" aria-selected="${activeTab === 'thumbnails'}" title="${escapeHtml(t('sidebar.thumbnails'))}" aria-label="${escapeHtml(t('sidebar.thumbnails'))}">
-            <span class="sidebar-tab-icon">${getIconSvg('gridView', 15)}</span>
-          </button>
-          <button class="sidebar-tab-btn ${activeTab === 'outline' ? 'active' : ''}" data-tab="outline" role="tab" aria-selected="${activeTab === 'outline'}" title="${escapeHtml(t('sidebar.outline'))}" aria-label="${escapeHtml(t('sidebar.outline'))}">
-            <span class="sidebar-tab-icon">${getIconSvg('bookmark', 15)}</span>
-          </button>
-          <button class="sidebar-tab-btn ${activeTab === 'annotations' ? 'active' : ''}" data-tab="annotations" role="tab" aria-selected="${activeTab === 'annotations'}" title="${lang === 'fa' ? 'حاشیه‌نویسی‌ها و هایلایت‌ها' : 'Annotations & Highlights'}" aria-label="${lang === 'fa' ? 'حاشیه‌نویسی‌ها و هایلایت‌ها' : 'Annotations & Highlights'}">
-            <span class="sidebar-tab-icon">${getIconSvg('annotations', 15)}</span>
-          </button>
-          <button class="sidebar-tab-btn ${activeTab === 'search' ? 'active' : ''}" data-tab="search" role="tab" aria-selected="${activeTab === 'search'}" title="${escapeHtml(t('sidebar.search'))}" aria-label="${escapeHtml(t('sidebar.search'))}">
-            <span class="sidebar-tab-icon">${getIconSvg('search', 15)}</span>
-          </button>
-          <button class="sidebar-tab-btn ${activeTab === 'history' ? 'active' : ''}" data-tab="history" role="tab" aria-selected="${activeTab === 'history'}" title="${escapeHtml(t('sidebar.history'))}" aria-label="${escapeHtml(t('sidebar.history'))}">
-            <span class="sidebar-tab-icon">${getIconSvg('history', 15)}</span>
-          </button>
+        <div class="sidebar-tabs-nav" role="tablist" aria-label="${tr('Document sidebar', 'نوار کناری سند')}">
+          ${tabs.map(tab => `
+            <button type="button" id="sidebar-tab-${tab}" class="sidebar-tab-btn ${activeTab === tab ? 'active' : ''}"
+                    data-tab="${tab}" role="tab" aria-selected="${activeTab === tab}" aria-controls="sidebar-tab-content"
+                    tabindex="${activeTab === tab ? 0 : -1}" title="${escapeHtml(tabTitleMap[tab])}" aria-label="${escapeHtml(tabTitleMap[tab])}">
+              <span class="sidebar-tab-icon">${getIconSvg(tabIcons[tab], 17)}</span>
+            </button>
+          `).join('')}
         </div>
         <button type="button" class="sidebar-close-btn" id="sidebar-close-btn" title="${lang === 'fa' ? 'بستن نوار کناری' : 'Close Sidebar'}" aria-label="${lang === 'fa' ? 'بستن نوار کناری' : 'Close Sidebar'}">
           ${getIconSvg('close', 14)}
@@ -331,13 +331,14 @@ export class SidePanelsComponent {
         ${activeTabBadge}
       </div>
 
-      <div class="sidebar-content" id="sidebar-tab-content"></div>
+      <div class="sidebar-content" id="sidebar-tab-content" role="tabpanel" aria-labelledby="sidebar-tab-${activeTab}"></div>
     `;
 
     this._container.querySelector('#sidebar-select-toggle')?.addEventListener('click', () => {
       this._selectionMode = !this._selectionMode;
       if (this._selectionMode && store.activeSidebarTab !== 'thumbnails') {
         store.setSidebarTab('thumbnails');
+        return;
       }
       if (!this._selectionMode && doc) {
         store.setSelectedPageIndices([]);
@@ -347,10 +348,16 @@ export class SidePanelsComponent {
     });
 
     // Tab switcher events
-    this._container.querySelectorAll('[data-tab]').forEach(el => {
-      el.addEventListener('click', () => {
-        const tab = el.getAttribute('data-tab') as any;
-        if (tab) store.setSidebarTab(tab);
+    this._container.querySelectorAll<HTMLButtonElement>('.sidebar-tab-btn').forEach((el, index) => {
+      el.addEventListener('click', () => store.setSidebarTab(tabs[index]));
+      el.addEventListener('keydown', event => {
+        const step = event.key === 'ArrowRight' ? direction : event.key === 'ArrowLeft' ? -direction : 0;
+        if (!step && event.key !== 'Home' && event.key !== 'End') return;
+        event.preventDefault();
+        event.stopPropagation();
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + step + tabs.length) % tabs.length;
+        store.setSidebarTab(tabs[next]);
+        this._container.querySelector<HTMLButtonElement>(`#sidebar-tab-${tabs[next]}`)?.focus({ preventScroll: true });
       });
     });
 
@@ -377,17 +384,9 @@ export class SidePanelsComponent {
 
     const addBtnLabel = this._container.querySelector<HTMLElement>('#add-page-bookmark-btn span');
     if (addBtnLabel) {
-      const nextText = lang === 'fa' ? `افزودن ص ${curPage}` : `+ Page ${curPage}`;
+      const nextText = lang === 'fa' ? `صفحهٔ ${curPage}` : `Page ${curPage}`;
       if (addBtnLabel.textContent !== nextText) {
         addBtnLabel.textContent = nextText;
-      }
-    }
-
-    const titleInput = this._container.querySelector<HTMLInputElement>('#custom-bookmark-input');
-    if (titleInput) {
-      const nextPlaceholder = lang === 'fa' ? `عنوان نشانک (صفحه ${curPage})…` : `Bookmark title (Page ${curPage})…`;
-      if (titleInput.placeholder !== nextPlaceholder) {
-        titleInput.placeholder = nextPlaceholder;
       }
     }
 
@@ -613,6 +612,11 @@ export class SidePanelsComponent {
   private localizeHistoryDescription(desc: string, lang: 'en' | 'fa'): string {
     if (lang !== 'fa') return desc;
     return desc
+      .replace(/^Delete (\d+) annotation\(s\) on page (\d+)$/, 'حذف $1 مورد از صفحهٔ $2')
+      .replace(/^Transform (\d+) annotation\(s\) on page (\d+)$/, 'تغییر $1 مورد در صفحهٔ $2')
+      .replace(/^Paste (\d+) annotation\(s\) on page (\d+)$/, 'چسباندن $1 مورد در صفحهٔ $2')
+      .replace(/^Reorder (\d+) annotation\(s\) on page (\d+)$/, 'تغییر ترتیب $1 مورد در صفحهٔ $2')
+      .replace(/ to page (\d+)$/, ' به صفحهٔ $1')
       .replace(/^Add\s+(.+)$/i, 'افزودن $1')
       .replace(/^Modify\s+(.+)$/i, 'ویرایش $1')
       .replace(/^Delete\s+(\d+)\s+annotations?$/i, 'حذف $1 مورد')
@@ -635,12 +639,6 @@ export class SidePanelsComponent {
   private renderTabContent(el: HTMLElement, tab: string) {
     const doc = store.activeDocument;
     const lang = store.appSettings.language;
-    if (this._lastRenderedTab !== tab) {
-      el.classList.remove('sidebar-tab-enter');
-      void el.offsetWidth;
-      el.classList.add('sidebar-tab-enter');
-      this._lastRenderedTab = tab;
-    }
 
     if (!doc) {
       el.innerHTML = `<div class="empty-note">${lang === 'fa' ? 'هیچ سندی باز نیست' : 'No document active'}</div>`;
@@ -768,17 +766,23 @@ export class SidePanelsComponent {
         <div class="panel-stack">
           <div class="bookmark-add-stack">
             <div class="bookmark-add-box">
-              <input type="text" id="custom-bookmark-input" class="field bookmark-add-input" dir="auto"
-                     placeholder="${lang === 'fa' ? `عنوان نشانک (صفحه ${curPage})…` : `Bookmark title (Page ${curPage})…`}"
-                     aria-label="${lang === 'fa' ? 'عنوان نشانک' : 'Bookmark title'}">
-              <button type="button" class="primary-btn is-sm bookmark-add-btn" id="add-page-bookmark-btn" title="${lang === 'fa' ? 'نشانه‌گذاری صفحه فعلی' : 'Bookmark current page'}">
+              <label class="bookmark-field">
+                ${getIconSvg('text', 15)}
+                <input type="text" id="custom-bookmark-input" class="field bookmark-add-input" dir="auto"
+                       placeholder="${lang === 'fa' ? 'عنوان نشانک…' : 'Bookmark title…'}"
+                       aria-label="${lang === 'fa' ? 'عنوان نشانک' : 'Bookmark title'}">
+              </label>
+              <button type="button" class="bookmark-add-btn" id="add-page-bookmark-btn" title="${lang === 'fa' ? 'نشانه‌گذاری صفحه فعلی' : 'Bookmark current page'}">
                 ${getIconSvg('bookmarkPlus', 14)}
-                <span>${lang === 'fa' ? `افزودن ص ${curPage}` : `+ Page ${curPage}`}</span>
+                <span>${lang === 'fa' ? `صفحهٔ ${curPage}` : `Page ${curPage}`}</span>
               </button>
             </div>
-            <input type="text" id="custom-bookmark-note-input" class="field bookmark-note-input" dir="auto"
-                   placeholder="${lang === 'fa' ? 'یادداشت کوتاه برای این نشانک (اختیاری)…' : 'Add a note for this bookmark (optional)…'}"
-                   aria-label="${lang === 'fa' ? 'یادداشت نشانک' : 'Bookmark note'}">
+            <label class="bookmark-field">
+              ${getIconSvg('stickyNote', 15)}
+              <input type="text" id="custom-bookmark-note-input" class="field bookmark-note-input" dir="auto"
+                     placeholder="${lang === 'fa' ? 'یادداشت کوتاه (اختیاری)…' : 'Note (optional)…'}"
+                     aria-label="${lang === 'fa' ? 'یادداشت نشانک' : 'Bookmark note'}">
+            </label>
           </div>
 
           ${userBookmarks.length > 0 ? `
@@ -791,7 +795,7 @@ export class SidePanelsComponent {
                 <div class="bookmark-card-wrapper" data-bookmark-wrapper="${escapeHtml(ub.id)}">
                   <div class="list-card is-interactive bookmark-item ${ub.pageIndex === store.activePageIndex ? 'is-current' : ''}"
                        data-bookmark-page="${ub.pageIndex}">
-                    <span class="list-card-icon" style="color:var(--accent);">${getIconSvg('bookmark', 13)}</span>
+                    <span class="list-card-icon">${getIconSvg('bookmarkFilled', 13)}</span>
                     <div class="bookmark-item-body">
                       <span class="list-card-title bookmark-item-title" dir="auto">${escapeHtml(ub.title)}</span>
                       ${ub.note ? `<div class="bookmark-note-preview" dir="auto">${escapeHtml(ub.note)}</div>` : ''}
@@ -933,7 +937,7 @@ export class SidePanelsComponent {
             <span class="sidebar-search-icon">${getIconSvg('search', 14)}</span>
             <input type="search" id="pdf-search-input" class="sidebar-search-input" dir="auto"
                    value="${escapeHtml(store.searchQuery)}"
-                   placeholder="${lang === 'fa' ? 'جستجوی متن در سند…' : 'Search text in document…'}"
+                   placeholder="${lang === 'fa' ? 'جستجو در سند…' : 'Search document…'}"
                    aria-label="${lang === 'fa' ? 'جستجوی متن در سند' : 'Search text in document'}">
             <span id="search-status-bar" class="sidebar-search-count"></span>
             <div class="sidebar-search-actions">
@@ -1071,7 +1075,7 @@ export class SidePanelsComponent {
             </button>
             <button type="button" class="annot-util-btn" id="sidebar-export-annots-md">
               ${getIconSvg('fileDown', 12)}
-              <span>${lang === 'fa' ? 'خروجی .md' : 'Export .md'}</span>
+              <span>${lang === 'fa' ? 'خروجی <bdi dir="ltr">.md</bdi>' : 'Export .md'}</span>
             </button>
           </div>
 
@@ -1094,7 +1098,7 @@ export class SidePanelsComponent {
                        data-annot-jump-page="${ann.pageIndex}"
                        data-annot-jump-id="${escapeHtml(ann.id)}">
                     <span class="annot-card-swatch" style="background:${escapeHtml(info.color)};"></span>
-                    <span class="annot-card-icon" style="color:${escapeHtml(info.color)};">${getIconSvg(info.icon as any, 13)}</span>
+                    <span class="annot-card-icon">${getIconSvg(info.icon as any, 15)}</span>
                     <div class="annot-card-body">
                       <span class="annot-card-title" dir="auto">${escapeHtml(info.title)}</span>
                       <div class="annot-card-sub tabular-nums" dir="auto">${escapeHtml(info.subtitle)}</div>
@@ -2098,16 +2102,16 @@ export class SidePanelsComponent {
     }
 
     resultsList.innerHTML = matches.map((m, idx) => `
-      <div class="list-card is-interactive search-result-card ${idx === activeIdx ? 'is-current' : ''}"
+      <button type="button" class="list-card is-interactive search-result-card ${idx === activeIdx ? 'is-current' : ''}"
            data-match-index="${idx}" data-page="${m.pageIndex}">
-        <div class="search-result-header">
+        <span class="search-result-header">
           <span class="search-result-page">${lang === 'fa' ? `صفحه ${m.pageIndex + 1}` : `Page ${m.pageIndex + 1}`}</span>
           <span class="search-result-index">#${idx + 1}</span>
-        </div>
+        </span>
         <span class="search-result-snippet" dir="auto">
           ${escapeHtml(m.snippetPre)}<mark class="search-result-mark">${escapeHtml(m.snippetMatch)}</mark>${escapeHtml(m.snippetPost)}
         </span>
-      </div>
+      </button>
     `).join('');
 
     resultsList.querySelectorAll<HTMLElement>('.search-result-card').forEach((card) => {

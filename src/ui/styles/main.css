@@ -170,9 +170,9 @@ body.has-custom-titlebar .header-logo {
 
 .header-btn.is-active,
 #header-fullscreen-btn[aria-pressed='true'] {
-  background: var(--accent-subtle);
-  border-color: var(--accent-border);
-  color: var(--accent);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+  color: var(--text-primary);
 }
 
 .header-win-divider {
@@ -196,7 +196,7 @@ body.has-custom-titlebar .header-logo {
   align-items: center;
   justify-content: center;
   width: 32px;
-  height: 28px;
+  height: 32px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -208,7 +208,7 @@ body.has-custom-titlebar .header-logo {
 
 body.density-compact .header-win-btn {
   width: 30px;
-  height: 25px;
+  height: 30px;
 }
 
 .header-win-btn:hover {
@@ -542,8 +542,8 @@ body.theme-dark .header-docs-shell.is-open {
   width: 20px;
   height: 20px;
   border-radius: 6px;
-  background: var(--accent-subtle);
-  color: var(--accent);
+  background: var(--selected-surface);
+  color: var(--text-primary);
   flex-shrink: 0;
   transition: transform 200ms var(--ease-spring-pop), background-color var(--transition-fast);
 }
@@ -809,18 +809,8 @@ body.theme-dark .header-docs-menu {
   transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-body.theme-dark .header-docs-search-input {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.09);
-}
-
 .header-docs-search-input::placeholder {
   color: var(--text-muted);
-}
-
-.header-docs-search-input:focus {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .header-docs-menu-list {
@@ -865,14 +855,9 @@ body.theme-dark .header-docs-search-input {
 }
 
 .doc-tab.active {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
   color: var(--text-primary);
-}
-
-body.theme-dark .doc-tab.active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 /* Header tab pills (visible tabs in the top bar). Previously these were
@@ -941,21 +926,25 @@ body.theme-dark .doc-tab.active {
 }
 
 .doc-tab.header-tab-pill.active {
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  position: relative;
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
   color: var(--text-primary);
   font-weight: 620;
-  box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  box-shadow: var(--hover-shadow-sm);
 }
 
-body.theme-dark .doc-tab.header-tab-pill.active {
-  background: color-mix(in srgb, var(--accent) 17%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+.header-tab-pill.active::after,
+.tool-btn.active::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  margin-inline: auto;
+  width: min(32%, 44px);
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: var(--selected-mark);
+  pointer-events: none;
 }
 
 .header-tab-pill .header-docs-thumb {
@@ -1073,23 +1062,9 @@ body.theme-dark .header-docs-thumb.is-pdf {
 }
 
 .doc-tab.active .header-docs-thumb.is-pdf {
-  background: linear-gradient(
-    160deg,
-    color-mix(in srgb, var(--accent) 16%, var(--bg-surface)) 0%,
-    color-mix(in srgb, var(--accent) 8%, var(--bg-surface-elevated)) 100%
-  );
-  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
-  color: var(--accent);
-}
-
-body.theme-dark .doc-tab.active .header-docs-thumb.is-pdf {
-  background: linear-gradient(
-    160deg,
-    color-mix(in srgb, var(--accent) 26%, #181820) 0%,
-    color-mix(in srgb, var(--accent) 14%, #121218) 100%
-  );
-  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
-  color: color-mix(in srgb, var(--accent) 82%, #ffffff);
+  background: var(--bg-surface-elevated);
+  border-color: var(--selected-border);
+  color: var(--text-primary);
 }
 
 .header-docs-thumb.is-notebook {
@@ -1305,6 +1280,14 @@ body.theme-dark .header-docs-menu-footer {
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.header-btn:has(> svg:only-child) {
+  width: var(--control-h);
+  height: var(--control-h);
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 9px;
 }
 
 .header-btn:hover:where(:not(:disabled)) {
@@ -1585,10 +1568,8 @@ body.no-page-shadows .pdf-page-container {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 6px;
+  padding: 12px 10px 4px;
 }
 
 .sidebar-select-toggle {
@@ -1618,37 +1599,39 @@ body.no-page-shadows .pdf-page-container {
 }
 
 .sidebar-select-toggle.is-active {
-  background: var(--accent-subtle);
-  border-color: var(--accent-border);
-  color: var(--accent);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+  color: var(--selected-mark);
 }
 
 .sidebar-tabs-nav {
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
-  max-width: 204px;
+  max-width: 212px;
   margin: 0 auto;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 2px;
   padding: 3px;
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
+  border-radius: 13px;
+  isolation: isolate;
 }
 
 .sidebar-tab-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
+  height: 32px;
   background: transparent;
-  border: 1px solid transparent;
-  color: var(--text-muted);
+  border: none;
+  color: var(--text-secondary);
   padding: 0;
-  border-radius: var(--radius-full);
+  border-radius: 9px;
   cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+  transition: color var(--transition-fast);
 }
 
 .sidebar-tab-icon {
@@ -1660,38 +1643,59 @@ body.no-page-shadows .pdf-page-container {
   transition: transform 200ms var(--ease-spring-pop), opacity 150ms ease, color 150ms ease;
 }
 
-.sidebar-tab-btn:hover {
+.sidebar-tab-btn:not(.active):hover {
   color: var(--text-primary);
-  background: var(--hover-wash);
-  border-color: var(--hover-rim);
 }
 
-.sidebar-tab-btn.active {
-  color: var(--text-primary);
-  background: var(--bg-surface-active);
-  border-color: var(--border-medium);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+/* Keep full-width hit targets, with air between the square highlights. */
+.sidebar-tab-btn::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 32px;
+  height: 32px;
+  box-sizing: border-box;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: background-color var(--transition-fast);
+}
+
+.sidebar-tab-btn:not(.active):hover::before {
+  background: var(--hover-wash);
+}
+
+.sidebar-tab-btn.active::before {
+  background: var(--selected-surface);
+  border: 1px solid var(--selected-border);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .sidebar-tab-btn.active .sidebar-tab-icon {
   opacity: 1;
-  color: var(--accent);
+  color: var(--text-primary);
 }
 
 .sidebar-active-tab-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 7px 14px 6px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 12px 15px 4px;
   flex-shrink: 0;
+}
+
+.app-sidebar .badge {
+  background: var(--hover-wash);
+  color: var(--text-secondary);
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .sidebar-active-tab-title {
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -1703,11 +1707,12 @@ body.no-page-shadows .pdf-page-container {
   justify-content: center;
   width: 30px;
   height: 30px;
+  padding: 0;
   flex-shrink: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-full);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   cursor: pointer;
   transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
@@ -1723,6 +1728,13 @@ body.no-page-shadows .pdf-page-container {
   min-height: 0;
   overflow-y: auto;
   padding: 10px 14px 16px;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.app-sidebar :is(button, [role="button"]):focus-visible {
+  outline: 2px solid var(--selected-mark);
+  outline-offset: 1px;
 }
 
 /* Viewport Container */
@@ -2980,13 +2992,6 @@ input.prop-num-input::-webkit-inner-spin-button {
   color: var(--text-primary);
 }
 
-.hex-type-input:focus {
-  color: var(--text-primary);
-  background: var(--bg-surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2.5px var(--accent-subtle);
-}
-
 .mode-toggle-btn {
   display: flex;
   align-items: center;
@@ -3245,8 +3250,7 @@ body.theme-light .tool-btn > svg.tool-shape-icon.is-dark-shape {
   }
 }
 
-/* Keep the hit area still. The light follows the control's own outline, while
-   the glyph lifts independently of the chevron, preset badge and press scale. */
+/* Keep tool glyphs and circular controls stationary as the surface responds. */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   :is(.tool-btn, .header-btn, .view-btn, .shelf-icon-btn, .gn-icon-tile)::before {
     content: '';
@@ -3267,32 +3271,22 @@ body.theme-light .tool-btn > svg.tool-shape-icon.is-dark-shape {
     transition: opacity 125ms ease-out, scale 235ms var(--ease-spring);
   }
 
-  :is(.tool-btn, .header-btn, .view-btn, .shelf-icon-btn, .icon-btn, .doc-tab-add,
-      .sidebar-close-btn, .sidebar-select-toggle, .props-icon-btn, .app-dialog-btn,
+  :is(.header-btn, .shelf-icon-btn, .icon-btn, .doc-tab-add, .app-dialog-btn,
       .primary-btn, .secondary-btn, .sg-primary-btn, .sg-secondary-btn, .saveas-primary-btn) > svg,
-  .sidebar-tab-icon, .gn-tile-icon, .settings-tab-btn .sg-nav-icon, .tlm-tool-icon > svg {
+  .settings-tab-btn .sg-nav-icon {
     transition: translate var(--hover-return), rotate var(--hover-return),
                 scale 90ms ease-out, color var(--transition-fast), opacity var(--transition-fast);
   }
 
-  :is(.tool-btn, .header-btn, .view-btn, .shelf-icon-btn, .icon-btn, .doc-tab-add,
-      .sidebar-close-btn, .sidebar-select-toggle, .props-icon-btn, .app-dialog-btn,
-      .primary-btn, .secondary-btn, .sg-primary-btn, .sg-secondary-btn, .saveas-primary-btn):hover:not(:active, :disabled, [aria-disabled="true"], .tl-sorting *) > svg,
-  .sidebar-tab-btn:hover:not(:active) .sidebar-tab-icon,
-  .gn-icon-tile:enabled:hover:not(:active) .gn-tile-icon,
-  .settings-tab-btn:enabled:hover:not(:active) .sg-nav-icon,
-  .tlm-tool-card:enabled:hover:not(:active) .tlm-tool-icon > svg {
+  :is(.header-btn, .shelf-icon-btn, .icon-btn, .doc-tab-add, .app-dialog-btn,
+      .primary-btn, .secondary-btn, .sg-primary-btn, .sg-secondary-btn, .saveas-primary-btn):hover:not(:active, :disabled, [aria-disabled="true"], .app-sidebar *) > svg,
+  .settings-tab-btn:enabled:hover:not(:active) .sg-nav-icon {
     translate: var(--glyph-lift, 0 -1px);
     rotate: var(--glyph-turn, 0deg);
     transition: translate var(--hover-enter), rotate var(--hover-enter),
                 scale 90ms ease-out, color var(--transition-fast), opacity var(--transition-fast);
   }
 
-  .tool-btn { --glyph-lift: 0 -2px; }
-  .tool-btn:is([data-tool="pen"], [data-tool="highlighter"], [data-tool="signature"]) {
-    --glyph-turn: -9deg;
-  }
-  .tool-btn:is([data-tool="eraser"], [data-tool="hand"]) { --glyph-turn: 7deg; }
   :is(#header-settings-btn, #shelf-settings-btn) {
     --glyph-lift: 0 0;
     --glyph-turn: 45deg;
@@ -3301,8 +3295,6 @@ body.theme-light .tool-btn > svg.tool-shape-icon.is-dark-shape {
     --glyph-lift: 0 0;
     --glyph-turn: 90deg;
   }
-  #floating-undo-btn { --glyph-lift: -2px 0; --glyph-turn: -8deg; }
-  #floating-redo-btn { --glyph-lift: 2px 0; --glyph-turn: 8deg; }
 }
 
 .tool-hover-card.gn-popover {
@@ -3574,19 +3566,9 @@ body.theme-light .tool-hover-card.gn-popover {
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
 }
 
-body.theme-light .gn-slot-name-input {
-  background: #f5f7fb;
-}
-
 .gn-slot-name-input::placeholder {
   color: var(--text-muted);
   font-weight: 400;
-}
-
-.gn-slot-name-input:focus {
-  border-color: var(--accent);
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 /* Studio Live Stroke / Shape Drafting Stage */
@@ -3687,12 +3669,6 @@ body.theme-light .gn-slot-name-input {
   background: var(--hover-surface-tint);
 }
 
-.gn-num-badge:focus-within {
-  border-color: var(--accent);
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 2.5px var(--accent-subtle);
-}
-
 .gn-unit {
   font-family: var(--font-num);
   font-size: 10.5px;
@@ -3731,9 +3707,9 @@ body.theme-light .gn-slot-name-input {
 }
 
 .gn-preset-grid .size-pill.active {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-surface-elevated));
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  color: var(--accent);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+  color: var(--text-primary);
 }
 
 .gn-divider {
@@ -3805,18 +3781,13 @@ body.theme-light .gn-tile-grid {
 }
 
 .gn-icon-tile.active {
-  background: color-mix(in srgb, var(--accent) 15%, var(--bg-surface-elevated));
+  background: var(--selected-surface);
   color: var(--text-primary);
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--border-medium));
-}
-
-body.theme-light .gn-icon-tile.active {
-  background: color-mix(in srgb, var(--accent) 9%, #ffffff);
-  border-color: color-mix(in srgb, var(--accent) 36%, rgba(15, 23, 42, 0.1));
+  border-color: var(--selected-border);
 }
 
 .gn-icon-tile.active .gn-tile-icon {
-  color: var(--accent);
+  color: var(--selected-mark);
 }
 
 .gn-tile-icon {
@@ -4211,10 +4182,10 @@ body.theme-light .gn-icon-tile.active {
 }
 
 .tool-btn.active {
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg-surface-elevated));
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
   color: var(--text-primary);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 /* Document Scroll Area — the primary reading surface gets a wider,
@@ -5183,11 +5154,6 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.floating-view-controls input.view-zoom-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-subtle);
-}
-
 /* Inline Page Navigation & Rotation Row */
 .vc-nav-row {
   display: flex;
@@ -5237,12 +5203,6 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
   border-color: var(--hover-rim);
 }
 
-.view-page-jump-box:focus-within {
-  border-color: var(--accent);
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 2px var(--accent-subtle);
-}
-
 .floating-view-controls input.view-page-input {
   box-sizing: border-box;
   height: 20px;
@@ -5286,7 +5246,7 @@ body.theme-light .vc-switch-row.is-on .vc-switch-thumb {
 .floating-view-controls .vc-tool-btn {
   position: relative;
   width: 28px;
-  height: 26px;
+  height: 28px;
   border-radius: 7px;
   background: var(--vc-tile-bg);
   border: 1px solid var(--vc-tile-border);
@@ -5382,19 +5342,6 @@ body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
 
 .vc-trigger-pill.is-open .view-expand-chevron {
   transform: rotate(180deg);
-}
-
-.view-expand-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-  transition: color 140ms ease;
-}
-
-.vc-trigger-pill:hover .view-expand-icon,
-.vc-trigger-pill.is-open .view-expand-icon {
-  color: var(--text-primary);
 }
 
 .view-expand-label {
@@ -5724,10 +5671,10 @@ body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
 
 /* Toggle-style view buttons (OLED inversion & active scratchpad mode) */
 .view-btn.active {
-  background: color-mix(in srgb, var(--accent) 20%, var(--bg-surface-elevated));
-  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
-  color: var(--accent);
-  box-shadow: 0 2px 10px var(--accent-glow);
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+  color: var(--text-primary);
+  box-shadow: var(--hover-shadow-sm);
 }
 
 .view-collapse-btn:hover:not(:disabled) svg {
@@ -5755,12 +5702,6 @@ body.theme-light .floating-view-controls .vc-trigger-pill.is-open {
 .view-zoom-text:hover {
   background: var(--hover-wash);
   border-color: var(--hover-rim);
-}
-
-input.view-zoom-input:focus {
-  background: var(--bg-surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2.5px var(--accent-subtle);
 }
 
 /* PIPE_9: Root Layout & Homescreen Resize Overflow Fix */
@@ -5978,12 +5919,6 @@ input.prop-hex-input {
   width: 74px;
 }
 
-input.prop-hex-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-subtle);
-  color: var(--text-primary);
-}
-
 .prop-btn-row {
   display: flex;
   gap: 4px;
@@ -6058,11 +5993,6 @@ input.prop-hex-input:focus {
 }
 
 /* Settings modal & switch styles consolidated in components.css */
-
-.view-page-jump-box input:focus {
-  border-color: var(--accent) !important;
-  box-shadow: 0 0 0 2px var(--accent-subtle) !important;
-}
 
 /* Toast Container */
 .toast-container {
@@ -6857,8 +6787,24 @@ html.platform-desktop .jump-back-pill {
   to { transform: translateY(8px) scale(0.975); opacity: 0; }
 }
 
-/* 2. Tab Content Crossfade + Slide (Sidebar & Settings) */
-.sidebar-tab-enter,
+/* 2. Tab changes */
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-tab-enter .sidebar-tab-btn.active::before {
+    animation: sidebarIndicator 260ms var(--ease-spring);
+  }
+  .sidebar-tab-enter :is(.sidebar-active-tab-bar, .sidebar-content) {
+    animation: sidebarReveal 210ms var(--ease-spring);
+  }
+}
+
+@keyframes sidebarIndicator {
+  from { transform: translateX(calc(var(--tab-delta) * -20cqi)); }
+}
+
+@keyframes sidebarReveal {
+  from { opacity: .3; transform: translateX(clamp(-12px, calc(var(--tab-delta) * 12px), 12px)); }
+}
+
 .settings-tab-enter {
   animation: tabContentEnter 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -7548,16 +7494,6 @@ body.theme-light .app-dialog-file-icon {
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
-body.theme-light .app-dialog-input {
-  background: var(--bg-surface-elevated);
-}
-
-.app-dialog-input:focus {
-  border-color: var(--accent);
-  background: var(--bg-surface);
-  box-shadow: 0 0 0 3px var(--accent-subtle);
-}
-
 .app-dialog-actions {
   display: flex;
   align-items: center;
@@ -7868,15 +7804,6 @@ body.theme-dark .vcp-popover {
   font-weight: 600;
   letter-spacing: 0.02em;
   outline: none;
-}
-
-body.theme-dark .vcp-hex-input {
-  background: rgba(15, 23, 42, 0.45);
-  border-color: rgba(255, 255, 255, 0.12);
-}
-
-.vcp-hex-input:focus {
-  border-color: var(--accent);
 }
 
 .vcp-icon-btn {
