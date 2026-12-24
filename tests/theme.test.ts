@@ -83,11 +83,13 @@ describe('Automatic / System theme support', () => {
     expect(isNeoBrutalistPaletteId('nope')).toBe(false);
     expect(resolveNeoBrutalistPalette('nope')).toBe('classic');
 
-    store.updateAppSettings({ uiTheme: 'neo-brutalist', neoBrutalistPalette: 'bubblegum' });
+    store.updateAppSettings({ uiTheme: 'neo-brutalist', neoBrutalistPalette: 'carbon' });
     expect(store.appSettings.uiTheme).toBe('neo-brutalist');
-    expect(store.appSettings.neoBrutalistPalette).toBe('bubblegum');
+    expect(store.appSettings.neoBrutalistPalette).toBe('carbon');
 
-    // Invalid updates safely fall back to defaults
+    // Removed or invalid palette IDs safely fall back to defaults
+    expect(isNeoBrutalistPaletteId('bubblegum')).toBe(false);
+    expect(resolveNeoBrutalistPalette('bubblegum')).toBe('classic');
     store.updateAppSettings({ uiTheme: 'bogus' as any, neoBrutalistPalette: 'bogus' as any });
     expect(store.appSettings.uiTheme).toBe('default');
     expect(store.appSettings.neoBrutalistPalette).toBe('classic');

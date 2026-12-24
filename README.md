@@ -102,7 +102,7 @@ Neo-Brutalist redesigns the library, editor shell, sidebars, toolbars, popovers,
 | --- | --- | --- |
 | **Classic Brut** | Slate-blue dot grid, warm cream cards & amber shadow plates | Petrol-blue dot grid, cool slate cards & neon acid-lime plates |
 | **Matcha Tangerine** | Botanical sage backdrop with warm tangerine plates | Deep forest slate with electric vermilion plates |
-| **Tokyo Pop** | Soft periwinkle grid with vibrant berry plates | Midnight plum grid with neon pink plates |
+| **Carbon Slate** | Deep charcoal dot grid, cool stone cards & smoked teal plates | Deep matte graphite backdrop & cards with smoked teal plates |
 | **Blueprint Gold** | Technical drafting blue with signal-yellow plates | Deep blueprint navy with gold-yellow plates |
 | **Swiss Ink** | Crisp editorial monochrome with high-contrast ink | Charcoal monochrome with sharp white & yellow accents |
 | **Custom Accent** | Automatically follows your chosen Accent Brand Color | Automatically follows your chosen Accent Brand Color |
@@ -115,9 +115,9 @@ Neo-Brutalist redesigns the library, editor shell, sidebars, toolbars, popovers,
 | :---: | :---: |
 | [![PDF editor with thumbnail sidebar and pen controls in Neo-Brutalist dark mode](docs/screenshots/neo-brutalist-3-editor-dark.png)](docs/screenshots/neo-brutalist-3-editor-dark.png) | [![PDF editor with Matcha Tangerine palette and page settings popover](docs/screenshots/neo-brutalist-4-editor-light.png)](docs/screenshots/neo-brutalist-4-editor-light.png) |
 
-| Interface style and 6 curated palettes | Right-to-left Persian with edge bar (Dark · Tokyo Pop) |
+| Interface style and 6 curated palettes | Right-to-left Persian with edge bar (Dark · Carbon Slate) |
 | :---: | :---: |
-| [![Settings Appearance tab showing Default Studio, Neo-Brutalist, and six dual-mode palettes](docs/screenshots/neo-brutalist-5-settings-palettes.png)](docs/screenshots/neo-brutalist-5-settings-palettes.png) | [![Persian right-to-left editor in Tokyo Pop dark mode with full-edge toolbar](docs/screenshots/neo-brutalist-6-rtl-tokyo-pop.png)](docs/screenshots/neo-brutalist-6-rtl-tokyo-pop.png) |
+| [![Settings Appearance tab showing Default Studio, Neo-Brutalist, and six dual-mode palettes](docs/screenshots/neo-brutalist-5-settings-palettes.png)](docs/screenshots/neo-brutalist-5-settings-palettes.png) | [![Persian right-to-left editor in Carbon Slate dark mode with full-edge toolbar](docs/screenshots/neo-brutalist-6-rtl-carbon-slate.png)](docs/screenshots/neo-brutalist-6-rtl-carbon-slate.png) |
 
 ## Saving and recovery
 

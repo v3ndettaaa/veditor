@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [11.1.0]
+
+### English
+
+- Added the Carbon Slate palette to the Neo-Brutalist style (replacing Tokyo Pop), featuring deep matte graphite surfaces darker than Swiss Ink with smoked teal shadow plates and balanced contrast for both dark and light modes.
+
+### فارسی
+
+- پالت جدید «کربن تیره» (Carbon Slate) به سبک نئوبروتالیست اضافه شد و جایگزین پاپ توکیو گردید؛ این پالت از سطوح گرافیتی تیره و مات (تیره‌تر از جوهر سوئیسی) با سایه‌های فیروزه‌ای دودی و کنتراست متعادل در هر دو حالت تاریک و روشن بهره می‌برد.
+
 ## [11.0.0]
 
 ### English

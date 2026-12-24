@@ -75,11 +75,11 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     icon: 'palette',
     titleEn: 'Style Color Palette',
     titleFa: 'پالت رنگی سبک نئوبروتالیست',
-    descEn: 'Neo-Brutalist palettes: Classic Brut, Matcha Tangerine, Tokyo Pop, Blueprint Gold, Swiss Ink, or Custom Accent',
-    descFa: 'انتخاب پالت‌های رنگی نئوبروتالیست: بروتال کلاسیک، ماچا نارنگی، پاپ توکیو، آبی نقشه، جوهر سوئیسی یا دلخواه',
+    descEn: 'Neo-Brutalist palettes: Classic Brut, Matcha Tangerine, Carbon Slate, Blueprint Gold, Swiss Ink, or Custom Accent',
+    descFa: 'انتخاب پالت‌های رنگی نئوبروتالیست: بروتال کلاسیک، ماچا نارنگی، کربن تیره، آبی نقشه، جوهر سوئیسی یا دلخواه',
     keywords: [
-      'palette', 'classic', 'brut', 'matcha', 'tangerine', 'tokyo', 'pop', 'bubblegum', 'blueprint', 'cobalt', 'swiss', 'ink', 'neo-brutalist',
-      'پالت', 'ترکیب رنگ', 'ماچا', 'نارنگی', 'توکیو', 'آبی نقشه', 'سوئیسی', 'نئوبروتالیست',
+      'palette', 'classic', 'brut', 'matcha', 'tangerine', 'carbon', 'slate', 'graphite', 'blueprint', 'cobalt', 'swiss', 'ink', 'neo-brutalist',
+      'پالت', 'ترکیب رنگ', 'ماچا', 'نارنگی', 'کربن', 'گرافیت', 'آبی نقشه', 'سوئیسی', 'نئوبروتالیست',
     ],
   },
   {

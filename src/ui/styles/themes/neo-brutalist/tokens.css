@@ -285,45 +285,63 @@ html[data-ui-theme="neo-brutalist"][data-nb-palette="matcha"] body.ui-theme-neo-
 }
 
 /* ==========================================================================
-   PALETTE 3: Tokyo Pop (Periwinkle Violet & Berry / Neon Pink)
+   PALETTE 3: Carbon Slate (Deep Matte Graphite & Smoked Teal)
+   Darker than Swiss Ink (#242830/#3f4552) yet richer than pure Obsidian (#0c0c0f).
    ========================================================================== */
-html[data-ui-theme="neo-brutalist"][data-nb-palette="bubblegum"] body.ui-theme-neo-brutalist.theme-light {
-  --nb-backdrop: #6568a6;
-  --nb-backdrop-editor: #5c5f99;
-  --nb-dot: rgba(255, 255, 255, 0.25);
-  --nb-surface: #faf6f2;
-  --nb-surface-elevated: #ffffff;
-  --nb-surface-recessed: #ede6ef;
-  --nb-surface-active: #e0d6e4;
-  --nb-accent-shadow: #e84a8a;
-  --nb-primary: #ffe347;
-  --nb-secondary: #62d8f5;
-  --nb-tile-1: #62d8f5;
-  --nb-tile-2: #ffe347;
-  --nb-tile-3: #d3b8ff;
-  --nb-tile-4: #ff9eb8;
-  --nb-tile-5: #84eba8;
-  --nb-tile-6: #ff9c84;
+html[data-ui-theme="neo-brutalist"][data-nb-palette="carbon"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-ink: #12151c;
+  --nb-ink-soft: #2e3442;
+  --nb-backdrop: #444b59;
+  --nb-backdrop-editor: #3c424f;
+  --nb-dot: rgba(235, 240, 250, 0.2);
+  --nb-surface: #eceef2;
+  --nb-surface-elevated: #f6f7fa;
+  --nb-surface-recessed: #dfe3ea;
+  --nb-surface-hover: #fbfcfe;
+  --nb-surface-active: #d2d7e0;
+  --nb-accent-shadow: #3d98a8;
+  --nb-primary: #e8c547;
+  --nb-primary-fg: #12151c;
+  --nb-secondary: #58bdd0;
+  --nb-secondary-fg: #12151c;
+  --nb-tile-1: #58bdd0;
+  --nb-tile-2: #e8c547;
+  --nb-tile-3: #b8b2dc;
+  --nb-tile-4: #dd98a8;
+  --nb-tile-5: #78cf90;
+  --nb-tile-6: #e2a27d;
+  --nb-tile-ink: #12151c;
 }
 
-html[data-ui-theme="neo-brutalist"][data-nb-palette="bubblegum"] body.ui-theme-neo-brutalist.theme-dark {
-  --nb-backdrop: #2f2a5a;
-  --nb-backdrop-editor: #29244f;
-  --nb-dot: rgba(226, 212, 255, 0.22);
-  --nb-surface: #4a4666;
-  --nb-surface-elevated: #585378;
-  --nb-surface-recessed: #3b3754;
-  --nb-surface-hover: #655f89;
-  --nb-surface-active: #726c99;
-  --nb-accent-shadow: #ff5ea8;
-  --nb-primary: #fff056;
-  --nb-secondary: #5ee6ff;
-  --nb-tile-1: #5ee6ff;
-  --nb-tile-2: #fff056;
-  --nb-tile-3: #dfccff;
-  --nb-tile-4: #ff9ec2;
-  --nb-tile-5: #8cf5b2;
-  --nb-tile-6: #ffac94;
+html[data-ui-theme="neo-brutalist"][data-nb-palette="carbon"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-ink: #07090d;
+  --nb-ink-soft: #171a22;
+  --nb-backdrop: #15181f;
+  --nb-backdrop-editor: #12151c;
+  --nb-dot: rgba(186, 198, 224, 0.14);
+  --nb-surface: #20242e;
+  --nb-surface-elevated: #2a2f3c;
+  --nb-surface-recessed: #171a22;
+  --nb-surface-hover: #333948;
+  --nb-surface-active: #3e4557;
+  --field-raised: #13161d;
+  --nb-accent-shadow: #52b8c8;
+  --nb-primary: #e8c547;
+  --nb-primary-fg: #0d0f14;
+  --nb-secondary: #58bdd0;
+  --nb-secondary-fg: #0d0f14;
+  --nb-tile-1: #58bdd0;
+  --nb-tile-2: #e8c547;
+  --nb-tile-3: #a89fd4;
+  --nb-tile-4: #d68a9c;
+  --nb-tile-5: #72cc8a;
+  --nb-tile-6: #df9b72;
+  --nb-tile-ink: #0d0f14;
+  --text-primary: #eef1f7;
+  --text-secondary: #b8c0d2;
+  --text-muted: #8b94a8;
+  --text-tertiary: #959fb3;
+  --canvas-page-shadow: 6px 6px 0 0 #07090d;
 }
 
 /* ==========================================================================

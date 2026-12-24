@@ -97,7 +97,7 @@ export function isUIThemeId(value: unknown): value is UIThemeId {
 export const NEO_BRUTALIST_PALETTES = [
   'classic',
   'matcha',
-  'bubblegum',
+  'carbon',
   'cobalt',
   'paper',
   'custom',
