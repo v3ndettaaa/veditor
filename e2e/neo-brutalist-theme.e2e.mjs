@@ -5,9 +5,12 @@ test('selects Neo-Brutalist style & palettes in Settings, persists across reload
   await prepareFile(page, 2);
   await openFile(page);
 
-  // Measure default PDF page bounding box before switching styles
+  // Wait for initial fit-to-width zoom animation to settle before measuring PDF geometry
   const pdfPage = page.locator('.pdf-page-container').first();
   await expect(pdfPage).toBeVisible();
+  await expect
+    .poll(() => pdfPage.evaluate((el) => getComputedStyle(el).transform))
+    .toBe('none');
   const defaultBox = await pdfPage.boundingBox();
   expect(defaultBox).not.toBeNull();
 
@@ -53,7 +56,12 @@ test('selects Neo-Brutalist style & palettes in Settings, persists across reload
   expect(toolbarStyles.borderTopWidth).toBe('2px');
   expect(toolbarStyles.boxShadow).not.toBe('none');
 
-  // PDF page inner coordinate geometry must stay unchanged (compare exact CSS layout dimensions)
+  // PDF page inner coordinate geometry must stay unchanged (outline never shifts box dimensions)
+  await expect
+    .poll(() => pdfPage.evaluate((el) => getComputedStyle(el).transform))
+    .toBe('none');
+  const nbBorderWidth = await pdfPage.evaluate((el) => getComputedStyle(el).borderTopWidth);
+  expect(nbBorderWidth).toBe('0px');
   const nbBox = await pdfPage.boundingBox();
   expect(nbBox).not.toBeNull();
   expect(Math.abs(nbBox.width - defaultBox.width)).toBeLessThan(1);
