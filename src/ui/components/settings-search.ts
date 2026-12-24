@@ -57,6 +57,32 @@ export function getSearchTabMeta(tab: SettingsTab): { en: string; fa: string; ic
 export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
   // --- Appearance ---
   {
+    id: 'ui-theme',
+    tab: 'appearance',
+    icon: 'palette',
+    titleEn: 'Interface Style',
+    titleFa: 'سبک رابط کاربری',
+    descEn: 'Switch between Default Studio and Neo-Brutalist visual styles',
+    descFa: 'انتخاب بین سبک استودیو پیش‌فرض و طراحی کامل نئوبروتالیست',
+    keywords: [
+      'interface', 'style', 'skin', 'ui', 'neo', 'brutalist', 'neobrutalist', 'neo-brutalist', 'studio', 'design', 'look',
+      'سبک', 'طراحی', 'نئوبروتالیست', 'نئوبروتالیسم', 'بروتالیست', 'استایل', 'پوسته گرافیکی', 'رابط کاربری',
+    ],
+  },
+  {
+    id: 'neo-brutalist-palette',
+    tab: 'appearance',
+    icon: 'palette',
+    titleEn: 'Style Color Palette',
+    titleFa: 'پالت رنگی سبک نئوبروتالیست',
+    descEn: 'Neo-Brutalist palettes: Classic Brut, Matcha Tangerine, Tokyo Pop, Blueprint Gold, Swiss Ink, or Custom Accent',
+    descFa: 'انتخاب پالت‌های رنگی نئوبروتالیست: بروتال کلاسیک، ماچا نارنگی، پاپ توکیو، آبی نقشه، جوهر سوئیسی یا دلخواه',
+    keywords: [
+      'palette', 'classic', 'brut', 'matcha', 'tangerine', 'tokyo', 'pop', 'bubblegum', 'blueprint', 'cobalt', 'swiss', 'ink', 'neo-brutalist',
+      'پالت', 'ترکیب رنگ', 'ماچا', 'نارنگی', 'توکیو', 'آبی نقشه', 'سوئیسی', 'نئوبروتالیست',
+    ],
+  },
+  {
     id: 'theme',
     tab: 'appearance',
     icon: 'palette',

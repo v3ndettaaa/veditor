@@ -8,10 +8,123 @@
  */
 
 import { store } from '../core/store';
-import { AppSettings, ThemeMode } from '../core/types';
+import {
+  AppSettings,
+  ThemeMode,
+  UI_THEMES,
+  UIThemeId,
+  isUIThemeId,
+  NeoBrutalistPaletteId,
+  isNeoBrutalistPaletteId,
+} from '../core/types';
 import { applyReadingTintBodyClasses, resolveActiveReadingTint } from '../core/reading-tint';
 
 export const DEFAULT_ACCENT = '#6366f1';
+
+export interface UIThemeDefinition {
+  id: UIThemeId;
+  nameEn: string;
+  nameFa: string;
+  captionEn: string;
+  captionFa: string;
+}
+
+/**
+ * Registry of all selectable UI visual styles. Adding a future theme only
+ * requires registering its metadata here + adding a scoped theme stylesheet.
+ */
+export const UI_THEME_REGISTRY: readonly UIThemeDefinition[] = [
+  {
+    id: 'default',
+    nameEn: 'Default Studio',
+    nameFa: 'استودیو پیش‌فرض',
+    captionEn: 'Minimal obsidian & crisp daylight paper',
+    captionFa: 'مینیمال مدرن با تاریک عمیق و روشن کاغذی',
+  },
+  {
+    id: 'neo-brutalist',
+    nameEn: 'Neo-Brutalist',
+    nameFa: 'نئوبروتالیست',
+    captionEn: 'Bold ink frames, hard shadows & vivid color blocks',
+    captionFa: 'قاب‌های ضخیم جوهری، سایه‌های تخت و بلوک‌های رنگی',
+  },
+] as const;
+
+export interface NeoBrutalistPaletteDefinition {
+  id: NeoBrutalistPaletteId;
+  nameEn: string;
+  nameFa: string;
+  captionEn: string;
+  captionFa: string;
+  /** 4-color swatch preview [backdrop, card, accentShadow, tileHighlight] for Light & Dark */
+  swatchesLight: readonly [string, string, string, string];
+  swatchesDark: readonly [string, string, string, string];
+}
+
+export const NEO_BRUTALIST_PALETTE_REGISTRY: readonly NeoBrutalistPaletteDefinition[] = [
+  {
+    id: 'classic',
+    nameEn: 'Classic Brut',
+    nameFa: 'بروتال کلاسیک',
+    captionEn: 'Slate dots · Amber & acid-lime plates',
+    captionFa: 'آبی نقطه‌دار · سایه نارنجی و لیموئی',
+    swatchesLight: ['#4E7D9E', '#F2EFE6', '#E0861E', '#F0D926'],
+    swatchesDark: ['#244F6F', '#515A6D', '#C8F228', '#60E0F8'],
+  },
+  {
+    id: 'matcha',
+    nameEn: 'Matcha Tangerine',
+    nameFa: 'ماچا نارنگی',
+    captionEn: 'Botanical sage · Warm tangerine punch',
+    captionFa: 'سبز مریم‌گلی · سایه نارنگی پرانرژی',
+    swatchesLight: ['#517A66', '#F6F2E7', '#EE5D2C', '#FFD43B'],
+    swatchesDark: ['#1E4740', '#45514D', '#FF7B33', '#83F29D'],
+  },
+  {
+    id: 'bubblegum',
+    nameEn: 'Tokyo Pop',
+    nameFa: 'پاپ توکیو',
+    captionEn: 'Periwinkle grid · Berry & neon pink',
+    captionFa: 'بنفش ملایم · سایه سرخابی و صورتی نئونی',
+    swatchesLight: ['#6568A6', '#FAF6F2', '#E84A8A', '#FFE347'],
+    swatchesDark: ['#2F2A5A', '#4C4869', '#FF5EA8', '#5EE6FF'],
+  },
+  {
+    id: 'cobalt',
+    nameEn: 'Blueprint Gold',
+    nameFa: 'آبی نقشه',
+    captionEn: 'Drafting cobalt · Signal yellow plates',
+    captionFa: 'آبی مهندسی · سایه زرد سیگنالی',
+    swatchesLight: ['#38619B', '#F5F3EC', '#F2C811', '#5EA8FF'],
+    swatchesDark: ['#1A355E', '#414F68', '#FFE033', '#63C5FF'],
+  },
+  {
+    id: 'paper',
+    nameEn: 'Swiss Ink',
+    nameFa: 'جوهر سوئیسی',
+    captionEn: 'Architectural mono · High-contrast ink',
+    captionFa: 'معماری تک‌رنگ · کنتراست جوهری خالص',
+    swatchesLight: ['#B6BBC4', '#FAF8F3', '#181A20', '#F5D62E'],
+    swatchesDark: ['#242830', '#444A58', '#E8ECF4', '#F7DE3A'],
+  },
+  {
+    id: 'custom',
+    nameEn: 'Custom Accent',
+    nameFa: 'رنگ شاخص دلخواه',
+    captionEn: 'Driven by your Accent Brand Color',
+    captionFa: 'هماهنگ با رنگ شاخص انتخابی شما',
+    swatchesLight: ['#527996', '#F4F1E8', 'var(--accent)', '#F0D926'],
+    swatchesDark: ['#274B66', '#4B5466', 'var(--accent)', '#60E0F8'],
+  },
+] as const;
+
+export function resolveUITheme(uiTheme?: UIThemeId | string): UIThemeId {
+  return isUIThemeId(uiTheme) ? uiTheme : 'default';
+}
+
+export function resolveNeoBrutalistPalette(palette?: NeoBrutalistPaletteId | string): NeoBrutalistPaletteId {
+  return isNeoBrutalistPaletteId(palette) ? palette : 'classic';
+}
 
 let systemMediaListenerAttached = false;
 
@@ -31,6 +144,7 @@ export function resolveEffectiveTheme(theme: ThemeMode): 'dark' | 'light' {
 const OWNED_CLASSES = [
   'theme-dark',
   'theme-light',
+  ...UI_THEMES.map((id) => `ui-theme-${id}`),
   'density-compact',
   'number-font-app',
   'no-page-shadows',
@@ -54,14 +168,22 @@ function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides =
   const root = document.documentElement;
   const body = document.body;
   const effectiveTheme = resolveEffectiveTheme(settings.theme);
+  const uiTheme = resolveUITheme(settings.uiTheme);
+  const nbPalette = resolveNeoBrutalistPalette(settings.neoBrutalistPalette);
 
   root.style.setProperty('--accent', settings.accentColor || DEFAULT_ACCENT);
 
   root.setAttribute('dir', settings.language === 'fa' ? 'rtl' : 'ltr');
   root.setAttribute('lang', settings.language);
+  root.setAttribute('data-ui-theme', uiTheme);
+  if (uiTheme === 'neo-brutalist') {
+    root.setAttribute('data-nb-palette', nbPalette);
+  } else {
+    root.removeAttribute('data-nb-palette');
+  }
 
   body.classList.remove(...OWNED_CLASSES);
-  body.classList.add(`theme-${effectiveTheme}`);
+  body.classList.add(`theme-${effectiveTheme}`, `ui-theme-${uiTheme}`);
   if (settings.uiDensity === 'compact') body.classList.add('density-compact');
   if (settings.numberFont === 'app') body.classList.add('number-font-app');
   if (!settings.showPageShadows) body.classList.add('no-page-shadows');

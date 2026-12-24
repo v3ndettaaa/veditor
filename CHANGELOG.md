@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [11.0.0]
+
+### English
+
+- Choose between Default Studio and the new Neo-Brutalist interface style in Settings → Appearance, or switch anytime from the Command Palette. Default Studio stays active by default with zero changes.
+- Pick from six dual-mode Neo-Brutalist color palettes — Classic Brut, Matcha Tangerine, Tokyo Pop, Blueprint Gold, Swiss Ink, and Custom Accent — each tuned separately for light and dark modes.
+- Neo-Brutalist redesigns the library, editor shell, sidebars, floating and full-edge toolbars, popovers, command palette, and dialogs with crisp ink borders, flat offset shadow plates, and dot-grid workspaces while preserving right-to-left Persian layout, reading tints, and the Number Font toggle.
+
+### فارسی
+
+- در تنظیمات ← ظاهر و پوسته می‌توانید بین استودیو پیش‌فرض و سبک جدید نئوبروتالیست جابه‌جا شوید یا از پالت فرمان سریع بین آن‌ها سوییچ کنید. استودیو پیش‌فرض بدون هیچ تغییری به‌عنوان حالت پیش‌فرض باقی می‌ماند.
+- شش پالت رنگی دوحالته برای نئوبروتالیست در دسترس است — بروتال کلاسیک، ماچا نارنگی، پاپ توکیو، آبی نقشه، جوهر سوئیسی و رنگ شاخص دلخواه — که هر کدام ترکیب اختصاصی برای حالت روشن و تاریک دارند.
+- سبک نئوبروتالیست صفحهٔ خانه، پوستهٔ ویرایشگر، نوار کناری، نوارهای ابزار شناور و لبه، پنجره‌های ابزار، پالت فرمان و دیالوگ‌ها را با قاب‌های جوهری، سایه‌های تخت و پس‌زمینهٔ نقطه‌چین بازطراحی می‌کند و هم‌زمان چیدمان فارسی راست‌به‌چپ، رنگ‌های مطالعه و تنظیم فونت اعداد را کاملاً حفظ می‌کند.
+
 ## [10.8.1]
 
 ### English

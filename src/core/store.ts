@@ -10,6 +10,8 @@ import { initialHidden, pinnedTools, profileName, readToolbarProfiles, importPro
 import {
   ToolType,
   isToolIconStyle,
+  isUIThemeId,
+  isNeoBrutalistPaletteId,
   ShapeToolType,
   SHAPE_TOOLS,
   ShapeToolSettings,
@@ -302,6 +304,8 @@ class StateStore {
   // App Settings
   private _appSettings: AppSettings = {
     theme: 'system',
+    uiTheme: 'default',
+    neoBrutalistPalette: 'classic',
     accentColor: '#6366f1',
     language: 'en',
     backgroundPattern: 'none',
@@ -455,6 +459,12 @@ class StateStore {
           }
           if (!isToolIconStyle(this._appSettings.toolIconStyle)) {
             this._appSettings.toolIconStyle = 'colored';
+          }
+          if (!isUIThemeId(this._appSettings.uiTheme)) {
+            this._appSettings.uiTheme = 'default';
+          }
+          if (!isNeoBrutalistPaletteId(this._appSettings.neoBrutalistPalette)) {
+            this._appSettings.neoBrutalistPalette = 'classic';
           }
         }
       }
@@ -1534,6 +1544,12 @@ class StateStore {
     if (partial.guides !== undefined) {
       next.guides = normalizeGuidesSettings({ ...this.guidesSettings, ...partial.guides });
     }
+    if (partial.uiTheme !== undefined && !isUIThemeId(partial.uiTheme)) {
+      next.uiTheme = 'default';
+    }
+    if (partial.neoBrutalistPalette !== undefined && !isNeoBrutalistPaletteId(partial.neoBrutalistPalette)) {
+      next.neoBrutalistPalette = 'classic';
+    }
     this._appSettings = next;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -1598,6 +1614,8 @@ class StateStore {
     }
     this._appSettings = {
       theme: 'system',
+      uiTheme: 'default',
+      neoBrutalistPalette: 'classic',
       accentColor: '#6366f1',
       language: 'en',
       backgroundPattern: 'none',

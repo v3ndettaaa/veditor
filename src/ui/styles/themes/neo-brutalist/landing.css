@@ -1,0 +1,824 @@
+/**
+ * Neo-Brutalist Landing Page / Document Shelf & Category Studio
+ *
+ * Translates the reference Neo-Brutalist language directly to veditor's two-pane
+ * library: solid cream/slate sidebar with iconic chromatic 2x2 quick-filter tiles
+ * and mint templates card, paired with a steel/petrol dot-grid stage hosting
+ * ink-framed cards with signature amber-orange (Light) / acid-lime (Dark) offset plates.
+ */
+
+/* ==========================================================================
+   1. Shelf Root Token Remapping
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-app {
+  --shelf-sidebar-bg: var(--nb-surface);
+  --shelf-stage-bg: var(--nb-backdrop);
+  --shelf-surface: var(--nb-surface);
+  --shelf-border: var(--nb-ink);
+  --shelf-border-strong: var(--nb-ink);
+  --shelf-ink: var(--text-primary);
+  --shelf-ink-muted: var(--text-secondary);
+  --shelf-ink-faint: var(--text-muted);
+
+  /* Chromatic 2x2 Quick-Filter Tiles (Image 1 & 2 iconic blocks) */
+  --tile-home-bg: var(--nb-tile-1);
+  --tile-starred-bg: var(--nb-tile-2);
+  --tile-unfiled-bg: var(--nb-tile-3);
+  --tile-trash-bg: var(--nb-tile-4);
+  --tile-active-bg: var(--nb-ink);
+  --tile-active-fg: #ffffff;
+
+  /* Templates Showcase Banner */
+  --templates-bg: var(--nb-tile-5);
+  --templates-title: var(--nb-tile-ink);
+  --templates-sub: color-mix(in srgb, var(--nb-tile-ink) 80%, transparent);
+  --templates-sheet-bg: #faf8f2;
+  --templates-sheet-border: var(--nb-ink);
+
+  /* Quick Action Cards */
+  --action-card-bg: var(--nb-surface);
+  --action-card-border: var(--nb-ink);
+  --action-card-shadow: var(--nb-shadow-card-sm);
+
+  /* Covers & Popovers */
+  --cover-shadow: 3px 3px 0 0 var(--nb-ink);
+  --shelf-popover-bg: var(--nb-surface);
+  --shelf-active-wash: var(--nb-secondary);
+  --shelf-star-gold: var(--nb-tile-ink);
+
+  background-color: var(--nb-backdrop);
+  font-family: var(--font-family);
+}
+
+/* ==========================================================================
+   2. Left Sidebar Rail & Chromatic 2x2 Quick-Filter Tiles
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-sidebar {
+  background: var(--nb-surface);
+  border-inline-end: 2px solid var(--nb-ink);
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-brand-wordmark {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-sidebar-toggle-btn {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-sidebar-toggle-btn:hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+}
+
+/* Strip soft top-edge gradient sheen from default theme */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.shelf-action-card, .shelf-tile)::before {
+  content: none;
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-sidebar-scroll {
+  padding: 2px 5px 8px 2px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tiles {
+  gap: 11px;
+  margin-bottom: 14px;
+  padding: 2px 2px 4px 1px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile {
+  border-radius: 12px;
+  border: 2px solid var(--nb-ink);
+  background: var(--tile-bg);
+  color: var(--nb-tile-ink);
+  font-family: var(--font-display);
+  box-shadow: var(--nb-shadow-ctrl);
+  padding: 11px 12px;
+  transition: transform 130ms var(--nb-ease), box-shadow 130ms var(--nb-ease), background-color 130ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"][dir="rtl"] body.ui-theme-neo-brutalist .shelf-tile {
+  padding: 10px 9px;
+}
+
+html[data-ui-theme="neo-brutalist"][dir="rtl"] body.ui-theme-neo-brutalist .shelf-tile-label {
+  font-size: 12px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile :is(.shelf-tile-icon, .shelf-tile-count, .shelf-tile-label) {
+  color: var(--nb-tile-ink);
+  opacity: 1;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile-count {
+  background: rgba(255, 255, 255, 0.55);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile:hover:not(.is-active) {
+  background: var(--tile-bg);
+  border-color: var(--nb-ink);
+  transform: translate(-1.5px, -1.5px);
+  box-shadow: 4.5px 4.5px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile:active {
+  transform: translate(2px, 2px);
+  box-shadow: var(--nb-shadow-ctrl-press);
+}
+
+/* Active tile: crisp inset inner ring keeps selection unmistakably marked with zero overflow clip */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile.is-active {
+  background: var(--tile-bg);
+  color: var(--nb-tile-ink);
+  border: 2.5px solid var(--nb-ink);
+  box-shadow: inset 0 0 0 2.5px var(--nb-surface), 3px 3px 0 0 var(--nb-ink);
+  transform: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-tile.is-active .shelf-tile-count {
+  background: var(--nb-ink);
+  color: #ffffff;
+  border-color: var(--nb-ink);
+}
+
+/* Templates Showcase Banner */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-templates-banner {
+  background: var(--nb-tile-5);
+  border: 2px solid var(--nb-ink);
+  border-radius: 13px;
+  box-shadow: var(--nb-shadow-ctrl);
+  margin-bottom: 22px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-templates-banner:hover {
+  background: var(--nb-tile-5);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-templates-banner:active {
+  transform: translate(2px, 2px);
+  box-shadow: var(--nb-shadow-ctrl-press);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-fan-sheet {
+  border: 1.5px solid var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-templates-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-templates-sub {
+  color: var(--nb-tile-ink);
+  opacity: 0.82;
+  font-weight: 600;
+}
+
+/* Categories Tree */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-categories-heading {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-category-item {
+  border: 2px solid transparent;
+  border-radius: 10px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-category-item:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-category-item.is-active {
+  background: var(--nb-secondary);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-category-item.is-active :is(.shelf-category-row, .shelf-category-count, .shelf-tree-toggle) {
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-category-count {
+  background: var(--nb-surface-recessed);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 1px 6px;
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-new-category-btn {
+  border: 2px dashed var(--nb-ink);
+  border-radius: 10px;
+  background: var(--nb-surface-recessed);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-new-category-btn:hover {
+  background: var(--nb-tile-3);
+  color: var(--nb-tile-ink);
+  border-style: solid;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+/* Synced Folders Footer Dock */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-footer {
+  border-top: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-dock {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-dot {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--nb-ink);
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-dock.is-linked .shelf-library-dot {
+  background: var(--nb-tile-5);
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-count {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-icon-btn {
+  border: 1.5px solid var(--nb-ink);
+  background: var(--nb-surface);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-icon-btn:hover:not(:disabled) {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-empty-btn {
+  border: 2px dashed var(--nb-ink);
+  background: var(--nb-surface-recessed);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-empty-btn:hover {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  border-style: solid;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-empty-badge {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-item {
+  border: 1.5px solid transparent;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-item:hover,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-item.is-active {
+  border-color: var(--nb-ink);
+  background: var(--nb-secondary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-item.is-active .shelf-library-item-main,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-library-item.is-active .shelf-library-item-count {
+  color: var(--nb-secondary-fg);
+}
+
+/* ==========================================================================
+   3. Right Main Dot-Grid Stage & Top Bar
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-stage {
+  background-color: var(--nb-backdrop);
+  background-image: radial-gradient(var(--nb-dot) 1.5px, transparent 1.5px);
+  background-size: var(--nb-dot-size) var(--nb-dot-size);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-header {
+  background: var(--nb-surface);
+  border-bottom: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-header-divider {
+  width: 2px;
+  background: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-header-title,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-crumb-current {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-icon-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-back-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-crumb-btn {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.shelf-icon-btn, .shelf-back-btn, .shelf-crumb-btn):hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.shelf-icon-btn, .shelf-back-btn, .shelf-crumb-btn):active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: var(--nb-shadow-ctrl-press);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-search-shell.is-open {
+  background: var(--field-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+/* ==========================================================================
+   4. Quick Action Cards, Trash Bar & Recents Showcase Card
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-quick-actions {
+  gap: 16px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-card {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-weight: 700;
+  transition: transform 130ms var(--nb-ease), box-shadow 130ms var(--nb-ease), background-color 130ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-card:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  transform: translate(-1.5px, -1.5px);
+  box-shadow: 6.5px 6.5px 0 0 var(--nb-accent-shadow), 6.5px 6.5px 0 2px var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-card:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0 0 var(--nb-accent-shadow), 2px 2px 0 2px var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-badge {
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-badge.is-quick-note {
+  border-radius: 10px;
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-badge.is-notebook {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-badge.is-import {
+  background: var(--nb-tile-5);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-action-badge.is-subfolder {
+  background: var(--nb-tile-3);
+  color: var(--nb-tile-ink);
+}
+
+/* Trash Action Bar */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-trash-bar {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-trash-empty-btn {
+  background: var(--nb-tile-4);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-trash-empty-btn:hover:not(:disabled) {
+  background: var(--nb-tile-6);
+  color: var(--nb-tile-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+/* Recents Strip — Framed Neo-Brutalist Card */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recents {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card-sm);
+  padding: 12px 16px 14px;
+  margin: 0 0 26px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recents.is-collapsed {
+  padding: 10px 16px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recents-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recents-count {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-family: var(--font-num);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recent-card {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 11px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recent-card:hover {
+  background: var(--nb-surface-hover);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-recent-thumb {
+  border: 1.5px solid var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+/* ==========================================================================
+   5. Document & Folder Shelf Grid Cards, List Rows & Empty States
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-grid {
+  gap: 24px 20px;
+  align-items: stretch;
+}
+
+/* Every document & folder card sits in a crisp Neo-Brutalist showcase card for
+   unmistakable framing, equal row heights, AND guaranteed contrast over the dot-grid! */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-item-card {
+  height: 100%;
+  justify-content: flex-start;
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  padding: 11px 11px 12px;
+  box-shadow: var(--nb-shadow-card-sm);
+  transition: transform 140ms var(--nb-ease), box-shadow 140ms var(--nb-ease), background-color 140ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-item-card:hover {
+  background: var(--nb-surface-elevated);
+  transform: translate(-1.5px, -1.5px);
+  box-shadow: 6px 6px 0 0 var(--nb-accent-shadow), 6px 6px 0 2px var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-cover-frame {
+  border: 2px solid var(--nb-ink);
+  border-radius: 6px 10px 10px 6px;
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+/* Prevent opaque Neo-Brutalist --hover-wash from masking PDF cover previews on hover */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-cover-sheen {
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-doc-card:hover .shelf-cover-frame {
+  transform: none;
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-folder-svg {
+  filter: drop-shadow(3px 3px 0 var(--nb-ink));
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-folder-svg path {
+  stroke: var(--nb-ink);
+  stroke-width: 2.2px;
+  vector-effect: non-scaling-stroke;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-folder-emblem {
+  color: var(--nb-ink);
+  opacity: 0.72;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-caption-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-caption-sub,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-caption-date {
+  color: var(--text-secondary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-star-btn {
+  background: var(--nb-surface-elevated);
+  backdrop-filter: none;
+  border: 1.5px solid var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-star-btn.is-starred {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-chevron-btn {
+  border: 1.5px solid transparent;
+  border-radius: 6px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-chevron-btn:hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+}
+
+/* List View Rows */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-list {
+  gap: 10px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-list-row {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+  box-shadow: var(--nb-shadow-ctrl);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-list-row:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-list-thumb {
+  border: 1.5px solid var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-list-folder-badge {
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+/* Empty State Card on Dot-Grid Stage */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-empty {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 16px;
+  box-shadow: var(--nb-shadow-card-lg);
+  padding: 36px 28px;
+  max-width: 520px;
+  margin: 28px auto;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-empty-icon {
+  background: var(--nb-tile-3);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-ctrl);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-empty-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-empty-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-inline-pill-btn {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-empty-btn.is-secondary {
+  background: var(--nb-surface-elevated);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.shelf-empty-btn, .shelf-inline-pill-btn):hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-subtle-footer-hint {
+  display: inline-flex;
+  background: var(--nb-surface);
+  color: var(--text-secondary);
+  border: 2px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 4px 14px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  margin: 24px auto 0;
+}
+
+/* ==========================================================================
+   6. Shelf Popovers, Drop Overlay & Category Creation Studio Modal
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-popover {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-pop-item {
+  border: 2px solid transparent;
+  border-radius: 9px;
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-pop-item:hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-pop-item.is-danger:hover {
+  background: var(--nb-tile-4);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-pop-divider {
+  background: var(--nb-ink);
+  height: 2px;
+  opacity: 0.22;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-drop-overlay,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-drawer-backdrop,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .trash-empty-backdrop {
+  backdrop-filter: none;
+  background: rgba(16, 24, 34, 0.56);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-drop-card {
+  background: var(--nb-surface);
+  border: 2.5px solid var(--nb-ink);
+  border-radius: 16px;
+  box-shadow: var(--nb-shadow-card-lg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .shelf-drop-icon {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl);
+}
+
+/* Category Studio Dialog */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-modal-overlay {
+  backdrop-filter: none;
+  background: rgba(16, 24, 34, 0.56);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-studio-dialog {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 16px;
+  box-shadow: var(--nb-shadow-card-lg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-studio-header,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-studio-footer {
+  background: var(--nb-surface-recessed);
+  border-color: var(--nb-ink);
+  border-width: 2px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-studio-left {
+  border-inline-end: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-preview-stage {
+  background-color: var(--nb-backdrop);
+  background-image: radial-gradient(var(--nb-dot) 1.3px, transparent 1.3px);
+  background-size: 14px 14px;
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-preview-glow {
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-sidebar-mini,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-icon-tile,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-icon-tab,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-btn {
+  border: 2px solid var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-icon-tile.is-selected,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-icon-tab.is-active,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-btn-primary {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .cat-color-dot {
+  border: 2px solid var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+    .shelf-tile,
+    .shelf-templates-banner,
+    .shelf-action-card,
+    .shelf-item-card,
+    .shelf-list-row,
+    .shelf-recent-card,
+    .shelf-icon-btn,
+    .shelf-back-btn,
+    .shelf-crumb-btn,
+    .shelf-empty-btn,
+    .shelf-trash-empty-btn
+  ):is(:hover, :active) {
+    transform: none !important;
+  }
+}

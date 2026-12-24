@@ -1,0 +1,9 @@
+/**
+ * Neo-Brutalist UI Theme Entrypoint
+ * Scoped strictly to `html[data-ui-theme="neo-brutalist"]` so Default Studio
+ * receives zero overhead and zero visual regressions.
+ */
+@import "./neo-brutalist/tokens.css";
+@import "./neo-brutalist/shell.css";
+@import "./neo-brutalist/landing.css";
+@import "./neo-brutalist/modals.css";

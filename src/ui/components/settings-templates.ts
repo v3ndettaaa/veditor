@@ -10,7 +10,14 @@ import { store } from '../../core/store';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
 import { AppSettings, ToolSettings, ToolType, isShapeTool, TOOL_ICON_STYLES } from '../../core/types';
-import { DEFAULT_ACCENT } from '../theme';
+import {
+  DEFAULT_ACCENT,
+  UI_THEME_REGISTRY,
+  NEO_BRUTALIST_PALETTE_REGISTRY,
+  resolveEffectiveTheme,
+  resolveUITheme,
+  resolveNeoBrutalistPalette,
+} from '../theme';
 import { resolveRenderDpr, clampRenderMultiplier } from '../../utils/dpi';
 import { getToolShortLabel, getCustomSlotDisplayName } from './toolbar';
 import {
@@ -557,6 +564,10 @@ function renderGuidesTab(app: AppSettings): string {
  * -------------------------------------------------------------------------- */
 function renderAppearanceTab(app: AppSettings): string {
   const activeAccent = (app.accentColor || DEFAULT_ACCENT).toUpperCase();
+  const activeUITheme = resolveUITheme(app.uiTheme);
+  const activeNbPalette = resolveNeoBrutalistPalette(app.neoBrutalistPalette);
+  const effectiveMode = resolveEffectiveTheme(app.theme);
+  const isNeoBrutalist = activeUITheme === 'neo-brutalist';
   const accents = [
     { name: tr('Indigo', 'نیلی'), color: DEFAULT_ACCENT },
     { name: tr('Violet', 'بنفش'), color: '#8b5cf6' },
@@ -580,8 +591,159 @@ function renderAppearanceTab(app: AppSettings): string {
     { id: 'isometric', label: tr('Isometric', 'ایزومتریک'), hint: tr('3D drafting', 'طراحی سه‌بعدی') },
   ];
 
+  const renderStylePreview = (id: string): string => {
+    if (id === 'neo-brutalist') {
+      return `
+        <div class="sg-style-preview is-neo-brutalist" aria-hidden="true">
+          <div class="sg-sp-nb-half is-light">
+            <div class="sg-sp-nb-card">
+              <div class="sg-sp-nb-head">
+                <span class="sg-sp-nb-avatar"></span>
+                <span class="sg-sp-nb-lines">
+                  <span class="sg-sp-nb-bar"></span>
+                  <span class="sg-sp-nb-pill"></span>
+                </span>
+              </div>
+              <div class="sg-sp-nb-tiles">
+                <span class="sg-sp-nb-tile is-t1"></span>
+                <span class="sg-sp-nb-tile is-t2"></span>
+                <span class="sg-sp-nb-tile is-t3"></span>
+                <span class="sg-sp-nb-tile is-t4"></span>
+              </div>
+            </div>
+          </div>
+          <div class="sg-sp-nb-half is-dark">
+            <div class="sg-sp-nb-card">
+              <div class="sg-sp-nb-head">
+                <span class="sg-sp-nb-stat"></span>
+                <span class="sg-sp-nb-chip"></span>
+              </div>
+              <div class="sg-sp-nb-bars">
+                <span class="sg-sp-nb-prog is-p1"></span>
+                <span class="sg-sp-nb-prog is-p2"></span>
+              </div>
+              <div class="sg-sp-nb-mini-row">
+                <span class="sg-sp-nb-mini is-m1"></span>
+                <span class="sg-sp-nb-mini is-m2"></span>
+                <span class="sg-sp-nb-mini is-m3"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="sg-style-preview is-default" aria-hidden="true">
+        <div class="sg-tp-half is-dark">
+          <div class="sg-tp-bar">
+            <span class="sg-tp-dot"></span>
+            <span class="sg-tp-dot"></span>
+            <span class="sg-tp-pill"></span>
+          </div>
+          <div class="sg-tp-body">
+            <div class="sg-tp-rail">
+              <span class="sg-tp-rail-line is-active"></span>
+              <span class="sg-tp-rail-line"></span>
+            </div>
+            <div class="sg-tp-canvas">
+              <div class="sg-tp-sheet">
+                <span class="sg-tp-ink is-accent"></span>
+                <span class="sg-tp-ink"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="sg-tp-half is-light">
+          <div class="sg-tp-bar">
+            <span class="sg-tp-dot"></span>
+            <span class="sg-tp-pill"></span>
+          </div>
+          <div class="sg-tp-body">
+            <div class="sg-tp-canvas">
+              <div class="sg-tp-sheet">
+                <span class="sg-tp-ink is-accent"></span>
+                <span class="sg-tp-ink is-short"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
   return `
     <div class="sg-pane">
+      <!-- Interface Style (Extensible Multi-Theme Selector) -->
+      <section class="sg-section" data-setting-key="ui-theme">
+        <div class="sg-section-head">
+          <div class="sg-section-head-left">
+            <h3 class="sg-heading">${tr('Interface Style', 'سبک رابط کاربری')}</h3>
+            <span class="sg-meta-quiet">${tr('Reshapes the entire studio chrome, surfaces, and controls', 'بازطراحی کامل ظاهر، سطوح، قاب‌ها و کنترل‌های برنامه')}</span>
+          </div>
+        </div>
+        <div class="sg-style-grid" role="group" aria-label="${tr('Interface Style', 'سبک رابط کاربری')}">
+          ${UI_THEME_REGISTRY.map((styleDef) => {
+            const selected = activeUITheme === styleDef.id;
+            return `
+              <button
+                type="button"
+                class="sg-theme-card sg-style-card is-style-${styleDef.id} ${selected ? 'is-selected' : ''}"
+                data-set-ui-theme="${styleDef.id}"
+                aria-pressed="${selected}"
+              >
+                ${renderStylePreview(styleDef.id)}
+                <div class="sg-theme-foot">
+                  <div class="sg-theme-meta">
+                    <span class="sg-theme-name">${tr(styleDef.nameEn, styleDef.nameFa)}</span>
+                    <span class="sg-theme-caption">${tr(styleDef.captionEn, styleDef.captionFa)}</span>
+                  </div>
+                  <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 12)}</span>
+                </div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        <!-- Curated Neo-Brutalist Color Palettes -->
+        <div class="sg-nb-palette-panel" data-setting-key="neo-brutalist-palette"${isNeoBrutalist ? '' : ' hidden'}>
+          <div class="sg-section-head sg-sub-head">
+            <h4 class="sg-subheading">${tr('Neo-Brutalist Color Palette', 'پالت رنگی نئوبروتالیست')}</h4>
+            <span class="sg-meta-quiet">${tr('Each palette adapts uniquely to Light and Dark modes', 'هر پالت ترکیب رنگی اختصاصی برای حالت روشن و تاریک دارد')}</span>
+          </div>
+          <div class="sg-nb-palette-grid" role="group" aria-label="${tr('Neo-Brutalist Color Palette', 'پالت رنگی نئوبروتالیست')}">
+            ${NEO_BRUTALIST_PALETTE_REGISTRY.map((pal) => {
+              const selected = activeNbPalette === pal.id;
+              const swatches = effectiveMode === 'dark' ? pal.swatchesDark : pal.swatchesLight;
+              return `
+                <button
+                  type="button"
+                  class="sg-nb-palette-card ${selected ? 'is-selected' : ''}"
+                  data-set-nb-palette="${pal.id}"
+                  aria-pressed="${selected}"
+                >
+                  <div class="sg-nb-pal-preview" style="--pal-bg:${swatches[0]};--pal-card:${swatches[1]};--pal-shadow:${swatches[2]};--pal-accent:${swatches[3]};" aria-hidden="true">
+                    <span class="sg-nb-pal-mini-card">
+                      <span class="sg-nb-pal-mini-bar"></span>
+                      <span class="sg-nb-pal-mini-dots">
+                        <span class="sg-nb-pal-chip is-c1"></span>
+                        <span class="sg-nb-pal-chip is-c2"></span>
+                      </span>
+                    </span>
+                  </div>
+                  <div class="sg-nb-pal-foot">
+                    <div class="sg-theme-meta">
+                      <span class="sg-theme-name">${tr(pal.nameEn, pal.nameFa)}</span>
+                      <span class="sg-theme-caption">${tr(pal.captionEn, pal.captionFa)}</span>
+                    </div>
+                    <span class="sg-check-indicator" aria-hidden="true">${getIconSvg('check', 11)}</span>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </section>
+
       <!-- Theme Studio Cards -->
       <section class="sg-section" data-setting-key="theme">
         <div class="sg-section-head">

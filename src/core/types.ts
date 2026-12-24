@@ -86,6 +86,27 @@ export type ViewMode = 'continuous' | 'single' | 'two-page';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
 
+/** Selectable top-level UI visual styles. `'default'` preserves the classic Studio theme. */
+export const UI_THEMES = ['default', 'neo-brutalist'] as const;
+export type UIThemeId = typeof UI_THEMES[number];
+export function isUIThemeId(value: unknown): value is UIThemeId {
+  return UI_THEMES.some((id) => id === value);
+}
+
+/** Curated color palettes for the Neo-Brutalist UI theme (`'custom'` derives from `accentColor`). */
+export const NEO_BRUTALIST_PALETTES = [
+  'classic',
+  'matcha',
+  'bubblegum',
+  'cobalt',
+  'paper',
+  'custom',
+] as const;
+export type NeoBrutalistPaletteId = typeof NEO_BRUTALIST_PALETTES[number];
+export function isNeoBrutalistPaletteId(value: unknown): value is NeoBrutalistPaletteId {
+  return NEO_BRUTALIST_PALETTES.some((id) => id === value);
+}
+
 export type LanguageMode = 'en' | 'fa';
 
 export type BackgroundPattern = 'none' | 'grid' | 'dots' | 'isometric' | 'lined';
@@ -816,6 +837,10 @@ export interface ToolSettings {
 
 export interface AppSettings {
   theme: ThemeMode;
+  /** Top-level UI style (`'default'` = Studio, `'neo-brutalist'` = Neo-Brutalist). */
+  uiTheme?: UIThemeId;
+  /** Color palette used when `uiTheme === 'neo-brutalist'`. */
+  neoBrutalistPalette?: NeoBrutalistPaletteId;
   accentColor: string;
   language: LanguageMode;
   backgroundPattern: BackgroundPattern;

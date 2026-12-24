@@ -1,0 +1,1425 @@
+/**
+ * Neo-Brutalist Editor Shell, Header, Tabs, Sidebar, Toolbar, Popovers,
+ * Floating Capsules, Properties Inspector, Scratchpad & PDF Viewport.
+ */
+
+/* ==========================================================================
+   1. Top Application Header & Window Controls
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .app-header {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border-bottom: 2px solid var(--nb-ink);
+  box-shadow: none;
+}
+
+/* Brand logo badge — crisp chromatic tile with dark outline & offset shadow */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo {
+  border-radius: 10px;
+  border: 2px solid transparent;
+  transition: transform 140ms var(--nb-ease), box-shadow 140ms var(--nb-ease), background-color 140ms ease, border-color 140ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  transform: translate(-1px, -1px);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo:active {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo-frame {
+  background: var(--nb-tile-1);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo-ring {
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo-wordmark {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-logo-wordmark::after {
+  height: 2.5px;
+  border-radius: 0;
+  background: var(--nb-accent-shadow);
+}
+
+/* Strip soft glass ::before highlights on Neo-Brutalist buttons */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  .tool-btn,
+  .header-btn,
+  .view-btn,
+  .shelf-icon-btn,
+  .gn-icon-tile
+)::before {
+  content: none;
+  display: none;
+}
+
+/* Header Action Buttons */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-btn {
+  border-radius: 9px;
+  border: 2px solid var(--nb-ink);
+  background: var(--nb-surface-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  font-family: var(--font-display);
+  font-weight: 600;
+  transition: transform 130ms var(--nb-ease), box-shadow 130ms var(--nb-ease), background-color 130ms ease, color 130ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-btn:where(:not(:disabled)):hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-btn:where(:not(:disabled)):active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: var(--nb-shadow-ctrl-press);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-btn.is-active,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist #header-fullscreen-btn[aria-pressed='true'] {
+  background: var(--nb-secondary);
+  color: var(--nb-secondary-fg);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-btn:disabled {
+  opacity: 0.45;
+  box-shadow: none;
+  transform: none;
+}
+
+/* Unified Save / Save As Split Group */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-save-group {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  overflow: hidden;
+  gap: 0;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-save-group .header-btn {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-save-group .header-btn:hover {
+  transform: none;
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-save-group .header-save-secondary {
+  border-inline-start: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-save-group .header-save-primary:not(:disabled) {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-save-group .header-save-primary:not(:disabled):hover {
+  background: var(--nb-tile-5);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-readonly-badge {
+  background: var(--nb-tile-6);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  border-radius: 999px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+/* Desktop Window Controls */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-win-divider {
+  width: 2px;
+  background: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-win-btn {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-win-btn:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-win-btn.is-close:hover {
+  background: var(--nb-tile-4);
+  border-color: var(--nb-ink);
+  color: var(--nb-tile-ink);
+}
+
+/* ==========================================================================
+   2. Document Tabs Bar & Pull-Down Drawer
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab.header-tab-pill {
+  background: var(--nb-surface-recessed);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-weight: 600;
+  transition: transform 130ms var(--nb-ease), box-shadow 130ms var(--nb-ease), background-color 130ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab.header-tab-pill:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab.header-tab-pill.active {
+  background: var(--nb-secondary);
+  border-color: var(--nb-ink);
+  color: var(--nb-secondary-fg);
+  font-weight: 700;
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab.header-tab-pill.active .doc-tab-title,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab.header-tab-pill.active .doc-tab-close {
+  color: var(--nb-secondary-fg);
+}
+
+/* Remove thin underline indicator — whole tab surface carries active state */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-tab-pill.active::after,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-btn.active::after {
+  content: none;
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab-close {
+  opacity: 0.78;
+  border-radius: 6px;
+  border: 1.5px solid transparent;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .doc-tab-close:hover {
+  opacity: 1;
+  background: var(--nb-tile-4);
+  border-color: var(--nb-ink);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .header-docs-trigger {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .header-docs-trigger:hover,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .header-docs-trigger.is-open {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .header-docs-trigger.is-open .doc-tab-title,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .header-docs-trigger:hover .doc-tab-title {
+  color: var(--nb-primary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-count {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  font-family: var(--font-num);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .doc-tab-add {
+  background: var(--nb-tile-5);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-tabs-bar .doc-tab-add:hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-thumb.is-pdf {
+  background: var(--nb-surface-elevated);
+  border: 1.5px solid var(--nb-ink);
+  color: var(--text-primary);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-thumb.is-pdf::after {
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-menu {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-menu-header,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-menu-footer {
+  border-color: var(--nb-ink);
+  border-width: 2px;
+  background: var(--nb-surface-recessed);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-item {
+  border: 2px solid transparent;
+  border-radius: 10px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-item:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-item.active {
+  background: var(--nb-secondary);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-item.active .doc-tab-title,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-item.active .header-docs-item-meta,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-item.active .header-docs-active-check {
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .header-docs-unsaved {
+  background: var(--nb-tile-6);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-family: var(--font-display);
+}
+
+/* ==========================================================================
+   3. PDF Viewport Dot-Grid Backdrop, Bordered Page Sheets & Loading Stage
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .app-viewport-container {
+  background-color: var(--nb-backdrop-editor);
+  background-image: radial-gradient(var(--nb-dot) 1.45px, transparent 1.45px);
+  background-size: var(--nb-dot-size) var(--nb-dot-size);
+}
+
+/*
+ * CRITICAL GEOMETRY GUARANTEE:
+ * Use `outline` (never `border`) on `.pdf-page-container` so the inner canvas
+ * bounding box and stylus/mouse page coordinates stay 100% unchanged.
+ */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-page-container {
+  border-radius: 5px;
+  outline: 2px solid var(--nb-ink);
+  outline-offset: 0;
+  box-shadow: var(--canvas-page-shadow);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist.no-page-shadows .pdf-page-container {
+  box-shadow: none;
+}
+
+/* PDF Loading Overlay */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-loading-overlay {
+  background-color: var(--nb-backdrop);
+  background-image: radial-gradient(var(--nb-dot) 1.5px, transparent 1.5px);
+  background-size: var(--nb-dot-size) var(--nb-dot-size);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-loading-aura {
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-loading-stage {
+  background: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  border-radius: 16px;
+  box-shadow: var(--nb-shadow-card-lg);
+  padding: 26px 32px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-loading-progress-track {
+  height: 12px;
+  background: var(--nb-surface-recessed);
+  border: 2px solid var(--nb-ink);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-loading-progress-bar {
+  background: var(--nb-tile-5);
+  border-radius: 999px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .pdf-loading-step-badge {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-weight: 700;
+}
+
+/* ==========================================================================
+   4. Left Sidebar (5-Tab Rail, Thumbnails, Outline, Bookmarks, Annotations, Search, History)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .app-sidebar {
+  background: var(--nb-surface);
+  border-inline-end: 2px solid var(--nb-ink);
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"][dir="rtl"] body.ui-theme-neo-brutalist .app-sidebar {
+  border-right: none;
+  border-left: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .app-sidebar.collapsed {
+  border-inline-end-color: transparent;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-tabs-nav {
+  background: var(--nb-surface-recessed);
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  padding: 4px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-tab-btn {
+  color: var(--text-primary);
+  border-radius: 8px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-tab-btn::before {
+  border: 2px solid transparent;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-tab-btn:not(.active):hover::before {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-tab-btn.active::before {
+  background: var(--nb-primary);
+  border: 2px solid var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-tab-btn.active .sidebar-tab-icon {
+  color: var(--nb-primary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-close-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-select-toggle {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-close-btn:hover {
+  background: var(--nb-tile-4);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-select-toggle:hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-select-toggle.is-active {
+  background: var(--nb-secondary);
+  color: var(--nb-secondary-fg);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .app-sidebar .badge,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-page-pill,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-page-count,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .search-result-page,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .search-result-index,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-search-count {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 2px 8px;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .search-result-page {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  font-family: var(--font-display);
+  font-size: 11px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .search-result-index {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  min-width: 26px;
+  justify-content: center;
+  text-align: center;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-search-icon {
+  color: var(--text-secondary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-search-actions {
+  border-inline-start: 2px solid var(--nb-ink);
+  gap: 3px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-search-nav-btn {
+  border: 1.5px solid transparent;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-search-nav-btn:hover:not(:disabled) {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-search-nav-btn.is-clear:hover:not(:disabled) {
+  background: var(--nb-tile-4);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+}
+
+/* Thumbnails inside Sidebar (stretch rows so + Add page matches page cards exactly) */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-list {
+  align-items: stretch;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 11px;
+  padding: 6px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card:hover {
+  background: var(--nb-surface-hover);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card:is(.active, .is-active) {
+  background: var(--nb-secondary);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card:is(.active, .is-active) .thumbnail-label,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card:is(.active, .is-active) .thumbnail-more-btn {
+  color: var(--nb-secondary-fg);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card:is(.active, .is-active) .thumbnail-label::before {
+  background: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card:is(.is-active, .is-selected) .thumbnail-frame::after {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-page-action-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-add-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-sel-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-util-btn {
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  background: var(--nb-surface-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-add-btn {
+  background: var(--nb-secondary);
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-add-btn svg {
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.sidebar-page-action-btn, .bookmark-add-btn, .sidebar-sel-btn, .annot-util-btn):hover:not(:disabled) {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-add-btn:hover:not(:disabled) svg {
+  color: var(--nb-primary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.sidebar-page-action-btn, .sidebar-sel-btn, .annot-util-btn):disabled {
+  box-shadow: none;
+  opacity: 0.45;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-card.is-selected {
+  background: var(--nb-tile-2);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-frame {
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 6px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-bookmark-btn {
+  background: var(--nb-surface-elevated);
+  border: 1.5px solid var(--nb-ink);
+  color: var(--text-primary);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-bookmark-btn[aria-pressed="true"],
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-bookmark-btn.is-bookmarked {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-add-slot {
+  height: 100%;
+  block-size: calc((100cqi - var(--thumb-column-gap)) / 2 * 158 / 122 + 25px);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-add-card {
+  height: 100%;
+  aspect-ratio: auto;
+  background: var(--nb-surface-recessed);
+  border: 2px dashed var(--nb-ink);
+  border-radius: 11px;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .thumbnail-add-card:hover {
+  background: var(--nb-tile-5);
+  color: var(--nb-tile-ink);
+  border-style: solid;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-selection-bar,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-add-box,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .bookmark-item,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-card,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .search-result-card,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .history-item-card,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .list-card {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 11px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  .bookmark-item,
+  .annot-card,
+  .search-result-card,
+  .history-item-card,
+  .list-card.is-interactive
+):hover {
+  background: var(--nb-surface-hover);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: var(--nb-shadow-ctrl);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-filter-bar {
+  background: var(--nb-surface-recessed);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  padding: 3px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-filter-tab {
+  border-radius: 7px;
+  border: 1.5px solid transparent;
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-filter-tab.active,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-filter-tab.is-active,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-filter-tab[aria-pressed="true"],
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-filter-tab[aria-selected="true"] {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .annot-card .list-card-icon {
+  background: var(--nb-surface-recessed);
+  border: 1.5px solid var(--nb-ink);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .search-result-mark {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-radius: 4px;
+  padding: 0 3px;
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-empty-state {
+  background: var(--nb-surface-recessed);
+  border: 2px dashed var(--nb-ink);
+  border-radius: 14px;
+  margin-top: 8px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .sidebar-empty-icon {
+  background: var(--nb-tile-3);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+/* ==========================================================================
+   5. Floating & Edge-Bar Toolbar + Tool Buttons
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-main-row,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-sub-row {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card);
+  padding: 6px 9px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-toolbar.is-dragging .toolbar-main-row {
+  border-color: var(--nb-ink);
+  box-shadow: 8px 8px 0 0 var(--nb-accent-shadow), 8px 8px 0 2px var(--nb-ink);
+}
+
+/* Integrated Full-Edge Bar */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-toolbar[data-edge-bar='true'] .toolbar-main-row {
+  background: var(--nb-surface);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-toolbar[data-edge-bar='true'][data-dock='top'] .toolbar-main-row {
+  border-bottom: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-toolbar[data-edge-bar='true'][data-dock='bottom'] .toolbar-main-row {
+  border-top: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-toolbar[data-edge-bar='true'][data-dock='left'] .toolbar-main-row {
+  border-right: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-toolbar[data-edge-bar='true'][data-dock='right'] .toolbar-main-row {
+  border-left: 2px solid var(--nb-ink);
+}
+
+/* Toolbar Buttons */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-btn {
+  border-radius: 9px;
+  border: 2px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  transition: transform 120ms var(--nb-ease), box-shadow 120ms var(--nb-ease), background-color 120ms ease, border-color 120ms ease;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-btn:hover:not(:disabled, .active) {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-btn.active {
+  background: var(--nb-primary);
+  border-color: var(--nb-ink);
+  color: var(--nb-primary-fg);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-btn:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-slot-badge {
+  background: var(--nb-surface-elevated);
+  border: 1.5px solid var(--nb-ink);
+  color: var(--text-primary);
+  box-shadow: 1px 1px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-btn.active .tool-slot-badge {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-drag-handle {
+  border: 1.5px solid transparent;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-drag-handle:hover {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-separator:not(.toolbar-scroll-anchor) {
+  background: var(--nb-ink);
+  opacity: 0.35;
+  width: 2px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-drop-target {
+  border: 2.5px dashed var(--nb-ink);
+  background: color-mix(in srgb, var(--nb-surface) 84%, transparent);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .toolbar-drop-target.is-active {
+  background: var(--nb-primary);
+  border-style: solid;
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl);
+}
+
+/* Tool Library & Profile Trigger inside Toolbar */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger {
+  border: 2px solid transparent;
+  border-radius: 9px;
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger.tl-add {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger.tl-add:hover:not(:disabled) {
+  background: var(--nb-tile-5);
+  color: var(--nb-tile-ink);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger:hover,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger[aria-expanded='true'] {
+  background: var(--nb-surface-elevated);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger[aria-expanded='true'] {
+  background: var(--nb-secondary);
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger[aria-expanded='true'] .tl-profile-ico,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tl-trigger[aria-expanded='true'] .tl-profile-chev {
+  color: var(--nb-secondary-fg);
+}
+
+/* ==========================================================================
+   6. Tool Configuration Popovers (.gn-popover)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .tool-hover-card.gn-popover {
+  --gn-popover-bg: var(--nb-surface);
+  --gn-popover-border: var(--nb-ink);
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 16px;
+  box-shadow: var(--nb-shadow-card);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-popover-arrow {
+  background: var(--nb-surface);
+  border-color: var(--nb-ink);
+  border-width: 2px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-card-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-card-meta {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-divider {
+  background: var(--nb-ink);
+  height: 2px;
+  opacity: 0.22;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-preview-stage,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-text-preview-stage {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-icon-tile,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-stamp-tile,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-dot-btn {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.gn-icon-tile, .gn-stamp-tile, .gn-dot-btn):hover {
+  background: var(--nb-surface-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.gn-icon-tile, .gn-stamp-tile, .gn-dot-btn).active {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.gn-icon-tile, .gn-stamp-tile).active :is(.gn-tile-icon, .gn-tile-label) {
+  color: var(--nb-primary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-setting-row {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-setting-row:hover {
+  background: var(--nb-surface-hover);
+}
+
+/* Chunky Neo-Brutalist Toggle Switch inside Popovers */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-switch {
+  background: var(--nb-surface-recessed);
+  border: 2px solid var(--nb-ink);
+  border-radius: 999px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-switch.is-on {
+  background: var(--nb-tile-5);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .gn-switch-thumb {
+  background: #ffffff;
+  border: 2px solid var(--nb-ink);
+  box-shadow: none;
+  top: 1px;
+}
+
+/* Chunky Neo-Brutalist Color Swatches */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .color-swatch {
+  border: 2px solid var(--nb-ink);
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .color-swatch:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .color-swatch.active {
+  outline: 2.5px solid var(--nb-accent-shadow);
+  outline-offset: 2px;
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+/* Image-2 Inspired Chunky Bordered Range Sliders across Editor */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  .gn-range-slider,
+  .prop-slider,
+  .props-range-slider,
+  .vc-zoom-slider
+)::-webkit-slider-runnable-track {
+  height: 11px;
+  border-radius: 999px;
+  border: 2px solid var(--nb-ink);
+  background: linear-gradient(
+    to right,
+    var(--nb-secondary) 0%,
+    var(--nb-secondary) var(--slider-pct, 50%),
+    var(--nb-surface-recessed) var(--slider-pct, 50%),
+    var(--nb-surface-recessed) 100%
+  );
+}
+
+html[data-ui-theme="neo-brutalist"][dir="rtl"] body.ui-theme-neo-brutalist :is(
+  .gn-range-slider,
+  .prop-slider,
+  .props-range-slider,
+  .vc-zoom-slider
+)::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to left,
+    var(--nb-secondary) 0%,
+    var(--nb-secondary) var(--slider-pct, 50%),
+    var(--nb-surface-recessed) var(--slider-pct, 50%),
+    var(--nb-surface-recessed) 100%
+  );
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  .gn-range-slider,
+  .prop-slider,
+  .props-range-slider,
+  .vc-zoom-slider
+)::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -6.5px;
+  border-radius: 50%;
+  background: var(--nb-primary);
+  border: 2.5px solid var(--nb-ink);
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  .gn-range-slider,
+  .prop-slider,
+  .props-range-slider,
+  .vc-zoom-slider
+)::-moz-range-track {
+  height: 11px;
+  border-radius: 999px;
+  border: 2px solid var(--nb-ink);
+  background: linear-gradient(
+    to right,
+    var(--nb-secondary) 0%,
+    var(--nb-secondary) var(--slider-pct, 50%),
+    var(--nb-surface-recessed) var(--slider-pct, 50%),
+    var(--nb-surface-recessed) 100%
+  );
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  .gn-range-slider,
+  .prop-slider,
+  .props-range-slider,
+  .vc-zoom-slider
+)::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--nb-primary);
+  border: 2.5px solid var(--nb-ink);
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+/* ==========================================================================
+   7. Bottom Floating Capsules (Undo/Redo, View Controls & Jump-Back)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-history-controls {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 13px;
+  box-shadow: var(--nb-shadow-card-sm);
+  padding: 5px 6px;
+  gap: 5px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-history-controls .history-btn {
+  border-radius: 8px;
+  border: 2px solid var(--nb-ink);
+  background: var(--nb-surface-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-history-controls .history-btn:hover:not(:disabled) {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-history-controls .history-btn:disabled {
+  box-shadow: none;
+  opacity: 0.42;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-history-controls .history-capsule-sep {
+  display: none;
+}
+
+/* Bottom-Right Zoom Trigger Pill & Page Settings Widget (Image 2 Widget DNA) */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+  box-shadow: var(--nb-shadow-card-sm);
+  color: var(--text-primary);
+  font-family: var(--font-num);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill:hover,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill[aria-expanded="true"] {
+  background: var(--nb-primary);
+  color: var(--nb-primary-fg);
+  border-color: var(--nb-ink);
+  transform: translate(-1px, -1px);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill:hover .view-zoom-text,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill[aria-expanded="true"] .view-zoom-text,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill:hover svg,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-trigger-pill[aria-expanded="true"] svg {
+  color: var(--nb-primary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-view-controls {
+  --vc-tile-bg: var(--nb-surface-elevated);
+  --vc-tile-hover-bg: var(--nb-surface-hover);
+  --vc-tile-active-bg: var(--nb-secondary);
+  --vc-tile-border: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-popover {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 16px;
+  box-shadow: var(--nb-shadow-card);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-popover::after {
+  display: none;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-switch-icon {
+  color: var(--text-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tint-active-name {
+  background: var(--nb-tile-1);
+  color: var(--nb-tile-ink);
+  border: 1.5px solid var(--nb-ink);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tint-check {
+  color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-divider {
+  background: var(--nb-ink);
+  height: 2px;
+  opacity: 0.22;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tile {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+  color: var(--text-primary);
+  font-family: var(--font-display);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tile:hover:not(.is-active) {
+  background: var(--nb-surface-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tile.is-active {
+  background: var(--nb-secondary);
+  color: var(--nb-secondary-fg);
+  border-color: var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tile.is-active :is(.vc-tile-icon, .vc-tile-label, .vc-tile-metric) {
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-switch-row {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 10px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-switch-track {
+  box-sizing: border-box;
+  width: 42px;
+  height: 24px;
+  padding: 2px;
+  background: var(--nb-surface-recessed);
+  border: 2px solid var(--nb-ink);
+  box-shadow: 2px 2px 0 0 var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-switch-row.is-on .vc-switch-track {
+  background: var(--nb-tile-5);
+  border-color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-switch-thumb,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-switch-row.is-on .vc-switch-thumb {
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  background: #ffffff;
+  border: 2px solid var(--nb-ink);
+  box-shadow: none;
+  color: var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-step-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-icon-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tool-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-min-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-reset-btn {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 8px;
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.vc-step-btn, .vc-icon-btn, .vc-tool-btn, .vc-min-btn, .vc-reset-btn):hover:not(:disabled) {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tint-btn {
+  border: 2px solid var(--nb-ink);
+  border-radius: 9px;
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vc-tint-btn.is-active {
+  border-color: var(--nb-ink);
+  outline: none;
+  box-shadow: 2.5px 2.5px 0 0 var(--nb-accent-shadow), 2.5px 2.5px 0 1.5px var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .jump-back-pill {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  border-radius: 12px;
+  box-shadow: var(--nb-shadow-ctrl);
+  backdrop-filter: none;
+}
+
+/* ==========================================================================
+   8. Right Properties Panel & Floating Contextual Properties Bar
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .app-properties-panel {
+  background: var(--nb-surface);
+  border-inline-start: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"][dir="rtl"] body.ui-theme-neo-brutalist .app-properties-panel {
+  border-left: none;
+  border-right: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .panel-header {
+  border-bottom: 2px solid var(--nb-ink);
+  background: var(--nb-surface-recessed);
+  font-family: var(--font-display);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .prop-actions {
+  border-top: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .floating-props-bar .props-bar-inner,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .fp-text-selection-bar {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 13px;
+  box-shadow: var(--nb-shadow-card-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .props-bar-divider {
+  background: var(--nb-ink);
+  width: 2px;
+  opacity: 0.3;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .props-icon-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .props-pill-btn {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 8px;
+  color: var(--text-primary);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.props-icon-btn, .props-pill-btn):hover {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(.props-icon-btn, .props-pill-btn).active {
+  background: var(--nb-secondary);
+  color: var(--nb-secondary-fg);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .props-color-bubble,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .props-mini-swatch,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .fp-highlight-swatch {
+  border: 2px solid var(--nb-ink);
+  box-shadow: 1.5px 1.5px 0 0 var(--nb-ink);
+}
+
+/* ==========================================================================
+   9. Floating Scratchpad & Virtual Ruler
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .scratchpad-panel {
+  background: var(--nb-surface);
+  backdrop-filter: none;
+  border: 2px solid var(--nb-ink);
+  border-radius: 14px;
+  box-shadow: var(--nb-shadow-card);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .scratchpad-header {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border-bottom: 2px solid var(--nb-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .scratchpad-header :is(.scratchpad-title, button, svg) {
+  color: var(--nb-tile-ink);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .scratchpad-footer {
+  border-top: 2px solid var(--nb-ink);
+  background: var(--nb-surface-recessed);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vr-angle-pill,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vr-distance-pill,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vr-hud-btn,
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .vr-rotate-knob {
+  background: var(--nb-tile-2);
+  color: var(--nb-tile-ink);
+  border: 2px solid var(--nb-ink);
+  box-shadow: var(--nb-shadow-ctrl-sm);
+}
+
+/* Respect reduced motion across all Neo-Brutalist tactile transforms */
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+    .header-logo,
+    .header-btn,
+    .doc-tab.header-tab-pill,
+    .doc-tab-add,
+    .tool-btn,
+    .gn-icon-tile,
+    .gn-stamp-tile,
+    .gn-dot-btn,
+    .color-swatch,
+    .history-btn,
+    .vc-trigger-pill,
+    .vc-tile,
+    .bookmark-item,
+    .annot-card,
+    .search-result-card,
+    .history-item-card,
+    .list-card
+  ):is(:hover, :active) {
+    transform: none !important;
+  }
+}

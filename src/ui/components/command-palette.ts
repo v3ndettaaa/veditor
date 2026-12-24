@@ -18,7 +18,7 @@ import { escapeHtml } from '../../utils/html';
 import { toggleFullscreen } from '../fullscreen';
 import { getAdjacentTabId, formatShortcutKeyLabel, shortcutManager } from '../../input/shortcuts';
 import { t, tr } from '../i18n';
-import { resolveEffectiveTheme } from '../theme';
+import { resolveEffectiveTheme, resolveUITheme } from '../theme';
 
 interface PaletteCommand {
   id: string;
@@ -173,6 +173,17 @@ export class CommandPaletteComponent {
         category: catSettings,
         action: () => {
           store.updateAppSettings({ theme: 'system' });
+        }
+      },
+      {
+        id: 'ui-theme-toggle',
+        title: resolveUITheme(store.appSettings.uiTheme) === 'neo-brutalist'
+          ? tr('Switch Interface Style to Default Studio', 'تغییر سبک رابط کاربری به استودیو پیش‌فرض')
+          : tr('Switch Interface Style to Neo-Brutalist', 'تغییر سبک رابط کاربری به نئوبروتالیست'),
+        category: catSettings,
+        action: () => {
+          const next = resolveUITheme(store.appSettings.uiTheme) === 'neo-brutalist' ? 'default' : 'neo-brutalist';
+          store.updateAppSettings({ uiTheme: next });
         }
       },
       {

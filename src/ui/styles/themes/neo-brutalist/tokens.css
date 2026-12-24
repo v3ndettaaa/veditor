@@ -1,0 +1,502 @@
+/**
+ * Neo-Brutalist Design Tokens, Typography & Curated Dual-Mode Palettes
+ *
+ * Inspired by tactile ink-framed paper/slate cards with crisp zero-blur offset
+ * shadow plates, vibrant flat chromatic control tiles, and dot-grid backdrops.
+ * Preserves full compatibility with `body.number-font-app`, `body.density-compact`,
+ * `body.no-page-shadows`, `[dir="rtl"]`, and all 5 document Reading Tints.
+ */
+
+html[data-ui-theme="neo-brutalist"] {
+  /* Pairing: Plus Jakarta Sans (clean geometric body) + JetBrains Mono (bold technical display/labels) */
+  --font-en: "Plus Jakarta Sans", "Manrope", "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display-en: "JetBrains Mono", "Vazirmatn", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-editorial-en: "JetBrains Mono", "Vazirmatn", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-fa: "Vazirmatn", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, Tahoma, sans-serif;
+  --font-display-fa: "Vazirmatn", "JetBrains Mono", -apple-system, BlinkMacSystemFont, Tahoma, sans-serif;
+  --font-family: var(--font-en);
+  --font-display: var(--font-display-en);
+  --font-editorial: var(--font-editorial-en);
+
+  /* Crisp geometric radii */
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+
+  /* Snappy mechanical transitions */
+  --nb-ease: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --nb-border-w: 2px;
+  --nb-dot-size: 18px;
+}
+
+html[data-ui-theme="neo-brutalist"][dir="rtl"] {
+  --font-family: var(--font-fa);
+  --font-display: var(--font-display-fa);
+  --font-editorial: var(--font-display-fa);
+}
+
+/* ==========================================================================
+   BASE PALETTE: Classic Brut — Light Mode (Image 1 DNA)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-ink: #181b22;
+  --nb-ink-soft: #3a404f;
+  --nb-backdrop: #4e7d9e;
+  --nb-backdrop-editor: #4c7896;
+  --nb-dot: rgba(255, 255, 255, 0.25);
+
+  --nb-surface: #f2efe6;
+  --nb-surface-elevated: #faf8f2;
+  --nb-surface-recessed: #e6e2d5;
+  --nb-surface-hover: #fffdf7;
+  --nb-surface-active: #dcd7c6;
+
+  /* Signature warm amber-orange card shadow plate */
+  --nb-accent-shadow: #e0861e;
+  --nb-primary: #f0d926;
+  --nb-primary-fg: #181b22;
+  --nb-secondary: #58c4e8;
+  --nb-secondary-fg: #181b22;
+
+  /* 6-hue tactile tile palette (sampled directly from reference) */
+  --nb-tile-1: #58c4e8; /* Sky Cyan — Home / Info / Active Nav */
+  --nb-tile-2: #f0d926; /* Sun Yellow — Starred / Primary Action */
+  --nb-tile-3: #c7bee6; /* Soft Lavender — Unfiled / Categories */
+  --nb-tile-4: #dba9c2; /* Dusty Rose — Trash / Danger */
+  --nb-tile-5: #86e65c; /* Mint Green — Templates / Success / On */
+  --nb-tile-6: #e9a48b; /* Warm Peach — Warnings / Unsaved */
+  --nb-tile-ink: #181b22;
+
+  /* Hard zero-blur border & shadow primitives */
+  --nb-border: var(--nb-border-w) solid var(--nb-ink);
+  --nb-shadow-card-sm: 4px 4px 0 0 var(--nb-accent-shadow), 4px 4px 0 1.75px var(--nb-ink);
+  --nb-shadow-card: 5px 5px 0 0 var(--nb-accent-shadow), 5px 5px 0 2px var(--nb-ink);
+  --nb-shadow-card-lg: 6px 6px 0 0 var(--nb-accent-shadow), 6px 6px 0 2px var(--nb-ink);
+  --nb-shadow-ctrl: 3px 3px 0 0 var(--nb-ink);
+  --nb-shadow-ctrl-sm: 2px 2px 0 0 var(--nb-ink);
+  --nb-shadow-ctrl-hover: 4px 4px 0 0 var(--nb-ink);
+  --nb-shadow-ctrl-press: 1px 1px 0 0 var(--nb-ink);
+
+  /* Remap core veditor tokens so every component inherits Neo-Brutalist surfaces */
+  --bg-app: var(--nb-backdrop);
+  --bg-surface: var(--nb-surface);
+  --bg-surface-elevated: var(--nb-surface-elevated);
+  --bg-surface-hover: var(--nb-surface-hover);
+  --bg-surface-active: var(--nb-surface-active);
+  --bg-glass: var(--nb-surface);
+
+  --selected-surface: var(--nb-secondary);
+  --selected-border: var(--nb-ink);
+  --selected-mark: var(--nb-ink);
+
+  --field-surface: var(--nb-surface-elevated);
+  --field-border: var(--nb-ink);
+  --field-focus: var(--nb-ink);
+  --field-raised: #ffffff;
+  --field-shadow: 2px 2px 0 0 var(--nb-ink);
+
+  --border-subtle: var(--nb-ink);
+  --border-medium: var(--nb-ink);
+  --border-strong: var(--nb-ink);
+
+  --text-primary: #181b22;
+  --text-secondary: #3f4656;
+  --text-muted: #5d6577;
+  --text-tertiary: #5d6577;
+  --text-inverse: #faf8f2;
+
+  --danger: #c82838;
+  --danger-subtle: var(--nb-tile-4);
+  --success: #167a36;
+  --warning: #b35a08;
+
+  --accent-hover: color-mix(in srgb, var(--nb-primary) 90%, #181b22);
+  --accent-subtle: var(--nb-secondary);
+  --accent-glow: transparent;
+  --accent-border: var(--nb-ink);
+  --accent-contrast: var(--nb-primary-fg);
+  --accent-gradient: var(--nb-primary);
+
+  --shadow-sm: var(--nb-shadow-ctrl-sm);
+  --shadow-md: var(--nb-shadow-ctrl);
+  --shadow-lg: var(--nb-shadow-card-lg);
+  --shadow-float: var(--nb-shadow-card);
+
+  --hover-wash: var(--nb-surface-recessed);
+  --hover-highlight: transparent;
+  --hover-surface-tint: var(--nb-surface-hover);
+  --hover-surface-strong: var(--nb-surface-recessed);
+  --hover-rim: var(--nb-ink);
+  --hover-rim-strong: var(--nb-ink);
+  --hover-shadow-sm: var(--nb-shadow-ctrl-sm);
+  --hover-danger-bg: var(--nb-tile-4);
+  --hover-danger-rim: var(--nb-ink);
+
+  --pdf-canvas-bg: var(--nb-backdrop-editor);
+  --canvas-page-shadow: 6px 6px 0 0 var(--nb-ink);
+
+  color-scheme: light;
+}
+
+/* ==========================================================================
+   BASE PALETTE: Classic Brut — Dark Mode (Image 2 DNA)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-ink: #12151d;
+  --nb-ink-soft: #262c3a;
+  --nb-backdrop: #244f6f;
+  --nb-backdrop-editor: #1f4562;
+  --nb-dot: rgba(186, 225, 250, 0.22);
+
+  --nb-surface: #474f61;
+  --nb-surface-elevated: #565f73;
+  --nb-surface-recessed: #383f4f;
+  --nb-surface-hover: #626c82;
+  --nb-surface-active: #6e7991;
+
+  /* Signature neon acid-lime card shadow plate */
+  --nb-accent-shadow: #c8f228;
+  --nb-primary: #f6df34;
+  --nb-primary-fg: #12151d;
+  --nb-secondary: #60e0f8;
+  --nb-secondary-fg: #12151d;
+
+  /* 6-hue electric pastel tile palette (sampled directly from reference) */
+  --nb-tile-1: #60e0f8; /* Electric Cyan */
+  --nb-tile-2: #f6df34; /* Banana Yellow */
+  --nb-tile-3: #ddd8fa; /* Icy Lavender */
+  --nb-tile-4: #f4b6ca; /* Blush Pink */
+  --nb-tile-5: #a3f279; /* Acid Mint */
+  --nb-tile-6: #f7b394; /* Warm Peach */
+  --nb-tile-ink: #12151d;
+
+  /* Hard zero-blur border & shadow primitives */
+  --nb-border: var(--nb-border-w) solid var(--nb-ink);
+  --nb-shadow-card-sm: 4px 4px 0 0 var(--nb-accent-shadow), 4px 4px 0 1.75px var(--nb-ink);
+  --nb-shadow-card: 5px 5px 0 0 var(--nb-accent-shadow), 5px 5px 0 2px var(--nb-ink);
+  --nb-shadow-card-lg: 6px 6px 0 0 var(--nb-accent-shadow), 6px 6px 0 2px var(--nb-ink);
+  --nb-shadow-ctrl: 3px 3px 0 0 var(--nb-ink);
+  --nb-shadow-ctrl-sm: 2px 2px 0 0 var(--nb-ink);
+  --nb-shadow-ctrl-hover: 4px 4px 0 0 var(--nb-ink);
+  --nb-shadow-ctrl-press: 1px 1px 0 0 var(--nb-ink);
+
+  --bg-app: var(--nb-backdrop);
+  --bg-surface: var(--nb-surface);
+  --bg-surface-elevated: var(--nb-surface-elevated);
+  --bg-surface-hover: var(--nb-surface-hover);
+  --bg-surface-active: var(--nb-surface-active);
+  --bg-glass: var(--nb-surface);
+
+  --selected-surface: var(--nb-secondary);
+  --selected-border: var(--nb-ink);
+  --selected-mark: var(--nb-secondary);
+
+  --field-surface: var(--nb-surface-recessed);
+  --field-border: var(--nb-ink);
+  --field-focus: var(--nb-secondary);
+  --field-raised: #303645;
+  --field-shadow: 2px 2px 0 0 var(--nb-ink);
+
+  --border-subtle: var(--nb-ink);
+  --border-medium: var(--nb-ink);
+  --border-strong: var(--nb-ink);
+
+  --text-primary: #f8fafc;
+  --text-secondary: #d4dbe8;
+  --text-muted: #aeb8cc;
+  --text-tertiary: #b6c0d4;
+  --text-inverse: #12151d;
+
+  --danger: #ff94a8;
+  --danger-subtle: var(--nb-tile-4);
+  --success: #a3f279;
+  --warning: #f6df34;
+
+  --accent-hover: color-mix(in srgb, var(--nb-primary) 90%, #ffffff);
+  --accent-subtle: var(--nb-secondary);
+  --accent-glow: transparent;
+  --accent-border: var(--nb-ink);
+  --accent-contrast: var(--nb-primary-fg);
+  --accent-gradient: var(--nb-primary);
+
+  --shadow-sm: var(--nb-shadow-ctrl-sm);
+  --shadow-md: var(--nb-shadow-ctrl);
+  --shadow-lg: var(--nb-shadow-card-lg);
+  --shadow-float: var(--nb-shadow-card);
+
+  --hover-wash: var(--nb-surface-hover);
+  --hover-highlight: transparent;
+  --hover-surface-tint: var(--nb-surface-hover);
+  --hover-surface-strong: var(--nb-surface-active);
+  --hover-rim: var(--nb-ink);
+  --hover-rim-strong: var(--nb-ink);
+  --hover-shadow-sm: var(--nb-shadow-ctrl-sm);
+  --hover-danger-bg: var(--nb-tile-4);
+  --hover-danger-rim: var(--nb-ink);
+
+  --pdf-canvas-bg: var(--nb-backdrop-editor);
+  --canvas-page-shadow: 6px 6px 0 0 var(--nb-ink);
+
+  color-scheme: dark;
+}
+
+/* ==========================================================================
+   PALETTE 2: Matcha Tangerine (Botanical Sage & Warm Vermilion)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"][data-nb-palette="matcha"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-backdrop: #517a66;
+  --nb-backdrop-editor: #4a705d;
+  --nb-dot: rgba(255, 250, 238, 0.25);
+  --nb-surface: #f6f2e7;
+  --nb-surface-elevated: #fcfaf3;
+  --nb-surface-recessed: #e9e3d3;
+  --nb-surface-active: #ddd6c2;
+  --nb-accent-shadow: #ee5d2c;
+  --nb-primary: #ffd43b;
+  --nb-secondary: #8ae88e;
+  --nb-tile-1: #6acaf0;
+  --nb-tile-2: #ffd43b;
+  --nb-tile-3: #d2c2f0;
+  --nb-tile-4: #f09fb4;
+  --nb-tile-5: #8ae88e;
+  --nb-tile-6: #ffa77e;
+}
+
+html[data-ui-theme="neo-brutalist"][data-nb-palette="matcha"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-backdrop: #1e4740;
+  --nb-backdrop-editor: #1a3e38;
+  --nb-dot: rgba(196, 245, 224, 0.21);
+  --nb-surface: #414d49;
+  --nb-surface-elevated: #4f5d58;
+  --nb-surface-recessed: #323c39;
+  --nb-surface-hover: #5b6b65;
+  --nb-surface-active: #687a73;
+  --nb-accent-shadow: #ff7b33;
+  --nb-primary: #ffd447;
+  --nb-secondary: #83f29d;
+  --nb-tile-1: #6ce3fa;
+  --nb-tile-2: #ffd447;
+  --nb-tile-3: #dfd7fa;
+  --nb-tile-4: #ff9eb3;
+  --nb-tile-5: #83f29d;
+  --nb-tile-6: #ffb18c;
+}
+
+/* ==========================================================================
+   PALETTE 3: Tokyo Pop (Periwinkle Violet & Berry / Neon Pink)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"][data-nb-palette="bubblegum"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-backdrop: #6568a6;
+  --nb-backdrop-editor: #5c5f99;
+  --nb-dot: rgba(255, 255, 255, 0.25);
+  --nb-surface: #faf6f2;
+  --nb-surface-elevated: #ffffff;
+  --nb-surface-recessed: #ede6ef;
+  --nb-surface-active: #e0d6e4;
+  --nb-accent-shadow: #e84a8a;
+  --nb-primary: #ffe347;
+  --nb-secondary: #62d8f5;
+  --nb-tile-1: #62d8f5;
+  --nb-tile-2: #ffe347;
+  --nb-tile-3: #d3b8ff;
+  --nb-tile-4: #ff9eb8;
+  --nb-tile-5: #84eba8;
+  --nb-tile-6: #ff9c84;
+}
+
+html[data-ui-theme="neo-brutalist"][data-nb-palette="bubblegum"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-backdrop: #2f2a5a;
+  --nb-backdrop-editor: #29244f;
+  --nb-dot: rgba(226, 212, 255, 0.22);
+  --nb-surface: #4a4666;
+  --nb-surface-elevated: #585378;
+  --nb-surface-recessed: #3b3754;
+  --nb-surface-hover: #655f89;
+  --nb-surface-active: #726c99;
+  --nb-accent-shadow: #ff5ea8;
+  --nb-primary: #fff056;
+  --nb-secondary: #5ee6ff;
+  --nb-tile-1: #5ee6ff;
+  --nb-tile-2: #fff056;
+  --nb-tile-3: #dfccff;
+  --nb-tile-4: #ff9ec2;
+  --nb-tile-5: #8cf5b2;
+  --nb-tile-6: #ffac94;
+}
+
+/* ==========================================================================
+   PALETTE 4: Blueprint Gold (Drafting Cobalt & Signal Yellow)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"][data-nb-palette="cobalt"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-backdrop: #38619b;
+  --nb-backdrop-editor: #33588d;
+  --nb-dot: rgba(235, 244, 255, 0.26);
+  --nb-surface: #f5f3ec;
+  --nb-surface-elevated: #fcfbf7;
+  --nb-surface-recessed: #e6e4dc;
+  --nb-surface-active: #d9d6cc;
+  --nb-accent-shadow: #f2c811;
+  --nb-primary: #f2c811;
+  --nb-secondary: #5ea8ff;
+  --nb-tile-1: #5ea8ff;
+  --nb-tile-2: #f2c811;
+  --nb-tile-3: #bfc8fa;
+  --nb-tile-4: #f2968b;
+  --nb-tile-5: #79e2b0;
+  --nb-tile-6: #f5cb78;
+}
+
+html[data-ui-theme="neo-brutalist"][data-nb-palette="cobalt"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-backdrop: #1a355e;
+  --nb-backdrop-editor: #162e52;
+  --nb-dot: rgba(180, 214, 255, 0.22);
+  --nb-surface: #3d4a63;
+  --nb-surface-elevated: #4b5a78;
+  --nb-surface-recessed: #2f3a4f;
+  --nb-surface-hover: #58698a;
+  --nb-surface-active: #65789d;
+  --nb-accent-shadow: #ffe033;
+  --nb-primary: #ffe033;
+  --nb-secondary: #63c5ff;
+  --nb-tile-1: #63c5ff;
+  --nb-tile-2: #ffe033;
+  --nb-tile-3: #d8e4ff;
+  --nb-tile-4: #ff9c90;
+  --nb-tile-5: #7ff0be;
+  --nb-tile-6: #ffd659;
+}
+
+/* ==========================================================================
+   PALETTE 5: Swiss Ink (High-Contrast Architectural Monochrome + Signal Accents)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"][data-nb-palette="paper"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-backdrop: #bfc4ce;
+  --nb-backdrop-editor: #b4bac5;
+  --nb-dot: rgba(24, 27, 34, 0.24);
+  --nb-surface: #faf8f3;
+  --nb-surface-elevated: #ffffff;
+  --nb-surface-recessed: #ece9e0;
+  --nb-surface-active: #dfdcd2;
+  --nb-accent-shadow: #181b22;
+  --nb-primary: #f5d62e;
+  --nb-secondary: #68b8f7;
+  --nb-tile-1: #68b8f7;
+  --nb-tile-2: #f5d62e;
+  --nb-tile-3: #d4d7e8;
+  --nb-tile-4: #f2a29b;
+  --nb-tile-5: #8be09e;
+  --nb-tile-6: #f2c078;
+}
+
+html[data-ui-theme="neo-brutalist"][data-nb-palette="paper"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-backdrop: #242830;
+  --nb-backdrop-editor: #1f232b;
+  --nb-dot: rgba(226, 232, 245, 0.2);
+  --nb-surface: #3f4552;
+  --nb-surface-elevated: #4e5566;
+  --nb-surface-recessed: #313641;
+  --nb-surface-hover: #5b6376;
+  --nb-surface-active: #687186;
+  --nb-accent-shadow: #e8ecf4;
+  --nb-primary: #f7de3a;
+  --nb-secondary: #6ad8fa;
+  --nb-tile-1: #6ad8fa;
+  --nb-tile-2: #f7de3a;
+  --nb-tile-3: #dce1ec;
+  --nb-tile-4: #f5b3c2;
+  --nb-tile-5: #94f0a8;
+  --nb-tile-6: #f7c782;
+}
+
+/* ==========================================================================
+   PALETTE 6: Custom Accent (Driven live by AppSettings.accentColor)
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"][data-nb-palette="custom"] body.ui-theme-neo-brutalist.theme-light {
+  --nb-backdrop: color-mix(in srgb, var(--accent) 32%, #4a6b82);
+  --nb-backdrop-editor: color-mix(in srgb, var(--accent) 26%, #47667c);
+  --nb-accent-shadow: var(--accent);
+  --nb-primary: var(--accent);
+  --nb-primary-fg: #ffffff;
+  --nb-secondary: color-mix(in srgb, var(--accent) 44%, #ffffff);
+  --nb-secondary-fg: #181b22;
+}
+
+html[data-ui-theme="neo-brutalist"][data-nb-palette="custom"] body.ui-theme-neo-brutalist.theme-dark {
+  --nb-backdrop: color-mix(in srgb, var(--accent) 28%, #1e3d54);
+  --nb-backdrop-editor: color-mix(in srgb, var(--accent) 22%, #1b364b);
+  --nb-accent-shadow: var(--accent);
+  --nb-primary: var(--accent);
+  --nb-primary-fg: #ffffff;
+  --nb-secondary: color-mix(in srgb, var(--accent) 62%, #ffffff);
+  --nb-secondary-fg: #12151d;
+}
+
+/* ==========================================================================
+   Global Neo-Brutalist Baseline: Zero Glass, Crisp Focus & Chunky Scrollbars
+   ========================================================================== */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist {
+  background-color: var(--nb-backdrop);
+  letter-spacing: 0;
+}
+
+/* Chunky Neo-Brutalist scrollbars */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist * {
+  scrollbar-color: var(--nb-ink) var(--nb-surface-recessed);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist ::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist ::-webkit-scrollbar-track {
+  background: var(--nb-surface-recessed);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist ::-webkit-scrollbar-thumb {
+  background: var(--nb-surface-elevated);
+  border: 2px solid var(--nb-ink);
+  border-radius: 6px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist ::-webkit-scrollbar-thumb:hover {
+  background: var(--nb-primary);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-scroll-container::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-scroll-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-scroll-container::-webkit-scrollbar-thumb {
+  background-color: var(--nb-surface);
+  border: 2px solid var(--nb-ink);
+  background-clip: border-box;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist .document-scroll-container::-webkit-scrollbar-thumb:hover {
+  background-color: var(--nb-primary);
+  border-width: 2px;
+}
+
+/* Crisp Neo-Brutalist keyboard focus ring */
+html[data-ui-theme="neo-brutalist"] body.ui-theme-neo-brutalist :is(
+  button,
+  [role="button"],
+  a,
+  summary,
+  select,
+  input[type="checkbox"],
+  input[type="radio"]
+):focus-visible {
+  outline: 2.5px solid var(--nb-accent-shadow);
+  outline-offset: 2px;
+}

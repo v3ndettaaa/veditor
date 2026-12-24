@@ -14,6 +14,7 @@
 <p align="center">
   <a href="#install">Install</a> &nbsp; · &nbsp;
   <a href="#workspace">Workspace</a> &nbsp; · &nbsp;
+  <a href="#interface-styles">Interface styles</a> &nbsp; · &nbsp;
   <a href="#saving-and-recovery">Saving and recovery</a> &nbsp; · &nbsp;
   <a href="#shortcuts">Shortcuts</a> &nbsp; · &nbsp;
   <a href="#development">Development</a>
@@ -90,6 +91,33 @@ Switch between English and right-to-left Persian, choose a theme and accent colo
 Follow a footnote or table-of-contents link, then press **Alt + ←** to return to your reading position. In windowed fullscreen, you can hide the tab bar and keep the writing tools in reach.
 
 The viewer prioritizes visible pages and nearby pages, recycles off-screen canvases and sharpens the view after zooming. Use the thumbnail sidebar to merge documents, extract selected pages or crop margins.
+
+## Interface styles
+
+veditor ships with **Default Studio** enabled by default and includes a built-in **Neo-Brutalist** interface style in **Settings → Appearance → Interface Style** (or via **Switch Interface Style** in the Command Palette).
+
+Neo-Brutalist redesigns the library, editor shell, sidebars, toolbars, popovers, and dialogs with crisp ink borders, flat zero-blur offset shadow plates, dot-grid backdrops, and bold chromatic controls—while keeping PDF canvas geometry, performance, right-to-left Persian layout, reading tints, toolbar modes, and the **Number Font** (`Monospace` / `App Font`) preference intact.
+
+| Palette | Light mode | Dark mode |
+| --- | --- | --- |
+| **Classic Brut** | Slate-blue dot grid, warm cream cards & amber shadow plates | Petrol-blue dot grid, cool slate cards & neon acid-lime plates |
+| **Matcha Tangerine** | Botanical sage backdrop with warm tangerine plates | Deep forest slate with electric vermilion plates |
+| **Tokyo Pop** | Soft periwinkle grid with vibrant berry plates | Midnight plum grid with neon pink plates |
+| **Blueprint Gold** | Technical drafting blue with signal-yellow plates | Deep blueprint navy with gold-yellow plates |
+| **Swiss Ink** | Crisp editorial monochrome with high-contrast ink | Charcoal monochrome with sharp white & yellow accents |
+| **Custom Accent** | Automatically follows your chosen Accent Brand Color | Automatically follows your chosen Accent Brand Color |
+
+| Neo-Brutalist library (Dark · Classic Brut) | Neo-Brutalist library (Light · Classic Brut) |
+| :---: | :---: |
+| [![Library shelf in Neo-Brutalist Classic Brut dark mode](docs/screenshots/neo-brutalist-1-library-dark.png)](docs/screenshots/neo-brutalist-1-library-dark.png) | [![Library shelf in Neo-Brutalist Classic Brut light mode](docs/screenshots/neo-brutalist-2-library-light.png)](docs/screenshots/neo-brutalist-2-library-light.png) |
+
+| Editor and pen popover (Dark · Classic Brut) | Page settings and reading tints (Light · Matcha Tangerine) |
+| :---: | :---: |
+| [![PDF editor with thumbnail sidebar and pen controls in Neo-Brutalist dark mode](docs/screenshots/neo-brutalist-3-editor-dark.png)](docs/screenshots/neo-brutalist-3-editor-dark.png) | [![PDF editor with Matcha Tangerine palette and page settings popover](docs/screenshots/neo-brutalist-4-editor-light.png)](docs/screenshots/neo-brutalist-4-editor-light.png) |
+
+| Interface style and 6 curated palettes | Right-to-left Persian with edge bar (Dark · Tokyo Pop) |
+| :---: | :---: |
+| [![Settings Appearance tab showing Default Studio, Neo-Brutalist, and six dual-mode palettes](docs/screenshots/neo-brutalist-5-settings-palettes.png)](docs/screenshots/neo-brutalist-5-settings-palettes.png) | [![Persian right-to-left editor in Tokyo Pop dark mode with full-edge toolbar](docs/screenshots/neo-brutalist-6-rtl-tokyo-pop.png)](docs/screenshots/neo-brutalist-6-rtl-tokyo-pop.png) |
 
 ## Saving and recovery
 

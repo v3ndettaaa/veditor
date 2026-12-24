@@ -9,7 +9,17 @@ import { store, clampAutoRecoverIntervalMinutes } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
 import { APP_LOGO_DATA_URL } from '../../utils/app-logo';
 import { t, tr } from '../i18n';
-import { AppSettings, ThemeMode, LanguageMode, BackgroundPattern, ToolSettings, isShapeTool, isToolIconStyle } from '../../core/types';
+import {
+  AppSettings,
+  ThemeMode,
+  LanguageMode,
+  BackgroundPattern,
+  ToolSettings,
+  isShapeTool,
+  isToolIconStyle,
+  isUIThemeId,
+  isNeoBrutalistPaletteId,
+} from '../../core/types';
 import { DEFAULT_GUIDES_SETTINGS, type GuidesSettings } from '../../core/guides-config';
 import { pdfEngine } from '../../core/pdf-engine';
 import { viewportManager } from '../../core/viewport';
@@ -702,6 +712,28 @@ export class SettingsModalComponent {
         });
     }
 
+    // Interface Style (UI theme) cards
+    this._container.querySelectorAll<HTMLElement>('[data-set-ui-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uiTheme = btn.getAttribute('data-set-ui-theme');
+        if (isUIThemeId(uiTheme)) {
+          store.updateAppSettings({ uiTheme });
+          this._container.querySelector<HTMLElement>(`[data-set-ui-theme="${uiTheme}"]`)?.focus({ preventScroll: true });
+        }
+      });
+    });
+
+    // Neo-Brutalist color palette cards
+    this._container.querySelectorAll<HTMLElement>('[data-set-nb-palette]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const palette = btn.getAttribute('data-set-nb-palette');
+        if (isNeoBrutalistPaletteId(palette)) {
+          store.updateAppSettings({ neoBrutalistPalette: palette });
+          this._container.querySelector<HTMLElement>(`[data-set-nb-palette="${palette}"]`)?.focus({ preventScroll: true });
+        }
+      });
+    });
+
     // Theme cards
     this._container.querySelectorAll<HTMLElement>('[data-set-theme]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -714,7 +746,13 @@ export class SettingsModalComponent {
     this._container.querySelectorAll<HTMLElement>('[data-set-accent]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const accent = btn.getAttribute('data-set-accent');
-        if (accent) store.updateAppSettings({ accentColor: accent });
+        if (accent) {
+          const patch: Partial<AppSettings> = { accentColor: accent };
+          if (store.appSettings.uiTheme === 'neo-brutalist') {
+            patch.neoBrutalistPalette = 'custom';
+          }
+          store.updateAppSettings(patch);
+        }
       });
     });
 
@@ -725,7 +763,11 @@ export class SettingsModalComponent {
       if (accentHexEl) accentHexEl.textContent = customAccent.value.toUpperCase();
       const swatchWrap = customAccent.parentElement;
       if (swatchWrap) swatchWrap.style.background = customAccent.value;
-      store.updateAppSettings({ accentColor: customAccent.value });
+      const patch: Partial<AppSettings> = { accentColor: customAccent.value };
+      if (store.appSettings.uiTheme === 'neo-brutalist') {
+        patch.neoBrutalistPalette = 'custom';
+      }
+      store.updateAppSettings(patch);
     });
 
     // Paper background pattern tiles

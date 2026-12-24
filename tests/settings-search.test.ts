@@ -17,6 +17,10 @@ describe('Settings Search Engine', () => {
     expect(searchSettings('dark', 'fa')[0]?.item.id).toBe('theme');
 
     expect(searchSettings('تم سیستم', 'fa').some((r) => r.item.id === 'theme')).toBe(true);
+    expect(searchSettings('neo-brutalist', 'en')[0]?.item.id).toBe('ui-theme');
+    expect(searchSettings('نئوبروتالیست', 'fa').some((r) => r.item.id === 'ui-theme')).toBe(true);
+    expect(searchSettings('matcha', 'en').some((r) => r.item.id === 'neo-brutalist-palette')).toBe(true);
+    expect(searchSettings('پالت', 'fa').some((r) => r.item.id === 'neo-brutalist-palette')).toBe(true);
     expect(searchSettings('dpi', 'en').some((r) => r.item.id === 'render-dpi')).toBe(true);
     expect(searchSettings('فشار قلم', 'fa').some((r) => r.item.id === 'pressure-sensitivity')).toBe(true);
     expect(searchSettings('palm', 'en').some((r) => r.item.id === 'palm-rejection')).toBe(true);
