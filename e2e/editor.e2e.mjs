@@ -230,6 +230,55 @@ for (const [width, zoom] of [[3], [50], [50, 600]]) {
   });
 }
 
+test('stylus lift-off events with zero buttons or zero pressure never extend the stroke tail', async ({ editor: page }) => {
+  await page.evaluate(() => localStorage.setItem('veditor_tool_settings', JSON.stringify({
+    penWidth: 6, penMode: 'pressure', strokeSmoothing: 'subtle',
+  })));
+  await page.reload();
+  await prepareFile(page, 1);
+  await openFile(page);
+  await page.locator('.toolbar-main-row [data-tool="pen"]').first().click();
+  const cdp = await page.context().newCDPSession(page);
+  const point = (type, x, y, force, buttons) => {
+    const b = buttons ?? (type === 'mouseReleased' ? 0 : 1);
+    return cdp.send('Input.dispatchMouseEvent', {
+      type, x, y, force, pointerType: 'pen', button: type === 'mouseMoved' && b === 0 ? 'none' : 'left',
+      buttons: b, clickCount: 1,
+    });
+  };
+
+  await point('mousePressed', 460, 380, 0.5, 1);
+  for (let i = 1; i <= 8; i++) {
+    await point('mouseMoved', 460 + i * 20, 380, 0.55, 1);
+  }
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const maxInkX = live => page.evaluate(live => {
+    const chunk = document.querySelector(live ? '.scratch-chunk-canvas' : '.annot-chunk-canvas');
+    const canvas = chunk?.width > 1 && chunk.style.display === 'block' ? chunk : document.querySelector(live
+      ? '.pdf-page-container .scratchpad-canvas'
+      : '.pdf-page-container .annotation-canvas:not(.highlighter-canvas,.hl-chunk-canvas,.annot-chunk-canvas)');
+    const { width, height } = canvas;
+    const data = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    const rect = canvas.getBoundingClientRect();
+    let maxX = 0;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 40) continue;
+      const x = rect.left + ((i >> 2) % width) * rect.width / width;
+      if (x > maxX) maxX = x;
+    }
+    return maxX;
+  }, live);
+
+  const liveEnd = await maxInkX(true);
+  // Simulate trailing tablet lift-off events with zero buttons and zero pressure before pointerup.
+  await point('mouseMoved', 680, 380, 0.3, 0);
+  await point('mouseMoved', 700, 380, 0, 1);
+  await point('mouseReleased', 700, 380, 0, 0);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const finalEnd = await maxInkX(false);
+  expect(Math.abs(finalEnd - liveEnd)).toBeLessThanOrEqual(1);
+});
+
 test('pen contact after scrolling at high zoom moves only the live layer until release', async ({ editor: page }) => {
   await prepareFile(page, 1);
   await openFile(page);

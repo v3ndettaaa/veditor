@@ -12,6 +12,7 @@ import { pageActions } from '../../core/page-actions';
 import { getIconSvg } from '../../utils/icons';
 import { showToast } from './toast';
 import { t, tr } from '../i18n';
+import { consumeDocumentPageContact } from '../popover-dismiss';
 import {
   READING_TINT_MODES,
   READING_TINT_PRESETS,
@@ -106,6 +107,14 @@ export class ViewControlsComponent {
   constructor(container: HTMLElement) {
     this._container = container;
     store.subscribe(() => this.render());
+
+    // Consume the first contact on the PDF viewport so closing the menu never draws or clicks underneath.
+    window.addEventListener('pointerdown', (e) => {
+      if (store.viewControlsCollapsed || !store.activeDocument || this._isCollapsing) return;
+      if (this._container.contains(e.target as Node)) return;
+      if (!consumeDocumentPageContact(e)) return;
+      this.triggerCollapse();
+    }, true);
 
     // Collapse on outside pointerdown so input blur-commits still run first.
     document.addEventListener('pointerdown', (e) => {

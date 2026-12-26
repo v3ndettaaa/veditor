@@ -259,3 +259,42 @@ test('tool popovers release input during exit and respect reduced motion', async
   await pen.click();
   await expect(page.locator('.toolbar-popover-layer .gn-popover')).toHaveCount(0);
 });
+
+test('the first page contact dismisses view controls and fullscreen menu without drawing', async ({ editor: page }) => {
+  await prepareFile(page, 1);
+  await openFile(page);
+  const pen = page.locator('.toolbar-main-row [data-tool="pen"]').first();
+  await pen.click();
+  const undo = page.locator('#floating-undo-btn');
+  const canvas = page.locator('.pdf-page-container .scratchpad-canvas').first();
+  const box = await canvas.boundingBox();
+  const x = Math.round(box.x + box.width * 0.66);
+  const y = 520;
+
+  // 1. View controls popover: typing a zoom value and clicking the PDF commits zoom, closes menu, and draws nothing.
+  await page.locator('#view-expand-btn').click();
+  await expect(page.locator('#app-view-controls .vc-popover')).toBeVisible();
+  await page.locator('#view-zoom-input').fill('150');
+  await page.mouse.click(x, y);
+  await expect(page.locator('#app-view-controls .vc-popover')).toBeHidden();
+  await expect(page.locator('#document-scroll-container')).toBeFocused();
+  await expect(page.locator('#view-expand-btn')).toContainText('150%');
+  await expect(undo).toBeDisabled();
+  await expect(page.locator('#header-save-btn')).toHaveClass(/is-clean/);
+
+  // 2. Fullscreen menu (non-shielded context menu): clicking the PDF only closes the menu without drawing.
+  const fsBtn = page.locator('#header-fullscreen-btn');
+  if (await fsBtn.isVisible()) {
+    await fsBtn.click();
+    await expect(page.locator('.annotation-context-menu')).toBeVisible();
+    await page.mouse.click(x, y);
+    await expect(page.locator('.annotation-context-menu')).toHaveCount(0);
+    await expect(page.locator('#document-scroll-container')).toBeFocused();
+    await expect(undo).toBeDisabled();
+    await expect(page.locator('#header-save-btn')).toHaveClass(/is-clean/);
+  }
+
+  // Next click draws normally.
+  await page.mouse.click(x, y);
+  await expect(undo).toBeEnabled();
+});

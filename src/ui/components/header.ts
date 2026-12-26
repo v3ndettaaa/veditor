@@ -20,6 +20,7 @@ import { openPrintDialog } from './print-dialog';
 import { isFullscreen, initFullscreenSync } from '../fullscreen';
 import { showToast } from './toast';
 import { t, tr } from '../i18n';
+import { consumeDocumentPageContact } from '../popover-dismiss';
 import { resolveEffectiveTheme } from '../theme';
 import { notebookController } from '../../core/notebook';
 import { NotebookDialogComponent } from './notebook-dialog';
@@ -93,6 +94,15 @@ export class HeaderComponent {
         document.body.classList.add('header-peek');
       }
     });
+
+    // Consume the first contact on the PDF viewport so closing the documents menu never draws underneath.
+    window.addEventListener('pointerdown', (e) => {
+      if (!this._dropdownOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('.header-docs-dropdown-wrap')) return;
+      if (!consumeDocumentPageContact(e)) return;
+      this.setDropdownOpen(false);
+    }, true);
 
     // Close the open documents dropdown when clicking outside or pressing Escape
     document.addEventListener('pointerdown', (e) => {

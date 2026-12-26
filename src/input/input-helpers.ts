@@ -119,3 +119,36 @@ export function classifyTouchPointerDown(opts: {
   }
   return 'draw';
 }
+
+/** Primary contact bitmask for stroke ownership: primary tip / left mouse (1) or inverted stylus eraser (32). */
+export const STROKE_CONTACT_BUTTON_MASK = 33;
+
+export interface StrokeMoveContactLike {
+  pointerType?: string;
+  buttons?: number;
+  pressure?: number;
+}
+
+/**
+ * Returns false once the physical nib or mouse button that started a stroke has
+ * lifted off the surface, preventing trailing lift-off hover or zero-pressure
+ * samples in `pointermove` / `getCoalescedEvents()` from extending the tail.
+ */
+export function isActiveStrokeMoveEvent(
+  ev: StrokeMoveContactLike,
+  contactMask: number,
+  hadStylusPressure: boolean
+): boolean {
+  if (contactMask !== 0 && typeof ev.buttons === 'number' && (ev.buttons & contactMask) === 0) {
+    return false;
+  }
+  if (
+    hadStylusPressure &&
+    (ev.pointerType === 'pen' || ev.pointerType === 'eraser') &&
+    typeof ev.pressure === 'number' &&
+    ev.pressure <= 0
+  ) {
+    return false;
+  }
+  return true;
+}

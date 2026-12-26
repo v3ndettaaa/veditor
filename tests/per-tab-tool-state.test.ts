@@ -1008,4 +1008,50 @@ describe('Phase 1: Independent per-tab tool state', () => {
       unsub();
     }
   });
+
+  it('does not append trailing lift-off pointermove or coalesced samples after contact ends', () => {
+    const raf = (cb: FrameRequestCallback) => globalThis.setTimeout(() => cb(performance.now()), 0) as unknown as number;
+    const caf = (id: number) => globalThis.clearTimeout(id);
+    vi.stubGlobal('requestAnimationFrame', raf);
+    vi.stubGlobal('cancelAnimationFrame', caf);
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      requestAnimationFrame: raf,
+      cancelAnimationFrame: caf,
+      devicePixelRatio: 1,
+    });
+    try {
+      const doc = makeDoc('doc-tail');
+      store.setActiveDocument(doc);
+      store.setActiveTool('pen');
+      store.updateToolSettings({ penMode: 'pressure', strokeSmoothing: 'none' });
+      const canvas = makeFakeScratchCanvas();
+      const repaint = vi.fn();
+
+      // Case 1: coalesced batch where first sample is in-contact and trailing sample has buttons=0 / pressure=0
+      pointerHandler.handlePointerDown(fakePointerEvent('pointerdown', 100, 100, 0.5), 0, canvas, repaint);
+      const mixedMove = Object.assign(fakePointerEvent('pointermove', 240, 100, 0), {
+        buttons: 0,
+        getCoalescedEvents: () => [
+          fakePointerEvent('pointermove', 160, 100, 0.6),
+          Object.assign(fakePointerEvent('pointermove', 240, 100, 0), { buttons: 0 }),
+        ],
+      }) as PointerEvent;
+      pointerHandler.handlePointerMove(mixedMove, 0, canvas, repaint);
+      // Case 2: stylus move with buttons still 1 but pressure dropped to 0 on lift-off
+      pointerHandler.handlePointerMove(fakePointerEvent('pointermove', 280, 100, 0), 0, canvas, repaint);
+      pointerHandler.handlePointerUp(fakePointerEvent('pointerup', 280, 100, 0), 0, canvas, repaint);
+
+      const anns = store.activeDocument!.annotations[0];
+      expect(anns.length).toBe(1);
+      const penAnn = anns[0] as any;
+      expect(penAnn.type).toBe('pen');
+      const lastPt = penAnn.points[penAnn.points.length - 1];
+      expect(lastPt.x).toBeCloseTo(160, 1);
+      expect(lastPt.x).toBeLessThan(180);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

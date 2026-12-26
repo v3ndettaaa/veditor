@@ -7,6 +7,7 @@
 
 import { store } from '../../core/store';
 import { tr } from '../i18n';
+import { consumeDocumentPageContact } from '../popover-dismiss';
 
 export const COLOR_PICKER_POPOVER_ID = 'veditor-color-picker-popover';
 
@@ -315,6 +316,7 @@ export function openCustomColorPicker(opts: CustomColorPickerOptions): void {
   const onOutsidePointerDown = (e: PointerEvent) => {
     const target = e.target as Node | null;
     if (target && popover.contains(target)) return;
+    consumeDocumentPageContact(e);
     if (currentHex !== initialHex || opts.commitOnly === false) {
       commitAndClose();
     } else {

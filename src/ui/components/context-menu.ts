@@ -42,6 +42,7 @@ import { cropDialog } from './crop-dialog';
 import { sidePanelsInstance } from './side-panels';
 import { addToMarkupLibrary } from './markup-library';
 import { showToast } from './toast';
+import { consumeDocumentPageContact } from '../popover-dismiss';
 
 export interface AnnotationMenuTarget {
   pageIndex: number;
@@ -189,18 +190,19 @@ export function openContextMenu(
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.target === shield || root.contains(event.target as Node)) return;
+    if (!shieldOutside) consumeDocumentPageContact(event);
     closeContextMenu();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') closeContextMenu();
   };
   const onViewportChange = () => closeContextMenu();
-  document.addEventListener('pointerdown', onPointerDown, true);
+  window.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('keydown', onKeyDown, true);
   document.getElementById('document-scroll-container')?.addEventListener('scroll', onViewportChange, { passive: true });
   window.addEventListener('resize', onViewportChange);
   activeMenuCleanup = () => {
-    document.removeEventListener('pointerdown', onPointerDown, true);
+    window.removeEventListener('pointerdown', onPointerDown, true);
     document.removeEventListener('keydown', onKeyDown, true);
     document.getElementById('document-scroll-container')?.removeEventListener('scroll', onViewportChange);
     window.removeEventListener('resize', onViewportChange);

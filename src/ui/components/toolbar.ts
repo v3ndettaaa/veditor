@@ -16,6 +16,7 @@ import { t, tr } from '../i18n';
 import { ToolType, ShapeToolType, isShapeTool, ShapeToolSettings, EraserMode, ToolbarDock, ToolIconStyle, ToolOptionKey, SEGMENT_TOOLS } from '../../core/types';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
 import { COLOR_PICKER_POPOVER_ID, openCustomColorPickerForInput } from './color-picker';
+import { consumeDocumentPageContact } from '../popover-dismiss';
 import {
   ALL_TOOLBAR_DROP_TARGETS,
   TOOLBAR_DRAG_THRESHOLD_PX,
@@ -260,18 +261,10 @@ export class ToolbarComponent {
 
     // Capture before the canvas, PDF forms, touch gestures and mapped pen buttons.
     window.addEventListener('pointerdown', (e) => {
-      if (!this._pinnedKey || isSliderDragging() || !(e.target instanceof Element)) return;
-      const viewport = e.target.closest<HTMLElement>('#document-scroll-container');
-      if (!viewport) return;
-      e.preventDefault();
-      e.stopPropagation();
-      // Keep the release and compatibility click off the underlying page too.
-      try {
-        viewport.setPointerCapture(e.pointerId);
-      } catch { /* Synthetic tip transitions may have no native pointer. */ }
+      if (!this._pinnedKey || isSliderDragging()) return;
+      if (!consumeDocumentPageContact(e)) return;
       this._lastToolClick = null;
       this.unpinAll();
-      viewport.focus({ preventScroll: true });
     }, true);
 
     // Clicking anywhere outside the toolbar closes pinned cards

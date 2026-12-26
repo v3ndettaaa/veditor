@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [11.3.0]
+
+### English
+
+- Clicking or tapping the document while View Controls, the custom Color Picker, the open documents menu, or the fullscreen menu is open now only closes the menu and returns focus to the page without drawing or clicking underneath.
+- Pen, highlighter, shape, and scratchpad strokes now stop immediately when stylus or mouse contact ends, preventing trailing lift-off hover or zero-pressure samples from extending the stroke tail.
+
+### فارسی
+
+- وقتی منوی تنظیمات نما و زوم، انتخابگر رنگ مستقل، منوی اسناد باز هدر یا منوی تمام‌صفحه باز باشد، اولین کلیک یا تماس روی صفحه PDF فقط منو را می‌بندد و فوکوس را به صفحه برمی‌گرداند بدون اینکه نقطه‌ای کشیده شود.
+- هنگام بلند کردن قلم نوری یا رها کردن دکمه موس، نمونه‌های پس از قطع تماس (فشار صفر یا بدون دکمه) دیگر به انتهای خط اضافه نمی‌شوند و خط دقیقاً در نقطهٔ پایان رسم متوقف می‌شود.
+
 ## [11.2.0]
 
 ### English

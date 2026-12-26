@@ -10,6 +10,7 @@
 
 import { store } from '../../core/store';
 import { getIconSvg } from '../../utils/icons';
+import { isActiveStrokeMoveEvent, STROKE_CONTACT_BUTTON_MASK } from '../../input/input-helpers';
 import { showToast } from './toast';
 import { t, tr } from '../i18n';
 
@@ -54,6 +55,8 @@ export class ScratchpadComponent {
   private _strokes: PadStroke[] = [];
   private _mode: 'pen' | 'eraser' | 'pan' = 'pen';
   private _drawing = false;
+  private _drawContactMask = 0;
+  private _drawHadStylusPressure = false;
   private _isPanning = false;
   private _panStartX = 0;
   private _panStartY = 0;
@@ -626,6 +629,11 @@ export class ScratchpadComponent {
       }
 
       this._drawing = true;
+      this._drawContactMask = typeof e.buttons === 'number' ? (e.buttons & STROKE_CONTACT_BUTTON_MASK) : 0;
+      this._drawHadStylusPressure =
+        (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
+        typeof e.pressure === 'number' &&
+        e.pressure > 0;
       this._activeStroke = [pt];
       this.redraw();
     });
@@ -652,15 +660,25 @@ export class ScratchpadComponent {
       }
 
       if (!this._activeStroke) return;
+      let added = false;
       for (const ev of events) {
+        if (!isActiveStrokeMoveEvent(ev, this._drawContactMask, this._drawHadStylusPressure)) break;
+        if (
+          (ev.pointerType === 'pen' || ev.pointerType === 'eraser') &&
+          typeof ev.pressure === 'number' &&
+          ev.pressure > 0
+        ) {
+          this._drawHadStylusPressure = true;
+        }
         const pt = this.getWorldPos(ev);
         if (!pt) continue;
         const prev = this._activeStroke[this._activeStroke.length - 1];
         if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.2) {
           this._activeStroke.push(pt);
+          added = true;
         }
       }
-      this.redraw();
+      if (added) this.redraw();
     });
 
     const finish = (e: PointerEvent) => {
@@ -677,6 +695,8 @@ export class ScratchpadComponent {
 
       if (!this._drawing) return;
       this._drawing = false;
+      this._drawContactMask = 0;
+      this._drawHadStylusPressure = false;
 
       if (this._mode === 'pen' && this._activeStroke && this._activeStroke.length > 0) {
         this._strokes.push({

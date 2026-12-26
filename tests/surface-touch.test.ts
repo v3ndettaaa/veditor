@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PalmRejectionEngine } from '../src/input/palm-rejection';
 import { GestureEngine } from '../src/input/gestures';
-import { classifyTouchPointerDown } from '../src/input/input-helpers';
+import {
+  classifyTouchPointerDown,
+  isActiveStrokeMoveEvent,
+  STROKE_CONTACT_BUTTON_MASK,
+} from '../src/input/input-helpers';
 
 function makePointer(
   overrides: Partial<PointerEvent> & { pointerId: number; pointerType: string }
@@ -204,5 +208,18 @@ describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
     // Toolbar supports touch tap fallback without suppressing fast double-taps
     expect(toolbarSrc).toContain('fallbackActivatedToken');
     expect(toolbarSrc).toContain('handledTouchToken');
+  });
+
+  it('rejects lift-off hover or zero-pressure stylus move events after contact breaks', () => {
+    expect(STROKE_CONTACT_BUTTON_MASK).toBe(33);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'pen', buttons: 1, pressure: 0.4 }, 1, true)).toBe(true);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'pen', buttons: 0, pressure: 0.4 }, 1, true)).toBe(false);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'pen', buttons: 1, pressure: 0 }, 1, true)).toBe(false);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'mouse', buttons: 1, pressure: 0 }, 1, false)).toBe(true);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'mouse', buttons: 0, pressure: 0 }, 1, false)).toBe(false);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'pen', buttons: 32, pressure: 0.5 }, 32, true)).toBe(true);
+    expect(isActiveStrokeMoveEvent({ pointerType: 'pen', buttons: 0, pressure: 0.5 }, 32, true)).toBe(false);
+    // Synthetic events without buttons still pass when contactMask is 0
+    expect(isActiveStrokeMoveEvent({ pointerType: 'mouse' }, 0, false)).toBe(true);
   });
 });

@@ -95,7 +95,12 @@ import {
   bumpCursorReapplyEpoch,
 } from '../ui/cursor';
 import { isElectron } from '../core/platform';
-import { isStylusEraserPointerEvent, shouldKeepStylusEraserCursorOnUp } from './input-helpers';
+import {
+  isStylusEraserPointerEvent,
+  shouldKeepStylusEraserCursorOnUp,
+  isActiveStrokeMoveEvent,
+  STROKE_CONTACT_BUTTON_MASK,
+} from './input-helpers';
 
 export class PointerHandler {
   constructor() {
@@ -113,6 +118,8 @@ export class PointerHandler {
    */
   private _activePointerId: number = -1;
   private _activePointerType: string = '';
+  private _activePointerContactMask: number = 0;
+  private _activePointerHadStylusPressure: boolean = false;
   private _activePageIndex: number = -1;
   private _lastHoverTarget: { pageIndex: number; canvas: HTMLCanvasElement; pt: Point } | null = null;
   private _pageScratchCanvas: HTMLCanvasElement | null = null;
@@ -1350,6 +1357,11 @@ export class PointerHandler {
     this._isPointerDown = true;
     this._activePointerId = typeof e.pointerId === 'number' ? e.pointerId : -1;
     this._activePointerType = e.pointerType || 'mouse';
+    this._activePointerContactMask = typeof e.buttons === 'number' ? (e.buttons & STROKE_CONTACT_BUTTON_MASK) : 0;
+    this._activePointerHadStylusPressure =
+      (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
+      typeof e.pressure === 'number' &&
+      e.pressure > 0;
     this._activePageIndex = pageIndex;
     const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
     this._pageScratchCanvas = renderCanvas;
@@ -2674,17 +2686,31 @@ export class PointerHandler {
         tool === 'ellipse' ||
         tool === 'line' ||
         tool === 'arrow');
+    const pushIfInContact = (ev: PointerEvent): boolean => {
+      if (!isActiveStrokeMoveEvent(ev, this._activePointerContactMask, this._activePointerHadStylusPressure)) {
+        return false;
+      }
+      if (
+        (ev.pointerType === 'pen' || ev.pointerType === 'eraser') &&
+        typeof ev.pressure === 'number' &&
+        ev.pressure > 0
+      ) {
+        this._activePointerHadStylusPressure = true;
+      }
+      pts.push(this.getPointInPage(ev, scratchCanvas));
+      return true;
+    };
     if (skipCoalesced) {
-      pts.push(this.getPointInPage(e, scratchCanvas));
+      pushIfInContact(e);
     } else {
       const coalescedEvents: PointerEvent[] =
         typeof (e as any).getCoalescedEvents === 'function' ? (e as any).getCoalescedEvents() : [e];
       const evCount = coalescedEvents.length;
       if (evCount === 0) {
-        pts.push(this.getPointInPage(e, scratchCanvas));
+        pushIfInContact(e);
       } else {
         for (let i = 0; i < evCount; i++) {
-          pts.push(this.getPointInPage(coalescedEvents[i], scratchCanvas));
+          if (!pushIfInContact(coalescedEvents[i])) break;
         }
       }
     }
@@ -3785,6 +3811,8 @@ export class PointerHandler {
     this._isPointerDown = false;
     this._activePointerId = -1;
     this._activePointerType = '';
+    this._activePointerContactMask = 0;
+    this._activePointerHadStylusPressure = false;
     this._activeCanvasRect = null;
     if (this._rulerSnapSession) {
       this._rulerSnapSession = null;
@@ -5509,6 +5537,8 @@ export class PointerHandler {
     this._isPointerDown = false;
     this._activePointerId = -1;
     this._activePointerType = '';
+    this._activePointerContactMask = 0;
+    this._activePointerHadStylusPressure = false;
     this._strokeTool = null;
     this._activePageIndex = -1;
     this._pageScratchCanvas = null;
