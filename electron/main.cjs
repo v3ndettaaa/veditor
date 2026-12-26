@@ -28,11 +28,6 @@ for (const stream of [process.stdout, process.stderr]) {
 
 app.setName('veditor');
 
-// Raise GPU Canvas2D MSAA above Chromium's coarse 4x default so live scratchpad
-// curves and diagonals have smooth multi-level anti-aliasing while keeping VRAM bounded.
-app.commandLine.appendSwitch('canvas-msaa-sample-count', '8');
-app.commandLine.appendSwitch('gpu-rasterization-msaa-sample-count', '8');
-
 // Enable native Wayland (when active) and touchpad pinch / smooth scrolling on Linux.
 if (process.platform === 'linux') {
   const hasExplicitOzone = process.argv.some((arg) => arg.startsWith('--ozone-platform'));
@@ -49,12 +44,8 @@ if (process.platform === 'linux') {
   }
   app.commandLine.appendSwitch('enable-pinch');
   app.commandLine.appendSwitch('enable-smooth-scrolling');
-  app.commandLine.appendSwitch('enable-gpu-rasterization');
-  app.commandLine.appendSwitch('ignore-gpu-blocklist');
-  app.commandLine.appendSwitch(
-    'enable-features',
-    'UseOzonePlatform,TouchpadOverscrollHistoryNavigation,CanvasOopRasterization'
-  );
+  // Let Chromium select a supported raster backend for the current driver.
+  app.commandLine.appendSwitch('enable-features', 'UseOzonePlatform,TouchpadOverscrollHistoryNavigation');
 }
 
 // Register a stable privileged custom origin (`app://veditor`) BEFORE app is ready.

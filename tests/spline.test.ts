@@ -209,14 +209,16 @@ describe('Spline & Pressure Engine', () => {
     expect(strokeSpy).not.toHaveBeenCalled();
   });
 
-  it('streams live pen strokes strictly O(1) append-only with zero per-frame clearRect at high zoom', () => {
+  it('streams each settled span once and only restores the small provisional tip at high zoom', () => {
     const clearRectSpy = vi.fn();
     const moveToSpy = vi.fn();
     const lineToSpy = vi.fn();
     const quadSpy = vi.fn();
     const strokeSpy = vi.fn();
     const fillSpy = vi.fn();
-    const mockCanvas = { width: 3200, height: 2400 } as unknown as HTMLCanvasElement;
+    const buffer = { canvas: { width: 0, height: 0 }, clearRect: vi.fn(), drawImage: vi.fn() };
+    const createElement = vi.fn(() => ({ getContext: () => buffer }));
+    const mockCanvas = { width: 3200, height: 2400, ownerDocument: { createElement } } as unknown as HTMLCanvasElement;
     const mockCtx = {
       save: vi.fn(),
       restore: vi.fn(),
@@ -224,6 +226,7 @@ describe('Spline & Pressure Engine', () => {
       translate: vi.fn(),
       scale: vi.fn(),
       clearRect: clearRectSpy,
+      drawImage: vi.fn(),
       beginPath: vi.fn(),
       moveTo: moveToSpy,
       lineTo: lineToSpy,
@@ -261,9 +264,11 @@ describe('Spline & Pressure Engine', () => {
       );
     }
 
-    // Must NEVER clear the scratchpad mid-stroke and must draw each segment exactly once (O(1)/frame)
-    expect(clearRectSpy).not.toHaveBeenCalled();
-    expect(fillSpy).toHaveBeenCalledTimes(1); // Only initial dot once
+    expect(createElement).toHaveBeenCalledTimes(1);
+    expect(buffer.drawImage).toHaveBeenCalledTimes(199);
+    expect(clearRectSpy).toHaveBeenCalledTimes(198);
+    expect(clearRectSpy.mock.calls.every(([, , w, h]) => w < 50 && h < 50)).toBe(true);
+    expect(fillSpy).toHaveBeenCalledTimes(200); // Initial dot and 199 temporary tips
     expect(quadSpy.mock.calls.length + lineToSpy.mock.calls.length).toBe(199);
     expect(strokeSpy.mock.calls.length).toBeLessThanOrEqual(200);
   });

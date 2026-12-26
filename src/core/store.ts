@@ -246,11 +246,11 @@ function applySnapshotsToToolSettings(
   }
 }
 
-export interface StoreChangeHint {
+export type StoreChangeHint = { kind: 'ui-only' } | {
   kind: 'incremental-annotation';
   pageIndex: number;
   annotation: Annotation;
-}
+};
 
 export const DEFAULT_AUTORECOVER_INTERVAL_MINUTES = 5;
 export const MIN_AUTORECOVER_INTERVAL_MINUTES = 1;
@@ -1333,6 +1333,7 @@ class StateStore {
     if (this._activeDocument?.readOnly && tool !== 'select' && tool !== 'hand') {
       return;
     }
+    const hadSelection = this._selectedAnnotationIds.size > 0 || this._textSelection !== null;
     const textSelection = tool === 'select' && textOnly;
     let changed = this.textOnlySelection !== textSelection;
     this.textOnlySelection = textSelection;
@@ -1377,7 +1378,7 @@ class StateStore {
       this._defaultActiveTool = this._activeTool;
     }
     if (changed) {
-      this.notify();
+      this.notify(hadSelection ? undefined : { kind: 'ui-only' });
     }
   }
 
@@ -1390,6 +1391,7 @@ class StateStore {
     const slot = this.getCustomToolbarSlot(slotId);
     if (!slot) return;
 
+    const hadSelection = this._selectedAnnotationIds.size > 0 || this._textSelection !== null;
     const targetGroup = getToolSettingsGroup(slot.tool);
     if (this._activeToolbarSlotId === null) {
       // Preserve built-in settings for the target group before applying custom slot values
@@ -1420,7 +1422,7 @@ class StateStore {
       this._selectedAnnotationIds.clear();
       this._textSelection = null;
     }
-    this.notify();
+    this.notify(hadSelection ? undefined : { kind: 'ui-only' });
   }
 
   public updateToolSettings(partial: Partial<ToolSettings>) {
@@ -1524,7 +1526,7 @@ class StateStore {
     if (!this._activeDocument) {
       this._defaultToolSettings = cloneToolSettings(this.getBuiltinToolSettings());
     }
-    this.notify();
+    this.notify({ kind: 'ui-only' });
   }
 
   public updateAppSettings(partial: Partial<AppSettings>) {
@@ -2140,29 +2142,29 @@ class StateStore {
 
   public toggleViewControlsCollapsed() {
     this._viewControlsCollapsed = !this._viewControlsCollapsed;
-    this.notify();
+    this.notify({ kind: 'ui-only' });
   }
 
   public setViewControlsCollapsed(collapsed: boolean) {
     if (this._viewControlsCollapsed !== collapsed) {
       this._viewControlsCollapsed = collapsed;
-      this.notify();
+      this.notify({ kind: 'ui-only' });
     }
   }
 
   public setCommandPaletteOpen(open: boolean) {
     this._commandPaletteOpen = open;
-    this.notify();
+    this.notify({ kind: 'ui-only' });
   }
 
   public setShortcutsModalOpen(open: boolean) {
     this._shortcutsModalOpen = open;
-    this.notify();
+    this.notify({ kind: 'ui-only' });
   }
 
   public setSettingsModalOpen(open: boolean) {
     this._settingsModalOpen = open;
-    this.notify();
+    this.notify({ kind: 'ui-only' });
   }
 
   /**

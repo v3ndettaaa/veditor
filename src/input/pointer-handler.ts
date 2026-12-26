@@ -32,7 +32,6 @@ import {
 import { renderLiveStroke, calculateStrokeWidth } from '../annotations/spline';
 import {
   getAnalyticalAA2DContext,
-  getLowLatency2DContext,
   OneEuroStrokeFilter,
   StreamingInkRenderer,
   StreamingHighlighterRenderer
@@ -194,7 +193,7 @@ export class PointerHandler {
     spriteScale: number;
     noteId: string;
   } | null = null;
-  /** Causal filter + O(1) append-only ink/highlighter streamers for lag-free Sticky Note writing. */
+  /** Live pen and highlighter rendering inside a sticky note. */
   private readonly _stickyStrokeFilter = new OneEuroStrokeFilter();
   private readonly _stickyInkRenderer = new StreamingInkRenderer();
   private readonly _stickyHighlighterRenderer = new StreamingHighlighterRenderer();
@@ -631,7 +630,7 @@ export class PointerHandler {
   }
 
   private clearFullScratchCanvas(canvas: HTMLCanvasElement, ctx?: CanvasRenderingContext2D | null): void {
-    const targetCtx = ctx ?? getLowLatency2DContext(canvas) ?? canvas.getContext('2d');
+    const targetCtx = ctx ?? getAnalyticalAA2DContext(canvas);
     if (!targetCtx) return;
     targetCtx.save();
     targetCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1354,7 +1353,7 @@ export class PointerHandler {
     this._activePageIndex = pageIndex;
     const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
     this._pageScratchCanvas = renderCanvas;
-    this._pageScratchCtx = getLowLatency2DContext(renderCanvas);
+    this._pageScratchCtx = getAnalyticalAA2DContext(renderCanvas);
     this._activeCanvasRect = scratchCanvas.getBoundingClientRect();
     this._scratchDirtyRect = null;
     this._predictedPtsBuffer.length = 0;
@@ -1449,7 +1448,9 @@ export class PointerHandler {
     const defaultLayerId = 'layer-default';
     const pageAnns = store.activeDocument?.annotations[pageIndex] || [];
 
-    // 1. Check if clicking the top-right collapse button of any expanded Sticky Note
+    // Skip geometry hit tests against existing strokes unless an expanded
+    // note under the pointer actually needs an occlusion check.
+    let insideNote = false;
     for (let i = pageAnns.length - 1; i >= 0; i--) {
       const cand = pageAnns[i];
       if (cand.type === 'sticky-note' && !cand.collapsed && !cand.locked) {
@@ -1470,6 +1471,7 @@ export class PointerHandler {
           return;
         }
         if (stickyNoteTool.hitTest(cand, pt)) {
+          insideNote = true;
           break;
         }
       }
@@ -1483,7 +1485,7 @@ export class PointerHandler {
     }
 
     // 2. Check if using any drawing/annotation tool inside an expanded Sticky Note mini-board
-    const stickyTarget = this.findExpandedStickyNoteForInk(pt, pageAnns, tool);
+    const stickyTarget = insideNote ? this.findExpandedStickyNoteForInk(pt, pageAnns, tool) : null;
     if (stickyTarget) {
       const note = stickyTarget.note;
       const mode = stickyTarget.mode;
@@ -2508,7 +2510,7 @@ export class PointerHandler {
     ) {
       if (isElectron()) {
         const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
-        const ctx = getLowLatency2DContext(renderCanvas);
+        const ctx = getAnalyticalAA2DContext(renderCanvas);
         if (!ctx) return;
         this._pageScratchCanvas = renderCanvas;
         this._pageScratchCtx = ctx;
@@ -2555,7 +2557,7 @@ export class PointerHandler {
       }
 
       const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
-      const ctx = renderCanvas.getContext('2d');
+      const ctx = getAnalyticalAA2DContext(renderCanvas);
       if (ctx) {
         this._pageScratchCanvas = renderCanvas;
         const hoverPt = this.getPointInPage(e, scratchCanvas);
@@ -2594,7 +2596,7 @@ export class PointerHandler {
     ) {
       if (isElectron()) {
         const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
-        const ctx = getLowLatency2DContext(renderCanvas);
+        const ctx = getAnalyticalAA2DContext(renderCanvas);
         if (!ctx) return;
         this._pageScratchCanvas = renderCanvas;
         this._pageScratchCtx = ctx;
@@ -2625,7 +2627,7 @@ export class PointerHandler {
       }
 
       const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
-      const ctx = renderCanvas.getContext('2d');
+      const ctx = getAnalyticalAA2DContext(renderCanvas);
       if (ctx) {
         this._pageScratchCanvas = renderCanvas;
         this._pageScratchCtx = ctx;
@@ -2897,7 +2899,6 @@ export class PointerHandler {
                 });
               }
             } else if (s.mode === 'pen') {
-              // Strictly O(1) append-only GPU ink streaming inside the Sticky Note — ZERO mid-stroke clear!
               this._stickyInkRenderer.render(
                 c,
                 cv,
@@ -2916,7 +2917,6 @@ export class PointerHandler {
                 (clipCtx) => stickyNoteTool.applyNoteClipPath(clipCtx, currentNote)
               );
             } else if (s.mode === 'highlighter' && !isStraightHl) {
-              // Strictly O(1) append-only GPU highlighter streaming inside the Sticky Note!
               this._stickyHighlighterRenderer.render(
                 c,
                 cv,

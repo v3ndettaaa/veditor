@@ -139,6 +139,135 @@ test('Pen strokes can be undone and redone with shortcuts', async ({ editor: pag
   await expect(page.locator('#floating-redo-btn')).toBeDisabled();
 });
 
+test('save, refocus, tool changes and a new pen contact reuse the ink already on the page', async ({ editor: page }) => {
+  const size = await prepareFile(page, 1);
+  await openFile(page);
+  await draw(page);
+  const chunk = page.locator('.pdf-page-container .annot-chunk-canvas:visible').first();
+  const canvas = await chunk.count() ? chunk : page.locator('.pdf-page-container .annotation-canvas:not(.highlighter-canvas, .hl-chunk-canvas, .annot-chunk-canvas)').first();
+  await canvas.evaluate(el => {
+    const ctx = el.getContext('2d');
+    const clear = ctx.clearRect.bind(ctx);
+    el.dataset.clears = '0';
+    ctx.clearRect = (...args) => {
+      el.dataset.clears = String(Number(el.dataset.clears) + 1);
+      clear(...args);
+    };
+  });
+  await save(page, size);
+  await expect(page.locator('#header-save-btn')).toHaveClass(/is-clean/);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.locator('.toolbar-main-row [data-tool="hand"]').first().click();
+  await page.locator('.toolbar-main-row [data-tool="pen"]').first().click();
+  await page.mouse.move(700, 480);
+  await page.mouse.down();
+  await page.mouse.move(805, 500, { steps: 4 });
+  await page.mouse.up();
+  await expect(canvas).toHaveAttribute('data-clears', '0');
+  await expect(page.locator('#header-save-btn')).toHaveClass(/is-dirty/);
+  await page.locator('#floating-undo-btn').click();
+  await expect(canvas).not.toHaveAttribute('data-clears', '0');
+});
+
+for (const [width, zoom] of [[3], [50], [50, 600]]) {
+  test(`live pressure ink matches the final tip at width ${width}, zoom ${zoom ?? 'fit'}`, async ({ editor: page }) => {
+    await page.evaluate(penWidth => localStorage.setItem('veditor_tool_settings', JSON.stringify({
+      penWidth, penMode: 'pressure', strokeSmoothing: 'none',
+    })), width);
+    await page.reload();
+    await prepareFile(page, 1);
+    await openFile(page);
+    if (zoom) {
+      await page.locator('#view-expand-btn').click();
+      await page.locator('#view-zoom-input').fill(String(zoom));
+      await page.locator('#view-zoom-input').press('Enter');
+      await page.locator('#view-expand-btn').click();
+      await expect(page.locator('.annot-chunk-canvas').first()).toHaveAttribute('data-base-zoom', String(zoom / 100));
+    }
+    await page.locator('.toolbar-main-row [data-tool="pen"]').first().click();
+    const cdp = await page.context().newCDPSession(page);
+    const point = (type, x, y, force) => cdp.send('Input.dispatchMouseEvent', {
+      type, x, y, force, pointerType: 'pen', button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1,
+    });
+    await point('mousePressed', 500, 360, 0.3);
+    await point('mouseMoved', 650, 360, 0.8);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await point('mouseMoved', 650, 510, 0.5);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const bounds = live => page.evaluate(live => {
+      const chunk = document.querySelector(live ? '.scratch-chunk-canvas' : '.annot-chunk-canvas');
+      const canvas = chunk?.width > 1 && chunk.style.display === 'block' ? chunk : document.querySelector(live
+        ? '.pdf-page-container .scratchpad-canvas'
+        : '.pdf-page-container .annotation-canvas:not(.highlighter-canvas,.hl-chunk-canvas,.annot-chunk-canvas)');
+      const { width, height } = canvas;
+      const ctx = canvas.getContext('2d');
+      const data = ctx.getImageData(0, 0, width, height).data;
+      let bottom = 0, count = 0, corner = 0;
+      const rect = canvas.getBoundingClientRect();
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] < 128) continue;
+        const x = rect.left + (i >> 2) % width * rect.width / width;
+        const y = rect.top + Math.floor((i >> 2) / width) * rect.height / height;
+        bottom = Math.max(bottom, y);
+        if (x >= 642 && y <= 368) corner++;
+        count++;
+      }
+      return { bottom, count, corner };
+    }, live);
+    const live = await bounds(true);
+    await point('mouseReleased', 650, 510, 0);
+    const final = await bounds(false);
+    expect(live.count).toBeGreaterThan(width * 200);
+    expect(live.bottom).toBeGreaterThanOrEqual(509);
+    expect(Math.abs(live.bottom - final.bottom)).toBeLessThanOrEqual(1);
+    expect(Math.abs(live.corner - final.corner)).toBeLessThan(10);
+    expect(Math.abs(live.count - final.count)).toBeLessThan(final.count * 0.03);
+    expect((await bounds(true)).count).toBe(0);
+  });
+}
+
+test('pen contact after scrolling at high zoom moves only the live layer until release', async ({ editor: page }) => {
+  await prepareFile(page, 1);
+  await openFile(page);
+  await draw(page);
+  await page.locator('#view-expand-btn').click();
+  await page.locator('#view-zoom-input').fill('600');
+  await page.locator('#view-zoom-input').press('Enter');
+  await page.locator('#view-expand-btn').click();
+  const chunk = page.locator('.annot-chunk-canvas').first();
+  await expect(chunk).toHaveAttribute('data-base-zoom', '6');
+  const { before, during, live } = await page.evaluate(() => {
+    const scroll = document.querySelector('#document-scroll-container');
+    const canvas = document.querySelector('.scratchpad-canvas');
+    const detail = document.querySelector('.annot-chunk-canvas');
+    const before = detail.dataset.offsetY;
+    // Touch down in the same turn, before the delayed viewport update.
+    scroll.scrollTop = Number(before) > 1200 ? 0 : scroll.scrollHeight;
+    const fire = type => canvas.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerType: 'pen', pointerId: 77, isPrimary: true,
+      button: 0, buttons: type === 'pointerup' ? 0 : 1, pressure: 0.7, clientX: 580, clientY: 400,
+    }));
+    fire('pointerdown');
+    const live = document.querySelector('.scratch-chunk-canvas').dataset.offsetY;
+    const during = detail.dataset.offsetY;
+    fire('pointerup');
+    return { before, during, live };
+  });
+  expect(live).not.toBe(before);
+  expect(during).toBe(before);
+  await expect(chunk).toHaveAttribute('data-offset-y', live);
+  await expect.poll(() => chunk.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.getContext('2d').getImageData(
+      (580 - box.left) * el.width / box.width, (400 - box.top) * el.height / box.height, 1, 1
+    ).data[3];
+  })).toBeGreaterThan(0);
+});
+
 test('Saved ink survives a PDF round trip', async ({ editor: page }) => {
   const size = await prepareFile(page);
   await openFile(page);

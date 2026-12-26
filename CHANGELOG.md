@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [11.2.0]
+
+### English
+
+- Saving a PDF and switching brushes now reuse existing handwriting on the page. At high zoom, the pen can start drawing before the detailed page preview finishes updating.
+- The first touch, pen press or mouse click on the document closes the open tool settings and returns focus to the page without leaving a mark.
+- Live pen strokes now extend to the tip as you write. Thick strokes follow pressure changes more smoothly around curves.
+
+### فارسی
+
+- هنگام ذخیرهٔ PDF و تغییر قلم، دست‌نویس‌های قبلی صفحه دوباره رسم نمی‌شوند. در بزرگ‌نمایی بالا هم می‌توانید پیش از تکمیل نمایش جزئیات صفحه، نوشتن را شروع کنید.
+- وقتی تنظیمات ابزار باز است، اولین تماس قلم، لمس یا کلیک روی سند فقط پنجره را می‌بندد و فوکوس را به صفحه برمی‌گرداند.
+- هنگام نوشتن، خط تا نوک قلم ادامه پیدا می‌کند و تغییرات فشار در خم‌های خط ضخیم روان‌تر دیده می‌شود.
+
 ## [11.1.0]
 
 ### English

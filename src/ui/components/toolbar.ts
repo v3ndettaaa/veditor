@@ -258,6 +258,22 @@ export class ToolbarComponent {
     store.subscribe(() => this.onStoreUpdate());
     this.render();
 
+    // Capture before the canvas, PDF forms, touch gestures and mapped pen buttons.
+    window.addEventListener('pointerdown', (e) => {
+      if (!this._pinnedKey || isSliderDragging() || !(e.target instanceof Element)) return;
+      const viewport = e.target.closest<HTMLElement>('#document-scroll-container');
+      if (!viewport) return;
+      e.preventDefault();
+      e.stopPropagation();
+      // Keep the release and compatibility click off the underlying page too.
+      try {
+        viewport.setPointerCapture(e.pointerId);
+      } catch { /* Synthetic tip transitions may have no native pointer. */ }
+      this._lastToolClick = null;
+      this.unpinAll();
+      viewport.focus({ preventScroll: true });
+    }, true);
+
     // Clicking anywhere outside the toolbar closes pinned cards
     document.addEventListener('pointerdown', (e) => {
       if (isSliderDragging()) return;

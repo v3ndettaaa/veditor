@@ -4,6 +4,7 @@ import {
   OneEuroStrokeFilter,
   filterStrokePointsOneEuro,
   addTangentCapsuleToPath,
+  emitMidpointQuadCapsules,
   decimateRibbonSpine,
   toOpaqueHighlighterColor,
   StreamingInkRenderer,
@@ -195,7 +196,16 @@ test('toOpaqueHighlighterColor strips alpha cleanly without darkening', () => {
   });
 });
 
-test('StreamingInkRenderer is strictly O(1) append-only with zero mid-stroke clears', () => {
+test('A long linear pressure ramp needs one capsule even with a large nib', () => {
+  const path = new MockCanvasPath();
+  emitMidpointQuadCapsules(path as unknown as CanvasPath, 0, 0, 2, 50, 0, 13, 100, 0, 24);
+  assert.equal(path.ops.filter(op => op.op === 'closePath').length, 1);
+  const swelling = new MockCanvasPath();
+  emitMidpointQuadCapsules(swelling as unknown as CanvasPath, 0, 0, 2, 50, 0, 24, 100, 0, 2);
+  assert.ok(swelling.ops.some(op => op.op === 'arc' && op.args[2] > 12.98));
+});
+
+test('StreamingInkRenderer appends settled geometry once without clearing prior segments', () => {
   const { ctx, canvas, getStats, resetStats } = createMockCanvasAndCtx();
   const renderer = new StreamingInkRenderer();
   const calcWidth = (w: number, p: number) => w * (0.4 + p * 0.9);

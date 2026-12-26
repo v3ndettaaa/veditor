@@ -1240,14 +1240,7 @@ export function renderLiveStroke(
   );
 }
 
-/**
- * Strictly O(1), zero-blit incremental live pen renderer backed by
- * `StreamingInkRenderer`. Appends settled analytical bitangent capsules ONCE
- * directly onto the live canvas (eliminating the second 38MB offscreen canvas,
- * cross-surface `drawImage` flushes, and mid-stroke full-canvas `clearRect`
- * stalls) while rendering the tiny transient tail + 1-frame stylus prediction
- * onto a pooled floating micro tip canvas.
- */
+/** Stream settled ink and the temporary tip onto the same scratch canvas. */
 export class IncrementalLivePen {
   private readonly _streamer = new StreamingInkRenderer();
 

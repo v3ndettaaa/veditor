@@ -23,7 +23,7 @@ import {
   type AnimatedZoomOptions
 } from './core/viewport';
 import { annotationEngine, isHighlighterLayerAnnotation } from './annotations/engine';
-import { getAnalyticalAA2DContext, getLowLatency2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
+import { getAnalyticalAA2DContext, warmInkPipeline, isScratchChunkReusable } from './annotations/ink-engine';
 import { deviceControls } from './input/device-controls';
 import { pointerHandler } from './input/pointer-handler';
 import { HeaderComponent } from './ui/components/header';
@@ -136,7 +136,7 @@ import { normalizeLinkUrl } from './annotations/tools/link';
 import { openLinkDialog } from './ui/components/link-dialog';
 import { openLatexDialog } from './ui/components/latex-dialog';
 import { duplicateSelectedAnnotations } from './annotations/duplicate';
-import { Annotation, DocumentSession, LatexAnnotation, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem } from './core/types';
+import { Annotation, BoundingBox, DocumentSession, LatexAnnotation, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem } from './core/types';
 import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
@@ -271,6 +271,8 @@ class VeditorApp {
   private _singlePageEdgeScroller: SinglePageEdgeScroller = new SinglePageEdgeScroller();
   /** Most recently drawn page whose scratchpad backing store stays pooled to avoid per-stroke Cairo allocations. */
   private _warmScratchPageIndex: number = -1;
+  private _lastCanvasActivity = 0;
+  private _deferredChunkRefresh = false;
   private _scratchPrewarmTimer: number | null = null;
   /** Memoized cursor signature & string to avoid regenerating SVG data-URI cursors on unrelated store.notify() calls. */
   private _lastCursorSig: string = '';
@@ -661,7 +663,12 @@ class VeditorApp {
       markWindowCursorDirty(false);
       resetTransientTouchState();
     });
-    const restoreWindowCursor = () => this.forceReapplyCanvasCursors(false);
+    const restoreWindowCursor = () => {
+      if (document.hidden) return;
+      if (this._deferredChunkRefresh) this.scheduleChunkUpdate();
+      this.refreshIdleInkSurface(store.activePageIndex);
+      this.forceReapplyCanvasCursors(false);
+    };
     window.addEventListener('focus', restoreWindowCursor);
     window.addEventListener('pageshow', restoreWindowCursor);
     document.addEventListener('visibilitychange', () => {
@@ -669,7 +676,7 @@ class VeditorApp {
         markWindowCursorDirty(false);
         resetTransientTouchState();
       } else {
-        this.forceReapplyCanvasCursors(false);
+        restoreWindowCursor();
       }
     });
     document.documentElement.addEventListener('mouseleave', () => {
@@ -691,9 +698,7 @@ class VeditorApp {
         this.forceReapplyCanvasCursors(false);
       }
     });
-    getElectronBridge()?.onWindowFocused?.(() => {
-      this.forceReapplyCanvasCursors(false);
-    });
+    getElectronBridge()?.onWindowFocused?.(restoreWindowCursor);
     window.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') {
         this._cursorNeedsReapply = true;
@@ -2753,6 +2758,9 @@ class VeditorApp {
     // Update drawing cursors
     this.updateCanvasCursors();
 
+    // Saving and editing brush settings leave existing page pixels intact.
+    if (changeHint?.kind === 'ui-only') return;
+
     // Repaint all visible canvases
     for (const [pageIndex, p] of this._renderedPages) {
       this.repaintPageAnnotations(pageIndex, p);
@@ -3176,6 +3184,12 @@ class VeditorApp {
     }
     this._chunkUpdateTimer = window.setTimeout(() => {
       this._chunkUpdateTimer = null;
+      // Preserve pending scroll work across pen contact without moving the live layer.
+      if (pointerHandler.isPointerDown) {
+        this._deferredChunkRefresh = true;
+        return;
+      }
+      this._deferredChunkRefresh = false;
       this.updateVisiblePageChunks(true, false);
     }, delayMs);
   }
@@ -3574,7 +3588,7 @@ class VeditorApp {
 
       const annotCovered = !forceUpdate && this.doesChunkCoverViewport(p.annotChunkCanvas, p.container, layout, 80);
       if (!annotCovered || annotMissing) {
-        this.updateAnnotationChunkGeometry(pageIndex, p, chunkRect, false);
+        this.updateAnnotationChunkGeometry(pageIndex, p, chunkRect);
       }
 
       if (renderPdfRaster && (!this._isFastScrolling || forceUpdate)) {
@@ -3618,6 +3632,19 @@ class VeditorApp {
     this.updateCanvasCursors(true);
   }
 
+  private positionChunk(canvas: HTMLCanvasElement, rect: BoundingBox): void {
+    canvas.style.left = `${rect.x}px`;
+    canvas.style.top = `${rect.y}px`;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+    canvas.style.display = 'block';
+    canvas.dataset.baseZoom = String(store.zoom);
+    canvas.dataset.baseLeft = canvas.dataset.offsetX = String(rect.x);
+    canvas.dataset.baseTop = canvas.dataset.offsetY = String(rect.y);
+    canvas.dataset.baseWidth = String(rect.width);
+    canvas.dataset.baseHeight = String(rect.height);
+  }
+
   /**
    * High-DPI Vector Annotation & Scratchpad Chunk: positions and sizes the
    * viewport-clipped annotation and scratchpad canvases at 100% native display
@@ -3633,8 +3660,7 @@ class VeditorApp {
       scratchCanvas: HTMLCanvasElement;
       scratchChunkCanvas?: HTMLCanvasElement;
     },
-    chunkRect: { x: number; y: number; width: number; height: number },
-    allocateScratch: boolean = false
+    chunkRect: BoundingBox
   ): void {
     const annotChunk = p.annotChunkCanvas;
     const hlChunk = p.hlChunkCanvas;
@@ -3655,18 +3681,7 @@ class VeditorApp {
     if (!isStrokeOnPage) targets.push(scratchChunk);
 
     for (const c of targets) {
-      c.style.left = `${chunkRect.x}px`;
-      c.style.top = `${chunkRect.y}px`;
-      c.style.width = `${chunkRect.width}px`;
-      c.style.height = `${chunkRect.height}px`;
-      c.style.display = 'block';
-      c.dataset.baseZoom = String(store.zoom);
-      c.dataset.baseLeft = String(chunkRect.x);
-      c.dataset.baseTop = String(chunkRect.y);
-      c.dataset.baseWidth = String(chunkRect.width);
-      c.dataset.baseHeight = String(chunkRect.height);
-      c.dataset.offsetX = String(chunkRect.x);
-      c.dataset.offsetY = String(chunkRect.y);
+      this.positionChunk(c, chunkRect);
     }
 
     if (hlChunk && !needsHl) {
@@ -3680,7 +3695,6 @@ class VeditorApp {
 
     if (!isStrokeOnPage) {
       const needScratch =
-        allocateScratch ||
         pointerHandler.isPolygonActiveOnPage(pageIndex) ||
         pageIndex === this._warmScratchPageIndex;
       if (needScratch) {
@@ -3758,14 +3772,37 @@ class VeditorApp {
     }
   }
 
-  /**
-   * Forces Chromium/Skia to allocate and promote the GPU backing SkSurface
-   * for a newly sized scratchpad canvas during idle/hover, preventing the
-   * 30-80ms cold texture allocation stall on the user's very first pen stroke.
-   */
+  /** A display can blank without suspending the process or hiding the window. */
+  private refreshIdleInkSurface(pageIndex: number): void {
+    if (pointerHandler.isPointerDown || pointerHandler.isPolygonActiveOnPage(pageIndex) ||
+        (store.activeTool !== 'pen' && store.activeTool !== 'highlighter')) return;
+    const page = this._renderedPages.get(pageIndex);
+    if (!page) return;
+    delete page.scratchCanvas.dataset.gpuPrimed;
+    if (page.scratchChunkCanvas) delete page.scratchChunkCanvas.dataset.gpuPrimed;
+    this.scheduleScratchpadPrewarm(pageIndex, 0);
+  }
+
+  /** A cold start only needs the live overlay. Rebuild PDF detail and old ink after input. */
+  private prepareColdScratchChunk(canvas: HTMLCanvasElement, rect: BoundingBox): void {
+    this.positionChunk(canvas, rect);
+    const dpr = resolveInteractiveCanvasDpr(rect.width, rect.height);
+    const w = Math.round(rect.width * dpr);
+    const h = Math.round(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      delete canvas.dataset.gpuPrimed;
+    }
+    this.primeScratchCanvasSurface(canvas);
+    this._deferredChunkRefresh = true;
+    this.scheduleChunkUpdate(180);
+  }
+
+  /** Allocate the surface before contact, while the page is idle. */
   private primeScratchCanvasSurface(canvas: HTMLCanvasElement): void {
     if (canvas.width <= 1 || canvas.height <= 1 || canvas.dataset.gpuPrimed === '1') return;
-    const ctx = getLowLatency2DContext(canvas);
+    const ctx = getAnalyticalAA2DContext(canvas);
     if (!ctx) return;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3804,7 +3841,7 @@ class VeditorApp {
     this.primeScratchCanvasSurface(scratchChunk);
   }
 
-  /** True when `pageIndex`'s active scratchpad is already sized, aligned, and GPU-primed. */
+  /** True when the active scratchpad is already sized, aligned and ready. */
   private isScratchpadWarmForPage(pageIndex: number): boolean {
     if (pageIndex < 0 || this._warmScratchPageIndex !== pageIndex) return false;
     const p = this._renderedPages.get(pageIndex);
@@ -3833,10 +3870,7 @@ class VeditorApp {
     );
   }
 
-  /**
-   * Lazily pre-warms the active visible page's scratchpad canvas and ink shader
-   * pipeline on idle/hover so the very first pen stroke has 0ms cold-start stall.
-   */
+  /** Prepare the active page's scratchpad during idle time or hover. */
   private scheduleScratchpadPrewarm(pageIndex: number, delayMs: number = 80): void {
     if (pageIndex < 0) return;
     if (this.isScratchpadWarmForPage(pageIndex)) return;
@@ -3846,7 +3880,7 @@ class VeditorApp {
     }
     const runPrewarm = () => {
       this._scratchPrewarmTimer = null;
-      if (this._isZoomGestureActive || this._isFastScrolling || pointerHandler.isPointerDown) return;
+      if (document.hidden || this._isZoomGestureActive || this._isFastScrolling || pointerHandler.isPointerDown) return;
       warmInkPipeline();
       const p = this._renderedPages.get(pageIndex);
       const layout = viewportManager.getLayout(pageIndex);
@@ -3882,12 +3916,8 @@ class VeditorApp {
           return;
         }
         const chunkRect = this.computePageViewportChunkRect(p.container, layout);
-        if (chunkRect) {
-          const expectedKey = `${store.zoom.toFixed(4)}|${chunkRect.x},${chunkRect.y},${chunkRect.width},${chunkRect.height}`;
-          this.updateAnnotationChunkGeometry(pageIndex, p, chunkRect, true);
-          if (p.scratchChunkCanvas) {
-            p.scratchChunkCanvas.dataset.chunkKey = expectedKey;
-          }
+        if (chunkRect && p.scratchChunkCanvas) {
+          this.prepareColdScratchChunk(p.scratchChunkCanvas, chunkRect);
         }
         return;
       }
@@ -3916,10 +3946,6 @@ class VeditorApp {
    * small scroll never triggers texture reallocation or PDF re-rasterization.
    */
   private preparePageForPointerDown(pageIndex: number): void {
-    if (this._chunkUpdateTimer !== null) {
-      window.clearTimeout(this._chunkUpdateTimer);
-      this._chunkUpdateTimer = null;
-    }
     if (this._scratchPrewarmTimer !== null) {
       window.clearTimeout(this._scratchPrewarmTimer);
       this._scratchPrewarmTimer = null;
@@ -3988,15 +4014,8 @@ class VeditorApp {
       }
 
       const chunkRect = this.computePageViewportChunkRect(p.container, layout);
-      if (chunkRect) {
-        const expectedKey = `${store.zoom.toFixed(4)}|${chunkRect.x},${chunkRect.y},${chunkRect.width},${chunkRect.height}`;
-        this.updateAnnotationChunkGeometry(pageIndex, p, chunkRect, true);
-        if (p.scratchChunkCanvas) {
-          p.scratchChunkCanvas.dataset.chunkKey = expectedKey;
-        }
-        if (p.chunkCanvas && !this.doesChunkCoverViewport(p.chunkCanvas, p.container, layout, 8)) {
-          void pdfEngine.renderPageChunkToCanvas(pageIndex, p.chunkCanvas, store.zoom, rot, chunkRect);
-        }
+      if (chunkRect && sc) {
+        this.prepareColdScratchChunk(sc, chunkRect);
         return;
       }
     }
@@ -4028,6 +4047,9 @@ class VeditorApp {
    * scratchpads on inactive pages.
    */
   private releasePageScratchpad(pageIndex: number): void {
+    if (this._deferredChunkRefresh && !pointerHandler.isPointerDown) {
+      this.scheduleChunkUpdate();
+    }
     if (pageIndex === this._warmScratchPageIndex || pointerHandler.isPolygonActiveOnPage(pageIndex)) return;
     const p = this._renderedPages.get(pageIndex);
     if (!p) return;
@@ -5559,6 +5581,9 @@ class VeditorApp {
       return true;
     }
 
+    // The hidden detail tile missed this stamp, even if we return to its exact position.
+    if (refChunk) delete refChunk.dataset.annotKey;
+
     // Lazily allocate the dedicated highlighter base canvas on the first highlighter stroke on this page
     if (isHl && (baseCanvas.width <= 1 || baseCanvas.height <= 1)) {
       const layout = viewportManager.getLayout(pageIndex);
@@ -5925,8 +5950,7 @@ class VeditorApp {
       if (e.button === 1) e.preventDefault();
     });
 
-    // Pre-warm this page's GPU scratchpad surface the moment the pointer/stylus
-    // enters the page so the very first stroke starts with 0ms texture stall.
+    // Allocate the scratchpad on hover before the first stroke.
     canvas.addEventListener('pointerenter', (e) => {
       if (!pointerHandler.isPointerDown) {
         pointerHandler.syncStylusEraserCursor(e, canvas);
@@ -6119,6 +6143,9 @@ class VeditorApp {
     });
 
     canvas.addEventListener('pointermove', (e) => {
+      const now = performance.now();
+      if (!e.buttons && now - this._lastCanvasActivity > 30_000) this.refreshIdleInkSurface(pageIndex);
+      this._lastCanvasActivity = now;
       if (e.pointerType === 'pen' && (e.button === 0 || (e.buttons & 1) !== 0 || pointerHandler.isPointerDown)) {
         this._lastPrimaryPenAt = performance.now();
         if (pointerHandler.isPointerDown) pdfEngine.deferDisplayRendering();

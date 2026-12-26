@@ -790,7 +790,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
           acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRevision);
           persistSessionInBackground(doc);
           showToast(tr('Saved', 'ذخیره شد'), 'success');
-          store.notify();
+          store.notify({ kind: 'ui-only' });
           profile?.finish(true);
           return true;
         } else if (browserHandle) {
@@ -818,7 +818,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
           acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRev);
           persistSessionInBackground(doc);
           showToast(tr('Saved', 'ذخیره شد'), 'success');
-          store.notify();
+          store.notify({ kind: 'ui-only' });
           return true;
         }
       }
@@ -920,7 +920,7 @@ async function saveRequestedDocument(doc: DocumentSession): Promise<boolean> {
     acceptSavedBytes(doc, snapshot, sessionBytes, revision, { canAppend: !needsRotatedCopy });
     if (!isLibraryManagedOnly || doc.lastModifiedAt !== snapshot.lastModifiedAt) persistSessionInBackground(doc);
     showToast(isLibraryManagedOnly ? tr('Saved to Library', 'در کتابخانه ذخیره شد') : tr('Saved', 'ذخیره شد'), 'success');
-    store.notify();
+    store.notify({ kind: 'ui-only' });
     profile?.finish(true);
     return true;
   } catch (e: any) {

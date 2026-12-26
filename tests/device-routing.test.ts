@@ -71,7 +71,7 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
         data: new DataView(Uint8Array.of(value).buffer),
       })
     );
-  const pointer = (button: number, down: boolean) => {
+  const pointer = (button: number, down: boolean, consumed = false) => {
     const event = Object.assign(new Event(down ? 'pointerdown' : 'pointerup', { cancelable: true }), {
       pointerType: 'pen',
       pointerId: 1,
@@ -79,9 +79,14 @@ it('runs assigned Linux keys and consumes each physical pen switch once across H
       buttons: down ? (button === 2 ? 2 : button === 5 ? 32 : 4) : 0,
     });
     Object.defineProperty(event, 'target', { value: canvas });
+    if (down && consumed) event.preventDefault();
     win.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+    expect(event.defaultPrevented).toBe(down || !consumed);
   };
+  // A contact consumed by a tool popover must not start a mapped gesture.
+  pointer(2, true, true);
+  pointer(2, false, true);
+  expect(performAction).toHaveBeenCalledTimes(1);
   hid(2);
   pointer(2, true);
   hid(0);

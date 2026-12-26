@@ -256,6 +256,7 @@ class DeviceControls {
     if (this.monitor || sources.some((s) => s.startsWith('mouse:') || s.startsWith('pen:'))) {
       let lastRightPen = -Infinity;
       const pointer = (e: PointerEvent) => {
+        if (e.type === 'pointerdown' && e.defaultPrevented) return;
         // Track the tip independently of barrel buttons. Drivers may report
         // tip transitions as button=-1 while a barrel switch stays down.
         const pen = e.pointerType === 'pen';

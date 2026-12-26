@@ -7,13 +7,8 @@
  *    - C1-smooth radius interpolation with zero width quantization steps or beading.
  *    - Strictly convex, positively oriented sub-paths -> 1 single `ctx.fill()` draw call
  *      with zero self-intersection pinholes or hairpin cusps at any zoom (25%–800%+).
- * 3. Zero-blit, append-only live ink streaming (`StreamingInkRenderer`):
- *    - Eliminates the second full-page offscreen canvas, cross-surface `drawImage` flushes,
- *      and mid-stroke full-canvas `clearRect` stalls.
- *    - Pairs an append-only settled stroke pass (using `desynchronized: true` when supported)
- *      with a tiny floating micro tip canvas for the unclosed segment + 1-frame hardware
- *      stylus prediction (`getPredictedEvents`), delivering sub-millisecond frame times
- *      and 0.0px shift on pen lift.
+ * 3. Incremental live ink streaming: settled spans are appended once, with a
+ *    temporary half-segment to the current tip on the same canvas.
  * 4. O(1) append-only live highlighter (`StreamingHighlighterRenderer`) using solid-color
  *    drawing + canvas CSS opacity so overlapping joints never darken.
  */
@@ -67,7 +62,7 @@ function smoothingAlpha(cutoffHz: number, dtSec: number): number {
  * - Fast sweeping strokes: raises cutoff automatically so ink stays glued
  *   to the stylus nib with near-zero lag.
  * - Strictly causal: settled points never shift retroactively, enabling
- *   true zero-blit append-only live ink rendering.
+ *   incremental drawing without retracing settled segments.
  */
 export class OneEuroStrokeFilter {
   private _initialized = false;
@@ -293,16 +288,13 @@ export function emitMidpointQuadCapsules(
   bY: number,
   bR: number
 ): void {
-  const chord = Math.hypot(bX - aX, bY - aY);
   const midX = (aX + bX) * 0.5;
   const midY = (aY + bY) * 0.5;
   const sagitta = Math.hypot(cX - midX, cY - midY) * 0.5;
-  const radSwing = Math.abs(cR - aR) + Math.abs(bR - cR);
-
-  const stepsCurv = sagitta > 0.008 ? Math.ceil(Math.sqrt(sagitta / 0.015)) : 1;
-  const stepsLen = chord > 2.2 ? Math.ceil(chord / 2.2) : 1;
-  const stepsRad = radSwing > 0.05 ? Math.ceil(radSwing / 0.06) : 1;
-  const steps = Math.max(1, Math.min(32, Math.max(stepsCurv, stepsLen, stepsRad)));
+  // A capsule already models a linear taper exactly, regardless of length or
+  // width. Both quadratic errors fall by 1 / steps² under uniform subdivision.
+  const radiusError = Math.abs(cR - (aR + bR) * 0.5) * 0.5;
+  const steps = Math.max(1, Math.min(32, Math.ceil(Math.sqrt((sagitta + radiusError) / 0.015))));
 
   if (steps === 1) {
     addTangentCapsuleToPath(path, aX, aY, aR, bX, bY, bR);
@@ -424,34 +416,11 @@ export function buildAnalyticalRibbonPath2D(samples: readonly RibbonSample[]): P
   return path;
 }
 
-/**
- * Returns a cached GPU-accelerated 2D canvas context for live drawing canvases.
- * Deliberately avoids `desynchronized: true` on alpha-blended overlay canvases,
- * which triggers synchronous Skia readback / glFinish stalls on desktop Chromium.
- */
-const lowLatencyCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
-
-export function getLowLatency2DContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
-  const existing = lowLatencyCtxCache.get(canvas);
-  if (existing) return existing;
-
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    lowLatencyCtxCache.set(canvas, ctx);
-  }
-  return ctx;
-}
-
 const analyticalCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
 
 /**
- * Returns a cached 2D canvas context backed by Skia's 256-level analytical
- * sub-pixel anti-aliasing rasterizer (`willReadFrequently: true`).
- * On Windows WebView2 (Tauri), Electron, and GPU-accelerated Chromium, default
- * GPU Canvas2D uses coarse 4x hardware MSAA (only 3 intermediate alpha levels:
- * 25%, 50%, 75%), leaving visible staircasing on diagonals and smooth curves.
- * Committed annotation layers and drag sprites only repaint on commit/zoom/edit,
- * so analytical AA delivers Illustrator/PDF-grade edges with zero live-ink lag.
+ * Request the same analytical antialiasing for live and committed ink. The
+ * software backing also avoids GPU readbacks when updating the live tip.
  */
 export function getAnalyticalAA2DContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   const existing = analyticalCtxCache.get(canvas);
@@ -542,8 +511,8 @@ export function computeStreamingQuadControl(
 }
 
 /**
- * Incremental Path2D builder shared verbatim by both `StreamingInkRenderer` (live)
- * and `buildUnifiedPenPathPlan` (committed). Uses a strictly causal C1-continuous
+ * Incremental Path2D builder for committed ink. Like `StreamingInkRenderer`,
+ * this uses a strictly causal C1-continuous
  * Midpoint Quadratic B-Spline for both position and radius:
  * - Uniform-width strokes (`!pressureEnabled`): 1 single continuous `Path2D` stroked once.
  * - Variable-width stylus strokes (`pressureEnabled`): 1 single closed analytical
@@ -704,9 +673,8 @@ export class UnifiedPenPlanBuilder {
 }
 
 /**
- * Single-source-of-truth vector `Path2D` plan for committed `preSmoothed` pen strokes.
- * Delegates directly to `UnifiedPenPlanBuilder` so committed strokes are 100% identical
- * to `StreamingInkRenderer` — zero shift in curve, width, anti-aliasing, or stroke tail.
+ * Build a vector plan for committed `preSmoothed` pen strokes using the same
+ * midpoint and pressure interpolation as live drawing.
  */
 export function buildUnifiedPenPathPlan(
   points: readonly StrokePoint[],
@@ -746,16 +714,10 @@ export function buildUnifiedPenPathPlan(
   return builder.toPlan();
 }
 
-/**
- * High-speed live ink renderer with O(1) per-frame cost at any zoom level and
- * exact geometric parity with committed `buildUnifiedPenPathPlan` strokes.
- *
- * Paints ONLY newly arrived segments `[startIdx .. n - 1]` append-only directly
- * onto the scratchpad canvas (ZERO per-frame `clearRect`, ZERO re-stroking of
- * prior segments `0..startIdx-1`), using the exact same `computeStreamingQuadControl`
- * and `quantizePenSegmentWidth` math as `UnifiedPenPlanBuilder`.
- */
+/** Append settled midpoints once. The last half-span changes with the next sample. */
 export class StreamingInkRenderer {
+  private _tipBuffer: CanvasRenderingContext2D | null = null;
+  private _underTip: BoundingBox | null = null;
   private _drawnPointCount = 0;
   private _hasInitialDot = false;
   private _lastCanvas: HTMLCanvasElement | null = null;
@@ -775,6 +737,9 @@ export class StreamingInkRenderer {
   private _dirtyMaxY = -Infinity;
 
   public reset(): void {
+    this._underTip = null;
+    const buffer = this._tipBuffer?.canvas;
+    if (buffer && buffer.width * buffer.height > 256 * 256) this._tipBuffer = null;
     this._drawnPointCount = 0;
     this._hasInitialDot = false;
     this._lastScale = 0;
@@ -839,10 +804,35 @@ export class StreamingInkRenderer {
     if (py + padPx > this._dirtyMaxY) this._dirtyMaxY = py + padPx;
   }
 
-  /**
-   * Incrementally appends new stroke segments onto the unified `Path2D` plan
-   * and paints with 100% bit-exact parity to committed `renderSmoothStroke`.
-   */
+  /** Save the area under the provisional tip, including any crossings. */
+  private paintTip(
+    ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
+    prev: StrokePoint, tip: StrokePoint, prevRadius: number, radius: number,
+    scale: number, ox: number, oy: number
+  ): void {
+    const mx = (prev.x + tip.x) * 0.5;
+    const my = (prev.y + tip.y) * 0.5;
+    const mr = (prevRadius + radius) * 0.5;
+    const pad = Math.max(mr, radius) * scale + 2;
+    const x = Math.max(0, Math.floor(Math.min(mx, tip.x) * scale - ox - pad));
+    const y = Math.max(0, Math.floor(Math.min(my, tip.y) * scale - oy - pad));
+    const w = Math.min(canvas.width, Math.ceil(Math.max(mx, tip.x) * scale - ox + pad)) - x;
+    const h = Math.min(canvas.height, Math.ceil(Math.max(my, tip.y) * scale - oy + pad)) - y;
+    if (w <= 0 || h <= 0 || !canvas.ownerDocument) return;
+    // Reuse a small backing store instead of reading pixels into JS each frame.
+    const buffer = this._tipBuffer ??= getAnalyticalAA2DContext(canvas.ownerDocument.createElement('canvas'));
+    if (!buffer) return;
+    if (buffer.canvas.width < w) buffer.canvas.width = Math.ceil(w / 64) * 64;
+    if (buffer.canvas.height < h) buffer.canvas.height = Math.ceil(h / 64) * 64;
+    buffer.clearRect(0, 0, w, h);
+    buffer.drawImage(canvas, x, y, w, h, 0, 0, w, h);
+    this._underTip = { x, y, width: w, height: h };
+    ctx.beginPath();
+    addTangentCapsuleToPath(ctx, mx, my, mr, tip.x, tip.y, radius);
+    ctx.fill('nonzero');
+    this.expandDirtyPx(tip.x, tip.y, radius + 2, scale, ox, oy);
+  }
+
   public render(
     targetCtx: CanvasRenderingContext2D,
     targetCanvas: HTMLCanvasElement,
@@ -896,6 +886,15 @@ export class StreamingInkRenderer {
     }
 
     if (n <= this._drawnPointCount && !geometryChanged) return;
+    if (this._underTip && this._tipBuffer && !geometryChanged) {
+      const { x, y, width, height } = this._underTip;
+      targetCtx.save();
+      targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+      targetCtx.clearRect(x, y, width, height);
+      targetCtx.drawImage(this._tipBuffer.canvas, 0, 0, width, height, x, y, width, height);
+      targetCtx.restore();
+    }
+    this._underTip = null;
 
     const widthAt = (pt: StrokePoint): number =>
       Math.max(
@@ -905,9 +904,6 @@ export class StreamingInkRenderer {
 
     const hasNativeStroke = typeof targetCtx.stroke === 'function';
 
-    // Strict O(1) append-only live streaming (zero per-frame clearRect, zero
-    // re-stroking of prior segments) with exact curve & quantized-width parity
-    // to `buildUnifiedPenPathPlan` so zoomed-in writing stays <0.1ms/frame!
     if (!this._hasInitialDot) {
       const p0 = points[0];
       const r0 = Math.max(INK_MIN_DOT_WIDTH * 0.5, widthAt(p0) * 0.5);
@@ -1075,6 +1071,8 @@ export class StreamingInkRenderer {
       targetCtx.fill('nonzero');
     }
 
+    this.paintTip(targetCtx, targetCanvas, points[n - 2], points[n - 1],
+      widthAt(points[n - 2]) * 0.5, widthAt(points[n - 1]) * 0.5, scale, offsetPxX, offsetPxY);
     targetCtx.restore();
     this._drawnPointCount = n;
   }
@@ -1695,15 +1693,7 @@ export class StreamingHighlighterRenderer {
 
 let _inkPipelineWarmed = false;
 
-/**
- * Idempotent one-time idle warm-up of the pen ink hot path:
- * 1. Exercises `OneEuroStrokeFilter`, `computeStreamingQuadControl`,
- *    `StreamingInkRenderer`, and `buildUnifiedPenPathPlan` so V8 JIT compiles
- *    their hot loops before the user draws their very first stroke.
- * 2. Executes a single tiny round-cap `Path2D` stroke on a detached 16x16
- *    canvas (immediately collapsed to 0x0 afterwards) so Skia / Chromium
- *    pre-compiles its GPU stroke shader without holding any persistent VRAM.
- */
+/** Exercise the filter and both ink renderers once before the first stroke. */
 export function warmInkPipeline(): boolean {
   if (_inkPipelineWarmed) return false;
   _inkPipelineWarmed = true;
@@ -1725,7 +1715,7 @@ export function warmInkPipeline(): boolean {
       const tiny = document.createElement('canvas');
       tiny.width = 16;
       tiny.height = 16;
-      const ctx = tiny.getContext('2d');
+      const ctx = getAnalyticalAA2DContext(tiny);
       if (ctx) {
         const renderer = new StreamingInkRenderer();
         for (let i = 0; i < synthPts.length; i++) {

@@ -1,7 +1,7 @@
 /**
  * Professional Freehand Pen Tool
  * Ultra-smooth, low-latency, pressure-sensitive drawing powered by
- * causal One-Euro filtering and zero-blit append-only analytical ink streaming.
+ * causal One-Euro filtering and incremental analytical ink streaming.
  */
 
 import { paintNib } from '../calligraphy';
@@ -26,7 +26,7 @@ export class PenTool {
   private _strength: 'light' | 'balanced' | 'strong' = 'balanced';
   private _smoothing: 'none' | 'subtle' | 'medium' | 'high' = 'subtle';
 
-  // O(1) incremental bounding box, causal One-Euro filter, & zero-blit streaming renderer
+  // Incremental bounding box, causal One-Euro filter and streaming renderer
   private _minX: number = Infinity;
   private _minY: number = Infinity;
   private _maxX: number = -Infinity;
@@ -159,11 +159,7 @@ export class PenTool {
     ctx.restore();
   }
 
-  /**
-   * O(1) zero-blit append-only live stroke render directly onto `canvas`,
-   * paired with a tiny floating tip canvas for the unclosed segment and
-   * optional 1-frame hardware stylus prediction.
-   */
+  /** Render new samples without retracing the entire stroke. */
   public renderScratchpadIncremental(
     ctx: CanvasRenderingContext2D,
     canvas: HTMLCanvasElement,

@@ -180,6 +180,65 @@ test('editor icon previews match the toolbar and persist across reloads', async 
   await expect(page.locator('[data-set-icon-style="lucide"]')).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('the first page contact dismisses a pinned brush without drawing or editing the PDF', async ({ editor: page }) => {
+  await prepareFile(page, 1);
+  await openFile(page);
+  const pen = page.locator('.toolbar-main-row [data-tool="pen"]').first();
+  const card = page.locator('.toolbar-popover-layer .gn-popover.is-pinned');
+  const undo = page.locator('#floating-undo-btn');
+  const canvas = page.locator('.pdf-page-container .scratchpad-canvas').first();
+  const box = await canvas.boundingBox();
+  const x = Math.round(box.x + box.width * 0.66);
+  const y = 550;
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  for (const pointerType of ['mouse', 'pen', 'touch']) {
+    await pen.dblclick();
+    await expect(card).toBeVisible();
+    await card.locator('#hover-pen-width-input').focus();
+    if (pointerType === 'touch') {
+      const scroll = page.locator('#document-scroll-container');
+      const top = await scroll.evaluate(el => el.scrollTop);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - 90 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      expect(await scroll.evaluate(el => el.scrollTop)).toBe(top);
+    } else {
+      for (const type of ['mousePressed', 'mouseMoved', 'mouseReleased']) {
+        await cdp.send('Input.dispatchMouseEvent', {
+          type, pointerType, x: type === 'mousePressed' ? x : x + 36, y,
+          button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1,
+        });
+      }
+    }
+    await expect(card).toHaveCount(0);
+    await expect(page.locator('#document-scroll-container')).toBeFocused();
+    await expect(undo).toBeDisabled();
+    await expect(page.locator('#header-save-btn')).toHaveClass(/is-clean/);
+  }
+  // A click targeting an interactive PDF element must also be consumed.
+  await pen.dblclick();
+  await expect(card).toBeVisible();
+  await canvas.evaluate(el => {
+    const link = document.createElement('button');
+    link.id = 'test-link';
+    link.style.cssText = 'position:fixed;top:510px;left:620px;width:60px;height:40px;z-index:20';
+    link.onclick = () => link.dataset.followed = 'yes';
+    el.parentElement.append(link);
+  });
+  const link = page.locator('#test-link');
+  await link.click();
+  await expect(card).toHaveCount(0);
+  await expect(link).not.toHaveAttribute('data-followed', 'yes');
+  await link.click();
+  await expect(link).toHaveAttribute('data-followed', 'yes');
+  await link.evaluate(el => el.remove());
+  await page.mouse.click(x, y);
+  await expect(undo).toBeEnabled();
+  await undo.click();
+  await expect(undo).toBeDisabled();
+});
+
 test('tool popovers release input during exit and respect reduced motion', async ({ editor: page }) => {
   await prepareFile(page);
   await openFile(page);
