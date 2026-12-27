@@ -5465,7 +5465,11 @@ dependencies = [
  "gpui_platform",
  "hayro",
  "image",
+ "libc",
+ "memmap2",
  "raw-window-handle",
+ "tempfile",
+ "unicode-bidi",
  "unicode-segmentation",
  "x11rb",
 ]

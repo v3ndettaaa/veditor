@@ -1,5 +1,6 @@
 mod engine;
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -14,7 +15,8 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use self::engine::{
-    MAX_RASTER_DIM_PX, ShapedSnapshot, TextState, rasterize_single_line_bgra, shape_single_line,
+    MAX_RASTER_DIM_PX, ShapedSnapshot, TextState, masked_display_text, rasterize_single_line_bgra,
+    shape_single_line, starts_with_rtl,
 };
 
 const KEY_CONTEXT: &str = "TextBox";
@@ -26,11 +28,19 @@ const BASE_FONT_SIZE: f32 = 16.0;
 const BASE_LINE_HEIGHT: f32 = 24.0;
 const BASE_PADDING_X: f32 = 8.0;
 const BASE_PADDING_Y: f32 = 5.0;
+
+const FIELD_WIDTH: f32 = 260.0;
+const FIELD_HEIGHT: f32 = 36.0;
+const FIELD_FONT_SIZE: f32 = 14.0;
+const FIELD_LINE_HEIGHT: f32 = 21.0;
+const FIELD_PADDING_X: f32 = 10.0;
+const FIELD_PADDING_Y: f32 = 4.0;
+
 const MIN_ZOOM: f32 = 0.05;
 const MAX_ZOOM: f32 = 8.0;
 
 const TEXT_COLOR: CosmicColor = CosmicColor::rgb(0x11, 0x18, 0x27);
-const PLACEHOLDER_COLOR: CosmicColor = CosmicColor::rgba(0x64, 0x74, 0x8B, 0xB8);
+const PLACEHOLDER_COLOR: CosmicColor = CosmicColor::rgba(0x47, 0x55, 0x69, 0xCC);
 
 actions!(
     veditor_text_box,
@@ -99,6 +109,7 @@ pub fn init(cx: &mut gpui::App) {
 struct RasterCacheKey {
     revision: u64,
     is_placeholder: bool,
+    masked: bool,
     width_px: u32,
     height_px: u32,
     font_size_q: i32,
@@ -111,9 +122,77 @@ struct CachedRaster {
     image: Arc<RenderImage>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextBoxStyle {
+    Annotation,
+    Field,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BoxMetrics {
+    width: f32,
+    height: f32,
+    font_size: f32,
+    line_height: f32,
+    pad_x: f32,
+    pad_y: f32,
+    border_w: f32,
+    caret_w: f32,
+    underline_thickness: f32,
+    underline_offset: f32,
+    shadow_offset: f32,
+    radius: f32,
+}
+
+impl BoxMetrics {
+    fn for_style(style: TextBoxStyle, zoom: f32) -> Self {
+        match style {
+            TextBoxStyle::Annotation => Self {
+                width: BASE_WIDTH * zoom,
+                height: BASE_HEIGHT * zoom,
+                font_size: (BASE_FONT_SIZE * zoom).max(6.0),
+                line_height: (BASE_LINE_HEIGHT * zoom).max(8.0),
+                pad_x: BASE_PADDING_X * zoom,
+                pad_y: BASE_PADDING_Y * zoom,
+                border_w: (2.0 * zoom).clamp(1.0, 4.0),
+                caret_w: (2.0 * zoom).clamp(1.5, 3.5),
+                underline_thickness: (1.5 * zoom).clamp(1.0, 3.0),
+                underline_offset: 2.0 * zoom,
+                shadow_offset: (3.0 * zoom).clamp(1.5, 6.0),
+                radius: 0.0,
+            },
+            TextBoxStyle::Field => Self {
+                width: FIELD_WIDTH,
+                height: FIELD_HEIGHT,
+                font_size: FIELD_FONT_SIZE,
+                line_height: FIELD_LINE_HEIGHT,
+                pad_x: FIELD_PADDING_X,
+                pad_y: FIELD_PADDING_Y,
+                border_w: 2.0,
+                caret_w: 2.0,
+                underline_thickness: 1.5,
+                underline_offset: 2.0,
+                shadow_offset: 2.0,
+                radius: 8.0,
+            },
+        }
+    }
+}
+
+fn copyable_selection(state: &TextState, masked: bool) -> Option<String> {
+    if masked {
+        return None;
+    }
+    let selected = state.selected_text();
+    (!selected.is_empty()).then(|| selected.to_owned())
+}
+
 pub struct TextBox {
     focus_handle: FocusHandle,
     state: TextState,
+    style: TextBoxStyle,
+    placeholder: &'static str,
+    masked: bool,
     zoom: f32,
     scroll_x: f32,
     is_selecting: bool,
@@ -123,7 +202,12 @@ pub struct TextBox {
 }
 
 impl TextBox {
-    pub fn new(cx: &mut gpui::Context<Self>) -> Self {
+    fn build(
+        style: TextBoxStyle,
+        placeholder: &'static str,
+        masked: bool,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
         cx.on_release(|this: &mut Self, cx: &mut App| {
             this.release_cached_image(cx);
         })
@@ -132,6 +216,9 @@ impl TextBox {
         Self {
             focus_handle: cx.focus_handle(),
             state: TextState::new(),
+            style,
+            placeholder,
+            masked,
             zoom: 1.0,
             scroll_x: 0.0,
             is_selecting: false,
@@ -141,7 +228,31 @@ impl TextBox {
         }
     }
 
+    pub fn new(cx: &mut gpui::Context<Self>) -> Self {
+        Self::build(TextBoxStyle::Annotation, PLACEHOLDER_TEXT, false, cx)
+    }
+
+    pub fn field(placeholder: &'static str, masked: bool, cx: &mut Context<Self>) -> Self {
+        Self::build(TextBoxStyle::Field, placeholder, masked, cx)
+    }
+
+    pub fn value(&self) -> &str {
+        self.state.content()
+    }
+
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            self.last_layout = None;
+            self.scroll_x = 0.0;
+            cx.notify();
+        }
+    }
+
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut gpui::Context<Self>) {
+        if self.style == TextBoxStyle::Field {
+            return;
+        }
         let clamped = if zoom.is_finite() {
             zoom.clamp(MIN_ZOOM, MAX_ZOOM)
         } else {
@@ -154,6 +265,10 @@ impl TextBox {
         }
     }
 
+    fn metrics(&self) -> BoxMetrics {
+        BoxMetrics::for_style(self.style, self.zoom)
+    }
+
     fn release_cached_image(&mut self, cx: &mut App) {
         if let Some(cached) = self.raster_cache.take() {
             cx.drop_image(cached.image, None);
@@ -161,7 +276,7 @@ impl TextBox {
     }
 
     fn paragraph_rtl(&self) -> bool {
-        self.last_layout.as_ref().is_some_and(|layout| layout.rtl)
+        !self.masked && self.last_layout.as_ref().is_some_and(|layout| layout.rtl)
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -172,7 +287,7 @@ impl TextBox {
         else {
             return 0;
         };
-        if layout.revision != self.state.revision() {
+        if layout.revision != self.state.revision() || layout.masked != self.masked {
             return self.state.cursor_offset();
         }
         let local_x = f32::from(position.x - bounds.left());
@@ -321,16 +436,22 @@ impl TextBox {
         }
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.state.selected_text();
-        if !selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            window.play_system_bell();
+            return;
+        }
+        if let Some(selected) = copyable_selection(&self.state, self.masked) {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.state.selected_text().to_owned();
-        if !selected.is_empty() {
+        if self.masked {
+            window.play_system_bell();
+            return;
+        }
+        if let Some(selected) = copyable_selection(&self.state, self.masked) {
             cx.write_to_clipboard(ClipboardItem::new_string(selected));
             self.replace_text_in_range(None, "", window, cx);
         }
@@ -351,7 +472,7 @@ impl TextBox {
         self.is_selecting = true;
         window.request_virtual_keyboard();
 
-        if event.click_count >= 3 {
+        if event.click_count >= 3 || (self.masked && event.click_count == 2) {
             self.state.select_all();
         } else if event.click_count == 2 {
             let index = self.index_for_mouse_position(event.position);
@@ -476,9 +597,12 @@ impl EntityInputHandler for TextBox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state
-            .replace_text_in_range_utf16(range_utf16, new_text);
-        self.notify_input_changed(window, cx);
+        if self
+            .state
+            .replace_text_in_range_utf16(range_utf16, new_text, self.masked)
+        {
+            self.notify_input_changed(window, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -489,12 +613,14 @@ impl EntityInputHandler for TextBox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.replace_and_mark_text_in_range_utf16(
+        if self.state.replace_and_mark_text_in_range_utf16(
             range_utf16,
             new_text,
             new_selected_range_utf16,
-        );
-        self.notify_input_changed(window, cx);
+            self.masked,
+        ) {
+            self.notify_input_changed(window, cx);
+        }
     }
 
     fn bounds_for_range(
@@ -505,14 +631,14 @@ impl EntityInputHandler for TextBox {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
-        if layout.revision != self.state.revision() {
+        if layout.revision != self.state.revision() || layout.masked != self.masked {
             return None;
         }
         let range = self.state.range_from_utf16(&range_utf16);
         let viewport_w = f32::from(bounds.size.width).max(1.0);
         if range.is_empty() {
             let caret_x = (layout.caret_x(range.start) - self.scroll_x).clamp(0.0, viewport_w);
-            let caret_w = (2.0 * self.zoom).clamp(1.0, 4.0);
+            let caret_w = self.metrics().caret_w;
             return Some(Bounds::new(
                 point(bounds.left() + px(caret_x), bounds.top()),
                 size(px(caret_w), bounds.size.height),
@@ -553,7 +679,7 @@ impl EntityInputHandler for TextBox {
         let Some(layout) = self.last_layout.as_ref() else {
             return Vec::new();
         };
-        if layout.revision != self.state.revision() {
+        if layout.revision != self.state.revision() || layout.masked != self.masked {
             return Vec::new();
         }
         let range = self.state.range_from_utf16(&range_utf16);
@@ -589,7 +715,7 @@ impl EntityInputHandler for TextBox {
     ) -> Option<usize> {
         let bounds = self.last_bounds?;
         let layout = self.last_layout.as_ref()?;
-        if layout.revision != self.state.revision() {
+        if layout.revision != self.state.revision() || layout.masked != self.masked {
             return None;
         }
         let local = bounds.localize(&point)?;
@@ -607,31 +733,46 @@ impl Focusable for TextBox {
 impl Render for TextBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let width = BASE_WIDTH * self.zoom;
-        let height = BASE_HEIGHT * self.zoom;
-        let border_w = (2.0 * self.zoom).clamp(1.0, 4.0);
-        let pad_x = BASE_PADDING_X * self.zoom;
-        let pad_y = BASE_PADDING_Y * self.zoom;
+        let m = self.metrics();
+
+        let (bg, border_color) = match self.style {
+            TextBoxStyle::Annotation => (
+                if focused {
+                    rgba(0xFFFDF7FA)
+                } else {
+                    rgba(0xFFFFFFEB)
+                },
+                if focused {
+                    rgb(0x1D4ED8)
+                } else {
+                    rgb(0x334155)
+                },
+            ),
+            TextBoxStyle::Field => (
+                if focused {
+                    rgba(0xFFFDF7FF)
+                } else {
+                    rgba(0xFAF8F2FF)
+                },
+                if focused {
+                    rgb(0x1D4ED8)
+                } else {
+                    rgb(0x181B22)
+                },
+            ),
+        };
 
         let mut container = div()
             .flex()
             .items_center()
-            .w(px(width))
-            .h(px(height))
-            .px(px(pad_x))
-            .py(px(pad_y))
+            .w(px(m.width))
+            .h(px(m.height))
+            .px(px(m.pad_x))
+            .py(px(m.pad_y))
             .overflow_hidden()
-            .bg(if focused {
-                rgba(0xFFFDF7FA)
-            } else {
-                rgba(0xFFFFFFEB)
-            })
-            .border(px(border_w))
-            .border_color(if focused {
-                rgb(0x1D4ED8)
-            } else {
-                rgb(0x334155)
-            })
+            .bg(bg)
+            .border(px(m.border_w))
+            .border_color(border_color)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -663,11 +804,17 @@ impl Render for TextBox {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_pressure(cx.listener(Self::on_mouse_pressure));
 
+        if self.style == TextBoxStyle::Field {
+            container = container
+                .max_w(relative(1.0))
+                .min_w(px(0.0))
+                .rounded(px(m.radius));
+        }
+
         if focused {
-            let shadow_offset = (3.0 * self.zoom).clamp(1.5, 6.0);
             container = container.shadow(vec![BoxShadow::new(
-                px(shadow_offset),
-                px(shadow_offset),
+                px(m.shadow_offset),
+                px(m.shadow_offset),
                 rgba(0x1D4ED8B0).into(),
             )]);
         }
@@ -725,9 +872,11 @@ impl Element for TextCanvasElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let zoom = input.zoom;
+        let metrics = input.metrics();
         let revision = input.state.revision();
         let content = input.state.content();
+        let masked = input.masked;
+        let placeholder = input.placeholder;
         let is_placeholder = content.is_empty();
         let selected_range = input.state.selected_range();
         let marked_range = input.state.marked_range();
@@ -735,18 +884,21 @@ impl Element for TextCanvasElement {
 
         let viewport_w = f32::from(bounds.size.width).max(1.0);
         let viewport_h = f32::from(bounds.size.height).max(1.0);
-        let font_size = (BASE_FONT_SIZE * zoom).max(6.0);
-        let line_height = (BASE_LINE_HEIGHT * zoom).max(8.0);
+        let font_size = metrics.font_size;
+        let line_height = metrics.line_height;
         let scale_factor = window.scale_factor();
 
         let (snapshot_ref, new_snapshot) = match input.last_layout.as_ref() {
-            Some(existing) if existing.matches(revision, viewport_w, viewport_h, font_size) => {
+            Some(existing)
+                if existing.matches(revision, masked, viewport_w, viewport_h, font_size) =>
+            {
                 (None, None)
             }
             _ => {
                 let shaped = shape_single_line(
                     content,
                     revision,
+                    masked,
                     font_size,
                     line_height,
                     viewport_w,
@@ -778,6 +930,7 @@ impl Element for TextCanvasElement {
         let cache_key = RasterCacheKey {
             revision,
             is_placeholder,
+            masked,
             width_px,
             height_px,
             font_size_q: (font_size * 16.0).round() as i32,
@@ -788,13 +941,15 @@ impl Element for TextCanvasElement {
         let (image, new_cache) = match input.raster_cache.as_ref() {
             Some(cached) if cached.key == cache_key => (Some(cached.image.clone()), None),
             _ => {
-                let (display_text, text_color) = if is_placeholder {
-                    (PLACEHOLDER_TEXT, PLACEHOLDER_COLOR)
+                let (display_text, text_color): (Cow<'_, str>, CosmicColor) = if is_placeholder {
+                    (Cow::Borrowed(placeholder), PLACEHOLDER_COLOR)
+                } else if masked {
+                    (Cow::Owned(masked_display_text(content)), TEXT_COLOR)
                 } else {
-                    (content, TEXT_COLOR)
+                    (Cow::Borrowed(content), TEXT_COLOR)
                 };
                 let raster = rasterize_single_line_bgra(
-                    display_text,
+                    &display_text,
                     font_size,
                     line_height,
                     (viewport_w, viewport_h),
@@ -842,8 +997,8 @@ impl Element for TextCanvasElement {
             && !marked.is_empty()
             && !is_placeholder
         {
-            let thickness = (1.5 * zoom).clamp(1.0, 3.0);
-            let underline_y = (snapshot.line_y + vertical_offset + 2.0 * zoom)
+            let thickness = metrics.underline_thickness;
+            let underline_y = (snapshot.line_y + vertical_offset + metrics.underline_offset)
                 .clamp(0.0, (viewport_h - thickness).max(0.0));
             snapshot
                 .selection_spans(marked)
@@ -867,9 +1022,13 @@ impl Element for TextCanvasElement {
         };
 
         let cursor_quad = if selected_range.is_empty() {
-            let caret_w = (2.0 * zoom).clamp(1.5, 3.5);
+            let caret_w = metrics.caret_w;
             let raw_x = if is_placeholder {
-                0.0
+                if !masked && starts_with_rtl(placeholder) {
+                    (viewport_w - caret_w).max(0.0)
+                } else {
+                    0.0
+                }
             } else {
                 snapshot.caret_x(cursor_offset) - scroll_x
             };
@@ -955,17 +1114,42 @@ impl Element for TextCanvasElement {
 
 #[cfg(test)]
 mod tests {
-    use super::engine::vazirmatn_font_ids;
+    use super::engine::{MASK_CHAR, is_line_break_only, vazirmatn_font_ids};
     use super::*;
     use unicode_segmentation::UnicodeSegmentation;
 
     const MIXED_SAMPLE: &str = "Note: سلام دنیا 2026 تست";
 
     #[test]
+    fn public_api_signatures_and_field_geometry_match_contract() {
+        let _new_fn: fn(&mut Context<TextBox>) -> TextBox = TextBox::new;
+        let _field_fn: fn(&'static str, bool, &mut Context<TextBox>) -> TextBox = TextBox::field;
+        let _value_fn: fn(&TextBox) -> &str = TextBox::value;
+        let _set_masked_fn: fn(&mut TextBox, bool, &mut Context<TextBox>) = TextBox::set_masked;
+
+        let field_metrics = BoxMetrics::for_style(TextBoxStyle::Field, 2.0);
+        assert!(field_metrics.width <= 260.0);
+        assert_eq!(field_metrics.width, 260.0);
+        assert_eq!(field_metrics.height, 36.0);
+        let inner_h =
+            field_metrics.height - 2.0 * field_metrics.border_w - 2.0 * field_metrics.pad_y;
+        assert!(
+            inner_h >= field_metrics.line_height,
+            "field inner height {inner_h} must fit line height {}",
+            field_metrics.line_height
+        );
+
+        let ann_metrics = BoxMetrics::for_style(TextBoxStyle::Annotation, 1.5);
+        assert_eq!(ann_metrics.width, BASE_WIDTH * 1.5);
+        assert_eq!(ann_metrics.height, BASE_HEIGHT * 1.5);
+    }
+
+    #[test]
     fn mixed_persian_english_shaping_uses_vazirmatn_and_bidi_order() {
         let snapshot = shape_single_line(
             MIXED_SAMPLE,
             1,
+            false,
             BASE_FONT_SIZE,
             BASE_LINE_HEIGHT,
             BASE_WIDTH,
@@ -1045,6 +1229,7 @@ mod tests {
         let snapshot = shape_single_line(
             MIXED_SAMPLE,
             1,
+            false,
             BASE_FONT_SIZE,
             BASE_LINE_HEIGHT,
             BASE_WIDTH,
@@ -1096,6 +1281,7 @@ mod tests {
         let rtl_snap = shape_single_line(
             rtl_sample,
             2,
+            false,
             BASE_FONT_SIZE,
             BASE_LINE_HEIGHT,
             BASE_WIDTH,
@@ -1109,7 +1295,7 @@ mod tests {
     #[test]
     fn mixed_string_selection_highlights_and_logical_clipboard_order() {
         let mut state = TextState::new();
-        state.replace_text_in_range_utf16(None, MIXED_SAMPLE);
+        assert!(state.replace_text_in_range_utf16(None, MIXED_SAMPLE, false));
         assert_eq!(state.content(), MIXED_SAMPLE);
 
         let sel_end = MIXED_SAMPLE.find(" 2026").unwrap();
@@ -1119,6 +1305,7 @@ mod tests {
         let snapshot = shape_single_line(
             state.content(),
             state.revision(),
+            false,
             BASE_FONT_SIZE,
             BASE_LINE_HEIGHT,
             BASE_WIDTH,
@@ -1130,12 +1317,13 @@ mod tests {
 
         // ZWNJ (half-space) grapheme safety in Persian words.
         let mut zwnj_state = TextState::new();
-        zwnj_state.replace_text_in_range_utf16(None, "می\u{200C}خواهم");
+        assert!(zwnj_state.replace_text_in_range_utf16(None, "می\u{200C}خواهم", false));
         assert!(zwnj_state.backspace());
         assert_eq!(zwnj_state.content(), "می\u{200C}خواه");
         let zwnj_snap = shape_single_line(
             zwnj_state.content(),
             zwnj_state.revision(),
+            false,
             BASE_FONT_SIZE,
             BASE_LINE_HEIGHT,
             BASE_WIDTH,
@@ -1148,7 +1336,7 @@ mod tests {
     #[test]
     fn utf16_ime_and_edit_operations_on_mixed_string() {
         let mut state = TextState::new();
-        state.replace_text_in_range_utf16(None, "Note: سلام\nدنیا 🙂");
+        assert!(state.replace_text_in_range_utf16(None, "Note: سلام\nدنیا 🙂", false));
         assert_eq!(state.content(), "Note: سلام دنیا 🙂");
 
         let utf16_len = state.text_length_utf16();
@@ -1156,22 +1344,178 @@ mod tests {
 
         // IME preedit mark then commit.
         let end_utf16 = state.text_length_utf16();
-        state.replace_and_mark_text_in_range_utf16(Some(end_utf16..end_utf16), " تست", Some(1..4));
+        assert!(state.replace_and_mark_text_in_range_utf16(
+            Some(end_utf16..end_utf16),
+            " تست",
+            Some(1..4),
+            false,
+        ));
         assert_eq!(state.content(), "Note: سلام دنیا 🙂 تست");
         assert!(state.marked_range().is_some());
 
-        state.replace_text_in_range_utf16(None, " 2026 تست");
+        assert!(state.replace_text_in_range_utf16(None, " 2026 تست", false));
         assert_eq!(state.marked_range(), None);
         assert_eq!(state.content(), "Note: سلام دنیا 🙂 2026 تست");
 
         // RTL directional arrow movement.
         let mut rtl_state = TextState::new();
-        rtl_state.replace_text_in_range_utf16(None, "سلام");
+        assert!(rtl_state.replace_text_in_range_utf16(None, "سلام", false));
         rtl_state.move_to(0);
         rtl_state.move_left(true);
         assert_eq!(rtl_state.cursor_offset(), "س".len());
         rtl_state.move_right(true);
         assert_eq!(rtl_state.cursor_offset(), 0);
+    }
+
+    #[test]
+    fn masked_password_shaping_ime_hit_test_and_raster_hide_plaintext() {
+        let secret = "رمز-Pass🙂123";
+        let masked_str = masked_display_text(secret);
+        assert_eq!(masked_str.chars().count(), secret.graphemes(true).count());
+        assert!(masked_str.chars().all(|ch| ch == MASK_CHAR));
+
+        let masked_snap = shape_single_line(
+            secret,
+            1,
+            true,
+            FIELD_FONT_SIZE,
+            FIELD_LINE_HEIGHT,
+            FIELD_WIDTH,
+            FIELD_HEIGHT,
+        );
+        assert!(masked_snap.masked);
+        assert!(
+            !masked_snap.rtl,
+            "masked password must lay out as LTR bullets"
+        );
+        assert_eq!(masked_snap.glyphs.len(), secret.graphemes(true).count());
+        assert!(
+            masked_snap
+                .glyphs
+                .iter()
+                .all(|g| !g.is_rtl && g.glyph_id != 0 && g.w > 0.0),
+            "every masked bullet glyph must be valid LTR non-.notdef"
+        );
+        assert!(
+            !masked_snap.matches(1, false, FIELD_WIDTH, FIELD_HEIGHT, FIELD_FONT_SIZE),
+            "toggling masked state must invalidate cached ShapedSnapshot"
+        );
+
+        let boundaries: Vec<usize> = secret
+            .grapheme_indices(true)
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(secret.len()))
+            .collect();
+        let mut prev_x = -1.0_f32;
+        for &boundary in &boundaries {
+            let x = masked_snap.caret_x(boundary);
+            assert!(
+                x > prev_x,
+                "caret_x must advance monotonically: {x} <= {prev_x}"
+            );
+            prev_x = x;
+        }
+        for glyph in &masked_snap.glyphs {
+            let hit = masked_snap.hit_test_x(glyph.x + glyph.w * 0.25);
+            assert!(boundaries.contains(&hit));
+            assert_eq!(hit, glyph.start);
+        }
+
+        // Active IME composition in a masked field must also render masked and underline cleanly.
+        let mut ime_state = TextState::new();
+        assert!(ime_state.replace_and_mark_text_in_range_utf16(None, "سلام", Some(0..4), true));
+        let marked = ime_state
+            .marked_range()
+            .expect("IME preedit should be marked");
+        let ime_snap = shape_single_line(
+            ime_state.content(),
+            ime_state.revision(),
+            true,
+            FIELD_FONT_SIZE,
+            FIELD_LINE_HEIGHT,
+            FIELD_WIDTH,
+            FIELD_HEIGHT,
+        );
+        assert!(!ime_snap.rtl);
+        assert_eq!(ime_snap.glyphs.len(), 4);
+        let underline_spans = ime_snap.selection_spans(marked);
+        assert!(!underline_spans.is_empty());
+        assert!(underline_spans.iter().all(|&(_, w)| w > 0.0));
+
+        // Rasterized masked pixels must be non-empty and distinct from unmasked plaintext.
+        let plain_raster = rasterize_single_line_bgra(
+            secret,
+            FIELD_FONT_SIZE,
+            FIELD_LINE_HEIGHT,
+            (FIELD_WIDTH, FIELD_HEIGHT),
+            0.0,
+            1.0,
+            TEXT_COLOR,
+        );
+        let masked_raster = rasterize_single_line_bgra(
+            &masked_str,
+            FIELD_FONT_SIZE,
+            FIELD_LINE_HEIGHT,
+            (FIELD_WIDTH, FIELD_HEIGHT),
+            0.0,
+            1.0,
+            TEXT_COLOR,
+        );
+        let masked_ink = masked_raster
+            .bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count();
+        assert!(masked_ink > 20, "masked bullets must produce visible ink");
+        assert_ne!(
+            plain_raster.bgra, masked_raster.bgra,
+            "masked raster must not equal plaintext raster"
+        );
+    }
+
+    #[test]
+    fn masked_clipboard_is_blocked_and_unmasked_allows_copy() {
+        let mut state = TextState::new();
+        assert!(state.replace_text_in_range_utf16(None, "top-secret-رمز", true));
+        state.select_all();
+
+        assert_eq!(copyable_selection(&state, true), None);
+        assert_eq!(
+            copyable_selection(&state, false).as_deref(),
+            Some("top-secret-رمز")
+        );
+    }
+
+    #[test]
+    fn single_line_rejects_enter_newlines_and_sanitizes_paste() {
+        assert!(is_line_break_only("\n"));
+        assert!(is_line_break_only("\r"));
+        assert!(is_line_break_only("\r\n"));
+        assert!(!is_line_break_only(""));
+        assert!(!is_line_break_only(" "));
+        assert!(!is_line_break_only("abc\n"));
+
+        let mut search = TextState::new();
+        assert!(search.replace_text_in_range_utf16(None, "query", false));
+        search.select_range(0..2);
+        let rev_before = search.revision();
+
+        // Pure newline (Enter / Shift+Enter) must not insert newline/space or clobber selection.
+        assert!(!search.replace_text_in_range_utf16(None, "\n", false));
+        assert!(!search.replace_text_in_range_utf16(None, "\r\n", false));
+        assert!(!search.replace_and_mark_text_in_range_utf16(None, "\n", None, false));
+        assert_eq!(search.content(), "query");
+        assert_eq!(search.selected_range(), 0..2);
+        assert_eq!(search.revision(), rev_before);
+
+        // Pasting password with trailing/embedded line breaks strips them instead of adding spaces.
+        let mut password = TextState::new();
+        assert!(password.replace_text_in_range_utf16(None, "s3cr3t\r\n", true));
+        assert_eq!(password.content(), "s3cr3t");
+        assert!(password.replace_text_in_range_utf16(None, "رمز\nعبور", true));
+        assert_eq!(password.content(), "s3cr3tرمزعبور");
     }
 
     #[test]

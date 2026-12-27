@@ -1,12 +1,18 @@
-//! Read-only PDF engine backed by Hayro for Phase 1.
+//! Read-only PDF engine backed by Hayro.
+
+pub mod navigation;
+mod source;
+pub mod text;
+pub mod tint;
 
 use std::fmt;
 use std::path::Path;
+use std::sync::Mutex;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
-use hayro::hayro_syntax::{LoadPdfError, Pdf as SyntaxPdf};
+use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf as SyntaxPdf, PdfData};
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
@@ -19,6 +25,161 @@ const MAX_TILE_DIMENSION: u32 = 8192;
 const MAX_TILE_PIXELS: usize = 16 * 1024 * 1024;
 /// Maximum supported scale factor (pixels per PDF point).
 const MAX_SCALE: f32 = 256.0;
+/// Maximum pixel count for a tile whose rasterizer scratch context is retained for reuse.
+const MAX_SCRATCH_PIXELS: usize = 1024 * 1024;
+/// Maximum number of tile renders before a retained rasterizer scratch context is reclaimed.
+const MAX_SCRATCH_REUSES: u32 = 64;
+/// Maximum width or height (in pixels) for a transient single-pass tile cluster.
+const MAX_CLUSTER_DIMENSION: u32 = 2048;
+/// Maximum pixel count for a transient single-pass tile cluster (8 MiB BGRA).
+const MAX_CLUSTER_PIXELS: usize = 2 * 1024 * 1024;
+/// Budget of weighted renders before a session-scoped `RenderCache` is recycled.
+const MAX_SESSION_CACHE_BUDGET: u32 = 64;
+/// Extra cache-budget charge when the raster scale changes (bounds glyph bitmap growth on zoom).
+const SCALE_CHANGE_BUDGET_COST: u32 = 8;
+
+/// Error returned when a PDF requires a password or the supplied password is incorrect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordRequired;
+
+impl fmt::Display for PasswordRequired {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PDF requires a password or the provided password is incorrect")
+    }
+}
+
+impl std::error::Error for PasswordRequired {}
+
+/// Bounded, reusable CPU rasterizer scratch buffers for repeated tile renders.
+///
+/// Note: `hayro::RenderCache<'a>` cannot be persisted on `Pdf` safely because it
+/// borrows `'a` from `SyntaxPdf`, contains non-`Send`/`!Sync` `Rc<RefCell<...>>`,
+/// and has no clearing or size-bounding API in `hayro` 0.10. Reusing `vello_cpu`'s
+/// `RenderContext` and `Resources` behind a single bounded slot avoids repeated
+/// rasterizer buffer allocations across tiles while keeping `Pdf: Send + Sync`
+/// and bounding retained memory. Workers that keep a document borrowed across
+/// consecutive renders can additionally create a bounded [`RenderSession`] to
+/// reuse `RenderCache<'a>` safely without `unsafe` self-references.
+struct TileScratch {
+    ctx: RenderContext,
+    resources: Resources,
+    uses: u32,
+}
+
+/// Worker-local, bounded rendering session borrowing a [`Pdf`].
+///
+/// Reuses `hayro::RenderCache<'a>` (parsed fonts, CMaps, ICC color spaces,
+/// glyph outlines, and rasterized glyph bitmaps) and `vello_cpu` rasterizer
+/// scratch buffers across tiles and consecutive pages, recycling both
+/// periodically so memory remains strictly bounded.
+pub struct RenderSession<'a> {
+    pdf: &'a Pdf,
+    cache: RenderCache<'a>,
+    scratch: Option<TileScratch>,
+    cache_budget_used: u32,
+    last_scale_bits: u32,
+}
+
+impl<'a> RenderSession<'a> {
+    fn new(pdf: &'a Pdf) -> Self {
+        Self {
+            pdf,
+            cache: RenderCache::new(),
+            scratch: None,
+            cache_budget_used: 0,
+            last_scale_bits: 0,
+        }
+    }
+
+    fn prepare_cache_for_scale(&mut self, scale: f32) {
+        let bits = scale.to_bits();
+        let charge = if self.last_scale_bits != 0 && self.last_scale_bits != bits {
+            SCALE_CHANGE_BUDGET_COST
+        } else {
+            1
+        };
+        if self.cache_budget_used.saturating_add(charge) > MAX_SESSION_CACHE_BUDGET {
+            self.cache = RenderCache::new();
+            self.cache_budget_used = 0;
+        }
+        self.last_scale_bits = bits;
+        self.cache_budget_used = self.cache_budget_used.saturating_add(charge);
+    }
+
+    /// Render a single tile while reusing this session's bounded `RenderCache` and scratch.
+    pub fn tile(
+        &mut self,
+        page: usize,
+        scale: f32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>> {
+        self.prepare_cache_for_scale(scale);
+        let mut scratch = self.scratch.take();
+        let res = self.pdf.render_tile_into(
+            page,
+            scale,
+            x,
+            y,
+            (width, height),
+            &self.pdf.interpreter_settings,
+            &self.cache,
+            &mut scratch,
+        );
+        self.scratch = scratch;
+        res
+    }
+
+    /// Render a batch of tiles on the same `(page, scale)`.
+    ///
+    /// When the tiles form a compact contiguous cluster within the bounded
+    /// pixel budget (`<= 2048x2048`, `<= 2 MiB*4` = 8 MiB transient BGRA, fill
+    /// ratio >= 75%), the union region is rasterized in a single Hayro pass and
+    /// sliced into individual tile buffers. This avoids re-decoding full-page
+    /// scan images and re-interpreting page streams once per 512×512 tile.
+    ///
+    /// Otherwise tiles are rendered sequentially sharing this session's
+    /// `RenderCache`, stopping early if `is_cancelled()` becomes `true`.
+    pub fn render_page_tiles(
+        &mut self,
+        page: usize,
+        scale: f32,
+        rects: &[(u32, u32, u32, u32)],
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Vec<Result<Vec<u8>>> {
+        if rects.is_empty() || is_cancelled() {
+            return Vec::new();
+        }
+        if rects.len() == 1 {
+            let (x, y, w, h) = rects[0];
+            return vec![self.tile(page, scale, x, y, w, h)];
+        }
+
+        if let Some((bx, by, bw, bh)) = self.pdf.cluster_bounds(page, scale, rects) {
+            if is_cancelled() {
+                return Vec::new();
+            }
+            if let Ok(cluster) = self.tile(page, scale, bx, by, bw, bh) {
+                let mut out = Vec::with_capacity(rects.len());
+                for &(x, y, w, h) in rects {
+                    out.push(Ok(slice_bgra_tile(&cluster, bw, x - bx, y - by, w, h)));
+                }
+                return out;
+            }
+        }
+
+        let mut out = Vec::with_capacity(rects.len());
+        for &(x, y, w, h) in rects {
+            if is_cancelled() {
+                break;
+            }
+            out.push(self.tile(page, scale, x, y, w, h));
+        }
+        out
+    }
+}
 
 /// Immutable, read-only PDF document handle.
 pub struct Pdf {
@@ -26,12 +187,15 @@ pub struct Pdf {
     sizes: Vec<(f32, f32)>,
     interpreter_settings: InterpreterSettings,
     render_settings: RenderSettings,
+    scratch: Mutex<Option<TileScratch>>,
+    backing: source::Backing,
 }
 
 impl fmt::Debug for Pdf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pdf")
             .field("page_count", &self.sizes.len())
+            .field("backing", &self.backing)
             .finish()
     }
 }
@@ -39,14 +203,62 @@ impl fmt::Debug for Pdf {
 impl Pdf {
     /// Open a PDF file from disk in read-only mode without mutating the source file.
     pub fn open(path: &Path) -> Result<Self> {
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("failed to read PDF file '{}'", path.display()))?;
-        Self::from_bytes(bytes)
-            .with_context(|| format!("failed to parse PDF file '{}'", path.display()))
+        Self::open_with_password(path, "")
     }
 
+    /// Open a PDF file from disk in read-only mode using the provided password.
+    ///
+    /// Large regular files (> 25 MiB) are snapshotted into a process-private,
+    /// immutable, read-only memory-mapped temporary file on local disk so
+    /// untouched pages do not occupy anonymous heap memory and external edits or
+    /// truncation of the original file cannot cause crashes or UB. Smaller files
+    /// (and fallback cases) are loaded into a single pre-sized buffer without
+    /// duplication.
+    ///
+    /// Returns an error matching `err.is::<PasswordRequired>()` when the document
+    /// requires a password or the supplied password is incorrect. Never logs passwords.
+    pub fn open_with_password(path: &Path, password: &str) -> Result<Self> {
+        let loaded = source::load_pdf(path)?;
+        Self::from_data_with_password(loaded.data, loaded.backing, password).map_err(|err| {
+            if err.is::<PasswordRequired>() {
+                err
+            } else {
+                err.context(format!("failed to parse PDF file '{}'", path.display()))
+            }
+        })
+    }
+
+    #[cfg(test)]
+    fn open_with_source_options(
+        path: &Path,
+        password: &str,
+        large_threshold: u64,
+        snapshot_dir: Option<&Path>,
+    ) -> Result<Self> {
+        let loaded = source::load_pdf_with_options(path, large_threshold, snapshot_dir)?;
+        Self::from_data_with_password(loaded.data, loaded.backing, password).map_err(|err| {
+            if err.is::<PasswordRequired>() {
+                err
+            } else {
+                err.context(format!("failed to parse PDF file '{}'", path.display()))
+            }
+        })
+    }
+
+    #[cfg(test)]
     fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        let inner = SyntaxPdf::new(bytes).map_err(|err| match err {
+        Self::from_data_with_password(PdfData::from(bytes), source::Backing::Memory, "")
+    }
+
+    fn from_data_with_password(
+        data: PdfData,
+        backing: source::Backing,
+        password: &str,
+    ) -> Result<Self> {
+        let inner = SyntaxPdf::new_with_password(data, password).map_err(|err| match err {
+            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
+                anyhow::Error::new(PasswordRequired)
+            }
             LoadPdfError::Decryption(dec) => anyhow!("failed to decrypt PDF: {dec}"),
             LoadPdfError::Invalid => anyhow!("invalid or corrupted PDF"),
         })?;
@@ -61,7 +273,21 @@ impl Pdf {
             sizes,
             interpreter_settings: InterpreterSettings::default(),
             render_settings: RenderSettings::default(),
+            scratch: Mutex::new(None),
+            backing,
         })
+    }
+
+    /// Returns `true` when this document's bytes are backed by a private
+    /// OS-paged disk snapshot rather than a full in-memory buffer.
+    pub fn is_file_backed(&self) -> bool {
+        self.backing == source::Backing::FileSnapshot
+    }
+
+    /// Create a worker-local [`RenderSession`] that reuses Hayro's font/glyph
+    /// `RenderCache` and rasterizer scratch across consecutive tile renders.
+    pub fn render_session(&self) -> RenderSession<'_> {
+        RenderSession::new(self)
     }
 
     /// Displayed page sizes in PDF points after crop-box intersection and page rotation.
@@ -99,9 +325,46 @@ impl Pdf {
         scale: f32,
         x: u32,
         y: u32,
-        (width, height): (u32, u32),
+        dims: (u32, u32),
         interpreter_settings: &InterpreterSettings,
     ) -> Result<Vec<u8>> {
+        let cache = RenderCache::new();
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let result = self.render_tile_into(
+            page,
+            scale,
+            x,
+            y,
+            dims,
+            interpreter_settings,
+            &cache,
+            &mut scratch,
+        );
+        if let Some(s) = scratch {
+            let mut slot = self
+                .scratch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot.is_none() {
+                *slot = Some(s);
+            }
+        }
+        result
+    }
+
+    fn validate_tile(
+        &self,
+        page: usize,
+        scale: f32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<(u16, u16, usize, usize)> {
         let (page_w, page_h) = *self.sizes.get(page).ok_or_else(|| {
             anyhow!(
                 "page index {page} out of bounds for document with {} pages",
@@ -156,6 +419,68 @@ impl Pdf {
         let tile_h = u16::try_from(height)
             .map_err(|_| anyhow!("tile height {height} exceeds u16 rasterizer limit"))?;
 
+        Ok((tile_w, tile_h, pixel_count, expected_bytes))
+    }
+
+    fn cluster_bounds(
+        &self,
+        page: usize,
+        scale: f32,
+        rects: &[(u32, u32, u32, u32)],
+    ) -> Option<(u32, u32, u32, u32)> {
+        if rects.len() < 2 {
+            return None;
+        }
+        let mut bx0 = u32::MAX;
+        let mut by0 = u32::MAX;
+        let mut bx1 = 0u32;
+        let mut by1 = 0u32;
+        let mut sum_pixels = 0usize;
+
+        for &(x, y, w, h) in rects {
+            let (_, _, px, _) = self.validate_tile(page, scale, x, y, w, h).ok()?;
+            let rx1 = x.checked_add(w)?;
+            let ry1 = y.checked_add(h)?;
+            bx0 = bx0.min(x);
+            by0 = by0.min(y);
+            bx1 = bx1.max(rx1);
+            by1 = by1.max(ry1);
+            sum_pixels = sum_pixels.checked_add(px)?;
+        }
+
+        let bw = bx1.checked_sub(bx0)?;
+        let bh = by1.checked_sub(by0)?;
+        if bw == 0 || bh == 0 || bw > MAX_CLUSTER_DIMENSION || bh > MAX_CLUSTER_DIMENSION {
+            return None;
+        }
+        let bbox_pixels = (bw as usize).checked_mul(bh as usize)?;
+        if bbox_pixels > MAX_CLUSTER_PIXELS {
+            return None;
+        }
+        // Only merge into a single pass when tiles cover >= 75% of the union box.
+        if sum_pixels.saturating_mul(4) < bbox_pixels.saturating_mul(3) {
+            return None;
+        }
+        // Ensure cluster origin/size itself passes tile validation.
+        self.validate_tile(page, scale, bx0, by0, bw, bh).ok()?;
+        Some((bx0, by0, bw, bh))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile_into<'a>(
+        &'a self,
+        page: usize,
+        scale: f32,
+        x: u32,
+        y: u32,
+        (width, height): (u32, u32),
+        interpreter_settings: &InterpreterSettings,
+        cache: &RenderCache<'a>,
+        scratch_slot: &mut Option<TileScratch>,
+    ) -> Result<Vec<u8>> {
+        let (tile_w, tile_h, pixel_count, expected_bytes) =
+            self.validate_tile(page, scale, x, y, width, height)?;
+
         let pdf_page = self
             .inner
             .pages()
@@ -166,28 +491,53 @@ impl Pdf {
             * Affine::scale(f64::from(scale))
             * pdf_page.initial_transform(true).to_kurbo();
 
-        let cache = RenderCache::new();
-        let mut ctx = RenderContext::new(tile_w, tile_h);
+        let reuse_scratch = pixel_count <= MAX_SCRATCH_PIXELS;
+        let mut scratch = if reuse_scratch {
+            scratch_slot
+                .take()
+                .map(|mut s| {
+                    s.ctx.reset_and_resize(tile_w, tile_h);
+                    s
+                })
+                .unwrap_or_else(|| TileScratch {
+                    ctx: RenderContext::new(tile_w, tile_h),
+                    resources: Resources::default(),
+                    uses: 0,
+                })
+        } else {
+            TileScratch {
+                ctx: RenderContext::new(tile_w, tile_h),
+                resources: Resources::default(),
+                uses: 0,
+            }
+        };
+
         render_into(
             pdf_page,
-            &cache,
+            cache,
             interpreter_settings,
             &self.render_settings,
-            &mut ctx,
+            &mut scratch.ctx,
             transform,
         );
-        ctx.flush();
+        scratch.ctx.flush();
 
         let mut pixmap = Pixmap::new(tile_w, tile_h);
-        let mut resources = Resources::default();
-        ctx.render_with(
+        scratch.ctx.render_with(
             &mut pixmap,
-            &mut resources,
+            &mut scratch.resources,
             RasterizerSettings {
                 target_init: TargetInit::Clear(WHITE),
                 ..Default::default()
             },
         );
+
+        if reuse_scratch {
+            scratch.uses = scratch.uses.saturating_add(1);
+            if scratch.uses < MAX_SCRATCH_REUSES {
+                *scratch_slot = Some(scratch);
+            }
+        }
 
         let mut bytes = pixmap.take_rgba8(ImageAlphaType::AlphaPremultiplied);
         debug_assert_eq!(bytes.len(), expected_bytes);
@@ -196,23 +546,34 @@ impl Pdf {
     }
 }
 
+/// Extract a sub-rectangle `(dx, dy, w, h)` from a `cluster_w`-wide BGRA8 buffer.
+fn slice_bgra_tile(cluster: &[u8], cluster_w: u32, dx: u32, dy: u32, w: u32, h: u32) -> Vec<u8> {
+    let row_bytes = (w as usize) * 4;
+    let src_stride = (cluster_w as usize) * 4;
+    let x_off = (dx as usize) * 4;
+    let mut out = vec![0u8; row_bytes * (h as usize)];
+    for row in 0..(h as usize) {
+        let src_start = (dy as usize + row) * src_stride + x_off;
+        let dst_start = row * row_bytes;
+        out[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&cluster[src_start..src_start + row_bytes]);
+    }
+    out
+}
+
 /// Convert premultiplied RGBA8 pixels in-place into opaque white-composited BGRA8 pixels.
+///
+/// Branchless inner loop so LLVM auto-vectorizes the channel swap and white blend.
 fn premul_rgba_to_opaque_white_bgra(bytes: &mut [u8]) {
     for px in bytes.as_chunks_mut::<4>().0 {
         let r = px[0];
         let g = px[1];
         let b = px[2];
-        let a = px[3];
-        if a == 255 {
-            px[0] = b;
-            px[2] = r;
-        } else {
-            let inv_a = 255 - a;
-            px[0] = b.saturating_add(inv_a);
-            px[1] = g.saturating_add(inv_a);
-            px[2] = r.saturating_add(inv_a);
-            px[3] = 255;
-        }
+        let inv_a = 255 - px[3];
+        px[0] = b.saturating_add(inv_a);
+        px[1] = g.saturating_add(inv_a);
+        px[2] = r.saturating_add(inv_a);
+        px[3] = 255;
     }
 }
 
@@ -592,5 +953,261 @@ mod tests {
         assert!(pdf.tile(0, 1.0, 612, 0, 64, 64).is_err());
         assert!(pdf.tile(0, 1.0, 0, 792, 64, 64).is_err());
         assert!(pdf.tile(0, 1.0, u32::MAX, 0, 1, 1).is_err());
+    }
+
+    // Produced with qpdf --encrypt test123 owner456 256 -- navigation.pdf locked.pdf
+    #[test]
+    fn password_protected_pdf_requires_password_and_opens_with_correct_password() {
+        let path = ink_pdf_path().with_file_name("locked.pdf");
+
+        // Missing password (Pdf::open uses empty password) -> PasswordRequired.
+        let missing_err = Pdf::open(&path).expect_err("empty password must fail");
+        assert!(
+            missing_err.is::<PasswordRequired>(),
+            "expected PasswordRequired, got: {missing_err:#}"
+        );
+
+        // Wrong password -> PasswordRequired and error text must not leak the password.
+        let wrong_secret = "super-wrong-password-12345";
+        let wrong_err =
+            Pdf::open_with_password(&path, wrong_secret).expect_err("wrong password must fail");
+        assert!(
+            wrong_err.is::<PasswordRequired>(),
+            "expected PasswordRequired, got: {wrong_err:#}"
+        );
+        assert!(!format!("{wrong_err:#}").contains(wrong_secret));
+        assert!(!format!("{wrong_err:?}").contains(wrong_secret));
+
+        let original = Pdf::open(&ink_pdf_path().with_file_name("navigation.pdf")).unwrap();
+        let expected = original.tile(0, 1., 60, 100, 310, 90).unwrap();
+        assert!(expected.iter().any(|&v| v != 255));
+        for password in ["test123", "owner456"] {
+            let pdf = Pdf::open_with_password(&path, password).unwrap();
+            assert_eq!(pdf.sizes(), original.sizes());
+            assert_eq!(pdf.tile(0, 1., 60, 100, 310, 90).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn repeated_tile_renders_with_bounded_scratch_stay_consistent() {
+        let pdf = Pdf::open(&ink_pdf_path()).expect("ink.pdf should open");
+        let baseline = pdf
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("baseline tile should render");
+
+        // Exercise scratch reuse across same-size, resized, and > MAX_SCRATCH_REUSES renders.
+        for i in 0..(MAX_SCRATCH_REUSES + 4) {
+            if i % 3 == 0 {
+                let _ = pdf
+                    .tile(0, 1.0, 32, 24, 120, 48)
+                    .expect("resized tile should render");
+            }
+            let again = pdf
+                .tile(0, 1.0, 236, 244, 200, 64)
+                .expect("repeated tile should render");
+            assert_eq!(again, baseline, "tile mismatch on iteration {i}");
+        }
+
+        // Scratch slot must remain bounded (never retained for tiles > MAX_SCRATCH_PIXELS).
+        let _ = pdf
+            .tile(0, 2.0, 0, 0, 1025, 1025)
+            .expect("oversized tile should still render");
+        let post_large = pdf
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("post-oversized tile should render");
+        assert_eq!(post_large, baseline);
+    }
+
+    #[test]
+    fn file_backed_snapshot_survives_source_overwrite_truncation_and_deletion() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src_path = dir.path().join("mutable-source.pdf");
+        let raw = std::fs::read(ink_pdf_path()).expect("read ink.pdf");
+        std::fs::write(&src_path, &raw).expect("write temp source");
+
+        // Force snapshot path with threshold = 0 so this exercises the exact
+        // private immutable snapshot + read-only mmap code path.
+        let pdf = Pdf::open_with_source_options(&src_path, "", 0, None)
+            .expect("snapshot open should succeed");
+        let baseline = Pdf::open(&ink_pdf_path())
+            .expect("baseline ink.pdf")
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("baseline tile");
+
+        #[cfg(any(target_os = "linux", windows))]
+        assert!(
+            pdf.is_file_backed(),
+            "expected file-backed snapshot on Linux/Windows when local disk dir is available"
+        );
+
+        // 1. Overwrite the original file with garbage bytes.
+        std::fs::write(&src_path, vec![0xAAu8; raw.len()]).expect("overwrite source");
+        let after_overwrite = pdf
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("tile after source overwrite");
+        assert_eq!(after_overwrite, baseline);
+
+        // 2. Truncate the original file to 0 bytes (would SIGBUS on raw mmap!).
+        std::fs::write(&src_path, b"").expect("truncate source");
+        let after_truncate = pdf
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("tile after source truncation");
+        assert_eq!(after_truncate, baseline);
+
+        // 3. Delete the original file completely.
+        std::fs::remove_file(&src_path).expect("remove source");
+        let after_delete = pdf
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("tile after source deletion");
+        assert_eq!(after_delete, baseline);
+    }
+
+    #[test]
+    fn large_file_over_25mib_uses_file_backed_snapshot_and_fallback_works() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let big_path = dir.path().join("over-25mib.pdf");
+
+        // Build a valid PDF larger than 25 MiB by appending a PDF comment padding
+        // before the xref/startxref inside an object stream, keeping parsing O(1).
+        let stream_body = b"1 0 0 rg 10 10 80 80 re f\n";
+        let pad_len = (source::LARGE_FILE_THRESHOLD as usize) + 64 * 1024;
+        let mut big_bytes = Vec::with_capacity(pad_len + 4096);
+        big_bytes.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 100 100 ] /Contents 4 0 R >>".to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                stream_body.len(),
+                std::str::from_utf8(stream_body).unwrap(),
+            ),
+        ];
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(big_bytes.len());
+            big_bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", idx + 1).as_bytes());
+        }
+        // Add an unreferenced large binary padding stream object (>25 MiB) so
+        // the PDF stays structurally valid while untouched stream bytes remain
+        // unmapped/unfaulted until accessed.
+        offsets.push(big_bytes.len());
+        big_bytes
+            .extend_from_slice(format!("5 0 obj\n<< /Length {pad_len} >>\nstream\n").as_bytes());
+        big_bytes.resize(big_bytes.len() + pad_len, b'0');
+        big_bytes.extend_from_slice(b"\nendstream\nendobj\n");
+
+        let xref_offset = big_bytes.len();
+        big_bytes.extend_from_slice(format!("xref\n0 {}\n", offsets.len() + 1).as_bytes());
+        big_bytes.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in &offsets {
+            big_bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        big_bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .as_bytes(),
+        );
+        assert!(big_bytes.len() as u64 > source::LARGE_FILE_THRESHOLD);
+        std::fs::write(&big_path, &big_bytes).expect("write >25MiB synthetic PDF");
+        drop(big_bytes);
+
+        let pdf = Pdf::open(&big_path).expect(">25MiB PDF should open");
+        #[cfg(any(target_os = "linux", windows))]
+        assert!(
+            pdf.is_file_backed(),
+            "PDF larger than 25 MiB must use file-backed immutable snapshot"
+        );
+        assert_eq!(pdf.sizes(), &[(100.0, 100.0)]);
+        let tile = pdf.tile(0, 1.0, 0, 0, 100, 100).expect("render >25MiB PDF");
+        assert_eq!(pixel_at(&tile, 100, 50, 50), [0, 0, 255, 255]);
+
+        // Verify safe fallback to single memory buffer when snapshot dir is unusable
+        // (passing a regular file path as snapshot directory cannot create a dir).
+        let not_a_dir = dir.path().join("blocker-file");
+        std::fs::write(&not_a_dir, b"x").expect("write blocker");
+        let fallback = Pdf::open_with_source_options(&ink_pdf_path(), "", 0, Some(&not_a_dir))
+            .expect("fallback to memory buffer must succeed");
+        assert!(!fallback.is_file_backed());
+        assert_eq!(
+            fallback.sizes(),
+            &[(612.0, 792.0), (612.0, 792.0), (612.0, 792.0)]
+        );
+        let fallback_tile = fallback
+            .tile(0, 1.0, 236, 244, 200, 64)
+            .expect("fallback tile");
+        assert_eq!(
+            fallback_tile,
+            Pdf::open(&ink_pdf_path())
+                .unwrap()
+                .tile(0, 1.0, 236, 244, 200, 64)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn render_session_cluster_batch_matches_individual_tiles_and_respects_cancel() {
+        let pdf = Pdf::open(&ink_pdf_path()).expect("ink.pdf");
+        let mut session = pdf.render_session();
+
+        // 2x2 contiguous 512x512 grid at 1.5x scale (fits within 2048x2048 & 2MP cluster).
+        let scale = 1.5_f32;
+        let pw = (612.0 * scale).ceil() as u32;
+        let ph = (792.0 * scale).ceil() as u32;
+        let rects = [
+            (0, 0, 512, 512),
+            (512, 0, pw - 512, 512),
+            (0, 512, 512, 512),
+            (512, 512, pw - 512, 512),
+            (0, 1024, 512, ph - 1024),
+            (512, 1024, pw - 512, ph - 1024),
+        ];
+        assert!(
+            pdf.cluster_bounds(0, scale, &rects).is_some(),
+            "contiguous 1.5x page tiles should coalesce into single cluster pass"
+        );
+        let batched = session.render_page_tiles(0, scale, &rects, || false);
+        assert_eq!(batched.len(), rects.len());
+        for (rect, res) in rects.iter().zip(batched) {
+            let actual = res.expect("batched tile ok");
+            let expected = pdf
+                .tile(0, scale, rect.0, rect.1, rect.2, rect.3)
+                .expect("individual tile ok");
+            assert_subtile_matches_full(
+                &expected,
+                rect.2,
+                &actual,
+                rect.2,
+                (0, 0),
+                (rect.2, rect.3),
+                1,
+            );
+        }
+
+        // Sparse tiles (below 75% fill ratio) fall back to sequential per-tile rendering
+        // and stop early on cancellation.
+        let sparse = [(0, 0, 64, 64), (500, 700, 64, 64), (0, 700, 64, 64)];
+        assert!(pdf.cluster_bounds(0, 1.0, &sparse).is_none());
+        let mut checks = 0usize;
+        let partial = session.render_page_tiles(0, 1.0, &sparse, || {
+            checks += 1;
+            checks > 2
+        });
+        assert_eq!(
+            partial.len(),
+            1,
+            "cancellation after first tile should abort remaining sparse tiles"
+        );
+
+        // Session cache budget recycles cleanly across > MAX_SESSION_CACHE_BUDGET renders
+        // and scale changes without drift.
+        let expected = pdf.tile(0, 1.0, 236, 244, 200, 64).unwrap();
+        for i in 0..=MAX_SESSION_CACHE_BUDGET + 5 {
+            let s = if i % 10 == 0 { 1.25 } else { 1.0 };
+            let _ = session.tile(0, s, 236, 244, 200, 64).unwrap();
+        }
+        assert_eq!(session.tile(0, 1.0, 236, 244, 200, 64).unwrap(), expected);
     }
 }

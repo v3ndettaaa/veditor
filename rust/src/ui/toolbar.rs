@@ -20,10 +20,12 @@ const PEN_COLOR_SWATCHES: [u32; 8] = [
 
 pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
     let left_offset = if state.sidebar { SIDEBAR_W } else { 0.0 };
-    let panel_open = state.panel;
+    let read_only = state.read_only;
+    let panel_open = !read_only && state.panel;
     let is_hand = matches!(state.tool, Tool::Hand);
-    let is_pen = matches!(state.tool, Tool::Pen);
-    let is_text = matches!(state.tool, Tool::Text);
+    let is_select = matches!(state.tool, Tool::Select);
+    let is_pen = !read_only && matches!(state.tool, Tool::Pen);
+    let is_text = !read_only && matches!(state.tool, Tool::Text);
     let pen_color: Hsla = rgb(state.color).into();
 
     // Non-occluding centering track so empty areas around the floating capsule stay click-through
@@ -53,123 +55,31 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
                     "tool-hand",
                     Icon::Hand,
                     is_hand,
+                    true,
                     p,
                     cx.listener(|editor, _ev, window, cx| {
                         editor.act(Action::Tool(Tool::Hand), window, cx);
                     }),
                 ))
+                .child(tool_button(
+                    "tool-select",
+                    Icon::TextCursor,
+                    is_select,
+                    true,
+                    p,
+                    cx.listener(|editor, _ev, window, cx| {
+                        editor.act(Action::Tool(Tool::Select), window, cx);
+                    }),
+                ))
                 .child(toolbar_divider(p))
-                .child(
-                    // Pen tool button with live ink-color badge; re-clicking active pen toggles panel
-                    div()
-                        .id("tool-pen")
-                        .size(px(36.0))
-                        .rounded(px(9.0))
-                        .border_2()
-                        .border_color(if is_pen {
-                            p.ink
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .bg(if is_pen {
-                            p.primary
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .when(is_pen, |el| el.shadow(p.shadow_ctrl_sm()))
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(!is_pen, |el| {
-                            el.hover(move |s| {
-                                s.bg(p.surface_elevated)
-                                    .border_color(p.ink)
-                                    .shadow(p.shadow_ctrl_sm())
-                            })
-                        })
-                        .active(move |s| s.shadow(p.shadow_ctrl_press()))
-                        .on_click(cx.listener(move |editor, _ev, window, cx| {
-                            if is_pen {
-                                editor.act(Action::Panel, window, cx);
-                            } else {
-                                editor.act(Action::Tool(Tool::Pen), window, cx);
-                            }
-                        }))
-                        .child(icon(
-                            Icon::PenTool,
-                            18.0,
-                            if is_pen { p.primary_fg } else { p.text_primary },
-                        ))
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(px(3.0))
-                                .right(px(3.0))
-                                .size(px(8.0))
-                                .rounded_full()
-                                .bg(pen_color)
-                                .border_1()
-                                .border_color(p.ink),
-                        ),
-                )
-                .child(
-                    // Dedicated Pen Settings popover trigger (`Action::Panel` toggles & activates pen)
-                    div()
-                        .id("tool-pen-panel")
-                        .h(px(36.0))
-                        .px(px(8.0))
-                        .rounded(px(9.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(if state.panel {
-                            p.secondary
-                        } else {
-                            p.surface_elevated
-                        })
-                        .shadow(p.shadow_ctrl_sm())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if panel_open {
-                                p.tile_2
-                            } else {
-                                p.surface_hover
-                            })
-                            .shadow(p.shadow_ctrl())
-                        })
-                        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-                        .on_click(cx.listener(|editor, _ev, window, cx| {
-                            editor.act(Action::Panel, window, cx);
-                        }))
-                        .child(icon(
-                            Icon::SlidersHorizontal,
-                            14.0,
-                            if state.panel {
-                                p.secondary_fg
-                            } else {
-                                p.text_primary
-                            },
-                        ))
-                        .child(icon(
-                            Icon::ChevronDown,
-                            12.0,
-                            if state.panel {
-                                p.secondary_fg
-                            } else {
-                                p.text_primary
-                            },
-                        )),
-                )
+                .child(pen_tool_button(is_pen, !read_only, pen_color, p, cx))
+                .child(pen_panel_button(panel_open, !read_only, p, cx))
                 .child(toolbar_divider(p))
                 .child(tool_button(
                     "tool-text",
                     Icon::Type,
                     is_text,
+                    !read_only,
                     p,
                     cx.listener(|editor, _ev, window, cx| {
                         editor.act(Action::Tool(Tool::Text), window, cx);
@@ -178,45 +88,174 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
         )
 }
 
-fn tool_button(
-    id: &'static str,
-    which: Icon,
-    active: bool,
+fn pen_tool_button(
+    is_pen: bool,
+    enabled: bool,
+    pen_color: Hsla,
     p: Palette,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    cx: &mut Context<Editor>,
 ) -> impl IntoElement {
-    let fg = if active { p.primary_fg } else { p.text_primary };
-
-    div()
-        .id(id)
+    let base = div()
+        .id("tool-pen")
         .size(px(36.0))
         .rounded(px(9.0))
         .border_2()
-        .border_color(if active {
+        .border_color(if !enabled || is_pen {
             p.ink
         } else {
             gpui::transparent_black()
         })
-        .bg(if active {
+        .bg(if !enabled {
+            p.surface_recessed
+        } else if is_pen {
             p.primary
         } else {
             gpui::transparent_black()
         })
-        .when(active, |el| el.shadow(p.shadow_ctrl_sm()))
+        .relative()
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .when(!active, |el| {
-            el.hover(move |s| {
-                s.bg(p.surface_elevated)
-                    .border_color(p.ink)
-                    .shadow(p.shadow_ctrl_sm())
+        .child(icon(
+            Icon::PenTool,
+            18.0,
+            if is_pen { p.primary_fg } else { p.text_primary },
+        ))
+        .child(
+            div()
+                .absolute()
+                .bottom(px(3.0))
+                .right(px(3.0))
+                .size(px(8.0))
+                .rounded_full()
+                .bg(pen_color)
+                .border_1()
+                .border_color(p.ink),
+        );
+
+    if enabled {
+        base.when(is_pen, |el| el.shadow(p.shadow_ctrl_sm()))
+            .cursor_pointer()
+            .when(!is_pen, |el| {
+                el.hover(move |s| {
+                    s.bg(p.surface_elevated)
+                        .border_color(p.ink)
+                        .shadow(p.shadow_ctrl_sm())
+                })
             })
+            .active(move |s| s.shadow(p.shadow_ctrl_press()))
+            .on_click(cx.listener(move |editor, _ev, window, cx| {
+                if is_pen {
+                    editor.act(Action::Panel, window, cx);
+                } else {
+                    editor.act(Action::Tool(Tool::Pen), window, cx);
+                }
+            }))
+    } else {
+        base.opacity(0.42).cursor_not_allowed()
+    }
+}
+
+fn pen_panel_button(
+    panel_open: bool,
+    enabled: bool,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> impl IntoElement {
+    let fg = if panel_open {
+        p.secondary_fg
+    } else {
+        p.text_primary
+    };
+    let base = div()
+        .id("tool-pen-panel")
+        .h(px(36.0))
+        .px(px(8.0))
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(p.ink)
+        .bg(if !enabled {
+            p.surface_recessed
+        } else if panel_open {
+            p.secondary
+        } else {
+            p.surface_elevated
         })
-        .active(move |s| s.shadow(p.shadow_ctrl_press()))
-        .on_click(on_click)
-        .child(icon(which, 18.0, fg))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(icon(Icon::SlidersHorizontal, 14.0, fg))
+        .child(icon(Icon::ChevronDown, 12.0, fg));
+
+    if enabled {
+        base.shadow(p.shadow_ctrl_sm())
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(if panel_open {
+                    p.tile_2
+                } else {
+                    p.surface_hover
+                })
+                .shadow(p.shadow_ctrl())
+            })
+            .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
+            .on_click(cx.listener(|editor, _ev, window, cx| {
+                editor.act(Action::Panel, window, cx);
+            }))
+    } else {
+        base.opacity(0.42).cursor_not_allowed()
+    }
+}
+
+fn tool_button(
+    id: &'static str,
+    which: Icon,
+    active: bool,
+    enabled: bool,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let active = enabled && active;
+    let fg = if active { p.primary_fg } else { p.text_primary };
+
+    let base = div()
+        .id(id)
+        .size(px(36.0))
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(if !enabled || active {
+            p.ink
+        } else {
+            gpui::transparent_black()
+        })
+        .bg(if !enabled {
+            p.surface_recessed
+        } else if active {
+            p.primary
+        } else {
+            gpui::transparent_black()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(which, 18.0, fg));
+
+    if enabled {
+        base.when(active, |el| el.shadow(p.shadow_ctrl_sm()))
+            .cursor_pointer()
+            .when(!active, |el| {
+                el.hover(move |s| {
+                    s.bg(p.surface_elevated)
+                        .border_color(p.ink)
+                        .shadow(p.shadow_ctrl_sm())
+                })
+            })
+            .active(move |s| s.shadow(p.shadow_ctrl_press()))
+            .on_click(on_click)
+    } else {
+        base.opacity(0.42).cursor_not_allowed()
+    }
 }
 
 fn toolbar_divider(p: Palette) -> Div {

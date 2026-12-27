@@ -15,10 +15,14 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 hayro = "0.10.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
+memmap2 = "0.9"
 raw-window-handle = "0.6"
+tempfile = "3"
+unicode-bidi = "0.3"
 unicode-segmentation = "1.14"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 x11rb = { version = "0.13", features = ["xinput"] }
 
 [profile.dev]

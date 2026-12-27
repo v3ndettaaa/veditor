@@ -59,6 +59,19 @@ impl Stroke {
         self.points.is_empty()
     }
 
+    /// Test the swept pen tip, including a single-point stroke.
+    pub(crate) fn contains(&self, x: f32, y: f32) -> bool {
+        self.points.iter().enumerate().any(|(i, a)| {
+            let b = self.points.get(i + 1).unwrap_or(a);
+            let d = Vec2::new(b.x - a.x, b.y - a.y);
+            let q = Vec2::new(x - a.x, y - a.y);
+            let t = (q.dot(d) / d.dot(d).max(f32::EPSILON)).clamp(0., 1.);
+            let pressure = a.pressure + (b.pressure - a.pressure) * t;
+            q.sub(d.scale(t)).len()
+                <= geometry::sample_radius(self.width, pressure, self.has_pressure, 1.)
+        })
+    }
+
     /// Paints this stroke into `window` as a smooth, round-capped,
     /// pressure-sensitive GPUI vector path at absolute coordinates
     /// `origin + page_point * zoom`.

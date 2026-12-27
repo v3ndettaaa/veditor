@@ -4,6 +4,7 @@ mod icons;
 mod sidebar;
 mod theme;
 mod toolbar;
+mod view_menu;
 
 use crate::app::{Editor, State};
 use gpui::prelude::*;
@@ -13,7 +14,7 @@ use self::theme::{FONT_UI, Palette};
 pub use sidebar::thumbnail_pages;
 pub use theme::backdrop;
 
-/// Renders the Neo-Brutalist Classic Brut chrome overlay for Phase 1.
+/// Renders the Neo-Brutalist Classic Brut chrome overlay.
 ///
 /// The root is a transparent, non-occluding `size_full().relative()` layer so pointer and scroll
 /// events pass freely to the parent's PDF viewport on empty areas; only individual chrome panels
@@ -36,4 +37,7 @@ pub fn chrome(state: State, cx: &mut Context<Editor>) -> Div {
         })
         .child(capsules::render_history(&state, palette, cx))
         .child(capsules::render_zoom(&state, palette, cx))
+        .when(state.view_menu, |el| {
+            el.child(view_menu::render(&state, palette, cx))
+        })
 }

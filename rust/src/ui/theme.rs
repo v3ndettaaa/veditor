@@ -10,6 +10,7 @@ pub const FONT_MONO: &str = "JetBrains Mono";
 pub const HEADER_H: f32 = 48.0;
 pub const SIDEBAR_W: f32 = 304.0;
 pub const POPOVER_W: f32 = 320.0;
+pub const VIEW_POPOVER_W: f32 = 292.0;
 
 /// Neo-Brutalist Classic Brut palette tokens (Light & Dark).
 #[derive(Clone, Copy)]

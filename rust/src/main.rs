@@ -1,3 +1,3 @@
 fn main() {
-    veditor::app::run(std::env::args_os().nth(1).map(Into::into));
+    veditor::app::run_paths(std::env::args_os().skip(1).map(Into::into).collect());
 }

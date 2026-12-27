@@ -11,6 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 const VAZIRMATN_TTF: &[u8] = include_bytes!("../../assets/Vazirmatn.ttf");
 const MAX_SWASH_CACHE_ENTRIES: usize = 2048;
 pub(crate) const MAX_RASTER_DIM_PX: u32 = 4096;
+pub(crate) const MASK_CHAR: char = '•';
 
 struct SharedFonts {
     font_system: FontSystem,
@@ -112,7 +113,32 @@ fn build_script_spans<'s, 'r>(text: &'s str, vazir_family: &'r str) -> Vec<(&'s 
     spans
 }
 
-pub(crate) fn sanitize_single_line(text: &str) -> Cow<'_, str> {
+pub(crate) fn is_line_break_only(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|ch| matches!(ch, '\r' | '\n'))
+}
+
+pub(crate) fn starts_with_rtl(text: &str) -> bool {
+    for ch in text.chars() {
+        if is_arabic_or_persian_char(ch) {
+            return true;
+        }
+        if ch.is_alphabetic() {
+            return false;
+        }
+    }
+    false
+}
+
+pub(crate) fn masked_display_text(text: &str) -> String {
+    let count = text.graphemes(true).count();
+    let mut out = String::with_capacity(count * MASK_CHAR.len_utf8());
+    for _ in 0..count {
+        out.push(MASK_CHAR);
+    }
+    out
+}
+
+pub(crate) fn sanitize_single_line(text: &str, strip_line_breaks: bool) -> Cow<'_, str> {
     if !text.contains(['\r', '\n']) {
         return Cow::Borrowed(text);
     }
@@ -123,9 +149,13 @@ pub(crate) fn sanitize_single_line(text: &str) -> Cow<'_, str> {
             if chars.peek() == Some(&'\n') {
                 chars.next();
             }
-            out.push(' ');
+            if !strip_line_breaks {
+                out.push(' ');
+            }
         } else if ch == '\n' {
-            out.push(' ');
+            if !strip_line_breaks {
+                out.push(' ');
+            }
         } else {
             out.push(ch);
         }
@@ -179,6 +209,7 @@ pub(crate) struct ShapedGlyphInfo {
 pub(crate) struct ShapedSnapshot {
     pub(crate) text: String,
     pub(crate) revision: u64,
+    pub(crate) masked: bool,
     pub(crate) rtl: bool,
     pub(crate) line_top: f32,
     pub(crate) line_y: f32,
@@ -193,11 +224,13 @@ impl ShapedSnapshot {
     pub(crate) fn matches(
         &self,
         revision: u64,
+        masked: bool,
         viewport_w: f32,
         viewport_h: f32,
         font_size: f32,
     ) -> bool {
         self.revision == revision
+            && self.masked == masked
             && (self.viewport_w - viewport_w).abs() < 0.25
             && (self.viewport_h - viewport_h).abs() < 0.25
             && (self.font_size - font_size).abs() < 0.05
@@ -463,17 +496,32 @@ fn prepare_buffer(
 pub(crate) fn shape_single_line(
     text: &str,
     revision: u64,
+    masked: bool,
     font_size: f32,
     line_height: f32,
     viewport_w: f32,
     viewport_h: f32,
 ) -> ShapedSnapshot {
+    let grapheme_boundaries: Vec<usize> = if masked {
+        text.grapheme_indices(true)
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(text.len()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let shaped_text: Cow<'_, str> = if masked {
+        Cow::Owned(masked_display_text(text))
+    } else {
+        Cow::Borrowed(text)
+    };
+
     let mut fonts = shared_fonts()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let buffer = prepare_buffer(
         &mut fonts,
-        text,
+        &shaped_text,
         font_size,
         line_height,
         viewport_w,
@@ -481,23 +529,35 @@ pub(crate) fn shape_single_line(
     );
 
     if let Some(run) = buffer.layout_runs().next() {
+        let mask_len = MASK_CHAR.len_utf8();
+        let last_boundary_idx = grapheme_boundaries.len().saturating_sub(1);
         let glyphs = run
             .glyphs
             .iter()
-            .map(|g| ShapedGlyphInfo {
-                start: g.start,
-                end: g.end,
-                x: g.x,
-                w: g.w,
-                is_rtl: g.level.is_rtl(),
-                font_id: g.font_id,
-                glyph_id: g.glyph_id,
+            .map(|g| {
+                let (start, end) = if masked {
+                    let g_start = (g.start / mask_len).min(last_boundary_idx);
+                    let g_end = (g.end / mask_len).min(last_boundary_idx);
+                    (grapheme_boundaries[g_start], grapheme_boundaries[g_end])
+                } else {
+                    (g.start, g.end)
+                };
+                ShapedGlyphInfo {
+                    start,
+                    end,
+                    x: g.x,
+                    w: g.w,
+                    is_rtl: if masked { false } else { g.level.is_rtl() },
+                    font_id: g.font_id,
+                    glyph_id: g.glyph_id,
+                }
             })
             .collect();
         ShapedSnapshot {
             text: text.to_owned(),
             revision,
-            rtl: run.rtl,
+            masked,
+            rtl: if masked { false } else { run.rtl },
             line_top: run.line_top,
             line_y: run.line_y,
             line_height: run.line_height,
@@ -510,6 +570,7 @@ pub(crate) fn shape_single_line(
         ShapedSnapshot {
             text: text.to_owned(),
             revision,
+            masked,
             rtl: false,
             line_top: 0.0,
             line_y: font_size,
@@ -967,20 +1028,25 @@ impl TextState {
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
-    ) {
+        strip_line_breaks: bool,
+    ) -> bool {
+        if is_line_break_only(new_text) {
+            return false;
+        }
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        let sanitized = sanitize_single_line(new_text);
+        let sanitized = sanitize_single_line(new_text, strip_line_breaks);
         self.content.replace_range(range.clone(), &sanitized);
         let cursor = range.start + sanitized.len();
         self.selected_range = cursor..cursor;
         self.selection_reversed = false;
         self.marked_range = None;
         self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     pub(crate) fn replace_and_mark_text_in_range_utf16(
@@ -988,14 +1054,18 @@ impl TextState {
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
-    ) {
+        strip_line_breaks: bool,
+    ) -> bool {
+        if is_line_break_only(new_text) {
+            return false;
+        }
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone());
 
-        let sanitized = sanitize_single_line(new_text);
+        let sanitized = sanitize_single_line(new_text, strip_line_breaks);
         self.content.replace_range(range.clone(), &sanitized);
 
         if !sanitized.is_empty() {
@@ -1018,6 +1088,7 @@ impl TextState {
             });
         self.selection_reversed = false;
         self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     pub(crate) fn backspace(&mut self) -> bool {
@@ -1028,7 +1099,7 @@ impl TextState {
             }
             self.select_to(prev);
         }
-        self.replace_text_in_range_utf16(None, "");
+        self.replace_text_in_range_utf16(None, "", false);
         true
     }
 
@@ -1040,7 +1111,7 @@ impl TextState {
             }
             self.select_to(next);
         }
-        self.replace_text_in_range_utf16(None, "");
+        self.replace_text_in_range_utf16(None, "", false);
         true
     }
 
@@ -1052,7 +1123,7 @@ impl TextState {
             }
             self.select_to(prev);
         }
-        self.replace_text_in_range_utf16(None, "");
+        self.replace_text_in_range_utf16(None, "", false);
         true
     }
 
@@ -1064,7 +1135,7 @@ impl TextState {
             }
             self.select_to(next);
         }
-        self.replace_text_in_range_utf16(None, "");
+        self.replace_text_in_range_utf16(None, "", false);
         true
     }
 }
