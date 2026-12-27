@@ -1,0 +1,242 @@
+{
+  "default-dark": {
+    "shelf": {
+      "#shelf-import-file-btn": [
+        824,
+        82,
+        506,
+        62
+      ],
+      "#shelf-settings-btn": [
+        1304,
+        11.5,
+        34,
+        34
+      ]
+    },
+    "pen": {
+      "#app-header": [
+        0,
+        0,
+        1366,
+        48
+      ],
+      "#app-sidebar": [
+        0,
+        48,
+        304,
+        802
+      ],
+      ".toolbar-main-row": [
+        329,
+        64,
+        1012,
+        50
+      ],
+      ".toolbar-main-row [data-tool=\"pen\"]": [
+        520,
+        71,
+        36,
+        36
+      ],
+      ".gn-popover.is-pinned": [
+        378,
+        126,
+        320,
+        518.875
+      ],
+      ".pdf-page-container": [
+        708,
+        68,
+        557.90625,
+        722
+      ],
+      "#header-save-btn": [
+        1016.234375,
+        7.5,
+        71.765625,
+        32
+      ]
+    }
+  },
+  "default-light": {
+    "shelf": {
+      "#shelf-import-file-btn": [
+        824,
+        82,
+        506,
+        62
+      ],
+      "#shelf-settings-btn": [
+        1304,
+        11.5,
+        34,
+        34
+      ]
+    },
+    "pen": {
+      "#app-header": [
+        0,
+        0,
+        1366,
+        48
+      ],
+      "#app-sidebar": [
+        0,
+        48,
+        304,
+        802
+      ],
+      ".toolbar-main-row": [
+        329,
+        64,
+        1012,
+        50
+      ],
+      ".toolbar-main-row [data-tool=\"pen\"]": [
+        520,
+        71,
+        36,
+        36
+      ],
+      ".gn-popover.is-pinned": [
+        378,
+        126,
+        320,
+        518.875
+      ],
+      ".pdf-page-container": [
+        708,
+        68,
+        557.90625,
+        722
+      ],
+      "#header-save-btn": [
+        1016.234375,
+        7.5,
+        71.765625,
+        32
+      ]
+    }
+  },
+  "neo-brutalist-dark": {
+    "shelf": {
+      "#shelf-import-file-btn": [
+        825,
+        82,
+        505,
+        62
+      ],
+      "#shelf-settings-btn": [
+        1304,
+        11,
+        34,
+        34
+      ]
+    },
+    "pen": {
+      "#app-header": [
+        0,
+        0,
+        1366,
+        48
+      ],
+      "#app-sidebar": [
+        0,
+        48,
+        304,
+        802
+      ],
+      ".toolbar-main-row": [
+        326,
+        64,
+        1018,
+        52
+      ],
+      ".toolbar-main-row [data-tool=\"pen\"]": [
+        521,
+        72,
+        36,
+        36
+      ],
+      ".gn-popover.is-pinned": [
+        379,
+        128,
+        320,
+        526.875
+      ],
+      ".pdf-page-container": [
+        708,
+        68,
+        557.90625,
+        722
+      ],
+      "#header-save-btn": [
+        1009.234375,
+        9,
+        69.765625,
+        28
+      ]
+    }
+  },
+  "neo-brutalist-light": {
+    "shelf": {
+      "#shelf-import-file-btn": [
+        825,
+        82,
+        505,
+        62
+      ],
+      "#shelf-settings-btn": [
+        1304,
+        11,
+        34,
+        34
+      ]
+    },
+    "pen": {
+      "#app-header": [
+        0,
+        0,
+        1366,
+        48
+      ],
+      "#app-sidebar": [
+        0,
+        48,
+        304,
+        802
+      ],
+      ".toolbar-main-row": [
+        326,
+        64,
+        1018,
+        52
+      ],
+      ".toolbar-main-row [data-tool=\"pen\"]": [
+        521,
+        72,
+        36,
+        36
+      ],
+      ".gn-popover.is-pinned": [
+        379,
+        128,
+        320,
+        526.875
+      ],
+      ".pdf-page-container": [
+        708,
+        68,
+        557.90625,
+        722
+      ],
+      "#header-save-btn": [
+        1009.234375,
+        9,
+        69.765625,
+        28
+      ]
+    }
+  }
+}
