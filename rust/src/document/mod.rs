@@ -33,6 +33,25 @@ pub enum Edit {
     },
 }
 
+/// Category tag for sidebar annotation filtering (`PAG-05`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditCategory {
+    Ink,
+    Shape,
+    Text,
+}
+
+/// Read-only summary of a history stack step for the Sidebar History inspector (`PAG-06`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// Target undo stack length if the user jumps to this point (`1..=total`).
+    pub target_step: usize,
+    pub label: String,
+    pub page: usize,
+    pub active: bool,
+    pub undone: bool,
+}
+
 impl Edit {
     #[inline]
     pub fn page(&self) -> usize {
@@ -40,6 +59,32 @@ impl Edit {
             Self::Ink(s) => s.page,
             Self::Shape(s) => s.page,
             Self::Text { page, .. } => *page,
+        }
+    }
+
+    #[inline]
+    pub fn category(&self) -> EditCategory {
+        match self {
+            Self::Ink(_) => EditCategory::Ink,
+            Self::Shape(_) => EditCategory::Shape,
+            Self::Text { .. } => EditCategory::Text,
+        }
+    }
+
+    pub fn summary_label(&self) -> &'static str {
+        match self {
+            Self::Ink(s) if s.is_highlighter() => "Highlighter",
+            Self::Ink(_) => "Pen stroke",
+            Self::Shape(_) => "Snapped shape",
+            Self::Text { .. } => "Text box",
+        }
+    }
+
+    pub fn accent_color(&self) -> u32 {
+        match self {
+            Self::Ink(s) => s.color(),
+            Self::Shape(s) => s.color,
+            Self::Text { .. } => 0x4f46e5,
         }
     }
 
@@ -112,6 +157,28 @@ impl Command {
                 let keep = edits.len().saturating_sub(added.len());
                 edits.truncate(keep);
                 reinsert_sorted_cloned(edits, removed);
+            }
+        }
+    }
+
+    fn summary(&self) -> (String, usize) {
+        match self {
+            Self::Add(edit) => (format!("Add {}", edit.summary_label()), edit.page()),
+            Self::Replace { removed, added } => {
+                if added.len() == 1
+                    && removed.len() == 1
+                    && matches!(added[0], Edit::Shape(_))
+                    && matches!(removed[0].1, Edit::Ink(_))
+                {
+                    ("Snap to shape".to_owned(), added[0].page())
+                } else {
+                    let page = removed
+                        .first()
+                        .map(|(_, e)| e.page())
+                        .or_else(|| added.first().map(Edit::page))
+                        .unwrap_or(0);
+                    (format!("Erase ({} items)", removed.len()), page)
+                }
             }
         }
     }
@@ -388,6 +455,48 @@ impl History {
     #[inline]
     pub fn can_redo(&self) -> bool {
         !self.redo_stack.is_empty()
+    }
+
+    /// Returns a chronological summary of all undo + redo steps for the History sidebar tab.
+    pub fn timeline(&self) -> Vec<HistoryEntry> {
+        let current = self.undo_stack.len();
+        let mut out = Vec::with_capacity(self.undo_stack.len() + self.redo_stack.len());
+        for (i, cmd) in self.undo_stack.iter().enumerate() {
+            let (label, page) = cmd.summary();
+            let step = i + 1;
+            out.push(HistoryEntry {
+                target_step: step,
+                label,
+                page,
+                active: step == current,
+                undone: false,
+            });
+        }
+        for (i, cmd) in self.redo_stack.iter().rev().enumerate() {
+            let (label, page) = cmd.summary();
+            let step = current + i + 1;
+            out.push(HistoryEntry {
+                target_step: step,
+                label,
+                page,
+                active: false,
+                undone: true,
+            });
+        }
+        out
+    }
+
+    /// Moves history to an exact `target_step` (`0..=undo_len + redo_len`) by stepping undo/redo.
+    pub fn jump_to_step(&mut self, target_step: usize) {
+        self.cancel_live_erase();
+        let max_step = self.undo_stack.len() + self.redo_stack.len();
+        let target = target_step.min(max_step);
+        while self.undo_stack.len() > target {
+            self.undo();
+        }
+        while self.undo_stack.len() < target {
+            self.redo();
+        }
     }
 
     /// Document is dirty when it currently contains edits or uncommitted undo history.

@@ -41,6 +41,8 @@ const MAX_ZOOM: f32 = 8.0;
 
 const TEXT_COLOR: CosmicColor = CosmicColor::rgb(0x11, 0x18, 0x27);
 const PLACEHOLDER_COLOR: CosmicColor = CosmicColor::rgba(0x47, 0x55, 0x69, 0xCC);
+const DARK_FIELD_TEXT_COLOR: CosmicColor = CosmicColor::rgb(0xF8, 0xFA, 0xFC);
+const DARK_FIELD_PLACEHOLDER_COLOR: CosmicColor = CosmicColor::rgba(0xAE, 0xB8, 0xCC, 0xD0);
 
 actions!(
     veditor_text_box,
@@ -110,6 +112,7 @@ struct RasterCacheKey {
     revision: u64,
     is_placeholder: bool,
     masked: bool,
+    dark_field: bool,
     width_px: u32,
     height_px: u32,
     font_size_q: i32,
@@ -193,6 +196,8 @@ pub struct TextBox {
     style: TextBoxStyle,
     placeholder: &'static str,
     masked: bool,
+    dark_field: bool,
+    fill_width: bool,
     interactive: bool,
     zoom: f32,
     scroll_x: f32,
@@ -220,6 +225,8 @@ impl TextBox {
             style,
             placeholder,
             masked,
+            dark_field: false,
+            fill_width: false,
             interactive: true,
             zoom: 1.0,
             scroll_x: 0.0,
@@ -235,11 +242,45 @@ impl TextBox {
     }
 
     pub fn field(placeholder: &'static str, masked: bool, cx: &mut Context<Self>) -> Self {
-        Self::build(TextBoxStyle::Field, placeholder, masked, cx)
+        let mut tb = Self::build(TextBoxStyle::Field, placeholder, masked, cx);
+        tb.fill_width = true;
+        tb
     }
 
     pub fn value(&self) -> &str {
         self.state.content()
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.state.content().is_empty() {
+            self.state.select_all();
+            self.state.backspace();
+            self.last_layout = None;
+            self.scroll_x = 0.0;
+            cx.notify();
+        }
+    }
+
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        if self.state.content() == value {
+            return;
+        }
+        self.state.select_all();
+        self.state.backspace();
+        if !value.is_empty() {
+            self.state
+                .replace_text_in_range_utf16(None, value, self.masked);
+        }
+        self.last_layout = None;
+        self.scroll_x = 0.0;
+        cx.notify();
+    }
+
+    pub fn set_field_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
+        if self.style == TextBoxStyle::Field && self.dark_field != dark {
+            self.dark_field = dark;
+            cx.notify();
+        }
     }
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
@@ -771,24 +812,32 @@ impl Render for TextBox {
                     rgb(0x334155)
                 },
             ),
-            TextBoxStyle::Field => (
-                if focused {
-                    rgba(0xFFFDF7FF)
+            TextBoxStyle::Field => {
+                if self.dark_field {
+                    (
+                        if focused {
+                            rgba(0x303645FF)
+                        } else {
+                            rgba(0x383F4FFF)
+                        },
+                        rgb(0x12151D),
+                    )
                 } else {
-                    rgba(0xFAF8F2FF)
-                },
-                if focused {
-                    rgb(0x1D4ED8)
-                } else {
-                    rgb(0x181B22)
-                },
-            ),
+                    (
+                        if focused {
+                            rgba(0xFFFFFFFF)
+                        } else {
+                            rgba(0xFAF8F2FF)
+                        },
+                        rgb(0x181B22),
+                    )
+                }
+            }
         };
 
         let mut container = div()
             .flex()
             .items_center()
-            .w(px(m.width))
             .h(px(m.height))
             .px(px(m.pad_x))
             .py(px(m.pad_y))
@@ -796,6 +845,12 @@ impl Render for TextBox {
             .bg(bg)
             .border(px(m.border_w))
             .border_color(border_color);
+
+        container = if self.style == TextBoxStyle::Field && self.fill_width {
+            container.w_full()
+        } else {
+            container.w(px(m.width))
+        };
 
         if interactive {
             container = container
@@ -839,10 +894,25 @@ impl Render for TextBox {
         }
 
         if focused {
+            let shadow_col = if self.style == TextBoxStyle::Field {
+                if self.dark_field {
+                    rgba(0xC8F228FF).into()
+                } else {
+                    rgba(0xE0861EFF).into()
+                }
+            } else {
+                rgba(0x1D4ED8B0).into()
+            };
             container = container.shadow(vec![BoxShadow::new(
                 px(m.shadow_offset),
                 px(m.shadow_offset),
-                rgba(0x1D4ED8B0).into(),
+                shadow_col,
+            )]);
+        } else if self.style == TextBoxStyle::Field {
+            container = container.shadow(vec![BoxShadow::new(
+                px(2.0),
+                px(2.0),
+                rgb(if self.dark_field { 0x12151D } else { 0x181B22 }).into(),
             )]);
         }
 
@@ -954,10 +1024,12 @@ impl Element for TextCanvasElement {
         let width_px = ((viewport_w * safe_scale).round() as u32).clamp(1, MAX_RASTER_DIM_PX);
         let height_px = ((viewport_h * safe_scale).round() as u32).clamp(1, MAX_RASTER_DIM_PX);
 
+        let dark_field = input.style == TextBoxStyle::Field && input.dark_field;
         let cache_key = RasterCacheKey {
             revision,
             is_placeholder,
             masked,
+            dark_field,
             width_px,
             height_px,
             font_size_q: (font_size * 16.0).round() as i32,
@@ -968,12 +1040,17 @@ impl Element for TextCanvasElement {
         let (image, new_cache) = match input.raster_cache.as_ref() {
             Some(cached) if cached.key == cache_key => (Some(cached.image.clone()), None),
             _ => {
-                let (display_text, text_color): (Cow<'_, str>, CosmicColor) = if is_placeholder {
-                    (Cow::Borrowed(placeholder), PLACEHOLDER_COLOR)
-                } else if masked {
-                    (Cow::Owned(masked_display_text(content)), TEXT_COLOR)
+                let (fg_text, fg_ph) = if dark_field {
+                    (DARK_FIELD_TEXT_COLOR, DARK_FIELD_PLACEHOLDER_COLOR)
                 } else {
-                    (Cow::Borrowed(content), TEXT_COLOR)
+                    (TEXT_COLOR, PLACEHOLDER_COLOR)
+                };
+                let (display_text, text_color): (Cow<'_, str>, CosmicColor) = if is_placeholder {
+                    (Cow::Borrowed(placeholder), fg_ph)
+                } else if masked {
+                    (Cow::Owned(masked_display_text(content)), fg_text)
+                } else {
+                    (Cow::Borrowed(content), fg_text)
                 };
                 let raster = rasterize_single_line_bgra(
                     &display_text,
@@ -1060,12 +1137,21 @@ impl Element for TextCanvasElement {
                 snapshot.caret_x(cursor_offset) - scroll_x
             };
             let caret_x = raw_x.clamp(0.0, (viewport_w - caret_w).max(0.0));
+            let caret_color = if input.style == TextBoxStyle::Field {
+                if dark_field {
+                    rgb(0xF6DF34)
+                } else {
+                    rgb(0x181B22)
+                }
+            } else {
+                rgb(0x1D4ED8)
+            };
             Some(fill(
                 Bounds::new(
                     point(bounds.left() + px(caret_x), bounds.top() + px(line_top)),
                     size(px(caret_w), px(line_h)),
                 ),
-                rgb(0x1D4ED8),
+                caret_color,
             ))
         } else {
             None

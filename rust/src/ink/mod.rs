@@ -48,6 +48,8 @@ pub use raster::{
 pub use settings::{
     EraserCursor, EraserMode, GlobalInputSettings, HighlighterBlendMode, HighlighterCursor,
     HighlighterTip, InkSettings, PenCursor, PenMode, PenModePreset, SmoothingPreset,
+    clamp_eraser_width, clamp_highlighter_opacity, clamp_highlighter_width, clamp_pen_opacity,
+    clamp_pen_width,
 };
 pub use shape_fit::{
     FIT_MIN_POINTS, FIT_MIN_SIZE, FittedShape, HOLD_DELAY_MS, HOLD_MIN_SIZE_PX, HOLD_RADIUS_PX,

@@ -82,7 +82,7 @@ xvfb-run -n "$DISPLAY_START" -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
   sleep 0.1
   xdotool key ctrl+v
   sleep 0.35
-  xdotool mousemove 734 90 click 1
+  xdotool mousemove 730 90 click 1
   sleep 0.3
 
   # 2. Right-click ink.pdf -> Open Read-Only Copy
@@ -98,21 +98,24 @@ xvfb-run -n "$DISPLAY_START" -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
   xdotool mousemove 420 264 click 1
   sleep 0.6
   import -window "$wid" "$OUT/02_close_others_dirty_prompt.png"
-  # Cancel prompt (x=683, y=436)
-  xdotool mousemove 683 436 click 1
+  # Cancel Neo-Brutalist confirm dialog (Escape or Cancel button)
+  xdotool key Escape
   sleep 0.4
 
-  # 4. Resize to 800x600 and verify View menu DPI/Prefetch/Flush without clipping
+  # 4. Resize to 800x600 and verify Page Settings DPI/Prefetch/Flush without clipping
   xdotool windowsize "$wid" 800 600
   sleep 0.6
+  # Open Page Settings via bottom-right ^ % trigger pill (x=745, y=565)
   xdotool mousemove 745 565 click 1
   sleep 0.4
-  xdotool mousemove 745 405 click 1
+  # Click 600 DPI chip (x=745, y=458) and 5 pg Prefetch chip (x=742, y=506)
+  xdotool mousemove 745 458 click 1
   sleep 0.35
-  xdotool mousemove 742 460 click 1
+  xdotool mousemove 742 506 click 1
   sleep 0.35
   import -window "$wid" "$OUT/03_800x600_view_menu.png"
-  xdotool mousemove 708 506 click 1
+  # Click Flush button (x=748, y=408)
+  xdotool mousemove 748 408 click 1
   for _ in 1 2 3 4 5 6; do
     xdotool key ctrl+Tab
     sleep 0.08

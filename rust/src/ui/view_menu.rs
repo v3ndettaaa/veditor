@@ -4,8 +4,10 @@ use crate::viewer::ViewMode;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, div, px, rgb};
 
+use super::capsules::capsule_offsets;
 use super::icons::{Icon, icon};
 use super::theme::{FONT_MONO, Palette, VIEW_POPOVER_W};
+use super::widgets::{neo_slider, neo_switch_animated, with_nb_entrance};
 
 const DPI_PRESETS: [(&str, Option<u16>, &str); 5] = [
     ("view-dpi-auto", None, "Auto"),
@@ -22,20 +24,22 @@ const PREFETCH_PRESETS: [(&str, usize, &str); 4] = [
     ("view-prefetch-5", 5, "5 pg"),
 ];
 
-/// Renders the bottom-right View & Page Settings popover directly above the zoom capsule.
-/// Sized compactly (~395 px tall) so every control stays visible and clear of the header
-/// and floating toolbar even at the minimum 800×600 window size.
+/// Renders the faithful 284px Neo-Brutalist "Page settings" popover anchored cleanly above
+/// the bottom-right zoom trigger pill, matching `neo-brutalist-4-editor-light.png` while
+/// staying safely scrollable at 800×600 without clipping.
 pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
+    let (_, right_offset, bottom_offset) = capsule_offsets(state);
+    let num_font = state.ui.number_font.family();
     let is_continuous = matches!(state.mode, ViewMode::Continuous);
-    let is_single = matches!(state.mode, ViewMode::Single);
     let is_two_page = matches!(state.mode, ViewMode::TwoPage);
+    let is_single_col = !is_two_page;
     let is_select = matches!(state.tool, Tool::Select);
     let quality = state.quality;
-
-    let mode_badge = match state.mode {
-        ViewMode::Continuous => "Continuous",
-        ViewMode::Single => "Single",
-        ViewMode::TwoPage => "Two-Page",
+    let zoom_pct = (state.zoom * 100.0).round().clamp(25.0, 400.0);
+    let cur_page = if state.pages > 0 {
+        state.page.min(state.pages - 1) + 1
+    } else {
+        0
     };
 
     let tint_badge = match state.tint {
@@ -62,7 +66,7 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
             "view-tint-normal",
             Tint::Normal,
             0xffffffu32,
-            0x1f2937u32,
+            0x181b22u32,
             matches!(state.tint, Tint::Normal),
         ),
         (
@@ -95,24 +99,27 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
         ),
     ];
 
-    div()
-        .absolute()
-        .bottom(px(68.0))
-        .right(px(16.0))
+    let max_h = (state.window_height - bottom_offset - 108.0).max(200.0);
+
+    let card = div()
         .w(px(VIEW_POPOVER_W))
+        .max_h(px(max_h))
+        .overflow_hidden()
         .bg(p.surface)
         .border_2()
         .border_color(p.ink)
-        .rounded(px(16.0))
+        .rounded(px(18.0))
         .shadow(p.shadow_card())
-        .p(px(10.0))
         .flex()
         .flex_col()
-        .gap(px(7.0))
         .occlude()
         .child(
-            // Popover header: title + active layout badge + close toggle
+            // Header: "Page settings" + Reset pill + Close button (matching neo-brutalist-4-editor-light.png)
             div()
+                .flex_shrink_0()
+                .px(px(13.0))
+                .pt(px(10.0))
+                .pb(px(7.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -120,365 +127,698 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
                 .gap(px(6.0))
                 .child(
                     div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.text_primary)
+                        .child("Page settings"),
+                )
+                .child(
+                    div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(5.0))
                         .child(
                             div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.text_primary)
-                                .child("View & Page"),
+                                .id("view-menu-reset")
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(8.0))
+                                .border_2()
+                                .border_color(p.ink)
+                                .bg(p.surface_elevated)
+                                .shadow(p.shadow_ctrl_press())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.tile_2))
+                                .on_click(cx.listener(|editor, _ev, window, cx| {
+                                    editor.act(Action::ResetView, window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(p.text_primary)
+                                        .child("Reset"),
+                                ),
                         )
                         .child(
                             div()
-                                .px(px(7.0))
-                                .py(px(1.0))
-                                .rounded_full()
+                                .id("view-menu-close")
+                                .size(px(24.0))
+                                .rounded(px(8.0))
                                 .border_2()
                                 .border_color(p.ink)
-                                .bg(p.tile_1)
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.tile_ink)
-                                .child(mode_badge),
+                                .bg(p.surface_elevated)
+                                .shadow(p.shadow_ctrl_press())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.tile_4))
+                                .on_click(cx.listener(|editor, _ev, window, cx| {
+                                    editor.act(Action::ViewMenu, window, cx);
+                                }))
+                                .child(icon(Icon::X, 12.0, p.text_primary)),
                         ),
-                )
-                .child(
-                    div()
-                        .id("view-menu-close")
-                        .size(px(24.0))
-                        .rounded(px(7.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(p.surface_elevated)
-                        .shadow(p.shadow_ctrl_sm())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl()))
-                        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-                        .on_click(cx.listener(|editor, _ev, window, cx| {
-                            editor.act(Action::ViewMenu, window, cx);
-                        }))
-                        .child(icon(Icon::X, 12.0, p.text_primary)),
                 ),
         )
         .child(
-            // Page Layout section: Continuous / Single / Two-Page
             div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(section_label("Page Layout", p))
+                .id("view-menu-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&state.view_menu_scroll)
+                .px(px(12.0))
+                .pb(px(10.0))
                 .child(
                     div()
+                        .w_full()
                         .flex()
-                        .flex_row()
-                        .gap(px(5.0))
-                        .child(mode_tile(
-                            "view-mode-continuous",
-                            Icon::Rows2,
-                            "Continuous",
-                            is_continuous,
-                            p,
-                            cx.listener(|editor, _ev, window, cx| {
-                                editor.act(Action::Mode(ViewMode::Continuous), window, cx);
-                            }),
-                        ))
-                        .child(mode_tile(
-                            "view-mode-single",
-                            Icon::File,
-                            "Single",
-                            is_single,
-                            p,
-                            cx.listener(|editor, _ev, window, cx| {
-                                editor.act(Action::Mode(ViewMode::Single), window, cx);
-                            }),
-                        ))
-                        .child(mode_tile(
-                            "view-mode-two-page",
-                            Icon::BookOpen,
-                            "Two-Page",
-                            is_two_page,
-                            p,
-                            cx.listener(|editor, _ev, window, cx| {
-                                editor.act(Action::Mode(ViewMode::TwoPage), window, cx);
-                            }),
-                        )),
-                ),
-        )
-        .child(
-            // Zoom Fit section: Fit Width / Fit Page / Fit Height
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(section_label("Zoom Fit", p))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(5.0))
-                        .child(fit_tile(
-                            "view-fit-width",
-                            Icon::MoveHorizontal,
-                            "Width",
-                            p,
-                            cx.listener(|editor, _ev, window, cx| {
-                                editor.act(Action::Fit, window, cx);
-                            }),
-                        ))
-                        .child(fit_tile(
-                            "view-fit-page",
-                            Icon::Maximize2,
-                            "Page",
-                            p,
-                            cx.listener(|editor, _ev, window, cx| {
-                                editor.act(Action::FitPage, window, cx);
-                            }),
-                        ))
-                        .child(fit_tile(
-                            "view-fit-height",
-                            Icon::MoveVertical,
-                            "Height",
-                            p,
-                            cx.listener(|editor, _ev, window, cx| {
-                                editor.act(Action::FitHeight, window, cx);
-                            }),
-                        )),
-                ),
-        )
-        .child(menu_divider(p))
-        .child(
-            // Reading Tint section: 5 document paper swatches
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(section_header_with_badge(
-                    "Reading Tint",
-                    tint_badge.to_owned(),
-                    p,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.0))
-                        .children(tints.into_iter().map(
-                            |(id, tint, swatch_bg, swatch_fg, active)| {
-                                div()
-                                    .id(id)
-                                    .flex_1()
-                                    .h(px(28.0))
-                                    .p(px(2.0))
-                                    .rounded(px(9.0))
-                                    .border_2()
-                                    .border_color(if active {
-                                        p.accent_shadow
+                        .flex_col()
+                        .gap(px(7.0))
+                        .child(
+                            // Connected 2-column Single page / Two pages group (matching neo-brutalist-4-editor-light.png)
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(12.0))
+                                .border_2()
+                                .border_color(p.ink)
+                                .overflow_hidden()
+                                .shadow(p.shadow_ctrl_sm())
+                                .flex()
+                                .flex_row()
+                                .child(connected_mode_tile(
+                                    "view-mode-single",
+                                    Icon::VcSinglePage,
+                                    "Single page",
+                                    is_single_col,
+                                    true,
+                                    p,
+                                    cx.listener(move |editor, _ev, window, cx| {
+                                        let target = if is_continuous {
+                                            ViewMode::Continuous
+                                        } else {
+                                            ViewMode::Single
+                                        };
+                                        editor.act(Action::Mode(target), window, cx);
+                                    }),
+                                ))
+                                .child(connected_mode_tile(
+                                    "view-mode-two-page",
+                                    Icon::VcTwoPages,
+                                    "Two pages",
+                                    is_two_page,
+                                    false,
+                                    p,
+                                    cx.listener(|editor, _ev, window, cx| {
+                                        editor.act(Action::Mode(ViewMode::TwoPage), window, cx);
+                                    }),
+                                )),
+                        )
+                        .child(
+                            // Connected 3-column Fit to page / Fit to width / Fit to height
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(12.0))
+                                .border_2()
+                                .border_color(p.ink)
+                                .overflow_hidden()
+                                .shadow(p.shadow_ctrl_sm())
+                                .flex()
+                                .flex_row()
+                                .child(connected_fit_tile(
+                                    "view-fit-page",
+                                    Icon::Maximize2,
+                                    "Fit to\npage",
+                                    true,
+                                    p,
+                                    cx.listener(|editor, _ev, window, cx| {
+                                        editor.act(Action::FitPage, window, cx);
+                                    }),
+                                ))
+                                .child(connected_fit_tile(
+                                    "view-fit-width",
+                                    Icon::MoveHorizontal,
+                                    "Fit to\nwidth",
+                                    true,
+                                    p,
+                                    cx.listener(|editor, _ev, window, cx| {
+                                        editor.act(Action::Fit, window, cx);
+                                    }),
+                                ))
+                                .child(connected_fit_tile(
+                                    "view-fit-height",
+                                    Icon::MoveVertical,
+                                    "Fit to\nheight",
+                                    false,
+                                    p,
+                                    cx.listener(|editor, _ev, window, cx| {
+                                        editor.act(Action::FitHeight, window, cx);
+                                    }),
+                                )),
+                        )
+                        .child(
+                            // Continuous scrolling toggle switch row
+                            div()
+                                .id("view-mode-continuous")
+                                .flex_shrink_0()
+                                .h(px(34.0))
+                                .px(px(10.0))
+                                .rounded(px(11.0))
+                                .border_2()
+                                .border_color(p.ink)
+                                .bg(p.surface_elevated)
+                                .shadow(p.shadow_ctrl_sm())
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface_hover))
+                                .on_click(cx.listener(move |editor, _ev, window, cx| {
+                                    let next = if is_continuous {
+                                        ViewMode::Single
                                     } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |editor, _ev, window, cx| {
-                                        editor.act(Action::Tint(tint), window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .size_full()
-                                            .rounded(px(6.0))
-                                            .border_2()
-                                            .border_color(p.ink)
-                                            .bg(rgb(swatch_bg))
-                                            .shadow(p.shadow_ctrl_sm())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(active, |el| {
-                                                el.child(icon(
-                                                    Icon::Check,
-                                                    13.0,
-                                                    rgb(swatch_fg).into(),
-                                                ))
+                                        ViewMode::Continuous
+                                    };
+                                    editor.act(Action::Mode(next), window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(icon(Icon::VcContinuous, 15.0, p.text_primary))
+                                        .child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.text_primary)
+                                                .child("Continuous scrolling"),
+                                        ),
+                                )
+                                .child(neo_switch_animated(
+                                    ("view-continuous-sw", is_continuous as usize),
+                                    is_continuous,
+                                    state.ui.reduced_motion,
+                                    p,
+                                )),
+                        )
+                        .child(
+                            // Reading tint header + cyan pill + recessed 5-swatch tray
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .child(icon(Icon::Droplet, 13.0, p.text_secondary))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.text_primary)
+                                                        .child("Reading tint"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(8.0))
+                                                .py(px(1.5))
+                                                .rounded_full()
+                                                .border_2()
+                                                .border_color(p.ink)
+                                                .bg(p.tile_1)
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.tile_ink)
+                                                .child(tint_badge),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .p(px(5.0))
+                                        .rounded(px(12.0))
+                                        .border_2()
+                                        .border_color(p.ink)
+                                        .bg(p.surface_recessed)
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .children(tints.into_iter().map(
+                                            |(id, tint, swatch_bg, swatch_fg, active)| {
+                                                div()
+                                                    .id(id)
+                                                    .flex_1()
+                                                    .h(px(28.0))
+                                                    .rounded(px(8.0))
+                                                    .border_2()
+                                                    .border_color(p.ink)
+                                                    .bg(rgb(swatch_bg))
+                                                    .shadow(if active {
+                                                        p.shadow_accent_sm()
+                                                    } else {
+                                                        p.shadow_ctrl_press()
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(
+                                                        move |editor, _ev, window, cx| {
+                                                            editor.act(
+                                                                Action::Tint(tint),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .when(active, |el| {
+                                                        el.child(icon(
+                                                            Icon::Check,
+                                                            13.0,
+                                                            rgb(swatch_fg).into(),
+                                                        ))
+                                                    })
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(
+                            // Continuous Zoom row: [-] slider [+] [95%]
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(round_step_btn(
+                                    "view-zoom-out",
+                                    Icon::Minus,
+                                    p,
+                                    cx.listener(|editor, _ev, window, cx| {
+                                        editor.act(Action::ZoomOut, window, cx);
+                                    }),
+                                ))
+                                .child(div().flex_1().child(neo_slider(
+                                    "view-zoom-slider",
+                                    zoom_pct,
+                                    25.0,
+                                    400.0,
+                                    5.0,
+                                    Action::ZoomPercent,
+                                    p,
+                                    cx,
+                                )))
+                                .child(round_step_btn(
+                                    "view-zoom-in",
+                                    Icon::Plus,
+                                    p,
+                                    cx.listener(|editor, _ev, window, cx| {
+                                        editor.act(Action::ZoomIn, window, cx);
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .id("view-zoom-fit-pct")
+                                        .h(px(24.0))
+                                        .min_w(px(46.0))
+                                        .px(px(6.0))
+                                        .rounded(px(8.0))
+                                        .border_2()
+                                        .border_color(p.ink)
+                                        .bg(p.surface_elevated)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(p.primary))
+                                        .on_click(cx.listener(|editor, _ev, window, cx| {
+                                            editor.act(Action::Fit, window, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .font_family(num_font)
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.text_primary)
+                                                .child(format!("{}%", zoom_pct.round() as u32)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            // Page stepper + Select Text + Flush Cache row
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(round_step_btn(
+                                            "view-page-prev",
+                                            Icon::ChevronLeft,
+                                            p,
+                                            cx.listener(|editor, _ev, window, cx| {
+                                                editor.act(Action::StepPage(-1), window, cx);
                                             }),
-                                    )
-                            },
-                        )),
-                ),
-        )
-        .child(menu_divider(p))
-        .child(
-            // Render Quality section: Target DPI + Max Prefetch Pages
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(section_header_with_badge("Render DPI", dpi_badge, p))
-                        .child(div().flex().flex_row().gap(px(4.0)).children(
-                            DPI_PRESETS.into_iter().map(|(id, target, label)| {
-                                let active = quality.target_dpi == target;
-                                let next = quality.with_target_dpi(target);
-                                quality_chip(
-                                    id,
-                                    label,
-                                    active,
-                                    p,
-                                    cx.listener(move |editor, _ev, window, cx| {
-                                        editor.act(Action::Quality(next), window, cx);
-                                    }),
+                                        ))
+                                        .child(
+                                            div()
+                                                .h(px(26.0))
+                                                .min_w(px(58.0))
+                                                .px(px(8.0))
+                                                .rounded(px(8.0))
+                                                .border_2()
+                                                .border_color(p.ink)
+                                                .bg(p.surface_elevated)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .font_family(num_font)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.text_primary)
+                                                .child(format!("{cur_page} / {}", state.pages)),
+                                        )
+                                        .child(round_step_btn(
+                                            "view-page-next",
+                                            Icon::ChevronRight,
+                                            p,
+                                            cx.listener(|editor, _ev, window, cx| {
+                                                editor.act(Action::StepPage(1), window, cx);
+                                            }),
+                                        )),
                                 )
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(section_header_with_badge(
-                            "Prefetch Pages",
-                            prefetch_badge,
-                            p,
-                        ))
-                        .child(div().flex().flex_row().gap(px(5.0)).children(
-                            PREFETCH_PRESETS.into_iter().map(|(id, pages, label)| {
-                                let active = quality.prefetch == pages;
-                                let next = quality.with_prefetch(pages);
-                                quality_chip(
-                                    id,
-                                    label,
-                                    active,
-                                    p,
-                                    cx.listener(move |editor, _ev, window, cx| {
-                                        editor.act(Action::Quality(next), window, cx);
-                                    }),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(
+                                            div()
+                                                .id("view-menu-select-text")
+                                                .size(px(28.0))
+                                                .rounded(px(8.0))
+                                                .border_2()
+                                                .border_color(p.ink)
+                                                .bg(if is_select {
+                                                    p.primary
+                                                } else {
+                                                    p.surface_elevated
+                                                })
+                                                .shadow(p.shadow_ctrl_press())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(p.tile_2))
+                                                .on_click(cx.listener(|editor, _ev, window, cx| {
+                                                    editor.act(
+                                                        Action::Tool(Tool::Select),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(icon(
+                                                    Icon::TextCursor,
+                                                    13.0,
+                                                    if is_select {
+                                                        p.primary_fg
+                                                    } else {
+                                                        p.text_primary
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("view-menu-flush-cache")
+                                                .h(px(28.0))
+                                                .px(px(8.0))
+                                                .rounded(px(8.0))
+                                                .border_2()
+                                                .border_color(p.ink)
+                                                .bg(p.surface_elevated)
+                                                .shadow(p.shadow_ctrl_press())
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(p.tile_2))
+                                                .on_click(cx.listener(|editor, _ev, window, cx| {
+                                                    editor.act(Action::Flush, window, cx);
+                                                }))
+                                                .child(icon(Icon::RefreshCw, 12.0, p.text_primary))
+                                                .child(
+                                                    div()
+                                                        .font_family(FONT_MONO)
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(p.text_primary)
+                                                        .child("Flush"),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(menu_divider(p))
+                        .child(
+                            // Render Quality (DPI + Prefetch Pages — kept compact & scrollable)
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(section_header_with_badge(
+                                            "Render DPI",
+                                            dpi_badge,
+                                            num_font,
+                                            p,
+                                        ))
+                                        .child(div().flex().flex_row().gap(px(4.0)).children(
+                                            DPI_PRESETS.into_iter().map(|(id, target, label)| {
+                                                let active = quality.target_dpi == target;
+                                                let next = quality.with_target_dpi(target);
+                                                quality_chip(
+                                                    id,
+                                                    label,
+                                                    active,
+                                                    num_font,
+                                                    p,
+                                                    cx.listener(move |editor, _ev, window, cx| {
+                                                        editor.act(
+                                                            Action::Quality(next),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                )
+                                            }),
+                                        )),
                                 )
-                            }),
-                        )),
-                ),
-        )
-        .child(menu_divider(p))
-        .child(
-            // Footer actions: Select PDF Text + Flush Render Cache
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .id("view-menu-select-text")
-                        .flex_1()
-                        .h(px(30.0))
-                        .px(px(7.0))
-                        .rounded(px(9.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(if is_select {
-                            p.primary
-                        } else {
-                            p.surface_elevated
-                        })
-                        .shadow(p.shadow_ctrl_sm())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if is_select { p.tile_2 } else { p.surface_hover })
-                                .shadow(p.shadow_ctrl())
-                        })
-                        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-                        .on_click(cx.listener(|editor, _ev, window, cx| {
-                            editor.act(Action::Tool(Tool::Select), window, cx);
-                        }))
-                        .child(icon(
-                            Icon::TextCursor,
-                            13.0,
-                            if is_select {
-                                p.primary_fg
-                            } else {
-                                p.text_primary
-                            },
-                        ))
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(if is_select {
-                                    p.primary_fg
-                                } else {
-                                    p.text_primary
-                                })
-                                .whitespace_nowrap()
-                                .child("Select Text"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("view-menu-flush-cache")
-                        .flex_1()
-                        .h(px(30.0))
-                        .px(px(7.0))
-                        .rounded(px(9.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(p.surface_elevated)
-                        .shadow(p.shadow_ctrl_sm())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl()))
-                        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-                        .on_click(cx.listener(|editor, _ev, window, cx| {
-                            editor.act(Action::Flush, window, cx);
-                        }))
-                        .child(icon(Icon::RefreshCw, 12.5, p.text_primary))
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(p.text_primary)
-                                .whitespace_nowrap()
-                                .child("Flush Cache"),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(section_header_with_badge(
+                                            "Prefetch Pages",
+                                            prefetch_badge,
+                                            num_font,
+                                            p,
+                                        ))
+                                        .child(div().flex().flex_row().gap(px(4.0)).children(
+                                            PREFETCH_PRESETS.into_iter().map(
+                                                |(id, pages, label)| {
+                                                    let active = quality.prefetch == pages;
+                                                    let next = quality.with_prefetch(pages);
+                                                    quality_chip(
+                                                        id,
+                                                        label,
+                                                        active,
+                                                        num_font,
+                                                        p,
+                                                        cx.listener(
+                                                            move |editor, _ev, window, cx| {
+                                                                editor.act(
+                                                                    Action::Quality(next),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ),
+                                                    )
+                                                },
+                                            ),
+                                        )),
+                                ),
                         ),
                 ),
-        )
-}
+        );
 
-fn section_label(text: &'static str, p: Palette) -> Div {
     div()
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text_secondary)
-        .child(text)
+        .absolute()
+        .bottom(px(bottom_offset + 50.0))
+        .right(px(right_offset))
+        .child(with_nb_entrance(
+            card,
+            ("view-menu-anim", state.view_menu_anim_gen as usize),
+            state.ui.reduced_motion,
+            6.0,
+        ))
 }
 
-fn section_header_with_badge(text: &'static str, badge: String, p: Palette) -> Div {
+fn connected_mode_tile(
+    id: &'static str,
+    which: Icon,
+    label: &'static str,
+    active: bool,
+    border_right: bool,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let bg = if active {
+        p.secondary
+    } else {
+        p.surface_elevated
+    };
+    let fg = if active {
+        p.secondary_fg
+    } else {
+        p.text_primary
+    };
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(52.0))
+        .bg(bg)
+        .when(border_right, |el| el.border_r_2().border_color(p.ink))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(if active { p.secondary } else { p.surface_hover }))
+        .on_click(on_click)
+        .child(icon(which, 18.0, fg))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(fg)
+                .child(label),
+        )
+}
+
+fn connected_fit_tile(
+    id: &'static str,
+    which: Icon,
+    label: &'static str,
+    border_right: bool,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_1()
+        .h(px(52.0))
+        .px(px(4.0))
+        .bg(p.surface_elevated)
+        .when(border_right, |el| el.border_r_2().border_color(p.ink))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(3.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(p.tile_2))
+        .on_click(on_click)
+        .child(icon(which, 15.0, p.text_primary))
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text_primary)
+                .text_center()
+                .line_height(px(12.5))
+                .child(label),
+        )
+}
+
+fn round_step_btn(
+    id: &'static str,
+    which: Icon,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .size(px(24.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .border_2()
+        .border_color(p.ink)
+        .bg(p.surface_elevated)
+        .shadow(p.shadow_ctrl_press())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(p.primary))
+        .on_click(on_click)
+        .child(icon(which, 12.0, p.text_primary))
+}
+
+fn section_header_with_badge(
+    text: &'static str,
+    badge: String,
+    num_font: &'static str,
+    p: Palette,
+) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .child(section_label(text, p))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_secondary)
+                .child(text),
+        )
         .child(
             div()
                 .px(px(6.0))
@@ -487,7 +827,7 @@ fn section_header_with_badge(text: &'static str, badge: String, p: Palette) -> D
                 .border_2()
                 .border_color(p.ink)
                 .bg(p.surface_recessed)
-                .font_family(FONT_MONO)
+                .font_family(num_font)
                 .text_size(px(10.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.text_primary)
@@ -499,6 +839,7 @@ fn quality_chip(
     id: &'static str,
     label: &'static str,
     active: bool,
+    num_font: &'static str,
     p: Palette,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
@@ -513,118 +854,25 @@ fn quality_chip(
         .id(id)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(26.0))
+        .h(px(25.0))
         .px(px(3.0))
-        .rounded(px(8.0))
+        .rounded(px(7.0))
         .border_2()
         .border_color(p.ink)
         .bg(bg)
-        .shadow(p.shadow_ctrl_sm())
+        .shadow(p.shadow_ctrl_press())
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if active { p.tile_2 } else { p.surface_hover })
-                .shadow(p.shadow_ctrl())
-        })
-        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
+        .hover(move |s| s.bg(if active { p.primary } else { p.surface_hover }))
         .on_click(on_click)
         .child(
             div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(fg)
-                .whitespace_nowrap()
-                .child(label),
-        )
-}
-
-fn mode_tile(
-    id: &'static str,
-    which: Icon,
-    label: &'static str,
-    active: bool,
-    p: Palette,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let fg = if active { p.primary_fg } else { p.text_primary };
-    let bg = if active {
-        p.primary
-    } else {
-        p.surface_elevated
-    };
-
-    div()
-        .id(id)
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(38.0))
-        .px(px(4.0))
-        .rounded(px(9.0))
-        .border_2()
-        .border_color(p.ink)
-        .bg(bg)
-        .shadow(p.shadow_ctrl_sm())
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(2.0))
-        .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if active { p.tile_2 } else { p.surface_hover })
-                .shadow(p.shadow_ctrl())
-        })
-        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-        .on_click(on_click)
-        .child(icon(which, 14.0, fg))
-        .child(
-            div()
-                .font_family(FONT_MONO)
+                .font_family(num_font)
                 .text_size(px(10.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(fg)
-                .whitespace_nowrap()
-                .child(label),
-        )
-}
-
-fn fit_tile(
-    id: &'static str,
-    which: Icon,
-    label: &'static str,
-    p: Palette,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(30.0))
-        .px(px(5.0))
-        .rounded(px(8.0))
-        .border_2()
-        .border_color(p.ink)
-        .bg(p.surface_elevated)
-        .shadow(p.shadow_ctrl_sm())
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(4.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl()))
-        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-        .on_click(on_click)
-        .child(icon(which, 12.5, p.text_primary))
-        .child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.text_primary)
                 .whitespace_nowrap()
                 .child(label),
         )

@@ -16,7 +16,8 @@ pub(super) struct Tab {
     pub read_only: bool,
     tool: Tool,
     prev_non_hand_tool: Option<Tool>,
-    ink_settings: InkSettings,
+    active_slot_id: Option<String>,
+    pub(super) builtin_ink: InkSettings,
     tint: Tint,
     scroll: UniformListScrollHandle,
 }
@@ -37,7 +38,8 @@ impl Tab {
             read_only: false,
             tool: Tool::Hand,
             prev_non_hand_tool: None,
-            ink_settings: InkSettings::default(),
+            active_slot_id: None,
+            builtin_ink: InkSettings::default(),
             tint: Tint::Normal,
             scroll: UniformListScrollHandle::new(),
         }
@@ -411,9 +413,30 @@ impl Editor {
         if self.tab.id != 0 {
             self.tab.tool = self.state.tool;
             self.tab.prev_non_hand_tool = self.prev_non_hand_tool;
-            self.tab.ink_settings = self.state.ink.clone();
+            self.tab.active_slot_id = self.state.active_slot_id.clone();
+            if self.state.active_slot_id.is_none() {
+                self.tab.builtin_ink = self.state.ink.clone();
+            }
             self.tab.tint = self.state.tint;
         }
+    }
+
+    pub(super) fn reset_all_tabs_for_profile_change(&mut self) {
+        self.save_active_tab_state();
+        self.tab.active_slot_id = None;
+        self.tab.tool = Tool::Hand;
+        self.tab.prev_non_hand_tool = None;
+        for other in &mut self.others {
+            other.active_slot_id = None;
+            other.tool = Tool::Hand;
+            other.prev_non_hand_tool = None;
+        }
+        self.state.active_slot_id = None;
+        self.state.tool = Tool::Hand;
+        self.prev_non_hand_tool = None;
+        self.state.ink = self.tab.builtin_ink.clone();
+        self.state.panel = false;
+        self.state.open_group_menu = None;
     }
 
     fn on_active_tab_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,10 +447,13 @@ impl Editor {
         self.links.clear();
         self.text_pages.clear();
         self.wanted.clear();
-        self.error = None;
+        self.toast = None;
         self.space_hold_active = false;
         if self.tab.id != 0 {
+            self.state.show_shelf = false;
             self.state.tab_scroll.scroll_to_item(self.state.active);
+        } else {
+            self.state.show_shelf = true;
         }
         self.state.read_only = self.tab.read_only;
         self.state.title = self.tab.display_title();
@@ -437,12 +463,29 @@ impl Editor {
         self.state.panel = false;
         self.state.panel_scroll = ScrollHandle::new();
         self.state.view_menu = false;
+        self.state.fullscreen_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
+        self.state.profiles_menu_open = false;
+        self.state.open_group_menu = None;
         self.state.thumbnails.clear();
-        self.state.tool = self.tab.tool.sanitize_for_read_only(self.tab.read_only);
+        if self.tab.read_only {
+            self.state.active_slot_id = None;
+            self.state.tool = self.tab.tool.sanitize_for_read_only(true);
+            self.state.ink = self.tab.builtin_ink.clone();
+        } else if let Some(slot_id) = self.tab.active_slot_id.clone()
+            && let Some(slot) = self.state.toolbar_profiles.active().slot(&slot_id).cloned()
+            && let Some(tool) = slot.supported_tool()
+        {
+            self.state.active_slot_id = Some(slot_id);
+            self.state.tool = tool;
+            self.state.ink = slot.preset.apply_to_ink(&self.tab.builtin_ink);
+        } else {
+            self.state.active_slot_id = None;
+            self.state.tool = self.tab.tool.sanitize_for_read_only(false);
+            self.state.ink = self.tab.builtin_ink.clone();
+        }
         self.prev_non_hand_tool = self.tab.prev_non_hand_tool;
-        self.state.ink = self.tab.ink_settings.clone();
         self.state.tint = self.tab.tint;
         self.focus.focus(window, cx);
         cx.notify();
@@ -542,7 +585,8 @@ impl Editor {
             read_only: true,
             tool: source.tool.sanitize_for_read_only(true),
             prev_non_hand_tool: None,
-            ink_settings: source.ink_settings.clone(),
+            active_slot_id: None,
+            builtin_ink: source.builtin_ink.clone(),
             tint: source.tint,
             scroll: UniformListScrollHandle::new(),
         };
@@ -555,15 +599,18 @@ impl Editor {
             return;
         };
         if target.path.as_os_str().is_empty() {
-            self.error = Some("This tab has no file on disk.".into());
+            self.show_toast("This tab has no file on disk.", ToastKind::Error);
             cx.notify();
             return;
         }
         if !target.path.exists() {
-            self.error = Some(format!(
-                "Could not reveal file on disk: {}",
-                bidi_isolate(&target.path.display().to_string())
-            ));
+            self.show_toast(
+                format!(
+                    "Could not reveal file on disk: {}",
+                    bidi_isolate(&target.path.display().to_string())
+                ),
+                ToastKind::Error,
+            );
             cx.notify();
             return;
         }
@@ -604,12 +651,17 @@ impl Editor {
         }
     }
 
-    fn execute_close_uid(&mut self, uid: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn execute_close_uid(
+        &mut self,
+        uid: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let result = slot_close_uid(&mut self.tab, &mut self.others, &mut self.state.active, uid);
         self.apply_close_result(result, false, window, cx);
     }
 
-    fn execute_close_others_uid(
+    pub(super) fn execute_close_others_uid(
         &mut self,
         keep_uid: u64,
         window: &mut Window,
@@ -628,46 +680,22 @@ impl Editor {
         &mut self,
         kind: ClosePromptKind,
         message: String,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.confirming {
-            return;
-        }
-        self.confirming = true;
-        self.cancel();
-        self.state.panel = false;
-        self.state.view_menu = false;
-        self.state.tab_dropdown = false;
-        self.state.tab_menu = None;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some("Edits stay in memory only."),
-            &["Cancel", "Discard"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let discard = answer.await == Ok(1);
-            let _ = this.update_in(cx, |this, w, cx| {
-                this.confirming = false;
-                if discard {
-                    match kind {
-                        ClosePromptKind::Window => {
-                            w.remove_window();
-                            return;
-                        }
-                        ClosePromptKind::Single(uid) => this.execute_close_uid(uid, w, cx),
-                        ClosePromptKind::Others(keep_uid) => {
-                            this.execute_close_others_uid(keep_uid, w, cx)
-                        }
-                    }
-                }
-                this.open_next(w, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        let confirm_kind = match kind {
+            ClosePromptKind::Single(uid) => ConfirmKind::CloseTab(uid),
+            ClosePromptKind::Others(keep_uid) => ConfirmKind::CloseOtherTabs(keep_uid),
+            ClosePromptKind::Window => ConfirmKind::CloseWindow,
+        };
+        self.open_confirm_dialog(ConfirmDialogState {
+            title: message,
+            detail: "Edits stay in memory only and cannot be recovered after closing.".to_owned(),
+            confirm_label: "Discard",
+            danger: true,
+            kind: confirm_kind,
+        });
+        cx.notify();
     }
 
     pub(super) fn request_close_tab_at(
@@ -676,7 +704,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.confirming {
+        if self.confirm_dialog.is_some() {
             return;
         }
         let Some(target) = slot_at(&self.tab, &self.others, self.state.active, index) else {
@@ -702,7 +730,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.confirming || self.tab_count() <= 1 {
+        if self.confirm_dialog.is_some() || self.tab_count() <= 1 {
             return;
         }
         let Some(kept) = slot_at(&self.tab, &self.others, self.state.active, keep_index) else {
@@ -732,7 +760,7 @@ impl Editor {
     }
 
     pub(super) fn open_next(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.confirming || self.renderer.loading || self.password.is_some() {
+        if self.confirm_dialog.is_some() || self.renderer.loading || self.password.is_some() {
             return;
         }
         while let Some(path) = self.queue.pop_front() {

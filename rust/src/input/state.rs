@@ -39,10 +39,9 @@ pub enum NativeBackend {
     WindowsInk,
     /// Linux X11 XInput2 per-window valuator listener (`Abs Pressure` / `Abs Tilt`).
     LinuxX11XInput2,
-    /// Linux Wayland session under GPUI 0.3.0: binding `zwp_tablet_manager_v2`
-    /// on GPUI's `wl_display` would suppress compositor `wl_pointer` emulation
-    /// and break GPUI mouse/click delivery, while a separate `wl_display`
-    /// cannot observe GPUI's `wl_surface`. Falls back cleanly to `None`.
+    /// Native Wayland tablet-v2 events for the editor surface.
+    WaylandTablet,
+    /// Compositor has no tablet-v2 support or the bridge is disabled.
     WaylandFallback,
 }
 

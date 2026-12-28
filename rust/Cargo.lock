@@ -5471,6 +5471,8 @@ dependencies = [
  "tempfile",
  "unicode-bidi",
  "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols",
  "x11rb",
 ]
 

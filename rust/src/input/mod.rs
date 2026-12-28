@@ -13,16 +13,23 @@
 //!   selecting XInput2 pointer/enter/leave/device events on our GPUI window ID
 //!   only, reading `Abs Pressure`, `Abs Tilt X`, and `Abs Tilt Y` valuators and
 //!   observing pointer-emulated direct touch events without exclusive touch grabs.
-//! - **Linux Wayland (GPUI 0.3.0 limitation):** GPUI 0.3.0 (`gpui_platform_linux`)
-//!   does not bind `wp_tablet_v2` / `zwp_tablet_manager_v2` and provides no
-//!   public hook to inject synthetic pointer events back into `Window`.
-//!   Binding `zwp_tablet_manager_v2` on GPUI's `wl_display` would cause
-//!   compositors (Mutter, KWin, wlroots) to stop emulating `wl_pointer` events
-//!   for the stylus, breaking GPUI clicks and drags completely; a separate
-//!   `wl_display` cannot observe GPUI's `wl_surface`; reading `/dev/input/event*`
-//!   would require root/input privileges and system-wide sniffing. Until
-//!   upstream GPUI adds `wp_tablet_v2`, Wayland sessions cleanly fall back to
-//!   `pressure() == None` (or run under X11/XWayland for live XInput2 pressure).
+//! - **Linux Wayland:** A tablet-v2 queue on GPUI's display routes tip contacts
+//!   through the normal GPUI event path. No device file access is needed.
+
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use wayland::simulate_tip;
+#[cfg(target_os = "linux")]
+pub(crate) use wayland::{attach as attach_wayland, tablet_event_id, use_tool_cursor};
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn tablet_event_id() -> Option<i64> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn use_tool_cursor() {}
 
 mod palm;
 mod state;

@@ -34,21 +34,37 @@ impl Editor {
         self.search = None;
         self.search_epoch += 1;
         self.renderer.set_search_epoch(self.search_epoch);
-        self.outline_open = false;
         self.collapsed.clear();
+        if self.state.sidebar_tab == SidebarTab::Search {
+            self.state.sidebar_tab = SidebarTab::Thumbnails;
+        }
     }
 
-    pub(super) fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ensure_search_field(
+        &mut self,
+        focus: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tab.id == 0 {
             return;
         }
-        self.state.sidebar = true;
         if let Some(search) = &self.search {
-            search.field.read(cx).focus_handle(cx).focus(w, cx);
+            let dark = self.state.dark;
+            search
+                .field
+                .update(cx, |field, cx| field.set_field_dark(dark, cx));
+            if focus {
+                search.field.read(cx).focus_handle(cx).focus(w, cx);
+            }
             return;
         }
-        self.reset_panel();
-        let field = cx.new(|cx| TextBox::field("Find in PDF", false, cx));
+        let dark = self.state.dark;
+        let field = cx.new(|cx| {
+            let mut tb = TextBox::field("Find in PDF…", false, cx);
+            tb.set_field_dark(dark, cx);
+            tb
+        });
         let observer = cx.observe(&field, |this, field, cx| {
             let query = field.read(cx).value().trim();
             let Some(s) = &mut this.search else {
@@ -86,7 +102,9 @@ impl Editor {
             })
             .detach();
         });
-        field.read(cx).focus_handle(cx).focus(w, cx);
+        if focus {
+            field.read(cx).focus_handle(cx).focus(w, cx);
+        }
         self.search = Some(Search {
             field,
             query: String::new(),
@@ -98,6 +116,67 @@ impl Editor {
             scroll: UniformListScrollHandle::new(),
             _observer: observer,
         });
+    }
+
+    pub(super) fn clear_search_query(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.search {
+            s.field.update(cx, |f, cx| f.clear(cx));
+            s.query.clear();
+            s.hits.clear();
+            s.current = 0;
+            s.next = 0;
+            s.skipped = 0;
+            s.ready = false;
+            self.search_epoch += 1;
+            self.renderer.set_search_epoch(self.search_epoch);
+        }
+    }
+
+    pub(super) fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab.id == 0 {
+            return;
+        }
+        self.state.show_shelf = false;
+        self.state.sidebar = true;
+        self.state.sidebar_tab = SidebarTab::Search;
+        self.ensure_search_field(true, w, cx);
+    }
+
+    pub(super) fn search_snapshot(&self, cx: &mut Context<Self>) -> Option<SearchSidebarSnapshot> {
+        let s = self.search.as_ref()?;
+        let dark = self.state.dark;
+        s.field.update(cx, |f, cx| f.set_field_dark(dark, cx));
+        let count = s.hits.len();
+        let status = if s.query.is_empty() {
+            String::new()
+        } else if count == renderer::MAX_HITS {
+            format!("{} / {count}+", s.current + 1)
+        } else if s.next < self.tab.sizes.len() {
+            format!("Searching… {count}")
+        } else if count == 0 {
+            "No matches".into()
+        } else {
+            format!("{} / {count}", s.current + 1)
+        };
+        let hits = s
+            .hits
+            .iter()
+            .enumerate()
+            .map(|(i, (page, hit))| SearchMatchSummary {
+                index: i,
+                page: *page,
+                snippet: bidi_isolate(&hit.text),
+                active: i == s.current,
+            })
+            .collect();
+        Some(SearchSidebarSnapshot {
+            field: s.field.clone(),
+            query: s.query.clone(),
+            status,
+            skipped: s.skipped,
+            hits,
+            scroll: s.scroll.clone(),
+        })
     }
 
     pub(super) fn show_match(&mut self, index: usize) {
@@ -212,7 +291,10 @@ impl Editor {
                     Ok(image) => self.renderer.put(tile, image, w),
                     Err(error) => {
                         self.renderer.fail(tile);
-                        self.error = Some(format!("Page {}: {error}", tile.page + 1));
+                        self.show_toast(
+                            format!("Page {}: {error}", tile.page + 1),
+                            ToastKind::Error,
+                        );
                     }
                 }
             }
@@ -232,7 +314,10 @@ impl Editor {
                         Ok(image) => self.renderer.put(tile, image, w),
                         Err(error) => {
                             self.renderer.fail(tile);
-                            self.error = Some(format!("Page {}: {error}", tile.page + 1));
+                            self.show_toast(
+                                format!("Page {}: {error}", tile.page + 1),
+                                ToastKind::Error,
+                            );
                         }
                     }
                 }
@@ -345,23 +430,17 @@ impl Editor {
         (!covered).then(|| link.target.clone())
     }
 
-    pub(super) fn navigate(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, target: Target, _w: &mut Window, cx: &mut Context<Self>) {
         match target {
             Target::Internal { page, y } => self.tab.jump(page, y),
             Target::External(url) => {
-                let answer = w.prompt(
-                    PromptLevel::Info,
-                    "Open external link?",
-                    Some(&url),
-                    &["Cancel", "Open"],
-                    cx,
-                );
-                cx.spawn(async move |_, cx| {
-                    if answer.await == Ok(1) {
-                        cx.update(|cx| cx.open_url(&url));
-                    }
-                })
-                .detach();
+                self.open_confirm_dialog(ConfirmDialogState {
+                    title: "Open external link?".to_owned(),
+                    detail: url.clone(),
+                    confirm_label: "Open Link",
+                    danger: false,
+                    kind: ConfirmKind::OpenExternalUrl(url),
+                });
             }
         }
         cx.notify();

@@ -88,18 +88,24 @@ pub(super) fn step_eraser_points(
 
 impl Editor {
     fn dismiss_overlays(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.has_dismissible_overlay()
-            && (self.state.panel
-                || self.state.view_menu
-                || self.state.tab_dropdown
-                || self.state.tab_menu.is_some()
-                || self.error.is_some())
+        if self.state.panel
+            || self.state.view_menu
+            || self.state.fullscreen_menu
+            || self.state.tab_dropdown
+            || self.state.tab_menu.is_some()
+            || self.state.profiles_menu_open
+            || self.state.open_group_menu.is_some()
         {
             self.state.view_menu = false;
+            self.state.fullscreen_menu = false;
             self.state.panel = false;
             self.state.tab_dropdown = false;
             self.state.tab_menu = None;
-            self.error = None;
+            self.state.profiles_menu_open = false;
+            self.state.profile_form_mode = None;
+            self.state.profile_form_field = None;
+            self.state.profile_form_error = None;
+            self.state.open_group_menu = None;
             self.focus.focus(w, cx);
             cx.notify();
             true
@@ -113,20 +119,126 @@ impl Editor {
         clamp_to_page_coords(lx, ly, self.tab.view.rect(page), size, self.tab.view.zoom)
     }
 
-    fn left(&self) -> f32 {
-        if self.state.sidebar { 304. } else { 0. }
+    pub(super) fn header_offset(&self) -> f32 {
+        if self.state.show_shelf
+            || self.state.ui.focus_mode
+            || (self.state.is_fullscreen && self.state.ui.auto_hide_header_in_fullscreen)
+        {
+            0.0
+        } else {
+            self.state.ui.metrics().header_h
+        }
+    }
+
+    pub(super) fn toolbar_edge_insets(&self) -> (f32, f32, f32, f32) {
+        if self.state.show_shelf || self.tab.sizes.is_empty() || !self.state.ui.edge_bar_active() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let h_bar = self.state.ui.metrics().tool_btn + 14.0;
+        match self.state.ui.toolbar_dock {
+            ToolbarDock::Top => (0.0, h_bar, 0.0, 0.0),
+            ToolbarDock::Bottom => (0.0, 0.0, 0.0, h_bar),
+            ToolbarDock::Left => (ui::EDGE_BAR_VERTICAL_W, 0.0, 0.0, 0.0),
+            ToolbarDock::Right => (0.0, 0.0, ui::EDGE_BAR_VERTICAL_W, 0.0),
+            ToolbarDock::Float => (0.0, 0.0, 0.0, 0.0),
+        }
+    }
+
+    pub(super) fn left(&self) -> f32 {
+        let sidebar_w = if !self.state.show_shelf && self.state.sidebar {
+            self.state.ui.metrics().sidebar_w
+        } else {
+            0.0
+        };
+        sidebar_w + self.toolbar_edge_insets().0
+    }
+
+    fn viewport_top(&self) -> f32 {
+        self.header_offset() + self.toolbar_edge_insets().1
     }
 
     pub(super) fn dimensions(&self, w: &Window) -> (f32, f32) {
         let size = w.viewport_size();
+        let (el, et, er, eb) = self.toolbar_edge_insets();
+        let sidebar_w = if !self.state.show_shelf && self.state.sidebar {
+            self.state.ui.metrics().sidebar_w
+        } else {
+            0.0
+        };
         (
-            (f32::from(size.width) - self.left()).max(1.),
-            (f32::from(size.height) - 48.).max(1.),
+            (f32::from(size.width) - sidebar_w - el - er).max(1.),
+            (f32::from(size.height) - self.header_offset() - et - eb).max(1.),
         )
     }
 
     fn local(&self, pos: Point<Pixels>) -> (f32, f32) {
-        (f32::from(pos.x) - self.left(), f32::from(pos.y) - 48.)
+        (
+            f32::from(pos.x) - self.left(),
+            f32::from(pos.y) - self.viewport_top(),
+        )
+    }
+
+    fn build_outline_rows(&self) -> Vec<OutlineRowSummary> {
+        let entries = &self.tab.outline;
+        let mut rows = Vec::with_capacity(entries.len());
+        let mut hide_below: Option<usize> = None;
+        for (i, entry) in entries.iter().enumerate() {
+            if let Some(depth) = hide_below {
+                if entry.depth > depth {
+                    continue;
+                }
+                hide_below = None;
+            }
+            let has_children = entries.get(i + 1).is_some_and(|n| n.depth > entry.depth);
+            let collapsed = has_children && self.collapsed.contains(&i);
+            if collapsed {
+                hide_below = Some(entry.depth);
+            }
+            rows.push(OutlineRowSummary {
+                index: i,
+                depth: entry.depth,
+                title: bidi_isolate(&entry.title),
+                has_children,
+                collapsed,
+                has_target: entry.target.is_some(),
+            });
+        }
+        rows
+    }
+
+    fn build_annotation_items(&self, cx: &Context<Self>) -> Vec<AnnotationItemSummary> {
+        self.tab
+            .history
+            .edits
+            .iter()
+            .enumerate()
+            .map(|(index, edit)| {
+                let preview = match edit {
+                    Edit::Text { id, .. } => self
+                        .tab
+                        .readonly_text
+                        .get(id)
+                        .cloned()
+                        .or_else(|| {
+                            self.tab
+                                .boxes
+                                .get(id)
+                                .map(|e| e.read(cx).value().trim().to_owned())
+                        })
+                        .filter(|s| !s.is_empty())
+                        .map(|s| bidi_isolate(&s)),
+                    _ => None,
+                };
+                AnnotationItemSummary {
+                    index,
+                    page: edit.page(),
+                    label: edit.summary_label().to_string(),
+                    preview,
+                    category: edit.category(),
+                    color: edit.accent_color(),
+                }
+            })
+            .collect()
     }
 
     fn collect_page_shape_refs(&self, page: usize) -> (Vec<ReferenceEdge>, Vec<Vec2>) {
@@ -173,8 +285,36 @@ impl Editor {
         }));
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn after_tablet_event(
+        &mut self,
+        id: i64,
+        phase: input::ContactPhase,
+        custom: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use input::ContactPhase::*;
+        // A toolbar or other overlay may consume the release. The tip still
+        // owns the in-progress canvas gesture until we see its actual Up.
+        if self.tablet_owner == Some(id) && matches!(phase, Up | Cancel) {
+            self.finish();
+            cx.notify();
+        }
+        if self.tablet_owner.is_none()
+            && !custom
+            && matches!(phase, Hover | Cancel)
+            && self.hover_pos.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    fn foreign_pointer(&self) -> bool {
+        self.tablet_owner.is_some() && self.tablet_owner != input::tablet_event_id()
+    }
+
     fn right_down(&mut self, _: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.renderer.loading || self.confirming || self.password.is_some() {
+        if self.renderer.loading || self.has_modal_overlay() || self.foreign_pointer() {
             return;
         }
         self.cancel();
@@ -182,7 +322,7 @@ impl Editor {
     }
 
     fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.renderer.loading || self.confirming || self.password.is_some() {
+        if self.renderer.loading || self.has_modal_overlay() || self.foreign_pointer() {
             return;
         }
         if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
@@ -204,6 +344,10 @@ impl Editor {
             tool = Tool::Eraser;
         }
         self.stroke_tool = Some(tool);
+        if tool.is_ink_configurable() && !self.tab.read_only && !self.tab.sizes.is_empty() {
+            self.tablet_owner = input::tablet_event_id();
+            input::use_tool_cursor();
+        }
 
         let (lx, ly) = self.local(event.position);
         let sx = f32::from(event.position.x);
@@ -305,6 +449,9 @@ impl Editor {
     }
 
     fn motion(&mut self, event: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.foreign_pointer() {
+            return;
+        }
         if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
             return;
         }
@@ -312,6 +459,9 @@ impl Editor {
         let has_overlay = self.has_menu_or_modal_overlay();
 
         if !event.dragging() {
+            if self.tablet_owner.is_some() {
+                return;
+            }
             let had_active = self.pan.is_some()
                 || self.ink.is_active()
                 || self.eraser_page.is_some()
@@ -329,6 +479,9 @@ impl Editor {
                 && (self.state.tool.is_ink_configurable()
                     || (self.state.input_settings.stylus_inverted_eraser_enabled
                         && input::is_eraser()));
+            if show_cursor_preview && !has_overlay {
+                input::use_tool_cursor();
+            }
             if self.hover_pos != next_hover && (show_cursor_preview || had_active) {
                 self.hover_pos = next_hover;
                 cx.notify();
@@ -341,6 +494,9 @@ impl Editor {
             return;
         }
 
+        if self.tablet_owner.is_some() {
+            input::use_tool_cursor();
+        }
         self.hover_pos = Some(event.position);
 
         if self.selection.as_ref().is_some_and(|s| s.dragging) {
@@ -387,7 +543,7 @@ impl Editor {
                     let (left, top, _, _) = self.tab.view.rect(page);
                     let zoom = self.tab.view.zoom;
                     let sx = self.left() + left + x * zoom;
-                    let sy = 48.0 + top + y * zoom;
+                    let sy = self.viewport_top() + top + y * zoom;
                     let now_ms = input::monotonic_ms();
                     let (edges, verts) = if self.ink.is_hold_snapped() {
                         self.collect_page_shape_refs(page)
@@ -421,6 +577,7 @@ impl Editor {
         self.clear_hold_timer();
         self.pan = None;
         self.stroke_tool = None;
+        self.tablet_owner = None;
         if self.tab.read_only {
             self.ink.cancel();
             self.eraser_page = None;
@@ -462,6 +619,9 @@ impl Editor {
     }
 
     fn up(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.foreign_pointer() {
+            return;
+        }
         self.drag_selection(event.position);
         if let Some(s) = &mut self.selection {
             s.dragging = false;
@@ -478,15 +638,7 @@ impl Editor {
     }
 
     fn zoom_by(&mut self, factor: f32, p: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.ink.is_active()
-            || self.eraser_page.is_some()
-            || self.confirming
-            || self.state.panel
-            || self.state.view_menu
-            || self.state.tab_dropdown
-            || self.state.tab_menu.is_some()
-            || self.password.is_some()
-        {
+        if self.ink.is_active() || self.eraser_page.is_some() || self.has_menu_or_modal_overlay() {
             return;
         }
         let (x, y) = self.local(p);
@@ -495,15 +647,7 @@ impl Editor {
     }
 
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ink.is_active()
-            || self.eraser_page.is_some()
-            || self.confirming
-            || self.state.panel
-            || self.state.view_menu
-            || self.state.tab_dropdown
-            || self.state.tab_menu.is_some()
-            || self.password.is_some()
-        {
+        if self.ink.is_active() || self.eraser_page.is_some() || self.has_menu_or_modal_overlay() {
             return;
         }
         if event.modifiers.control && !event.modifiers.alt && !event.modifiers.platform {
@@ -596,7 +740,12 @@ impl Editor {
             },
         )
         .size_full();
-        let outline = rgb(if self.state.dark { 0x12151d } else { 0x181b22 });
+        let palette = ui::Palette::resolve(
+            self.state.ui.palette,
+            self.state.dark,
+            self.state.ui.custom_accent,
+        );
+        let outline = palette.ink;
         let mut paper_color = [255; 4];
         self.state.tint.apply(&mut paper_color);
         let [b, g, r, _] = paper_color;
@@ -608,7 +757,9 @@ impl Editor {
             .h(px(h + 4.))
             .border_2()
             .border_color(outline)
-            .shadow(vec![BoxShadow::new(px(6.), px(6.), outline.into())])
+            .when(self.state.ui.show_page_shadows, |el| {
+                el.shadow(vec![BoxShadow::new(px(6.), px(6.), outline)])
+            })
             .rounded_md()
             .overflow_hidden()
             .bg(rgb(u32::from_be_bytes([0, r, g, b])))
@@ -686,12 +837,8 @@ impl Editor {
     fn cursor_overlay(&self) -> Option<Canvas<()>> {
         if self.tab.read_only
             || self.tab.sizes.is_empty()
-            || self.state.panel
-            || self.state.view_menu
-            || self.state.tab_dropdown
-            || self.state.tab_menu.is_some()
-            || self.password.is_some()
-            || self.confirming
+            || self.state.show_shelf
+            || self.has_menu_or_modal_overlay()
         {
             return None;
         }
@@ -731,7 +878,11 @@ impl Editor {
 
     fn thumbnails(&mut self, height: f32) {
         self.state.thumbnails.clear();
-        if !self.state.sidebar || self.search.is_some() || self.outline_open {
+        if self.state.show_shelf
+            || !self.state.sidebar
+            || self.state.sidebar_tab != SidebarTab::Thumbnails
+            || self.tab.sizes.is_empty()
+        {
             return;
         }
         for p in ui::thumbnail_pages(&self.state, height) {
@@ -878,10 +1029,27 @@ fn paint_tool_cursor_overlay(
         rgba(0xffffffcc)
     };
 
+    let cross = match tool {
+        Tool::Pen => settings.pen_cursor == PenCursor::Crosshair,
+        Tool::Highlighter => settings.highlighter_cursor == HighlighterCursor::Crosshair,
+        Tool::Eraser => settings.eraser_cursor == EraserCursor::Crosshair,
+        _ => false,
+    };
+    if cross {
+        for (width, color) in [(3., halo_col), (1., outline_col)] {
+            let mut path = PathBuilder::stroke(px(width));
+            for (dx, dy) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+                path.move_to(point(px(cx + dx * 4.), px(cy + dy * 4.)));
+                path.line_to(point(px(cx + dx * 10.), px(cy + dy * 10.)));
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
     match tool {
         Tool::Pen => match settings.pen_cursor {
             PenCursor::Crosshair => {
-                // OS crosshair is already visible; add subtle adaptive center dot.
                 paint_filled_dot(center, 2.2, rgb(settings.pen_color), dark_paper, window);
             }
             PenCursor::Pen => {
@@ -1059,10 +1227,17 @@ fn paint_tool_cursor_overlay(
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.state.is_fullscreen = window.is_fullscreen();
+        self.state.dark = self.state.ui.theme_mode.resolve_dark(self.system_dark);
         let dark = self.state.dark;
+        let palette =
+            ui::Palette::resolve(self.state.ui.palette, dark, self.state.ui.custom_accent);
         let vp = window.viewport_size();
         self.state.window_width = f32::from(vp.width).max(1.);
         self.state.window_height = f32::from(vp.height).max(1.);
+        if self.tab.id == 0 && !self.renderer.loading {
+            self.state.show_shelf = true;
+        }
         let (w, h) = self.dimensions(window);
         self.viewport_width = w;
         self.tab.view.resize(w, h);
@@ -1076,6 +1251,11 @@ impl Render for Editor {
             self.state.page = page;
         }
         self.state.zoom = self.tab.view.zoom;
+        self.state.builtin_ink = if self.state.active_slot_id.is_some() {
+            self.tab.builtin_ink.clone()
+        } else {
+            self.state.ink.clone()
+        };
         self.state.tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
         if self.tab.read_only {
             self.state.panel = false;
@@ -1083,134 +1263,184 @@ impl Render for Editor {
         self.state.can_undo = !self.tab.read_only && self.tab.history.can_undo();
         self.state.dirty = self.tab.dirty();
         self.state.can_redo = !self.tab.read_only && self.tab.history.can_redo();
-        // Leave room for the border tiles and thumbnails on very large displays.
-        let max_dpr = (32. * 1024. * 1024. / (w * h)).sqrt();
-        let dpr = self.render_quality.dpr(window.scale_factor()).min(max_dpr);
-        self.state.quality = self.render_quality;
-        self.wanted = self
-            .tab
-            .view
-            .tiles_with_prefetch(dpr, self.render_quality.prefetch);
-        let cursor = match self.state.tool {
-            Tool::Hand if self.pan.is_some() => CursorStyle::ClosedHand,
-            Tool::Hand => CursorStyle::OpenHand,
-            Tool::Text | Tool::Select => CursorStyle::IBeam,
-            Tool::Pen | Tool::Highlighter | Tool::Eraser => CursorStyle::Crosshair,
-        };
-        let mut viewport = div()
-            .absolute()
-            .left(px(self.left()))
-            .top(px(48.))
-            .w(px(w))
-            .h(px(h))
-            .overflow_hidden()
-            .cursor(cursor)
-            .child(ui::backdrop(dark))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
-            .on_mouse_move(cx.listener(Self::motion))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
-            .on_scroll(cx.listener(Self::wheel))
-            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
-                this.zoom_by(1. + e.delta, e.position, cx)
-            }));
-        for page in self.tab.view.visible() {
-            viewport = viewport.child(self.page(page, cx));
+        self.state.can_jump_back = !self.tab.jumps.is_empty();
+        self.state.loading = self.renderer.loading;
+        self.state.toast = self.toast.clone();
+        self.state.confirm_dialog = self.confirm_dialog.clone();
+        self.state.password_view = self.password_view_state(cx);
+        if let Some(field) = &self.state.palette_field {
+            field.update(cx, |f, cx| f.set_field_dark(dark, cx));
         }
-        if let Some(overlay) = self.cursor_overlay() {
-            viewport = viewport.child(overlay);
+        if let Some(field) = &self.state.shelf_search_field {
+            field.update(cx, |f, cx| f.set_field_dark(dark, cx));
         }
-        // The viewer emits visible tiles before its overscan. Give on-screen
-        // thumbnails priority over off-screen work, even in a long document.
-        let visible = self.wanted.partition_point(|t| {
-            let (x, y, _, _) = self.tab.view.rect(t.page);
-            let k = self.tab.view.zoom * 1024. / t.scale as f32;
-            x + (t.x as f32) * k < w
-                && y + (t.y as f32) * k < h
-                && x + (t.x + t.w) as f32 * k > 0.
-                && y + (t.y + t.h) as f32 * k > 0.
-        });
-        let before = self.wanted.len();
-        self.thumbnails(h);
-        self.wanted[visible..].rotate_left(before - visible);
-        Renderer::bound(&mut self.wanted);
-        self.schedule(visible);
-        if self.tab.sizes.is_empty() && !self.renderer.loading {
-            viewport = viewport
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .child(
-                    div()
-                        .text_color(white())
-                        .text_3xl()
-                        .font_weight(FontWeight::BOLD)
-                        .child("Open a PDF to get started"),
-                )
-                .child(
-                    div()
-                        .text_color(white())
-                        .child("Drop a file here or press Ctrl+O. Edits stay in memory."),
-                )
-                .child(
-                    div()
-                        .id("open-start")
-                        .cursor_pointer()
-                        .px_5()
-                        .py_3()
-                        .rounded_lg()
-                        .border_2()
-                        .border_color(black())
-                        .bg(rgb(0xf6df34))
-                        .text_color(black())
-                        .child("Open PDF")
-                        .on_click(cx.listener(|this, _, w, cx| this.act(Action::Open, w, cx))),
-                );
+        if let Some(field) = &self.state.tool_library_field {
+            field.update(cx, |f, cx| f.set_field_dark(dark, cx));
         }
-        let status = if self.renderer.loading {
-            Some("Opening PDF…".to_owned())
+        if let Some(field) = &self.state.profile_form_field {
+            field.update(cx, |f, cx| f.set_field_dark(dark, cx));
+        }
+        if let Some(field) = &self.state.import_json_field {
+            field.update(cx, |f, cx| f.set_field_dark(dark, cx));
+        }
+        if let Some(draft) = &self.state.slot_editor {
+            draft
+                .label_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+        }
+        self.state.outline_rows = if !self.state.show_shelf && self.state.sidebar {
+            self.build_outline_rows()
         } else {
-            self.error.clone()
+            vec![]
         };
+        self.state.annotation_items = if !self.state.show_shelf && self.state.sidebar {
+            self.build_annotation_items(cx)
+        } else {
+            vec![]
+        };
+        self.state.history_entries = if !self.state.show_shelf && self.state.sidebar {
+            self.tab.history.timeline()
+        } else {
+            vec![]
+        };
+        self.state.search_snapshot = if !self.state.show_shelf
+            && self.state.sidebar
+            && self.state.sidebar_tab == SidebarTab::Search
+        {
+            self.search_snapshot(cx)
+        } else {
+            None
+        };
+
+        let viewport_el = if !self.state.show_shelf {
+            // Leave room for the border tiles and thumbnails on very large displays.
+            let max_dpr = (32. * 1024. * 1024. / (w * h)).sqrt();
+            let dpr = self.render_quality.dpr(window.scale_factor()).min(max_dpr);
+            self.state.quality = self.render_quality;
+            self.wanted = self
+                .tab
+                .view
+                .tiles_with_prefetch(dpr, self.render_quality.prefetch);
+            let cursor = match self.state.tool {
+                Tool::Hand if self.pan.is_some() => CursorStyle::ClosedHand,
+                Tool::Hand => CursorStyle::OpenHand,
+                Tool::Text | Tool::Select => CursorStyle::IBeam,
+                Tool::Pen | Tool::Highlighter | Tool::Eraser => CursorStyle::Crosshair,
+            };
+            let mut viewport = div()
+                .absolute()
+                .left(px(self.left()))
+                .top(px(self.viewport_top()))
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .cursor(cursor)
+                .child(ui::backdrop_for(palette, false))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+                .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
+                .on_mouse_move(cx.listener(Self::motion))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
+                .on_scroll(cx.listener(Self::wheel))
+                .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                    this.zoom_by(1. + e.delta, e.position, cx)
+                }));
+            for page in self.tab.view.visible() {
+                viewport = viewport.child(self.page(page, cx));
+            }
+            if let Some(overlay) = self.cursor_overlay() {
+                viewport = viewport.child(overlay);
+            }
+            // The viewer emits visible tiles before its overscan. Give on-screen
+            // thumbnails priority over off-screen work, even in a long document.
+            let visible = self.wanted.partition_point(|t| {
+                let (x, y, _, _) = self.tab.view.rect(t.page);
+                let k = self.tab.view.zoom * 1024. / t.scale as f32;
+                x + (t.x as f32) * k < w
+                    && y + (t.y as f32) * k < h
+                    && x + (t.x + t.w) as f32 * k > 0.
+                    && y + (t.y + t.h) as f32 * k > 0.
+            });
+            let before = self.wanted.len();
+            self.thumbnails(h);
+            self.wanted[visible..].rotate_left(before - visible);
+            Renderer::bound(&mut self.wanted);
+            self.schedule(visible);
+            Some(viewport)
+        } else {
+            self.wanted.clear();
+            self.state.thumbnails.clear();
+            None
+        };
+
         div()
             .relative()
             .size_full()
             .overflow_hidden()
-            .font_family("Plus Jakarta Sans")
-            .bg(rgb(if dark { 0x1f4562 } else { 0x4c7896 }))
+            .font_family(ui::FONT_UI)
+            .bg(if self.state.show_shelf {
+                palette.backdrop
+            } else {
+                palette.backdrop_editor
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                if this.state.toolbar_drag.is_some() {
+                    if ev.dragging() {
+                        this.move_toolbar_drag(
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            cx,
+                        );
+                    } else {
+                        this.finish_toolbar_drag(cx);
+                    }
+                    return;
+                }
+                let auto_hidden = !this.state.show_shelf
+                    && (this.state.ui.focus_mode
+                        || (this.state.is_fullscreen
+                            && this.state.ui.auto_hide_header_in_fullscreen));
+                if auto_hidden {
+                    let y = f32::from(ev.position.y);
+                    if y <= 12.0 {
+                        this.set_header_peek(true, cx);
+                    } else if this.state.header_peek
+                        && y > this.state.ui.metrics().header_h + 18.0
+                        && !this.state.tab_dropdown
+                        && this.state.tab_menu.is_none()
+                        && !this.state.fullscreen_menu
+                    {
+                        this.set_header_peek(false, cx);
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                    if this.state.toolbar_drag.is_some() {
+                        this.finish_toolbar_drag(cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                    if this.state.toolbar_drag.is_some() {
+                        this.finish_toolbar_drag(cx);
+                    }
+                }),
+            )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 this.state.tab_dropdown = false;
                 this.state.tab_menu = None;
                 this.queue.extend(paths.paths().iter().cloned());
                 this.open_next(w, cx);
             }))
-            .child(viewport)
+            .children(viewport_el)
             .child(ui::chrome(self.state.clone(), cx))
-            .children(self.reading_panel(cx))
-            .when_some(status, |root, s| {
-                root.child(
-                    div()
-                        .absolute()
-                        .bottom(px(65.))
-                        .left(px(12. + self.left()))
-                        .max_w(px((w - 24.).max(1.)))
-                        .rounded_md()
-                        .border_2()
-                        .border_color(black())
-                        .px_4()
-                        .py_2()
-                        .bg(rgb(0xf6df34))
-                        .text_color(black())
-                        .child(s),
-                )
-            })
-            .children(self.password_dialog(cx))
     }
 }
 
@@ -1218,6 +1448,93 @@ impl Render for Editor {
 mod tests {
     use super::wheel_zoom_factor;
     use gpui::{ScrollDelta, point, px};
+
+    // Run in a separate process under Xvfb. Exercise real GPUI hit-testing,
+    // including the unrelated pointer motion that used to cancel live ink.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a graphical desktop"]
+    fn interleaved_tablet_and_mouse_preserve_strokes() {
+        use super::*;
+        use input::ContactPhase::*;
+        let passed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = passed.clone();
+        gpui_platform::application().run(move |cx| {
+            text::init(cx);
+            let task = cx.open_window(WindowOptions::default(), |w, cx| {
+                cx.new(|cx| Editor::new(vec![std::path::PathBuf::from("reference/ink.pdf")], w, cx))
+            });
+            cx.spawn(async move |cx| {
+                let handle = task.await.unwrap();
+                for _ in 0..100 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let ready = handle
+                        .update(cx, |this, _, cx| {
+                            this.state.tool = Tool::Pen;
+                            cx.notify();
+                            !this.tab.sizes.is_empty() && this.viewport_width > 0.
+                        })
+                        .unwrap();
+                    if ready {
+                        break;
+                    }
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let editor = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
+                let handle: AnyWindowHandle = handle.into();
+                for i in 0..10 {
+                    cx.update(|cx| {
+                        handle
+                            .update(cx, |_, w, cx| {
+                                let (x, y) = {
+                                    let e = editor.read(cx);
+                                    let (l, t, width, height) = e.tab.view.rect(0);
+                                    (
+                                        e.left() + l + width * 0.4,
+                                        e.viewport_top() + t + height * 0.45 + i as f32 * 3.,
+                                    )
+                                };
+                                let send = |phase, dx, w: &mut Window, cx: &mut App| {
+                                    let custom = input::simulate_tip(phase, (x + dx, y), w, cx);
+                                    editor.update(cx, |e, cx| {
+                                        e.after_tablet_event(42, phase, custom, cx)
+                                    });
+                                    custom
+                                };
+                                assert!(send(Hover, 0., w, cx));
+                                assert!(send(Down, 0., w, cx));
+                                assert!(send(Move, 10., w, cx));
+                                w.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: point(px(x + 5.), px(y)),
+                                        pressed_button: None,
+                                        modifiers: Default::default(),
+                                    }),
+                                    cx,
+                                );
+                                assert!(editor.read(cx).ink.is_active());
+                                assert!(send(Move, 20., w, cx));
+                                send(Up, 20., w, cx);
+                                assert_eq!(editor.read(cx).tab.history.edits.len(), i + 1);
+                                assert!(!input::simulate_tip(Hover, (8., 12.), w, cx));
+                            })
+                            .unwrap();
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(30))
+                        .await;
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(passed.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn discrete_wheel_three_line_notch_is_normalized_and_symmetric() {

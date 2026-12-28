@@ -252,41 +252,42 @@ PY
 
   import -window "$wid" "$OUT/00_baseline.png"
 
-  # 1. Pen tool + open Pen popover + verify visible scrollability at 1366x850
+  # 1. Pen tool + open Pen popover (click active Pen tool at x=826, y=90) + verify visible scrollability at 1366x850
   xdotool key p
   sleep 0.2
-  xdotool mousemove 919 90 click 1
-  sleep 0.4
+  xdotool mousemove 826 90 click 1
+  sleep 0.45
   import -window "$wid" "$OUT/01_pen_popover.png"
-  # Scrollbar thumb must be visibly rendered on the right edge of the Pen popover
-  qa count "$OUT/01_pen_popover.png" yellow_thumb 972 165 995 795 ">=" 80 "Pen popover 1366x850 has visible scrollbar thumb"
-  # Click the bottom scroll cue bar ("More options · Scroll") to scroll down to Palm Rejection / Spacebar Pan
-  xdotool mousemove 835 812 click 1
+  # Scrollbar thumb must be visibly rendered on the right edge of the anchored Pen popover (x=666..986, y=128..654)
+  qa count "$OUT/01_pen_popover.png" yellow_thumb 962 165 988 628 ">=" 80 "Pen popover 1366x850 has visible scrollbar thumb"
+  # Click the bottom scroll cue bar ("More options · Scroll" at y=640) to scroll down to Palm Rejection / Spacebar Pan
+  xdotool mousemove 826 640 click 1
   sleep 0.35
   import -window "$wid" "$OUT/01b_pen_popover_scrolled.png"
-  qa diff "$OUT/01_pen_popover.png" "$OUT/01b_pen_popover_scrolled.png" 690 600 968 790 ">=" 2500 "Pen popover 1366x850 scrolled lower options into view"
-  qa thumb_moved_down "$OUT/01_pen_popover.png" "$OUT/01b_pen_popover_scrolled.png" 972 165 995 795 15 "Pen popover 1366x850 scrollbar thumb moved down"
+  qa diff "$OUT/01_pen_popover.png" "$OUT/01b_pen_popover_scrolled.png" 680 420 958 620 ">=" 2500 "Pen popover 1366x850 scrolled lower options into view"
+  qa thumb_moved_down "$OUT/01_pen_popover.png" "$OUT/01b_pen_popover_scrolled.png" 962 165 988 628 15 "Pen popover 1366x850 scrollbar thumb moved down"
 
   # Also verify mouse-wheel scrolling back up works on the Pen popover
-  xdotool mousemove 835 450 click 4 click 4 click 4
+  xdotool mousemove 826 420 click 4 click 4 click 4
   sleep 0.35
   import -window "$wid" "$OUT/01b2_pen_popover_wheel_up.png"
-  qa diff "$OUT/01b_pen_popover_scrolled.png" "$OUT/01b2_pen_popover_wheel_up.png" 690 250 968 780 ">=" 2000 "Pen popover 1366x850 responded to mouse-wheel scroll"
+  qa diff "$OUT/01b_pen_popover_scrolled.png" "$OUT/01b2_pen_popover_wheel_up.png" 680 250 958 620 ">=" 2000 "Pen popover 1366x850 responded to mouse-wheel scroll"
 
   # 1b. Spacebar consistently dismisses Pen popover AND View menu
   xdotool key space
   sleep 0.25
   import -window "$wid" "$OUT/01c_space_dismissed_pen_popover.png"
-  qa diff "$OUT/00_baseline.png" "$OUT/01c_space_dismissed_pen_popover.png" 680 140 995 790 "<=" 50 "Spacebar dismissed Pen popover"
+  qa diff "$OUT/00_baseline.png" "$OUT/01c_space_dismissed_pen_popover.png" 662 125 990 660 "<=" 50 "Spacebar dismissed Pen popover"
 
-  xdotool mousemove 1295 815 click 1
+  # Click bottom-right ^ % trigger pill (1272..1350 -> 1278 stays under Xvfb 1279 clamp)
+  xdotool mousemove 1278 814 click 1
   sleep 0.35
   import -window "$wid" "$OUT/01d_view_menu_open.png"
-  qa diff "$OUT/00_baseline.png" "$OUT/01d_view_menu_open.png" 1060 430 1345 775 ">=" 5000 "View menu opened"
+  qa diff "$OUT/00_baseline.png" "$OUT/01d_view_menu_open.png" 1060 350 1345 775 ">=" 5000 "View menu opened"
   xdotool key space
   sleep 0.25
   import -window "$wid" "$OUT/01e_space_dismissed_view_menu.png"
-  qa diff "$OUT/00_baseline.png" "$OUT/01e_space_dismissed_view_menu.png" 1060 430 1345 775 "<=" 50 "Spacebar dismissed View menu"
+  qa diff "$OUT/00_baseline.png" "$OUT/01e_space_dismissed_view_menu.png" 1060 350 1345 775 "<=" 50 "Spacebar dismissed View menu"
 
   # 2. Regression checks for TextBox non-interception (viewport.rs:602)
   # Create a TextBox at (585, 250) so its left edge sticks out past the centered Pen popover (x=675..995)
@@ -305,12 +306,12 @@ PY
   # 2a. NAV-10: Open Pen popover and click directly on exposed TextBox -> must dismiss popover, NOT focus TextBox, NOT draw dot
   xdotool key p
   sleep 0.2
-  xdotool mousemove 919 90 click 1
-  sleep 0.35
+  xdotool mousemove 826 90 click 1
+  sleep 0.4
   xdotool mousemove 620 266 click 1
   sleep 0.25
   import -window "$wid" "$OUT/02b_nav10_dismiss_over_textbox.png"
-  qa diff "$OUT/02a_textbox_created.png" "$OUT/02b_nav10_dismiss_over_textbox.png" 680 140 995 790 "<=" 80 "NAV-10 click on exposed TextBox dismissed popover"
+  qa diff "$OUT/02a_textbox_created.png" "$OUT/02b_nav10_dismiss_over_textbox.png" 662 125 990 660 "<=" 80 "NAV-10 click on exposed TextBox dismissed popover"
   qa count "$OUT/02b_nav10_dismiss_over_textbox.png" focus_blue 580 245 865 290 "<=" 20 "NAV-10 click on exposed TextBox did not steal focus"
   qa count "$OUT/02b_nav10_dismiss_over_textbox.png" indigo 585 245 660 285 "<=" 10 "NAV-10 dismiss over TextBox drew zero dots"
 
@@ -341,10 +342,10 @@ PY
   # 2c. Object Eraser erasing TextBox + Ctrl+Z restoring TextBox + Text mode editing still works
   xdotool key e
   sleep 0.2
-  xdotool mousemove 919 90 click 1
-  sleep 0.35
-  # Click Object mode button (center pill in Smart Eraser popover)
-  xdotool mousemove 835 268 click 1
+  xdotool mousemove 910 90 click 1
+  sleep 0.4
+  # Click Object mode button (center tile in Smart Eraser popover anchored at x=750..1070)
+  xdotool mousemove 910 278 click 1
   sleep 0.2
   # Dismiss Eraser popover cleanly (click blank area)
   xdotool mousemove 620 620 click 1
@@ -412,12 +413,12 @@ PY
   qa count "$OUT/04a_before_margin_eraser.png" indigo 726 485 744 585 ">=" 120 "Middle-left stroke drawn"
   qa count "$OUT/04a_before_margin_eraser.png" indigo 866 485 884 585 ">=" 120 "Middle-right stroke drawn"
 
-  # Switch Eraser back to Stroke mode (left pill in Smart Eraser popover)
+  # Switch Eraser back to Stroke mode (left tile in Smart Eraser popover anchored at x=750..1070)
   xdotool key e
   sleep 0.2
-  xdotool mousemove 919 90 click 1
-  sleep 0.35
-  xdotool mousemove 735 268 click 1
+  xdotool mousemove 910 90 click 1
+  sleep 0.4
+  xdotool mousemove 805 278 click 1
   sleep 0.2
   xdotool mousemove 620 650 click 1
   sleep 0.2
@@ -483,7 +484,7 @@ PY
   # 6. Highlighter tool (M) + popover + Shift straight highlight under Pen + Soft Dark tint
   xdotool key m
   sleep 0.2
-  xdotool mousemove 919 90 click 1
+  xdotool mousemove 868 90 click 1
   sleep 0.4
   import -window "$wid" "$OUT/06_highlighter_popover.png"
   xdotool mousemove 620 420 click 1
@@ -509,10 +510,10 @@ PY
   import -window "$wid" "$OUT/07_highlighter_under_pen.png"
   qa count "$OUT/07_highlighter_under_pen.png" yellow_hl 615 240 900 262 ">=" 1000 "Highlighter straight stroke rendered"
 
-  # Soft Dark tint calibration & adaptive cursor
-  xdotool mousemove 1295 815 click 1
+  # Soft Dark tint calibration & adaptive cursor (swatch 3 in Page settings tray)
+  xdotool mousemove 1278 814 click 1
   sleep 0.35
-  xdotool mousemove 1258 592 click 1
+  xdotool mousemove 1265 579 click 1
   sleep 0.45
   xdotool mousemove 620 560 click 1
   sleep 0.45
@@ -520,10 +521,10 @@ PY
   sleep 0.2
   import -window "$wid" "$OUT/08_soft_dark_highlighter_cursor.png"
 
-  # Restore Normal tint
-  xdotool mousemove 1295 815 click 1
+  # Restore Normal tint (swatch 0 in Page settings tray)
+  xdotool mousemove 1278 814 click 1
   sleep 0.3
-  xdotool mousemove 1094 592 click 1
+  xdotool mousemove 1105 579 click 1
   sleep 0.35
   xdotool mousemove 620 560 click 1
   sleep 0.35
@@ -531,10 +532,10 @@ PY
   # 7. Pixel Eraser slice + atomic Ctrl+Z restore
   xdotool key e
   sleep 0.2
-  xdotool mousemove 919 90 click 1
+  xdotool mousemove 910 90 click 1
   sleep 0.4
   import -window "$wid" "$OUT/09_eraser_popover.png"
-  xdotool mousemove 935 268 click 1
+  xdotool mousemove 1015 278 click 1
   sleep 0.25
   xdotool mousemove 620 580 click 1
   sleep 0.2
@@ -580,17 +581,17 @@ PY
   sleep 0.6
   xdotool key p
   sleep 0.2
-  xdotool mousemove 636 90 click 1
+  xdotool mousemove 543 90 click 1
   sleep 0.45
   import -window "$wid" "$OUT/13_800x600_pen_popover.png"
-  # Scrollbar thumb on right edge of 320px popover centered over x=304..800 (center=552, right=712)
-  qa count "$OUT/13_800x600_pen_popover.png" yellow_thumb 690 165 712 505 ">=" 50 "Pen popover 800x600 has visible scrollbar thumb"
-  # Click the bottom scroll cue bar at 800x600 (card bottom ~528, cue bar ~514)
-  xdotool mousemove 552 514 click 1
+  # Scrollbar thumb on right edge of 320px popover anchored at x=383..703
+  qa count "$OUT/13_800x600_pen_popover.png" yellow_thumb 680 165 705 510 ">=" 50 "Pen popover 800x600 has visible scrollbar thumb"
+  # Click the bottom scroll cue bar at 800x600 (card bottom ~532, cue bar ~518)
+  xdotool mousemove 543 518 click 1
   sleep 0.35
   import -window "$wid" "$OUT/13b_800x600_pen_popover_scrolled.png"
-  qa diff "$OUT/13_800x600_pen_popover.png" "$OUT/13b_800x600_pen_popover_scrolled.png" 405 200 688 492 ">=" 4000 "Pen popover 800x600 scrolled clipped options into view"
-  qa thumb_moved_down "$OUT/13_800x600_pen_popover.png" "$OUT/13b_800x600_pen_popover_scrolled.png" 690 165 712 505 20 "Pen popover 800x600 scrollbar thumb moved down"
+  qa diff "$OUT/13_800x600_pen_popover.png" "$OUT/13b_800x600_pen_popover_scrolled.png" 395 200 678 492 ">=" 4000 "Pen popover 800x600 scrolled clipped options into view"
+  qa thumb_moved_down "$OUT/13_800x600_pen_popover.png" "$OUT/13b_800x600_pen_popover_scrolled.png" 680 165 705 510 20 "Pen popover 800x600 scrollbar thumb moved down"
 
   kill -0 "$pid"
   echo "PHASE3_X11_QA_OK shots=$OUT"

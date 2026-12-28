@@ -4,11 +4,11 @@ use crate::app::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, Render, Window, anchored,
-    deferred, div, point, px,
+    deferred, div, point, px, rgb,
 };
 
 use super::icons::{Icon, icon};
-use super::theme::{FONT_MONO, HEADER_H, Palette};
+use super::theme::{FONT_MONO, Palette, neo_logo_badge};
 
 #[derive(Clone)]
 struct DraggedTab {
@@ -38,7 +38,7 @@ impl Render for DraggedTabPreview {
             .items_center()
             .gap(px(6.0))
             .opacity(0.95)
-            .child(icon(Icon::FileText, 13.0, p.primary_fg))
+            .child(mini_pdf_doc_icon(p))
             .child(
                 div()
                     .flex_1()
@@ -55,31 +55,31 @@ impl Render for DraggedTabPreview {
     }
 }
 
+/// Renders the Neo-Brutalist Editor Header matching `G03`/`G04` (`48px` comfortable, `40px` compact).
 pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
-    let sidebar_open = state.sidebar;
-    let sidebar_bg = if state.sidebar {
-        p.secondary
-    } else {
-        p.surface_elevated
-    };
-    let sidebar_fg = if state.sidebar {
-        p.secondary_fg
-    } else {
-        p.text_primary
-    };
+    let m = state.ui.metrics();
     let theme_icon = if state.dark { Icon::Sun } else { Icon::Moon };
     let tab_count = state.tab_items.len();
+    let fs_active = state.is_fullscreen || state.ui.focus_mode || state.fullscreen_menu;
+    let fs_icon = if state.is_fullscreen || state.ui.focus_mode {
+        Icon::Compress
+    } else {
+        Icon::Expand
+    };
+    let peeking =
+        state.ui.focus_mode || (state.is_fullscreen && state.ui.auto_hide_header_in_fullscreen);
 
     div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
-        .h(px(HEADER_H))
+        .h(px(m.header_h))
         .bg(p.surface)
         .border_b_2()
         .border_color(p.ink)
-        .px(px(10.0))
+        .when(peeking, |el| el.shadow(p.shadow_ctrl()))
+        .px(px(12.0))
         .flex()
         .flex_row()
         .items_center()
@@ -87,155 +87,145 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
         .gap(px(8.0))
         .occlude()
         .child(
-            // Left cluster: sidebar toggle, brand mark, tab strip / dropdown trigger, Open PDF CTA
+            // Left cluster: sidebar toggle, brand emblem + wordmark, tab pills, mint '+' button
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(9.0))
                 .min_w(px(0.0))
                 .flex_1()
                 .child(
                     div()
                         .id("header-sidebar-toggle")
-                        .size(px(32.0))
+                        .size(px(m.control_h))
                         .flex_shrink_0()
                         .rounded(px(9.0))
                         .border_2()
                         .border_color(p.ink)
-                        .bg(sidebar_bg)
+                        .bg(p.surface_elevated)
                         .shadow(p.shadow_ctrl_sm())
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if sidebar_open {
-                                p.tile_2
-                            } else {
-                                p.surface_hover
-                            })
-                            .shadow(p.shadow_ctrl())
-                        })
+                        .hover(move |s| s.bg(p.tile_2).shadow(p.shadow_ctrl()))
                         .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
                         .on_click(cx.listener(|editor, _ev, window, cx| {
                             editor.act(Action::Sidebar, window, cx);
                         }))
-                        .child(icon(Icon::PanelLeft, 16.0, sidebar_fg)),
+                        .child(icon(Icon::PanelLeft, 16.0, p.text_primary)),
                 )
                 .child(
-                    // Brand frame + wordmark
+                    // Brand emblem + wordmark (exact cyan inset framing matching G03/G04; click opens Shelf)
                     div()
+                        .id("header-brand-home")
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(px(8.0))
                         .flex_shrink_0()
                         .px(px(2.0))
-                        .child(
-                            div()
-                                .size(px(30.0))
-                                .rounded(px(9.0))
-                                .border_2()
-                                .border_color(p.ink)
-                                .bg(p.tile_1)
-                                .shadow(p.shadow_ctrl_sm())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(Icon::BrandV, 16.0, p.tile_ink)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(p.text_primary)
-                                        .line_height(px(16.0))
-                                        .child("veditor"),
-                                )
-                                .child(div().h(px(2.5)).w_full().bg(p.accent_shadow)),
-                        ),
-                )
-                .child(render_tab_strip(state, p, cx))
-                .child(
-                    // Primary Open PDF button (signature mint-green Neo-Brutalist tile)
-                    div()
-                        .id("header-open-pdf")
-                        .h(px(32.0))
-                        .flex_shrink_0()
-                        .px(px(10.0))
-                        .rounded(px(9.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(p.tile_5)
-                        .shadow(p.shadow_ctrl_sm())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.tile_2).shadow(p.shadow_ctrl()))
-                        .active(move |s| s.shadow(p.shadow_ctrl_press()))
                         .on_click(cx.listener(|editor, _ev, window, cx| {
-                            editor.act(Action::Open, window, cx);
+                            editor.act(Action::OpenHomeShelf, window, cx);
                         }))
-                        .child(icon(Icon::FolderOpen, 15.0, p.tile_ink))
+                        .child(if m.control_h < 30.0 {
+                            neo_logo_badge(26.0, 17.0, 8.0, 4.5, p)
+                        } else {
+                            neo_logo_badge(31.0, 20.0, 9.0, 5.5, p)
+                        })
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(12.0))
+                                .text_size(px(16.0))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(p.tile_ink)
-                                .whitespace_nowrap()
-                                .child("Open PDF"),
+                                .text_color(p.text_primary)
+                                .line_height(px(19.0))
+                                .child("veditor"),
                         ),
-                ),
+                )
+                .child(render_tab_strip(state, p, cx)),
         )
         .child(
-            // Right cluster: Back, Outline, Search, divider, Theme toggle
+            // Right cluster: optional Read-Only indicator, Theme toggle | Command Palette, Fullscreen, Settings
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
                 .flex_shrink_0()
-                .child(header_icon_btn(
-                    "header-nav-back",
-                    Icon::ArrowLeft,
-                    p,
-                    cx.listener(|editor, _ev, window, cx| {
-                        editor.act(Action::Back, window, cx);
-                    }),
-                ))
-                .child(header_icon_btn(
-                    "header-outline-btn",
-                    Icon::ListTree,
-                    p,
-                    cx.listener(|editor, _ev, window, cx| {
-                        editor.act(Action::Outline, window, cx);
-                    }),
-                ))
-                .child(header_icon_btn(
-                    "header-search-btn",
-                    Icon::Search,
-                    p,
-                    cx.listener(|editor, _ev, window, cx| {
-                        editor.act(Action::Search, window, cx);
-                    }),
-                ))
-                .child(div().w(px(2.0)).h(px(20.0)).bg(p.ink).opacity(0.45))
+                .when(state.read_only, |el| {
+                    el.child(
+                        div()
+                            .h(px(m.control_h_sm))
+                            .px(px(8.0))
+                            .rounded(px(8.0))
+                            .border_2()
+                            .border_color(p.ink)
+                            .bg(p.tile_3)
+                            .shadow(p.shadow_ctrl_sm())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(icon(Icon::BookOpen, 12.0, p.tile_ink))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.tile_ink)
+                                    .child("Read-Only"),
+                            ),
+                    )
+                })
                 .child(header_icon_btn(
                     "header-theme-toggle",
                     theme_icon,
+                    false,
+                    m.control_h,
                     p,
                     cx.listener(|editor, _ev, window, cx| {
                         editor.act(Action::Theme, window, cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(20.0))
+                        .mx(px(1.0))
+                        .bg(p.ink)
+                        .opacity(0.42),
+                )
+                .child(header_icon_btn(
+                    "header-command-palette",
+                    Icon::Command,
+                    state.palette_open,
+                    m.control_h,
+                    p,
+                    cx.listener(|editor, _ev, window, cx| {
+                        editor.act(Action::ToggleCommandPalette, window, cx);
+                    }),
+                ))
+                .child(header_icon_btn(
+                    "header-fullscreen-btn",
+                    fs_icon,
+                    fs_active,
+                    m.control_h,
+                    p,
+                    cx.listener(|editor, _ev, window, cx| {
+                        editor.act(Action::ToggleFullscreenMenu, window, cx);
+                    }),
+                ))
+                .child(header_icon_btn(
+                    "header-settings-btn",
+                    Icon::Settings,
+                    state.settings_open,
+                    m.control_h,
+                    p,
+                    cx.listener(|editor, _ev, window, cx| {
+                        editor.act(Action::ToggleSettingsModal, window, cx);
                     }),
                 )),
         )
@@ -272,62 +262,57 @@ fn tab_label(title: &str) -> String {
     }
 }
 
+/// Framed white miniature PDF page icon inside tabs matching `G03`/`G04`.
+fn mini_pdf_doc_icon(p: Palette) -> Div {
+    div()
+        .w(px(16.0))
+        .h(px(18.0))
+        .flex_shrink_0()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(p.ink)
+        .bg(rgb(0xffffff))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(Icon::FileText, 11.0, p.ink))
+}
+
+fn add_tab_btn(control_h: f32, p: Palette, cx: &mut Context<Editor>) -> impl IntoElement {
+    div()
+        .id("header-add-tab")
+        .size(px(control_h))
+        .flex_shrink_0()
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(p.ink)
+        .bg(p.tile_5)
+        .shadow(p.shadow_ctrl_sm())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(p.tile_2).shadow(p.shadow_ctrl()))
+        .active(move |s| s.shadow(p.shadow_ctrl_press()))
+        .on_click(cx.listener(|editor, _ev, window, cx| {
+            editor.act(Action::Open, window, cx);
+        }))
+        .child(icon(Icon::Plus, 15.0, p.tile_ink))
+}
+
 fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
+    let m = state.ui.metrics();
     let tab_count = state.tab_items.len();
 
     if tab_count == 0 {
-        let has_doc = !state.title.trim().is_empty() && state.pages > 0;
-        let doc_label = if has_doc {
-            state.title.clone()
-        } else {
-            "No PDF Open".to_string()
-        };
-        let tab_bg = if has_doc {
-            p.secondary
-        } else {
-            p.surface_recessed
-        };
-        let tab_fg = if has_doc {
-            p.secondary_fg
-        } else {
-            p.text_secondary
-        };
-
         return div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
             .flex_row()
             .items_center()
-            .child(
-                div()
-                    .h(px(32.0))
-                    .max_w(px(240.0))
-                    .min_w(px(110.0))
-                    .px(px(10.0))
-                    .rounded(px(9.0))
-                    .border_2()
-                    .border_color(p.ink)
-                    .bg(tab_bg)
-                    .shadow(p.shadow_ctrl_sm())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(7.0))
-                    .child(icon(Icon::FileText, 14.0, tab_fg))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .font_family(FONT_MONO)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(tab_fg)
-                            .child(doc_label),
-                    )
-                    .when(state.dirty, |el| el.child(dirty_dot(8.0, p))),
-            );
+            .gap(px(6.0))
+            .child(add_tab_btn(m.control_h, p, cx));
     }
 
     let active = state.active.min(tab_count - 1);
@@ -361,20 +346,19 @@ fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div 
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(6.0))
             .child(
                 div()
-                    .h(px(32.0))
-                    .min_w(px(150.0))
-                    .max_w(px(320.0))
-                    .flex_1()
-                    .pl(px(9.0))
+                    .h(px(m.control_h))
+                    .min_w(px(140.0))
+                    .max_w(px(280.0))
+                    .pl(px(8.0))
                     .pr(px(5.0))
                     .rounded(px(9.0))
                     .border_2()
                     .border_color(p.ink)
                     .bg(trigger_bg)
-                    .shadow(p.shadow_ctrl())
+                    .shadow(p.shadow_ctrl_sm())
                     .flex()
                     .flex_row()
                     .items_center()
@@ -408,14 +392,14 @@ fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div 
                                     );
                                 }),
                             )
-                            .child(icon(Icon::FileText, 13.0, trigger_fg))
+                            .child(mini_pdf_doc_icon(p))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .truncate()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(12.0))
+                                    .text_size(px(m.control_font))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(trigger_fg)
                                     .child(label),
@@ -424,7 +408,7 @@ fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div 
                             .when(current.dirty, |el| el.child(dirty_dot(7.5, p)))
                             .child(
                                 div()
-                                    .h(px(19.0))
+                                    .h(px(18.0))
                                     .px(px(5.0))
                                     .rounded(px(6.0))
                                     .border_1()
@@ -433,7 +417,7 @@ fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div 
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .font_family(FONT_MONO)
+                                    .font_family(state.ui.number_font.family())
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(p.text_primary)
@@ -450,6 +434,7 @@ fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div 
                         cx,
                     )),
             )
+            .child(add_tab_btn(m.control_h, p, cx))
             .when(tab_count > 1, |el| {
                 el.child(render_tab_steppers(
                     active, tab_count, has_prev, has_next, p, cx,
@@ -475,89 +460,95 @@ fn render_tab_strip(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div 
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .child(
             div()
                 .id("header-tab-strip")
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(40.0))
-                .py(px(3.0))
-                .pr(px(4.0))
+                .max_w_full()
+                .h(px(m.header_h - 6.0))
+                .py(px(2.0))
                 .overflow_x_scroll()
                 .track_scroll(&state.tab_scroll)
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .children(
-                    state
-                        .tab_items
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, tab)| render_tab_pill(ix, tab, ix == active, tab_count, p, cx)),
-                ),
+                .children(state.tab_items.iter().enumerate().map(|(ix, tab)| {
+                    render_tab_pill(
+                        ix,
+                        tab,
+                        ix == active,
+                        tab_count,
+                        m.control_h,
+                        m.control_font,
+                        p,
+                        cx,
+                    )
+                })),
         )
-        .child(
-            // Always-accessible Open Documents menu & Auto/Dropdown mode switcher
-            div()
-                .id("header-tab-dropdown-btn")
-                .h(px(28.0))
-                .flex_shrink_0()
-                .px(px(7.0))
-                .rounded(px(8.0))
-                .border_2()
-                .border_color(p.ink)
-                .bg(dropdown_bg)
-                .shadow(p.shadow_ctrl_sm())
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .cursor_pointer()
-                .hover(move |s| {
-                    s.bg(if dropdown_open {
-                        p.tile_2
-                    } else {
-                        p.surface_hover
-                    })
-                    .shadow(p.shadow_ctrl())
-                })
-                .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-                .on_click(cx.listener(|editor, _ev, window, cx| {
-                    editor.act(Action::TabDropdown, window, cx);
-                }))
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(dropdown_fg)
-                        .whitespace_nowrap()
-                        .child(tab_count.to_string()),
-                )
-                .child(icon(
-                    if dropdown_open {
-                        Icon::ChevronUp
-                    } else {
-                        Icon::ChevronDown
-                    },
-                    12.0,
-                    dropdown_fg,
-                )),
-        )
+        .child(add_tab_btn(m.control_h, p, cx))
         .when(tab_count > 1, |el| {
-            el.child(render_tab_steppers(
+            el.child(
+                div()
+                    .id("header-tab-dropdown-btn")
+                    .h(px(m.control_h - 4.0))
+                    .flex_shrink_0()
+                    .px(px(7.0))
+                    .rounded(px(8.0))
+                    .border_2()
+                    .border_color(p.ink)
+                    .bg(dropdown_bg)
+                    .shadow(p.shadow_ctrl_sm())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        s.bg(if dropdown_open {
+                            p.tile_2
+                        } else {
+                            p.surface_hover
+                        })
+                        .shadow(p.shadow_ctrl())
+                    })
+                    .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
+                    .on_click(cx.listener(|editor, _ev, window, cx| {
+                        editor.act(Action::TabDropdown, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .font_family(state.ui.number_font.family())
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(dropdown_fg)
+                            .whitespace_nowrap()
+                            .child(tab_count.to_string()),
+                    )
+                    .child(icon(
+                        if dropdown_open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        12.0,
+                        dropdown_fg,
+                    )),
+            )
+            .child(render_tab_steppers(
                 active, tab_count, has_prev, has_next, p, cx,
             ))
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_tab_pill(
     ix: usize,
     tab: &TabSummary,
     is_active: bool,
     tab_count: usize,
+    control_h: f32,
+    control_font: f32,
     p: Palette,
     cx: &mut Context<Editor>,
 ) -> AnyElement {
@@ -565,17 +556,12 @@ fn render_tab_pill(
     let bg = if is_active {
         p.secondary
     } else {
-        p.surface_elevated
+        p.surface_recessed
     };
     let fg = if is_active {
         p.secondary_fg
     } else {
         p.text_primary
-    };
-    let icon_fg = if is_active {
-        p.secondary_fg
-    } else {
-        p.text_secondary
     };
     let drag_payload = DraggedTab {
         index: ix,
@@ -587,28 +573,32 @@ fn render_tab_pill(
 
     div()
         .id(("header-tab", tab.uid as usize))
-        .h(px(if is_active { 32.0 } else { 30.0 }))
-        .min_w(px(if is_active { 116.0 } else { 96.0 }))
-        .max_w(px(if is_active { 216.0 } else { 176.0 }))
+        .h(px(if is_active {
+            control_h
+        } else {
+            control_h - 2.0
+        }))
+        .min_w(px(if is_active { 126.0 } else { 104.0 }))
+        .max_w(px(if is_active { 200.0 } else { 172.0 }))
         .flex_shrink_0()
-        .pl(px(9.0))
-        .pr(px(4.0))
+        .pl(px(8.0))
+        .pr(px(5.0))
         .rounded(px(9.0))
         .border_2()
         .border_color(p.ink)
         .bg(bg)
         .shadow(if is_active {
-            p.shadow_ctrl()
-        } else {
             p.shadow_ctrl_sm()
+        } else {
+            p.shadow_ctrl_press()
         })
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .cursor_pointer()
         .when(!is_active, |el| {
-            el.hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl()))
+            el.hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl_sm()))
                 .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
         })
         .on_click(cx.listener(move |editor, _ev, window, cx| {
@@ -649,14 +639,18 @@ fn render_tab_pill(
                 }),
             )
         })
-        .child(icon(Icon::FileText, 13.0, icon_fg))
+        .child(mini_pdf_doc_icon(p))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .truncate()
                 .font_family(FONT_MONO)
-                .text_size(px(if is_active { 12.0 } else { 11.5 }))
+                .text_size(px(if is_active {
+                    control_font
+                } else {
+                    control_font - 0.5
+                }))
                 .font_weight(if is_active {
                     FontWeight::BOLD
                 } else {
@@ -688,7 +682,7 @@ fn tab_close_btn(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .size(px(20.0))
+        .size(px(19.0))
         .flex_shrink_0()
         .rounded(px(6.0))
         .border_1()
@@ -697,9 +691,8 @@ fn tab_close_btn(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(p.tile_6).border_color(p.ink))
+        .hover(move |s| s.bg(p.tile_4).border_color(p.ink))
         .active(move |s| s.bg(p.surface_active))
-        // Stop mouse-down propagation so dragging or clicking the close button never starts a tab drag.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -707,7 +700,7 @@ fn tab_close_btn(
             cx.stop_propagation();
             editor.act(Action::CloseTabAt(ix), window, cx);
         }))
-        .child(icon(Icon::X, 11.5, fg))
+        .child(icon(Icon::X, 11.0, fg))
 }
 
 fn render_tab_steppers(
@@ -785,6 +778,7 @@ fn render_dismiss_backdrop(
 }
 
 fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Editor>) -> AnyElement {
+    let m = state.ui.metrics();
     let tab_count = state.tab_items.len();
     let active = state.active.min(tab_count.saturating_sub(1));
     let is_auto = state.tab_display == TabDisplayMode::Auto;
@@ -805,7 +799,6 @@ fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Edito
         .gap(px(8.0))
         .occlude()
         .child(
-            // Header row: Open Documents + count + Close Others
             div()
                 .flex()
                 .flex_row()
@@ -834,7 +827,7 @@ fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Edito
                                 .border_2()
                                 .border_color(p.ink)
                                 .bg(p.tile_1)
-                                .font_family(FONT_MONO)
+                                .font_family(state.ui.number_font.family())
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(p.tile_ink)
@@ -856,7 +849,7 @@ fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Edito
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(p.tile_6).shadow(p.shadow_ctrl()))
+                            .hover(move |s| s.bg(p.tile_4).shadow(p.shadow_ctrl()))
                             .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
                             .on_click(cx.listener(move |editor, _ev, window, cx| {
                                 editor.act(Action::CloseOtherTabs(active), window, cx);
@@ -874,7 +867,6 @@ fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Edito
                 }),
         )
         .child(
-            // Tab Bar Mode selector: Auto vs Always Dropdown
             div()
                 .p(px(3.0))
                 .rounded(px(10.0))
@@ -906,7 +898,6 @@ fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Edito
         )
         .child(div().h(px(2.0)).w_full().bg(p.ink).opacity(0.22))
         .child(
-            // Draggable, right-clickable list of open tabs
             div()
                 .id("header-tab-dropdown-list")
                 .max_h(px(360.0))
@@ -914,16 +905,22 @@ fn render_tab_dropdown_overlay(state: &State, p: Palette, cx: &mut Context<Edito
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .children(
-                    state.tab_items.iter().enumerate().map(|(ix, tab)| {
-                        render_dropdown_row(ix, tab, ix == active, tab_count, p, cx)
-                    }),
-                ),
+                .children(state.tab_items.iter().enumerate().map(|(ix, tab)| {
+                    render_dropdown_row(
+                        ix,
+                        tab,
+                        ix == active,
+                        tab_count,
+                        state.ui.number_font.family(),
+                        p,
+                        cx,
+                    )
+                })),
         );
 
     deferred(
         anchored()
-            .position(point(px(dropdown_x), px(HEADER_H + 6.0)))
+            .position(point(px(dropdown_x), px(m.header_h + 6.0)))
             .snap_to_window_with_margin(px(8.0))
             .child(card),
     )
@@ -936,6 +933,7 @@ fn render_dropdown_row(
     tab: &TabSummary,
     is_active: bool,
     tab_count: usize,
+    num_font: &'static str,
     p: Palette,
     cx: &mut Context<Editor>,
 ) -> AnyElement {
@@ -1026,7 +1024,7 @@ fn render_dropdown_row(
                 }),
             )
         })
-        .child(icon(Icon::FileText, 14.0, fg))
+        .child(mini_pdf_doc_icon(p))
         .child(
             div()
                 .flex_1()
@@ -1056,7 +1054,7 @@ fn render_dropdown_row(
                 )
                 .child(
                     div()
-                        .font_family(FONT_MONO)
+                        .font_family(num_font)
                         .text_size(px(10.0))
                         .text_color(sub_fg)
                         .child(meta),
@@ -1240,7 +1238,7 @@ fn context_menu_item(
             .rounded(px(6.0))
             .border_1()
             .border_color(p.ink)
-            .bg(p.tile_6)
+            .bg(p.tile_4)
             .flex()
             .items_center()
             .justify_center()
@@ -1275,7 +1273,7 @@ fn context_menu_item(
         );
 
     if enabled {
-        let hover_bg = if danger { p.tile_6 } else { p.surface_hover };
+        let hover_bg = if danger { p.tile_4 } else { p.surface_hover };
         let hover_fg = if danger { p.tile_ink } else { p.text_primary };
         base.cursor_pointer()
             .hover(move |s| s.bg(hover_bg).text_color(hover_fg).border_color(p.ink))
@@ -1397,24 +1395,36 @@ fn tab_step_btn(
 fn header_icon_btn(
     id: &'static str,
     which: Icon,
+    active: bool,
+    size_px: f32,
     p: Palette,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let bg = if active {
+        p.primary
+    } else {
+        p.surface_elevated
+    };
+    let fg = if active { p.primary_fg } else { p.text_primary };
+
     div()
         .id(id)
-        .size(px(32.0))
+        .size(px(size_px))
         .flex_shrink_0()
         .rounded(px(9.0))
         .border_2()
         .border_color(p.ink)
-        .bg(p.surface_elevated)
+        .bg(bg)
         .shadow(p.shadow_ctrl_sm())
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl()))
+        .hover(move |s| {
+            s.bg(if active { p.primary } else { p.tile_2 })
+                .shadow(p.shadow_ctrl())
+        })
         .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
         .on_click(on_click)
-        .child(icon(which, 16.0, p.text_primary))
+        .child(icon(which, 16.0, fg))
 }
