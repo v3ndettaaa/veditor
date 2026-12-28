@@ -58,7 +58,6 @@ impl Render for DraggedTabPreview {
 /// Renders the Neo-Brutalist Editor Header matching `G03`/`G04` (`48px` comfortable, `40px` compact).
 pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
     let m = state.ui.metrics();
-    let theme_icon = if state.dark { Icon::Sun } else { Icon::Moon };
     let tab_count = state.tab_items.len();
     let fs_active = state.is_fullscreen || state.ui.focus_mode || state.fullscreen_menu;
     let fs_icon = if state.is_fullscreen || state.ui.focus_mode {
@@ -148,7 +147,7 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
                 .child(render_tab_strip(state, p, cx)),
         )
         .child(
-            // Right cluster: optional Read-Only indicator, Theme toggle | Command Palette, Fullscreen, Settings
+            // Right cluster: optional Read-Only indicator, PDF actions | Command Palette, Fullscreen, Settings
             div()
                 .flex()
                 .flex_row()
@@ -180,24 +179,7 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
                             ),
                     )
                 })
-                .child(header_icon_btn(
-                    "header-theme-toggle",
-                    theme_icon,
-                    false,
-                    m.control_h,
-                    p,
-                    cx.listener(|editor, _ev, window, cx| {
-                        editor.act(Action::Theme, window, cx);
-                    }),
-                ))
-                .child(
-                    div()
-                        .w(px(2.0))
-                        .h(px(20.0))
-                        .mx(px(1.0))
-                        .bg(p.ink)
-                        .opacity(0.42),
-                )
+                .child(super::files::header(state, p, cx))
                 .child(header_icon_btn(
                     "header-command-palette",
                     Icon::Command,
@@ -1407,24 +1389,28 @@ fn header_icon_btn(
     };
     let fg = if active { p.primary_fg } else { p.text_primary };
 
-    div()
-        .id(id)
-        .size(px(size_px))
-        .flex_shrink_0()
-        .rounded(px(9.0))
-        .border_2()
-        .border_color(p.ink)
-        .bg(bg)
-        .shadow(p.shadow_ctrl_sm())
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |s| {
-            s.bg(if active { p.primary } else { p.tile_2 })
-                .shadow(p.shadow_ctrl())
-        })
-        .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
-        .on_click(on_click)
-        .child(icon(which, 16.0, fg))
+    super::widgets::lift(
+        div()
+            .id(id)
+            .size(px(size_px))
+            .flex_shrink_0()
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(p.ink)
+            .bg(bg)
+            .shadow(p.shadow_ctrl_sm())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(if active { p.primary } else { p.tile_2 })
+                    .shadow(p.shadow_ctrl())
+            })
+            .active(move |s| s.bg(p.surface_active).shadow(p.shadow_ctrl_press()))
+            .on_click(on_click)
+            .child(icon(which, 16.0, fg)),
+        gpui::SharedString::from(format!("lift-{id}")),
+        p,
+    )
 }

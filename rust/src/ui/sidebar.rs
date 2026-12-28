@@ -2,16 +2,17 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::app::{Action, AnnotationFilter, Editor, SidebarTab, State};
+use crate::app::{Action, AnnotationFilter, Editor, FileCommand, SidebarTab, State};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, ObjectFit, RenderImage, div, img, px, rgb, uniform_list,
+    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, RenderImage, div, img, px, rgb,
+    uniform_list,
 };
 
 use super::icons::{Icon, icon};
 use super::theme::{FONT_MONO, Palette, SIDEBAR_W, dot_grid_layer};
 
-const THUMB_ROW_H: f32 = 204.0;
+const THUMB_ROW_H: f32 = 209.0;
 
 /// Include the partially visible rows and a row of overscan on each side.
 pub fn thumbnail_pages(state: &State, height: f32) -> Range<usize> {
@@ -22,7 +23,7 @@ pub fn thumbnail_pages(state: &State, height: f32) -> Range<usize> {
 }
 
 /// Renders the Neo-Brutalist 304px 5-tab sidebar matching `G03`/`G04`.
-/// Exposes Thumbnails, Outline, Annotations, Search, and History — zero fake Phase 5–7 page tools.
+/// Page tools create independent output files.
 pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
     let m = state.ui.metrics();
     let header_auto_hidden =
@@ -32,7 +33,7 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
 
     let count_badge = match state.sidebar_tab {
         SidebarTab::Thumbnails => state.pages.to_string(),
-        SidebarTab::Outline => state.outline_rows.len().to_string(),
+        SidebarTab::Outline => (state.outline_rows.len() + state.bookmarks.len()).to_string(),
         SidebarTab::Annotations => state
             .annotation_items
             .iter()
@@ -73,18 +74,43 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
             // Top bar: recessed 5-tab pill + close button (matching G03/G04)
             div()
                 .px(px(12.0))
-                .pt(px(11.0))
-                .pb(px(10.0))
+                .pt(px(12.0))
+                .pb(px(16.0))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(px(15.0))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
+                        .when(!state.read_only, |s| {
+                            s.child(
+                                div()
+                                    .id("multi-select")
+                                    .size(px(30.))
+                                    .rounded(px(9.))
+                                    .border_2()
+                                    .border_color(p.ink)
+                                    .shadow(p.shadow_ctrl_sm())
+                                    .bg(if state.page_selection.is_some() {
+                                        p.primary
+                                    } else {
+                                        p.surface_elevated
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.surface_hover))
+                                    .on_click(cx.listener(|e, _, w, cx| {
+                                        e.act(Action::TogglePageSelection, w, cx)
+                                    }))
+                                    .child(icon(Icon::CheckCircle, 16., p.text_primary)),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -212,7 +238,15 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
                                         .child(count_badge),
                                 ),
                         ),
+                )
+                .when(
+                    state.sidebar_tab == SidebarTab::Thumbnails && !state.read_only,
+                    |el| el.child(super::files::page_actions(state, p, cx)),
                 ),
+        )
+        .when(
+            state.sidebar_tab == SidebarTab::Thumbnails && state.page_selection.is_some(),
+            |s| s.child(selection_bar(state, p, cx)),
         )
         .child(
             div()
@@ -244,7 +278,8 @@ fn render_thumbnails_tab(
 
     div()
         .size_full()
-        .px(px(10.0))
+        .pl(px(14.0))
+        .pr(px(10.0))
         .pb(px(10.0))
         .when(total_pages == 0, |el| {
             el.child(render_empty_card(
@@ -255,7 +290,10 @@ fn render_thumbnails_tab(
             ))
         })
         .when(total_pages > 0, |el| {
-            let row_count = total_pages.div_ceil(2);
+            let editable = !state.read_only;
+            let selection = state.page_selection.clone();
+            let bookmarks = state.bookmarks.clone();
+            let row_count = (total_pages + usize::from(editable)).div_ceil(2);
             el.child(
                 uniform_list(
                     "sidebar-pages-list",
@@ -268,29 +306,46 @@ fn render_thumbnails_tab(
 
                                 let mut row = div()
                                     .h(px(THUMB_ROW_H))
-                                    .pb(px(10.0))
+                                    .pb(px(16.0))
                                     .w_full()
                                     .flex()
                                     .flex_row()
-                                    .gap(px(10.0))
-                                    .child(render_page_card(
-                                        left_ix,
-                                        left_ix == current_page,
-                                        thumb_map.get(&left_ix).cloned(),
-                                        num_font,
-                                        p,
-                                        cx,
-                                    ));
+                                    .gap(px(14.0))
+                                    .child(if left_ix == total_pages {
+                                        add_page(current_page, p, cx).into_any_element()
+                                    } else {
+                                        render_page_card(
+                                            left_ix,
+                                            bookmarks.contains(&left_ix),
+                                            selection
+                                                .as_ref()
+                                                .map_or(left_ix == current_page, |set| {
+                                                    set.contains(&left_ix)
+                                                }),
+                                            thumb_map.get(&left_ix).cloned(),
+                                            num_font,
+                                            p,
+                                            cx,
+                                        )
+                                        .into_any_element()
+                                    });
 
                                 if right_ix < total_pages {
                                     row = row.child(render_page_card(
                                         right_ix,
-                                        right_ix == current_page,
+                                        bookmarks.contains(&right_ix),
+                                        selection
+                                            .as_ref()
+                                            .map_or(right_ix == current_page, |set| {
+                                                set.contains(&right_ix)
+                                            }),
                                         thumb_map.get(&right_ix).cloned(),
                                         num_font,
                                         p,
                                         cx,
                                     ));
+                                } else if right_ix == total_pages && editable {
+                                    row = row.child(add_page(current_page, p, cx));
                                 } else {
                                     row = row.child(div().flex_1().h_full());
                                 }
@@ -306,8 +361,35 @@ fn render_thumbnails_tab(
         })
 }
 
+fn add_page(page: usize, p: Palette, cx: &mut Context<Editor>) -> impl IntoElement {
+    div()
+        .id("append-page")
+        .w(px(130.))
+        .flex_shrink_0()
+        .h_full()
+        .border_2()
+        .border_dashed()
+        .border_color(p.ink)
+        .rounded(px(11.))
+        .bg(p.surface_recessed)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(9.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .hover(move |s| s.bg(p.surface_hover))
+        .on_click(
+            cx.listener(move |e, _, w, cx| e.act(Action::File(FileCommand::Append, page), w, cx)),
+        )
+        .child(icon(Icon::Plus, 18., p.text_primary))
+        .child("Add page")
+}
 fn render_page_card(
     page_ix: usize,
+    marked: bool,
     active: bool,
     thumb: Option<Arc<RenderImage>>,
     num_font: &'static str,
@@ -329,7 +411,10 @@ fn render_page_card(
 
     div()
         .id(("sidebar-page-card", page_ix))
-        .flex_1()
+        .relative()
+        .w(px(130.))
+        .min_w(px(0.))
+        .flex_shrink_0()
         .h_full()
         .p(px(6.0))
         .rounded(px(11.0))
@@ -343,7 +428,18 @@ fn render_page_card(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(cx.listener(move |editor, _ev, window, cx| {
-            editor.act(Action::Page(page_ix), window, cx);
+            let mods = window.modifiers();
+            let action = if !editor.state.read_only
+                && (editor.state.page_selection.is_some()
+                    || mods.control
+                    || mods.platform
+                    || mods.shift)
+            {
+                Action::SelectPage(page_ix, mods.shift)
+            } else {
+                Action::Page(page_ix)
+            };
+            editor.act(action, window, cx);
         }))
         .child(
             div()
@@ -406,7 +502,45 @@ fn render_page_card(
                         })
                         .text_color(label_fg)
                         .child((page_ix + 1).to_string()),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id(("page-more", page_ix))
+                        .px(px(4.))
+                        .text_size(px(12.))
+                        .line_height(px(12.))
+                        .on_click(cx.listener(move |e, _, w, cx| {
+                            cx.stop_propagation();
+                            e.act(Action::File(FileCommand::More, page_ix), w, cx)
+                        }))
+                        .child("···"),
                 ),
+        )
+        .child(
+            div()
+                .id(("bookmark", page_ix))
+                .absolute()
+                .top(px(13.))
+                .right(px(13.))
+                .size(px(23.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.ink)
+                .bg(if marked { p.tile_2 } else { p.surface_elevated })
+                .shadow(p.shadow_ctrl_sm())
+                .on_click(cx.listener(move |e, _, w, cx| {
+                    cx.stop_propagation();
+                    e.act(Action::Bookmark(page_ix), w, cx)
+                }))
+                .child(icon(
+                    Icon::Bookmark,
+                    14.,
+                    if marked { p.tile_ink } else { p.text_primary },
+                )),
         )
 }
 
@@ -421,7 +555,22 @@ fn render_outline_tab(state: &State, p: Palette, cx: &mut Context<Editor>) -> im
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .when(rows.is_empty(), |el| {
+        .children(state.bookmarks.iter().copied().map(|page| {
+            div()
+                .id(("jump-bookmark", page))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(p.tile_2)
+                .text_color(p.tile_ink)
+                .cursor_pointer()
+                .child(icon(Icon::Bookmark, 14., p.tile_ink))
+                .child(format!("Page {}", page + 1))
+                .on_click(cx.listener(move |e, _, w, cx| e.act(Action::Page(page), w, cx)))
+        }))
+        .when(rows.is_empty() && state.bookmarks.is_empty(), |el| {
             el.child(render_empty_card(
                 Icon::Bookmark,
                 "No Outline",
@@ -590,8 +739,12 @@ fn render_annotations_tab(
                 })
                 .children(filtered.into_iter().map(|item| {
                     let target_page = item.page;
+                    let item_index = item.index;
+                    let item_locked = item.locked;
+                    let item_rev = item.history_revision;
+                    let can_toggle_lock = !state.read_only;
                     div()
-                        .id(("sidebar-annot-item", item.index))
+                        .id(("sidebar-annot-item", item_index))
                         .w_full()
                         .p(px(9.0))
                         .rounded(px(10.0))
@@ -605,7 +758,15 @@ fn render_annotations_tab(
                         .cursor_pointer()
                         .hover(move |s| s.bg(p.surface_hover).shadow(p.shadow_ctrl()))
                         .on_click(cx.listener(move |editor, _ev, window, cx| {
-                            editor.act(Action::Page(target_page), window, cx);
+                            editor.act(
+                                Action::SelectSidebarAnnotation {
+                                    index: item_index,
+                                    page: target_page,
+                                    revision: item_rev,
+                                },
+                                window,
+                                cx,
+                            );
                         }))
                         .child(
                             div()
@@ -642,17 +803,110 @@ fn render_annotations_tab(
                                 )
                                 .child(
                                     div()
-                                        .px(px(6.0))
-                                        .py(px(1.0))
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(p.ink)
-                                        .bg(p.tile_1)
-                                        .font_family(num_font)
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(p.tile_ink)
-                                        .child(format!("P.{}", item.page + 1)),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .gap(px(4.0))
+                                        .when(can_toggle_lock, |el| {
+                                            let lock_bg = if item_locked {
+                                                p.primary
+                                            } else {
+                                                p.surface_recessed
+                                            };
+                                            let lock_fg = if item_locked {
+                                                p.primary_fg
+                                            } else {
+                                                p.text_secondary
+                                            };
+                                            el.child(
+                                                div()
+                                                    .id(("sidebar-annot-lock", item_index))
+                                                    .h(px(22.0))
+                                                    .px(px(6.0))
+                                                    .rounded(px(6.0))
+                                                    .border_1()
+                                                    .border_color(p.ink)
+                                                    .bg(lock_bg)
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(3.0))
+                                                    .cursor_pointer()
+                                                    .hover(move |s| {
+                                                        s.bg(if item_locked {
+                                                            p.tile_1
+                                                        } else {
+                                                            p.tile_2
+                                                        })
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |editor, _ev, window, cx| {
+                                                            cx.stop_propagation();
+                                                            editor.act(
+                                                                Action::ToggleAnnotationLockAt {
+                                                                    index: item_index,
+                                                                    revision: item_rev,
+                                                                },
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(icon(
+                                                        if item_locked {
+                                                            Icon::Lock
+                                                        } else {
+                                                            Icon::Unlock
+                                                        },
+                                                        11.0,
+                                                        lock_fg,
+                                                    ))
+                                                    .when(item_locked, |b| {
+                                                        b.child(
+                                                            div()
+                                                                .font_family(FONT_MONO)
+                                                                .text_size(px(9.5))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(lock_fg)
+                                                                .child("Unlock"),
+                                                        )
+                                                    }),
+                                            )
+                                        })
+                                        .when(!can_toggle_lock && item_locked, |el| {
+                                            el.child(
+                                                div()
+                                                    .h(px(20.0))
+                                                    .px(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .border_1()
+                                                    .border_color(p.ink)
+                                                    .bg(p.surface_recessed)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(icon(Icon::Lock, 11.0, p.text_secondary)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(6.0))
+                                                .border_1()
+                                                .border_color(p.ink)
+                                                .bg(p.tile_1)
+                                                .font_family(num_font)
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.tile_ink)
+                                                .child(format!("P.{}", item.page + 1)),
+                                        ),
                                 ),
                         )
                         .when_some(item.preview.clone(), |el, preview| {
@@ -1116,4 +1370,70 @@ fn render_empty_card(which: Icon, title: &'static str, detail: &'static str, p: 
                 .text_center()
                 .child(detail),
         )
+}
+
+fn selection_bar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
+    let n = state.page_selection.as_ref().map_or(0, |s| s.len());
+    let page = state.page;
+    let mut bar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(12.))
+        .pb(px(10.))
+        .text_size(px(11.))
+        .child(format!("{n} selected"));
+    for (id, label, glyph, action, enabled) in [
+        ("all", "All", None, Action::AllPages, true),
+        (
+            "duplicate",
+            "",
+            Some(Icon::Copy),
+            Action::File(FileCommand::Duplicate, page),
+            n > 0,
+        ),
+        (
+            "rotate",
+            "",
+            Some(Icon::Rotate),
+            Action::File(FileCommand::Rotate, page),
+            n > 0,
+        ),
+        (
+            "remove",
+            "",
+            Some(Icon::Trash2),
+            Action::File(FileCommand::Delete, page),
+            n > 0 && n < state.pages,
+        ),
+        ("done", "Done", None, Action::TogglePageSelection, true),
+    ] {
+        bar = bar.child(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(26.))
+                .px(px(6.))
+                .rounded(px(7.))
+                .bg(if id == "done" {
+                    p.tile_5
+                } else if id == "remove" {
+                    p.tile_4
+                } else {
+                    p.surface_elevated
+                })
+                .border_2()
+                .border_color(p.ink)
+                .when(!enabled, |s| s.opacity(0.4))
+                .when(enabled, |s| {
+                    s.cursor_pointer()
+                        .on_click(cx.listener(move |e, _, w, cx| e.act(action.clone(), w, cx)))
+                })
+                .when_some(glyph, |s, g| s.child(icon(g, 13., p.text_primary)))
+                .when(!label.is_empty(), |s| s.child(label)),
+        );
+    }
+    bar
 }

@@ -189,6 +189,35 @@ impl PageText {
         self.hit_from_selected_chars(&selected_indices)
     }
 
+    /// Returns `true` when `(x, y)` in displayed page points lies on or within
+    /// `padding` page points of any non-whitespace character box on this page.
+    pub fn contains_point(&self, x: f32, y: f32, padding: f32) -> bool {
+        if self.lines.is_empty() || !x.is_finite() || !y.is_finite() || !padding.is_finite() {
+            return false;
+        }
+        let pad = padding.max(0.0);
+        for line in &self.lines {
+            let [lx0, ly0, lx1, ly1] = line.bbox;
+            if x < lx0 - pad || x > lx1 + pad || y < ly0 - pad || y > ly1 + pad {
+                continue;
+            }
+            for tc in &self.chars[line.char_start..line.char_end] {
+                if tc.ch.is_whitespace() {
+                    continue;
+                }
+                if let Some([cx0, cy0, cx1, cy1]) = tc.rect
+                    && x >= cx0 - pad
+                    && x <= cx1 + pad
+                    && y >= cy0 - pad
+                    && y <= cy1 + pad
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Build a search-folded string and a parallel map from each UTF-8 byte offset back to
     /// its originating index in `self.chars`.
     fn build_search_index(&self) -> (String, Vec<usize>) {
@@ -2951,5 +2980,25 @@ ET\n";
                 "copied text must preserve exact original Unicode for '{original}'"
             );
         }
+    }
+
+    #[test]
+    fn contains_point_hits_text_and_ignores_blank_margins() {
+        let pdf = build_single_page_helvetica_pdf(
+            [0.0, 0.0, 612.0, 792.0],
+            None,
+            0,
+            "BT /F1 12 Tf 100 700 Td (Hello World) Tj ET",
+        );
+        let page = pdf.page_text(0).expect("extract text");
+        let hit = page.search("Hello").pop().expect("Hello match");
+        let (x, y, w, h) = hit.rects[0];
+        // Direct hit inside glyph box and within 4pt padding.
+        assert!(page.contains_point(x + w * 0.5, y + h * 0.5, 4.0));
+        assert!(page.contains_point(x - 2.0, y + h * 0.5, 4.0));
+        // Blank margin far away from text returns false so marquee can start there.
+        assert!(!page.contains_point(10.0, 10.0, 4.0));
+        assert!(!page.contains_point(500.0, 500.0, 4.0));
+        assert!(!page.contains_point(f32::NAN, y, 4.0));
     }
 }

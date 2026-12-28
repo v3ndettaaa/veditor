@@ -26,7 +26,65 @@ pub fn build_palette_commands(state: &State) -> Vec<CommandEntry> {
         state.shortcuts.slot_keycap(pos)
     };
 
+    if has_doc && !state.show_shelf {
+        use super::FileCommand::*;
+        for (cmd, shortcut) in [
+            (Save, Some("Ctrl+S")),
+            (SaveAs, Some("Ctrl+Shift+S")),
+            (Print, Some("Ctrl+P")),
+            (Merge, None),
+            (Extract, None),
+            (Crop, None),
+            (Append, None),
+            (Rotate, None),
+            (Duplicate, None),
+        ] {
+            if !editable && !matches!(cmd, Print | SaveAs | Extract) {
+                continue;
+            }
+            cmds.push(CommandEntry {
+                id: format!("file-{cmd:?}"),
+                title: cmd.title().into(),
+                category: "File",
+                shortcut: shortcut.map(String::from),
+                action: Action::File(cmd, state.page),
+            });
+        }
+    }
+
     // Tools (only editable tools when a writable document is active)
+    if has_doc && !state.show_shelf {
+        cmds.push(CommandEntry {
+            id: "edit-copy".into(),
+            title: "Copy Selection (PDF Text or Annotations)".into(),
+            category: "Edit",
+            shortcut: Some("Ctrl+C".into()),
+            action: Action::CopySelection,
+        });
+        if editable {
+            cmds.push(CommandEntry {
+                id: "edit-cut".into(),
+                title: "Cut Selected Annotations".into(),
+                category: "Edit",
+                shortcut: Some("Ctrl+X".into()),
+                action: Action::CutSelection,
+            });
+            cmds.push(CommandEntry {
+                id: "edit-paste".into(),
+                title: "Paste Annotations or Plain Text".into(),
+                category: "Edit",
+                shortcut: Some("Ctrl+V".into()),
+                action: Action::PasteClipboard,
+            });
+            cmds.push(CommandEntry {
+                id: "edit-duplicate".into(),
+                title: "Duplicate Selected Annotations".into(),
+                category: "Edit",
+                shortcut: Some("Ctrl+D".into()),
+                action: Action::DuplicateSelection,
+            });
+        }
+    }
     if has_doc {
         cmds.push(CommandEntry {
             id: "tool-hand".into(),
@@ -37,13 +95,27 @@ pub fn build_palette_commands(state: &State) -> Vec<CommandEntry> {
         });
         cmds.push(CommandEntry {
             id: "tool-select".into(),
-            title: "Select PDF Text Tool".into(),
+            title: "Select Tool (annotations, lasso & PDF text)".into(),
             category: "Tools",
             shortcut: shortcut_for_id("select").or_else(|| Some("S".into())),
             action: Action::Tool(Tool::Select),
         });
+        cmds.push(CommandEntry {
+            id: "tool-text-select".into(),
+            title: "Text Select Tool (PDF text only, ignores annotations)".into(),
+            category: "Tools",
+            shortcut: shortcut_for_id("text-select"),
+            action: Action::TextSelect,
+        });
     }
     if editable {
+        cmds.push(CommandEntry {
+            id: "tool-lasso".into(),
+            title: "Lasso Select Tool (freehand selection loop)".into(),
+            category: "Tools",
+            shortcut: shortcut_for_id("lasso").or_else(|| Some("Q".into())),
+            action: Action::Tool(Tool::Lasso),
+        });
         cmds.push(CommandEntry {
             id: "tool-pen".into(),
             title: "Freehand Pen Tool".into(),
@@ -474,26 +546,50 @@ pub fn build_palette_commands(state: &State) -> Vec<CommandEntry> {
     cmds
 }
 
-/// Filters palette commands case-insensitively across title, category, and shortcut.
+/// Filters and ranks palette commands case-insensitively across title, category, id, and shortcut.
+///
+/// Exact title matches and title prefix matches rank ahead of substring and incidental multi-token
+/// matches, preserving stable original order within each quality tier.
 pub fn filter_palette_commands(all: &[CommandEntry], query: &str) -> Vec<CommandEntry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return all.to_vec();
     }
     let tokens: Vec<&str> = q.split_whitespace().collect();
-    all.iter()
-        .filter(|cmd| {
+    let normalized = tokens.join(" ");
+
+    let mut ranked: Vec<(u8, usize, &CommandEntry)> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, cmd)| {
+            let title = cmd.title.to_lowercase();
             let hay = format!(
                 "{} {} {} {}",
                 cmd.id.to_lowercase(),
-                cmd.title.to_lowercase(),
+                title,
                 cmd.category.to_lowercase(),
                 cmd.shortcut.as_deref().unwrap_or("").to_lowercase()
             );
-            tokens.iter().all(|tok| hay.contains(tok))
+            if !tokens.iter().all(|tok| hay.contains(tok)) {
+                return None;
+            }
+            let tier = if title == normalized {
+                0
+            } else if title.starts_with(&normalized) {
+                1
+            } else if title.contains(&normalized) {
+                2
+            } else if tokens.iter().all(|tok| title.contains(tok)) {
+                3
+            } else {
+                4
+            };
+            Some((tier, idx, cmd))
         })
-        .cloned()
-        .collect()
+        .collect();
+
+    ranked.sort_by_key(|&(tier, idx, _)| (tier, idx));
+    ranked.into_iter().map(|(_, _, cmd)| cmd.clone()).collect()
 }
 
 /// Pure toolbar magnetic edge-snap geometry ported from `src/ui/toolbar-dock.ts`.
@@ -621,9 +717,129 @@ mod tests {
             },
         ];
         assert_eq!(filter_palette_commands(&sample, "").len(), 2);
+        assert_eq!(filter_palette_commands(&sample, "   ").len(), 2);
         let hits = filter_palette_commands(&sample, "app matcha");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "a");
         assert!(filter_palette_commands(&sample, "nonexistent").is_empty());
+    }
+
+    #[test]
+    fn palette_filter_ranks_text_select_and_lasso_ahead_of_incidental_matches() {
+        let sample = vec![
+            CommandEntry {
+                id: "edit-copy".into(),
+                title: "Copy Selection (PDF Text or Annotations)".into(),
+                category: "Edit",
+                shortcut: Some("Ctrl+C".into()),
+                action: Action::CopySelection,
+            },
+            CommandEntry {
+                id: "tool-select".into(),
+                title: "Select Tool (annotations, lasso & PDF text)".into(),
+                category: "Tools",
+                shortcut: Some("S".into()),
+                action: Action::Tool(Tool::Select),
+            },
+            CommandEntry {
+                id: "tool-text-select".into(),
+                title: "Text Select Tool (PDF text only, ignores annotations)".into(),
+                category: "Tools",
+                shortcut: None,
+                action: Action::TextSelect,
+            },
+            CommandEntry {
+                id: "tool-lasso".into(),
+                title: "Lasso Select Tool (freehand selection loop)".into(),
+                category: "Tools",
+                shortcut: Some("Q".into()),
+                action: Action::Tool(Tool::Lasso),
+            },
+        ];
+
+        let text_select = filter_palette_commands(&sample, "Text Select");
+        assert_eq!(text_select[0].id, "tool-text-select");
+        assert_eq!(text_select[0].action, Action::TextSelect);
+        assert_eq!(text_select[1].id, "edit-copy");
+
+        let lasso = filter_palette_commands(&sample, "Lasso");
+        assert_eq!(lasso[0].id, "tool-lasso");
+        assert_eq!(lasso[0].action, Action::Tool(Tool::Lasso));
+        assert_eq!(lasso[1].id, "tool-select");
+
+        // Regular "Select" still puts Select Tool first.
+        let select = filter_palette_commands(&sample, "Select");
+        assert_eq!(select[0].id, "tool-select");
+        assert_eq!(select[0].action, Action::Tool(Tool::Select));
+    }
+
+    #[test]
+    fn palette_filter_ranks_exact_then_prefix_then_substring_and_preserves_stable_order() {
+        let sample = vec![
+            CommandEntry {
+                id: "fallback-cat".into(),
+                title: "Other Action".into(),
+                category: "Zoom",
+                shortcut: None,
+                action: Action::Fit,
+            },
+            CommandEntry {
+                id: "multi-token".into(),
+                title: "In Document Zoom".into(),
+                category: "View",
+                shortcut: None,
+                action: Action::FitPage,
+            },
+            CommandEntry {
+                id: "substr-1".into(),
+                title: "View: Zoom In Faster".into(),
+                category: "View",
+                shortcut: None,
+                action: Action::FitHeight,
+            },
+            CommandEntry {
+                id: "prefix-1".into(),
+                title: "Zoom In (Primary)".into(),
+                category: "View",
+                shortcut: None,
+                action: Action::ZoomIn,
+            },
+            CommandEntry {
+                id: "prefix-2".into(),
+                title: "Zoom In (Secondary)".into(),
+                category: "View",
+                shortcut: None,
+                action: Action::ZoomOut,
+            },
+            CommandEntry {
+                id: "exact".into(),
+                title: "Zoom In".into(),
+                category: "View",
+                shortcut: Some("Ctrl++".into()),
+                action: Action::ZoomIn,
+            },
+        ];
+
+        let hits = filter_palette_commands(&sample, "Zoom In");
+        let ids: Vec<&str> = hits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["exact", "prefix-1", "prefix-2", "substr-1", "multi-token"]
+        );
+
+        // Fallback category/shortcut matching still works and preserves order within tier.
+        let zoom_hits = filter_palette_commands(&sample, "zoom");
+        let zoom_ids: Vec<&str> = zoom_hits.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            zoom_ids,
+            vec![
+                "prefix-1",
+                "prefix-2",
+                "exact",
+                "multi-token",
+                "substr-1",
+                "fallback-cat"
+            ]
+        );
     }
 }

@@ -1,8 +1,9 @@
 use std::f32::consts::PI;
 
 use crate::app::{
-    Action, CustomToolbarSlot, Editor, GroupMoveAction, ProfileFormMode, ShortcutAction, State,
-    Tool, ToolbarDock, clamp_toolbar_float_pos, id_to_supported_tool, tool_to_id,
+    Action, ColorPickerAnchor, ColorPickerTarget, CustomToolbarSlot, Editor, GroupMoveAction,
+    ProfileFormMode, State, Tool, ToolbarDock, ToolbarGroupMenu, clamp_toolbar_float_pos,
+    id_to_supported_tool, is_item_read_only_allowed, is_selection_id,
 };
 use crate::ink::{
     EraserCursor, EraserMode, HighlighterBlendMode, HighlighterCursor, HighlighterTip, InkSettings,
@@ -17,10 +18,10 @@ use gpui::{
     StrokeOptions, anchored, canvas, deferred, div, fill, point, px, rgb, rgba, size,
 };
 
-use super::icons::{Icon, icon, icon_sized, render_tool_icon};
+use super::color_picker::{render_color_hex_trigger, render_palette_swatch_strip};
+use super::icons::{Icon, icon, icon_sized, render_tool_icon, render_toolbar_item_icon};
 use super::theme::{
-    EDGE_BAR_VERTICAL_W, FONT_MONO, POPOVER_W, Palette, SIDEBAR_W, dot_grid_layer, format_hex,
-    format_width,
+    EDGE_BAR_VERTICAL_W, FONT_MONO, POPOVER_W, Palette, SIDEBAR_W, dot_grid_layer, format_width,
 };
 use super::widgets::{neo_slider, neo_switch_animated, with_nb_entrance};
 
@@ -93,6 +94,7 @@ struct HorizontalToolbarGeom {
     bar_left: f32,
     bar_width: f32,
     profiles_center_x: f32,
+    select_center_x: f32,
     fav_max_w: f32,
     group_centers_x: Vec<f32>,
     active_center_x: Option<f32>,
@@ -114,9 +116,24 @@ fn horizontal_toolbar_geom(state: &State, groups: &[Vec<String>]) -> HorizontalT
     } else {
         btn
     };
+    let select_stack_extra = if state.toolbar_profiles.active().selection_group().len() > 1 {
+        STACK_CHEVRON_W + 2.0
+    } else {
+        0.0
+    };
     let divider_w = 6.0_f32;
-    // Fixed left chrome: drag(18) + gap + profiles + gap + hand + gap + select + gap + div + gap
-    let left_fixed = 18.0 + gap + profiles_w + gap + btn + gap + btn + gap + divider_w + gap;
+    // Fixed left chrome: drag(18) + gap + profiles + gap + hand + gap + select(+stack) + gap + div + gap
+    let left_fixed = 18.0
+        + gap
+        + profiles_w
+        + gap
+        + btn
+        + gap
+        + btn
+        + select_stack_extra
+        + gap
+        + divider_w
+        + gap;
     // Fixed right chrome: gap + div + gap + add(+)
     let right_fixed = gap + divider_w + gap + btn;
 
@@ -136,7 +153,7 @@ fn horizontal_toolbar_geom(state: &State, groups: &[Vec<String>]) -> HorizontalT
         fav_natural_w += item_w;
     }
 
-    let max_bar_w = (viewport_w - 28.0).max(220.0);
+    let max_bar_w = (viewport_w - 34.0).max(220.0);
     let fav_max_w = (max_bar_w - pad_x * 2.0 - left_fixed - right_fixed).max(btn + 4.0);
     let fav_used_w = fav_natural_w.min(fav_max_w);
     let content_w = left_fixed + fav_used_w + right_fixed;
@@ -165,6 +182,15 @@ fn horizontal_toolbar_geom(state: &State, groups: &[Vec<String>]) -> HorizontalT
     };
 
     let profiles_center_x = bar_left + pad_x + 18.0 + gap + profiles_w * 0.5;
+    let select_center_x = bar_left
+        + pad_x
+        + 18.0
+        + gap
+        + profiles_w
+        + gap
+        + btn
+        + gap
+        + (btn + select_stack_extra) * 0.5;
     let fav_area_left = bar_left + pad_x + left_fixed;
     let scroll_x = f32::from(state.toolbar_scroll.offset().x);
 
@@ -183,6 +209,7 @@ fn horizontal_toolbar_geom(state: &State, groups: &[Vec<String>]) -> HorizontalT
         bar_left,
         bar_width,
         profiles_center_x,
+        select_center_x,
         fav_max_w,
         group_centers_x,
         active_center_x,
@@ -190,29 +217,19 @@ fn horizontal_toolbar_geom(state: &State, groups: &[Vec<String>]) -> HorizontalT
 }
 
 fn group_contains_active(group: &[String], state: &State) -> bool {
-    if state.read_only {
+    let active_id = state.active_toolbar_item_id();
+    if state.read_only && !is_item_read_only_allowed(active_id) {
         return false;
     }
-    if let Some(slot_id) = state.active_slot_id.as_deref() {
-        return group.iter().any(|id| id == slot_id);
-    }
-    let tid = tool_to_id(state.tool);
-    group.iter().any(|id| id == tid)
+    group.iter().any(|id| id == active_id)
 }
 
 fn group_face_id<'a>(group: &'a [String], state: &State) -> &'a str {
-    if !state.read_only {
-        if let Some(slot_id) = state.active_slot_id.as_deref()
-            && let Some(found) = group.iter().find(|id| id.as_str() == slot_id)
-        {
-            return found.as_str();
-        }
-        if state.active_slot_id.is_none() {
-            let tid = tool_to_id(state.tool);
-            if let Some(found) = group.iter().find(|id| id.as_str() == tid) {
-                return found.as_str();
-            }
-        }
+    let active_id = state.active_toolbar_item_id();
+    if (!state.read_only || is_item_read_only_allowed(active_id))
+        && let Some(found) = group.iter().find(|id| id.as_str() == active_id)
+    {
+        return found.as_str();
     }
     group[0].as_str()
 }
@@ -231,11 +248,11 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
     let read_only = state.read_only;
 
     let profile = state.toolbar_profiles.active();
+    let selection_group = profile.selection_group();
     let fav_groups = profile.visible_supported_favorite_groups();
     let h_geom = horizontal_toolbar_geom(state, &fav_groups);
 
     let is_hand = state.active_slot_id.is_none() && matches!(state.tool, Tool::Hand);
-    let is_select = state.active_slot_id.is_none() && matches!(state.tool, Tool::Select);
     let non_default_profile = state.toolbar_profiles.active_name() != "Default"
         || state.toolbar_profiles.profile_count() > 1;
 
@@ -353,13 +370,14 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
         .children(fav_groups.iter().enumerate().map(|(fav_idx, group)| {
             let face_id = group_face_id(group, state).to_owned();
             let is_stack = group.len() > 1;
-            let stack_open = state.open_group_menu == Some(fav_idx);
+            let stack_open = state.open_group_menu == Some(ToolbarGroupMenu::Favorite(fav_idx));
+            let face_enabled = !read_only || is_item_read_only_allowed(&face_id);
 
             let face_btn = favorite_item_button(
                 fav_idx,
                 &face_id,
                 profile.slot(&face_id),
-                !read_only,
+                face_enabled,
                 state,
                 p,
                 cx,
@@ -404,7 +422,11 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
                             .cursor_pointer()
                             .hover(move |s| s.bg(if stack_open { p.secondary } else { p.tile_2 }))
                             .on_click(cx.listener(move |editor, _ev, window, cx| {
-                                editor.act(Action::ToggleGroupMenu(fav_idx), window, cx);
+                                editor.act(
+                                    Action::ToggleGroupMenu(ToolbarGroupMenu::Favorite(fav_idx)),
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(icon(
                                 if stack_open {
@@ -492,10 +514,9 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
             p,
             cx,
         ))
-        .child(pinned_tool_button(
-            "tool-select",
-            Tool::Select,
-            is_select,
+        .child(selection_group_control(
+            &selection_group,
+            vertical,
             state,
             p,
             cx,
@@ -640,39 +661,195 @@ fn pinned_tool_button(
         p,
     );
 
-    div()
-        .id(id)
-        .size(px(m.tool_btn))
-        .flex_shrink_0()
-        .rounded(px(9.0))
-        .border_2()
-        .border_color(if active {
-            p.ink
-        } else {
-            gpui::transparent_black()
-        })
-        .bg(if active {
-            p.primary
-        } else {
-            gpui::transparent_black()
-        })
-        .when(active, |el| el.shadow(p.shadow_ctrl_sm()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(!active, |el| {
-            el.hover(move |s| {
-                s.bg(p.surface_elevated)
-                    .border_color(p.ink)
-                    .shadow(p.shadow_ctrl_sm())
+    super::widgets::lift(
+        div()
+            .id(id)
+            .size(px(m.tool_btn))
+            .flex_shrink_0()
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(if active {
+                p.ink
+            } else {
+                gpui::transparent_black()
             })
-        })
-        .active(move |s| s.shadow(p.shadow_ctrl_press()))
-        .on_click(cx.listener(move |editor, _ev, window, cx| {
-            editor.act(Action::SelectToolbarToolFromBar(tool), window, cx);
-        }))
-        .child(icon_el)
+            .bg(if active {
+                p.primary
+            } else {
+                gpui::transparent_black()
+            })
+            .when(active, |el| el.shadow(p.shadow_ctrl_sm()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(!active, |el| {
+                el.hover(move |s| {
+                    s.bg(p.surface_elevated)
+                        .border_color(p.ink)
+                        .shadow(p.shadow_ctrl_sm())
+                })
+            })
+            .active(move |s| s.shadow(p.shadow_ctrl_press()))
+            .on_click(cx.listener(move |editor, _ev, window, cx| {
+                editor.act(Action::SelectToolbarToolFromBar(tool), window, cx);
+            }))
+            .child(icon_el),
+        gpui::SharedString::from(format!("lift-{id}")),
+        p,
+    )
+}
+
+fn selection_group_control(
+    selection_group: &[String],
+    vertical: bool,
+    state: &State,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> AnyElement {
+    let m = state.ui.metrics();
+    let face_id = group_face_id(selection_group, state).to_owned();
+    let active = group_contains_active(selection_group, state);
+    let base_fg = if active { p.primary_fg } else { p.text_primary };
+    let face_tool = id_to_supported_tool(&face_id).unwrap_or(Tool::Select);
+    let icon_el = render_toolbar_item_icon(
+        &face_id,
+        face_tool,
+        state.ui.tool_icon_style,
+        m.tool_icon,
+        base_fg,
+        None,
+        p,
+    );
+    let click_face_id = face_id.clone();
+
+    let face_btn = super::widgets::lift(
+        div()
+            .id("tool-select")
+            .size(px(m.tool_btn))
+            .flex_shrink_0()
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(if active {
+                p.ink
+            } else {
+                gpui::transparent_black()
+            })
+            .bg(if active {
+                p.primary
+            } else {
+                gpui::transparent_black()
+            })
+            .when(active, |el| el.shadow(p.shadow_ctrl_sm()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(!active, |el| {
+                el.hover(move |s| {
+                    s.bg(p.surface_elevated)
+                        .border_color(p.ink)
+                        .shadow(p.shadow_ctrl_sm())
+                })
+            })
+            .active(move |s| s.shadow(p.shadow_ctrl_press()))
+            .drag_over::<DraggedToolbarItem>(move |style, dragged, _window, _cx| {
+                if is_selection_id(&dragged.id) && dragged.id != "select" {
+                    style.border_color(p.ink).bg(p.tile_1.opacity(0.6))
+                } else {
+                    style
+                }
+            })
+            .on_drop(
+                cx.listener(|editor, dragged: &DraggedToolbarItem, window, cx| {
+                    if is_selection_id(&dragged.id) && dragged.id != "select" {
+                        editor.act(
+                            Action::MoveToolbarGroupItem {
+                                id: dragged.id.clone(),
+                                target: "select".to_owned(),
+                                action: GroupMoveAction::Join,
+                                single: true,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |editor, _ev, window, cx| {
+                if click_face_id == "text-select" {
+                    editor.act(Action::TextSelect, window, cx);
+                } else {
+                    editor.act(Action::SelectToolbarToolFromBar(face_tool), window, cx);
+                }
+            }))
+            .child(icon_el),
+        gpui::SharedString::from("lift-tool-select"),
+        p,
+    );
+
+    if selection_group.len() <= 1 {
+        return face_btn.into_any_element();
+    }
+
+    let stack_open = state.open_group_menu == Some(ToolbarGroupMenu::Selection);
+    div()
+        .id("toolbar-select-stack-wrap")
+        .flex_shrink_0()
+        .flex()
+        .when(vertical, |el| el.flex_col().items_center().gap(px(2.0)))
+        .when(!vertical, |el| el.flex_row().items_center().gap(px(2.0)))
+        .child(face_btn)
+        .child(
+            div()
+                .id("toolbar-select-stack-btn")
+                .w(px(if vertical {
+                    m.tool_btn
+                } else {
+                    STACK_CHEVRON_W
+                }))
+                .h(px(if vertical {
+                    STACK_CHEVRON_W
+                } else {
+                    m.tool_btn
+                }))
+                .flex_shrink_0()
+                .rounded(px(7.0))
+                .border_2()
+                .border_color(p.ink)
+                .bg(if stack_open {
+                    p.secondary
+                } else {
+                    p.surface_elevated
+                })
+                .shadow(p.shadow_ctrl_press())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(if stack_open { p.secondary } else { p.tile_2 }))
+                .on_click(cx.listener(|editor, _ev, window, cx| {
+                    editor.act(
+                        Action::ToggleGroupMenu(ToolbarGroupMenu::Selection),
+                        window,
+                        cx,
+                    );
+                }))
+                .child(icon(
+                    if stack_open {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    11.0,
+                    if stack_open {
+                        p.secondary_fg
+                    } else {
+                        p.text_primary
+                    },
+                )),
+        )
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -686,23 +863,23 @@ fn favorite_item_button(
     cx: &mut Context<Editor>,
 ) -> AnyElement {
     let m = state.ui.metrics();
-    let tool = slot
-        .and_then(CustomToolbarSlot::supported_tool)
-        .or_else(|| id_to_supported_tool(item_id))
-        .unwrap_or(Tool::Pen);
+    let is_text_select = item_id == "text-select";
+    let tool = if is_text_select {
+        Tool::Select
+    } else {
+        slot.and_then(CustomToolbarSlot::supported_tool)
+            .or_else(|| id_to_supported_tool(item_id))
+            .unwrap_or(Tool::Pen)
+    };
     let is_custom = slot.is_some();
-    let active = enabled
-        && if is_custom {
-            state.active_slot_id.as_deref() == Some(item_id)
-        } else {
-            state.active_slot_id.is_none() && state.tool == tool
-        };
-    let has_popover = tool.is_ink_configurable();
+    let active = enabled && state.active_toolbar_item_id() == item_id;
+    let has_popover = !is_text_select && tool.has_tool_panel();
 
     let ink_color = if let Some(s) = slot {
         s.primary_color()
     } else {
         match tool {
+            t if t.is_shape() => Some(state.shape.color),
             Tool::Pen => Some(state.builtin_ink.pen_color),
             Tool::Highlighter => Some(state.builtin_ink.highlighter_color),
             _ => None,
@@ -710,7 +887,8 @@ fn favorite_item_button(
     };
 
     let base_fg = if active { p.primary_fg } else { p.text_primary };
-    let icon_el = render_tool_icon(
+    let icon_el = render_toolbar_item_icon(
+        item_id,
         tool,
         state.ui.tool_icon_style,
         m.tool_icon,
@@ -830,41 +1008,47 @@ fn favorite_item_button(
     if enabled {
         let click_id = item_id_owned.clone();
         let right_id = item_id_owned;
-        base.when(active, |el| el.shadow(p.shadow_ctrl_sm()))
-            .cursor_pointer()
-            .when(!active, |el| {
-                el.hover(move |s| {
-                    s.bg(p.surface_elevated)
-                        .border_color(p.ink)
-                        .shadow(p.shadow_ctrl_sm())
+        super::widgets::lift(
+            base.when(active, |el| el.shadow(p.shadow_ctrl_sm()))
+                .cursor_pointer()
+                .when(!active, |el| {
+                    el.hover(move |s| {
+                        s.bg(p.surface_elevated)
+                            .border_color(p.ink)
+                            .shadow(p.shadow_ctrl_sm())
+                    })
                 })
-            })
-            .active(move |s| s.shadow(p.shadow_ctrl_press()))
-            .on_click(cx.listener(move |editor, _ev, window, cx| {
-                if is_custom {
-                    editor.act(
-                        Action::SelectToolbarSlotFromBar(click_id.clone()),
-                        window,
-                        cx,
-                    );
-                } else {
-                    editor.act(Action::SelectToolbarToolFromBar(tool), window, cx);
-                }
-            }))
-            .when(has_popover, |el| {
-                el.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |editor, _ev, window, cx| {
-                        cx.stop_propagation();
-                        if is_custom {
-                            editor.act(Action::OpenSlotPanel(right_id.clone()), window, cx);
-                        } else {
-                            editor.act(Action::OpenToolPanel(tool), window, cx);
-                        }
-                    }),
-                )
-            })
-            .into_any_element()
+                .active(move |s| s.shadow(p.shadow_ctrl_press()))
+                .on_click(cx.listener(move |editor, _ev, window, cx| {
+                    if click_id == "text-select" {
+                        editor.act(Action::TextSelect, window, cx);
+                    } else if is_custom {
+                        editor.act(
+                            Action::SelectToolbarSlotFromBar(click_id.clone()),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        editor.act(Action::SelectToolbarToolFromBar(tool), window, cx);
+                    }
+                }))
+                .when(has_popover, |el| {
+                    el.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |editor, _ev, window, cx| {
+                            cx.stop_propagation();
+                            if is_custom {
+                                editor.act(Action::OpenSlotPanel(right_id.clone()), window, cx);
+                            } else {
+                                editor.act(Action::OpenToolPanel(tool), window, cx);
+                            }
+                        }),
+                    )
+                }),
+            ("fav-lift", fav_idx),
+            p,
+        )
+        .into_any_element()
     } else {
         base.opacity(0.42).cursor_not_allowed().into_any_element()
     }
@@ -1492,19 +1676,31 @@ fn profile_action_btn(
         )
 }
 
-/// Renders the Neo-Brutalist stacked tool group switcher popover (`TBR-03`).
+/// Renders the Neo-Brutalist stacked tool / selection group switcher popover (`TBR-03`).
 pub fn render_group_menu_popover(
     state: &State,
     p: Palette,
     cx: &mut Context<Editor>,
 ) -> Option<Div> {
-    let fav_idx = state.open_group_menu?;
+    let menu = state.open_group_menu?;
     let profile = state.toolbar_profiles.active();
+    let selection_group = profile.selection_group();
     let fav_groups = profile.visible_supported_favorite_groups();
-    let members = fav_groups.get(fav_idx)?;
-    if members.len() <= 1 {
-        return None;
-    }
+    let (heading, members, anchor_x_opt) = match menu {
+        ToolbarGroupMenu::Selection => {
+            if selection_group.len() <= 1 {
+                return None;
+            }
+            ("Selection", selection_group, None)
+        }
+        ToolbarGroupMenu::Favorite(fav_idx) => {
+            let members = fav_groups.get(fav_idx)?.clone();
+            if members.len() <= 1 {
+                return None;
+            }
+            ("Stacked Tools", members, Some(fav_idx))
+        }
+    };
 
     let m = state.ui.metrics();
     let sidebar_w = if state.sidebar { SIDEBAR_W } else { 0.0 };
@@ -1512,11 +1708,14 @@ pub fn render_group_menu_popover(
     let dock = state.ui.toolbar_dock;
     let edge_bar = state.ui.edge_bar_active();
     let geom = horizontal_toolbar_geom(state, &fav_groups);
-    let anchor_x = geom
-        .group_centers_x
-        .get(fav_idx)
-        .copied()
-        .unwrap_or(sidebar_w + (state.window_width - sidebar_w) * 0.5);
+    let anchor_x = match anchor_x_opt {
+        None => geom.select_center_x,
+        Some(fav_idx) => geom
+            .group_centers_x
+            .get(fav_idx)
+            .copied()
+            .unwrap_or(sidebar_w + (state.window_width - sidebar_w) * 0.5),
+    };
 
     let (x, y, show_top_notch, notch_x) = match dock {
         ToolbarDock::Top => {
@@ -1600,7 +1799,7 @@ pub fn render_group_menu_popover(
                         .text_size(px(11.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.text_primary)
-                        .child("Stacked Tools"),
+                        .child(heading),
                 )
                 .child(cyan_pill_badge(
                     members.len().to_string(),
@@ -1609,21 +1808,22 @@ pub fn render_group_menu_popover(
                 )),
         )
         .children(members.iter().enumerate().map(|(ix, member_id)| {
+            let is_text_select = member_id == "text-select";
             let slot = profile.slot(member_id);
-            let tool = slot
-                .and_then(CustomToolbarSlot::supported_tool)
-                .or_else(|| id_to_supported_tool(member_id))
-                .unwrap_or(Tool::Pen);
-            let is_active = !state.read_only
-                && if slot.is_some() {
-                    state.active_slot_id.as_deref() == Some(member_id.as_str())
-                } else {
-                    state.active_slot_id.is_none() && state.tool == tool
-                };
+            let tool = if is_text_select {
+                Tool::Select
+            } else {
+                slot.and_then(CustomToolbarSlot::supported_tool)
+                    .or_else(|| id_to_supported_tool(member_id))
+                    .unwrap_or(Tool::Pen)
+            };
+            let member_enabled = !state.read_only || is_item_read_only_allowed(member_id);
+            let is_active = member_enabled && state.active_toolbar_item_id() == member_id.as_str();
             let label = profile.item_label(member_id);
             let color = slot
                 .and_then(CustomToolbarSlot::primary_color)
                 .or(match tool {
+                    t if t.is_shape() => Some(state.shape.color),
                     Tool::Pen => Some(state.builtin_ink.pen_color),
                     Tool::Highlighter => Some(state.builtin_ink.highlighter_color),
                     _ => None,
@@ -1636,33 +1836,32 @@ pub fn render_group_menu_popover(
             let pick_id = member_id.clone();
             let detach_id = member_id.clone();
             let is_custom = slot.is_some();
+            let can_detach = member_id != "select";
+            let is_selection_menu = menu == ToolbarGroupMenu::Selection;
 
-            div()
+            let pick_row = div()
+                .id(("group-menu-member", ix))
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(32.0))
+                .px(px(8.0))
+                .rounded(px(9.0))
+                .border_2()
+                .border_color(p.ink)
+                .bg(if !member_enabled {
+                    p.surface_recessed
+                } else if is_active {
+                    p.primary
+                } else {
+                    p.surface_elevated
+                })
+                .shadow(p.shadow_ctrl_press())
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .id(("group-menu-member", ix))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(32.0))
-                        .px(px(8.0))
-                        .rounded(px(9.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(if is_active {
-                            p.primary
-                        } else {
-                            p.surface_elevated
-                        })
-                        .shadow(p.shadow_ctrl_press())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(7.0))
-                        .cursor_pointer()
+                .gap(px(7.0))
+                .when(member_enabled, |el| {
+                    el.cursor_pointer()
                         .hover(move |s| {
                             s.bg(if is_active {
                                 p.primary
@@ -1671,7 +1870,9 @@ pub fn render_group_menu_popover(
                             })
                         })
                         .on_click(cx.listener(move |editor, _ev, window, cx| {
-                            if is_custom {
+                            if pick_id == "text-select" {
+                                editor.act(Action::TextSelect, window, cx);
+                            } else if is_custom {
                                 editor.act(
                                     Action::ActivateToolbarSlot(pick_id.clone()),
                                     window,
@@ -1682,57 +1883,86 @@ pub fn render_group_menu_popover(
                             }
                             editor.act(Action::CloseGroupMenu, window, cx);
                         }))
-                        .child(render_tool_icon(
-                            tool,
-                            state.ui.tool_icon_style,
-                            15.0,
-                            fg,
-                            color,
-                            p,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .font_family(FONT_MONO)
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(fg)
-                                .child(label),
-                        )
-                        .when_some(color, |el, col| {
-                            el.child(
-                                div()
-                                    .size(px(8.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(p.ink)
-                                    .bg(rgb(col)),
-                            )
-                        }),
-                )
+                })
+                .when(!member_enabled, |el| el.opacity(0.45).cursor_not_allowed())
+                .child(render_toolbar_item_icon(
+                    member_id,
+                    tool,
+                    state.ui.tool_icon_style,
+                    15.0,
+                    fg,
+                    color,
+                    p,
+                ))
                 .child(
                     div()
-                        .id(("group-menu-detach", ix))
-                        .size(px(30.0))
-                        .flex_shrink_0()
-                        .rounded(px(8.0))
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(p.surface_elevated)
-                        .shadow(p.shadow_ctrl_press())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.tile_4))
-                        .on_click(cx.listener(move |editor, _ev, window, cx| {
-                            editor.act(Action::DetachToolbarMember(detach_id.clone()), window, cx);
-                        }))
-                        .child(icon(Icon::X, 12.0, p.text_primary)),
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(fg)
+                        .child(label),
                 )
+                .when_some(color, |el, col| {
+                    el.child(
+                        div()
+                            .size(px(8.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(p.ink)
+                            .bg(rgb(col)),
+                    )
+                });
+
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(pick_row)
+                .when(can_detach, |el| {
+                    el.child(
+                        div()
+                            .id(("group-menu-detach", ix))
+                            .size(px(30.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .border_2()
+                            .border_color(p.ink)
+                            .bg(p.surface_elevated)
+                            .shadow(p.shadow_ctrl_press())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(if is_selection_menu {
+                                    p.tile_5
+                                } else {
+                                    p.tile_4
+                                })
+                            })
+                            .on_click(cx.listener(move |editor, _ev, window, cx| {
+                                editor.act(
+                                    Action::DetachToolbarMember(detach_id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(icon(
+                                if is_selection_menu {
+                                    Icon::Plus
+                                } else {
+                                    Icon::X
+                                },
+                                12.0,
+                                p.text_primary,
+                            )),
+                    )
+                })
         }));
 
     let wrapped = if show_top_notch {
@@ -1930,16 +2160,6 @@ fn active_popover_title(state: &State, default_name: &str, fallback_key: &str) -
     {
         return slot.display_name(&profile.custom_slots);
     }
-    let flat = profile.visible_supported_flat_ids();
-    let tid = tool_to_id(state.tool);
-    if let Some(pos) = flat.iter().position(|id| id == tid)
-        && let Some(&action) = ShortcutAction::TOOL_SLOTS.get(pos)
-    {
-        let bound = state.shortcuts.get(action);
-        if !bound.is_empty() {
-            return format!("{default_name} ({})", state.shortcuts.formatted(action));
-        }
-    }
     format!("{default_name} ({fallback_key})")
 }
 
@@ -1965,15 +2185,112 @@ pub fn render_tool_popover(state: &State, p: Palette, cx: &mut Context<Editor>) 
     };
     let max_card_h = (state.window_height - bottom_clearance).clamp(200.0, 526.0);
 
-    let card = match state.tool {
-        Tool::Highlighter => render_highlighter_popover_card(state, max_card_h, p, cx),
-        Tool::Eraser => render_eraser_popover_card(state, max_card_h, p, cx),
-        _ => render_pen_popover_card(state, max_card_h, p, cx),
-    };
-
     let active_x = geom
         .active_center_x
         .unwrap_or(sidebar_w + (state.window_width - sidebar_w) * 0.5);
+
+    let popover_anchor = match dock {
+        ToolbarDock::Top => {
+            let bar_bottom = if edge_bar {
+                header_h + m.tool_btn + 14.0
+            } else {
+                header_h + 16.0 + m.tool_btn + 16.0
+            };
+            let card_left = (active_x - POPOVER_W * 0.5).clamp(
+                sidebar_w + 12.0,
+                (state.window_width - POPOVER_W - 12.0).max(sidebar_w + 12.0),
+            );
+            ColorPickerAnchor {
+                left: card_left,
+                top: bar_bottom + 12.0,
+                width: POPOVER_W,
+                height: max_card_h.min(340.0),
+            }
+        }
+        ToolbarDock::Bottom => {
+            let bar_h = if edge_bar {
+                m.tool_btn + 14.0
+            } else {
+                16.0 + m.tool_btn + 16.0
+            };
+            let card_left = (active_x - POPOVER_W * 0.5).clamp(
+                sidebar_w + 12.0,
+                (state.window_width - POPOVER_W - 12.0).max(sidebar_w + 12.0),
+            );
+            let card_h = max_card_h.min(340.0);
+            ColorPickerAnchor {
+                left: card_left,
+                top: (state.window_height - bar_h - 12.0 - card_h).max(header_h + 12.0),
+                width: POPOVER_W,
+                height: card_h,
+            }
+        }
+        ToolbarDock::Left => {
+            let offset_l = if edge_bar {
+                sidebar_w + EDGE_BAR_VERTICAL_W + 12.0
+            } else {
+                sidebar_w + 16.0 + m.tool_btn + 16.0 + 12.0
+            };
+            ColorPickerAnchor {
+                left: offset_l,
+                top: header_h + 16.0,
+                width: POPOVER_W,
+                height: max_card_h.min(340.0),
+            }
+        }
+        ToolbarDock::Right => {
+            let offset_r = if edge_bar {
+                EDGE_BAR_VERTICAL_W + 12.0
+            } else {
+                16.0 + m.tool_btn + 16.0 + 12.0
+            };
+            ColorPickerAnchor {
+                left: (state.window_width - offset_r - POPOVER_W).max(sidebar_w + 12.0),
+                top: header_h + 16.0,
+                width: POPOVER_W,
+                height: max_card_h.min(340.0),
+            }
+        }
+        ToolbarDock::Float => {
+            let vw = (state.window_width - sidebar_w).max(1.0);
+            let vh = (state.window_height - header_h).max(1.0);
+            let (raw_x, raw_y) = state.ui.toolbar_float_pos.unwrap_or((
+                sidebar_w + (vw - geom.bar_width).max(16.0) * 0.5,
+                header_h + 24.0,
+            ));
+            let (_, fy) = clamp_toolbar_float_pos(
+                raw_x,
+                raw_y,
+                geom.bar_width,
+                m.tool_btn + 16.0,
+                sidebar_w,
+                header_h,
+                vw,
+                vh,
+            );
+            let px_left = (active_x - POPOVER_W * 0.5).clamp(
+                sidebar_w + 12.0,
+                (state.window_width - POPOVER_W - 12.0).max(sidebar_w + 12.0),
+            );
+            let py_top = (fy + m.tool_btn + 20.0)
+                .min((state.window_height - max_card_h - 16.0).max(header_h + 12.0));
+            ColorPickerAnchor {
+                left: px_left,
+                top: py_top,
+                width: POPOVER_W,
+                height: max_card_h.min(340.0),
+            }
+        }
+    };
+
+    let card = match state.tool {
+        Tool::Highlighter => {
+            render_highlighter_popover_card(state, max_card_h, popover_anchor, p, cx)
+        }
+        Tool::Eraser => render_eraser_popover_card(state, max_card_h, p, cx),
+        t if t.is_shape() => render_shape_panel(state, max_card_h, popover_anchor, p, cx),
+        _ => render_pen_popover_card(state, max_card_h, popover_anchor, p, cx),
+    };
 
     let anim_id = ("tool-panel-anim", state.panel_anim_gen as usize);
 
@@ -2414,15 +2731,100 @@ fn popover_card(
     card
 }
 
-fn render_pen_popover_card(state: &State, max_h: f32, p: Palette, cx: &mut Context<Editor>) -> Div {
+fn render_shape_panel(
+    state: &State,
+    max_h: f32,
+    popover_anchor: ColorPickerAnchor,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> Div {
+    let style = state.shape;
+    let width = format!("{}px", format_width(style.width));
+    let mut body = div()
+        .child(section_row("Stroke Size", width.clone(), FONT_MONO, p))
+        .child(neo_slider(
+            "shape-width",
+            style.width,
+            0.5,
+            24.,
+            0.5,
+            Action::ShapeWidth,
+            p,
+            cx,
+        ))
+        .child(subtle_section_divider(p))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(section_label("Stroke Color", p))
+                .child(render_color_hex_trigger(
+                    "shape-color-hex-btn",
+                    style.color,
+                    ColorPickerTarget::Shape,
+                    popover_anchor,
+                    p,
+                    cx,
+                )),
+        )
+        .child(render_palette_swatch_strip(
+            "shape-color",
+            &PEN_COLOR_SWATCHES,
+            &state.custom_palette,
+            style.color,
+            Action::ShapeColor,
+            ColorPickerTarget::Shape,
+            popover_anchor,
+            p,
+            cx,
+        ));
+    if state.tool == Tool::Polygon {
+        body = body
+            .child(subtle_section_divider(p))
+            .child(section_row("Sides", style.sides.to_string(), FONT_MONO, p))
+            .child(neo_slider(
+                "polygon-sides",
+                f32::from(style.sides),
+                3.,
+                12.,
+                1.,
+                Action::PolygonSides,
+                p,
+                cx,
+            ));
+    }
+    popover_card(
+        "shape-panel",
+        crate::app::tool_short_label(state.tool).into(),
+        width,
+        max_h,
+        300.,
+        body,
+        state,
+        p,
+        cx,
+    )
+}
+
+fn render_pen_popover_card(
+    state: &State,
+    max_h: f32,
+    popover_anchor: ColorPickerAnchor,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> Div {
     let ink = &state.ink;
     let num_font = state.ui.number_font.family();
     let width_label = format!("{}px", format_width(ink.pen_width));
     let op_pct = (ink.pen_opacity * 100.0).round() as u32;
-    let hex_label = format_hex(ink.pen_color);
     let active_color_rgb = ink.pen_color & 0x00ff_ffff;
     let current_width = ink.pen_width;
     let reduced = state.ui.reduced_motion;
+    let pen_picker_target = ColorPickerTarget::Pen {
+        slot_id: state.active_slot_id.clone(),
+    };
 
     let body = div()
         .child(
@@ -2570,12 +2972,30 @@ fn render_pen_popover_card(state: &State, max_h: f32, p: Palette, cx: &mut Conte
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
-                .child(section_row("Ink Color", hex_label, FONT_MONO, p))
-                .child(render_color_swatches(
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("Ink Color", p))
+                        .child(render_color_hex_trigger(
+                            "pen-color-hex-btn",
+                            active_color_rgb,
+                            pen_picker_target.clone(),
+                            popover_anchor,
+                            p,
+                            cx,
+                        )),
+                )
+                .child(render_palette_swatch_strip(
                     "pen-color-swatch",
                     &PEN_COLOR_SWATCHES,
+                    &state.custom_palette,
                     active_color_rgb,
                     Action::Color,
+                    pen_picker_target,
+                    popover_anchor,
                     p,
                     cx,
                 )),
@@ -2755,6 +3175,7 @@ fn render_pen_popover_card(state: &State, max_h: f32, p: Palette, cx: &mut Conte
 fn render_highlighter_popover_card(
     state: &State,
     max_h: f32,
+    popover_anchor: ColorPickerAnchor,
     p: Palette,
     cx: &mut Context<Editor>,
 ) -> Div {
@@ -2763,10 +3184,12 @@ fn render_highlighter_popover_card(
     let width_label = format!("{}px", format_width(ink.highlighter_width));
     let op_pct = (ink.highlighter_opacity * 100.0).round() as u32;
     let badge = format!("{width_label} · {op_pct}%");
-    let hex_label = format_hex(ink.highlighter_color);
     let active_rgb = ink.highlighter_color & 0x00ff_ffff;
     let dark_paper = state.tint.is_dark();
     let reduced = state.ui.reduced_motion;
+    let hl_picker_target = ColorPickerTarget::Highlighter {
+        slot_id: state.active_slot_id.clone(),
+    };
 
     let body = div()
         .child(
@@ -2953,12 +3376,30 @@ fn render_highlighter_popover_card(
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
-                .child(section_row("Tint Color", hex_label, FONT_MONO, p))
-                .child(render_color_swatches(
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("Tint Color", p))
+                        .child(render_color_hex_trigger(
+                            "hl-color-hex-btn",
+                            active_rgb,
+                            hl_picker_target.clone(),
+                            popover_anchor,
+                            p,
+                            cx,
+                        )),
+                )
+                .child(render_palette_swatch_strip(
                     "hl-color-swatch",
                     &HL_COLOR_SWATCHES,
+                    &state.custom_palette,
                     active_rgb,
                     Action::HighlighterColor,
+                    hl_picker_target,
+                    popover_anchor,
                     p,
                     cx,
                 )),
@@ -3449,53 +3890,6 @@ fn switch_row(
             reduced_motion,
             p,
         ))
-}
-
-fn render_color_swatches(
-    id_prefix: &'static str,
-    swatches: &[u32],
-    active_rgb: u32,
-    make_action: fn(u32) -> Action,
-    p: Palette,
-    cx: &mut Context<Editor>,
-) -> Div {
-    div()
-        .pb(px(2.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(4.0))
-        .children(swatches.iter().copied().enumerate().map(|(ix, swatch)| {
-            let active = active_rgb == swatch;
-            // Concentric circular ring (matches `outline-offset: 2px` in Neo CSS, zero crescent artifact!)
-            div()
-                .id((id_prefix, ix))
-                .size(px(29.0))
-                .rounded_full()
-                .border(px(if active { 2.5 } else { 0.0 }))
-                .border_color(if active {
-                    p.accent_shadow
-                } else {
-                    gpui::transparent_black()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(cx.listener(move |editor, _ev, window, cx| {
-                    editor.act(make_action(swatch), window, cx);
-                }))
-                .child(
-                    div()
-                        .size(px(if active { 20.0 } else { 23.0 }))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(rgb(swatch))
-                        .when(!active, |el| el.shadow(p.shadow_ctrl_sm())),
-                )
-        }))
 }
 
 fn sample_preview_wave(w: f32, h: f32, amplitude: f32) -> Vec<StrokePoint> {

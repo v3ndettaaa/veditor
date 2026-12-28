@@ -1,7 +1,12 @@
 mod capsules;
+mod color_picker;
+mod context_menu;
+mod files;
+mod floating;
 mod header;
 mod icons;
 mod modals;
+mod properties;
 mod shelf;
 mod sidebar;
 mod theme;
@@ -13,6 +18,15 @@ use crate::app::{Editor, State};
 use gpui::prelude::*;
 use gpui::{Context, Div, div, px};
 
+pub use color_picker::{
+    SharedColorPickerSurface, add_custom_palette_color, format_hex_upper, hsv_to_u32,
+    normalize_hex_color, remove_custom_palette_color, u32_to_hsv,
+};
+pub use floating::{compute_floating_selection_bar, render_locked_canvas_badge};
+pub use properties::{
+    PROPERTIES_WIDTH_SLIDER_MAX, format_width_number, opacity_to_pct, parse_opacity_pct_input,
+    parse_width_input,
+};
 pub use sidebar::thumbnail_pages;
 #[allow(unused_imports)]
 pub use theme::{
@@ -26,8 +40,13 @@ pub use theme::{
 /// In Editor mode the root is a transparent, non-occluding `size_full().relative()` layer so
 /// pointer and scroll events pass freely to the parent's PDF viewport on empty areas; only
 /// individual chrome panels and modal backdrops occlude input.
-pub fn chrome(state: State, cx: &mut Context<Editor>) -> Div {
-    let palette = Palette::resolve(state.ui.palette, state.dark, state.ui.custom_accent);
+pub fn chrome(
+    state: State,
+    color_picker_surface: SharedColorPickerSurface,
+    cx: &mut Context<Editor>,
+) -> Div {
+    let mut palette = Palette::resolve(state.ui.palette, state.dark, state.ui.custom_accent);
+    palette.reduced_motion = state.ui.reduced_motion;
     let header_auto_hidden =
         state.ui.focus_mode || (state.is_fullscreen && state.ui.auto_hide_header_in_fullscreen);
     let header_visible = !header_auto_hidden
@@ -64,11 +83,38 @@ pub fn chrome(state: State, cx: &mut Context<Editor>) -> Div {
                     .when(state.panel && !state.read_only, |el| {
                         el.child(toolbar::render_tool_popover(&state, palette, cx))
                     })
+                    .when_some(
+                        state.floating_selection.filter(|_| !state.read_only),
+                        |el, bar| {
+                            el.child(floating::render_floating_selection_bar(bar, palette, cx))
+                        },
+                    )
+                    .when_some(
+                        (!state.read_only)
+                            .then(|| {
+                                state
+                                    .properties_inspector
+                                    .as_ref()
+                                    .zip(state.properties_view.as_ref())
+                            })
+                            .flatten(),
+                        |el, (inspector, view)| {
+                            el.child(properties::render(&state, inspector, view, palette, cx))
+                        },
+                    )
                     .child(capsules::render_history(&state, palette, cx))
                     .child(capsules::render_zoom(&state, palette, cx))
                     .when(state.view_menu, |el| {
                         el.child(view_menu::render(&state, palette, cx))
                     })
+                    .when_some(
+                        state
+                            .annotation_menu
+                            .as_ref()
+                            .filter(|_| !state.read_only)
+                            .and_then(|menu| context_menu::render(&state, menu, palette, cx)),
+                        |el, menu_el| el.child(menu_el),
+                    )
             })
             .when(header_visible, |el| {
                 el.child(header::render(&state, palette, cx))
@@ -120,6 +166,16 @@ pub fn chrome(state: State, cx: &mut Context<Editor>) -> Div {
     .when(state.import_json_open, |el| {
         el.child(modals::render_import_json_modal(&state, palette, cx))
     })
+    .when_some(state.color_picker.as_ref(), |el, picker| {
+        el.child(color_picker::render_studio_color_picker(
+            &state,
+            picker,
+            color_picker_surface.clone(),
+            palette,
+            cx,
+        ))
+    })
+    .children(files::dialog(&state, palette, cx))
     .children(modals::render_password_dialog(&state, palette, cx))
     .children(modals::render_confirm_dialog(&state, palette, cx))
     .when(state.loading, |el| {

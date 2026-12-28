@@ -2259,6 +2259,43 @@ pub fn build_gpui_path(cmds: &[OutlineCmd], origin: Point<Pixels>, zoom: f32) ->
     build_gpui_path_slices(&[cmds], origin, zoom)
 }
 
+/// Converts a page-space [`OutlineCmd`] slice into a GPUI [`Path`] after
+/// applying a custom page-space point mapping (used for live transformed
+/// previews of rotated strokes without allocating transient raster caches).
+pub fn build_gpui_path_transformed(
+    cmds: &[OutlineCmd],
+    origin: Point<Pixels>,
+    zoom: f32,
+    map_page: impl Fn(Vec2) -> Vec2,
+) -> Option<Path> {
+    if cmds.is_empty() || !zoom.is_finite() || zoom <= 0.0 {
+        return None;
+    }
+    let ox = f32::from(origin.x);
+    let oy = f32::from(origin.y);
+    if !ox.is_finite() || !oy.is_finite() {
+        return None;
+    }
+    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    let map = |p: Vec2| {
+        let m = map_page(p);
+        point(px(ox + m.x * zoom), px(oy + m.y * zoom))
+    };
+    for &cmd in cmds {
+        match cmd {
+            OutlineCmd::MoveTo(p) => builder.move_to(map(p)),
+            OutlineCmd::LineTo(p) => builder.line_to(map(p)),
+            OutlineCmd::CubicTo { ctrl_a, ctrl_b, to } => {
+                builder.cubic_bezier_to(map(to), map(ctrl_a), map(ctrl_b));
+            }
+            OutlineCmd::Close => builder.close(),
+        }
+    }
+    builder.build().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

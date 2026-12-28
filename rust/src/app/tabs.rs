@@ -6,6 +6,9 @@ pub(super) struct Tab {
     pub uid: u64,
     pub id: usize,
     pub path: PathBuf,
+    pub modified: Option<std::time::SystemTime>,
+    pub saved: Option<files::SavedCopy>,
+    pub bookmarks: std::collections::BTreeSet<usize>,
     pub view: Viewer,
     pub sizes: Vec<(f32, f32)>,
     pub history: History,
@@ -15,7 +18,9 @@ pub(super) struct Tab {
     pub jumps: VecDeque<Viewer>,
     pub read_only: bool,
     tool: Tool,
+    text_only_selection: bool,
     prev_non_hand_tool: Option<Tool>,
+    prev_non_hand_text_only: bool,
     active_slot_id: Option<String>,
     pub(super) builtin_ink: InkSettings,
     tint: Tint,
@@ -28,6 +33,9 @@ impl Tab {
             uid: 0,
             id: 0,
             path: PathBuf::new(),
+            modified: None,
+            saved: None,
+            bookmarks: Default::default(),
             view: Viewer::new(vec![], 1., 1.),
             sizes: vec![],
             history: History::default(),
@@ -37,7 +45,9 @@ impl Tab {
             jumps: VecDeque::new(),
             read_only: false,
             tool: Tool::Hand,
+            text_only_selection: false,
             prev_non_hand_tool: None,
+            prev_non_hand_text_only: false,
             active_slot_id: None,
             builtin_ink: InkSettings::default(),
             tint: Tint::Normal,
@@ -46,11 +56,17 @@ impl Tab {
     }
 
     pub fn dirty(&self) -> bool {
-        !self.read_only && self.history.is_dirty()
+        !self.read_only
+            && self.saved.as_ref().map_or_else(
+                || self.history.is_dirty(),
+                |saved| saved.revision != self.history.revision,
+            )
     }
 
     pub(super) fn title(&self) -> String {
-        self.path
+        self.saved
+            .as_ref()
+            .map_or(&self.path, |s| &s.path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "No document".into())
@@ -66,6 +82,7 @@ impl Tab {
 
     fn summary(&self) -> TabSummary {
         TabSummary {
+            path: self.path().to_owned(),
             uid: self.uid,
             title: self.title(),
             dirty: self.dirty(),
@@ -122,7 +139,7 @@ impl TabSlot for Tab {
         self.id
     }
     fn path(&self) -> &Path {
-        &self.path
+        self.saved.as_ref().map_or(&self.path, |s| &s.path)
     }
     fn read_only(&self) -> bool {
         self.read_only
@@ -402,17 +419,34 @@ impl Editor {
         if count == 0 {
             self.state.tab_dropdown = false;
             self.state.tab_menu = None;
-        } else if let Some(menu) = self.state.tab_menu
-            && menu.index >= count
-        {
-            self.state.tab_menu = None;
+            self.state.annotation_menu = None;
+        } else {
+            if let Some(menu) = self.state.tab_menu
+                && menu.index >= count
+            {
+                self.state.tab_menu = None;
+            }
+            if self
+                .state
+                .annotation_menu
+                .as_ref()
+                .is_some_and(|m| m.tab_uid != self.tab.uid || self.tab.read_only)
+            {
+                self.state.annotation_menu = None;
+            }
         }
     }
 
     fn save_active_tab_state(&mut self) {
+        if self.space_hold_active {
+            self.release_space_hold();
+        }
         if self.tab.id != 0 {
             self.tab.tool = self.state.tool;
+            self.tab.text_only_selection =
+                self.state.text_only_selection && self.state.tool == Tool::Select;
             self.tab.prev_non_hand_tool = self.prev_non_hand_tool;
+            self.tab.prev_non_hand_text_only = self.prev_non_hand_text_only;
             self.tab.active_slot_id = self.state.active_slot_id.clone();
             if self.state.active_slot_id.is_none() {
                 self.tab.builtin_ink = self.state.ink.clone();
@@ -425,22 +459,38 @@ impl Editor {
         self.save_active_tab_state();
         self.tab.active_slot_id = None;
         self.tab.tool = Tool::Hand;
+        self.tab.text_only_selection = false;
         self.tab.prev_non_hand_tool = None;
+        self.tab.prev_non_hand_text_only = false;
         for other in &mut self.others {
             other.active_slot_id = None;
             other.tool = Tool::Hand;
+            other.text_only_selection = false;
             other.prev_non_hand_tool = None;
+            other.prev_non_hand_text_only = false;
         }
         self.state.active_slot_id = None;
         self.state.tool = Tool::Hand;
+        self.state.text_only_selection = false;
         self.prev_non_hand_tool = None;
+        self.prev_non_hand_text_only = false;
         self.state.ink = self.tab.builtin_ink.clone();
+        self.revert_and_clear_color_picker();
+        self.cancel_selection_style_preview();
+        self.clear_properties_inspector_state();
         self.state.panel = false;
         self.state.open_group_menu = None;
+        self.selection = None;
+        self.clear_object_selection();
     }
 
     fn on_active_tab_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel();
+        self.color_picker_surface.drop_cached_in_app(cx);
+        self.clear_object_selection();
+        self.hover_pos = None;
+        self.state.page_selection = None;
+        self.state.file_dialog = None;
         self.renderer.clear(window);
         self.reset_panel();
         self.selection = None;
@@ -466,12 +516,15 @@ impl Editor {
         self.state.fullscreen_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
+        self.state.annotation_menu = None;
         self.state.profiles_menu_open = false;
         self.state.open_group_menu = None;
         self.state.thumbnails.clear();
         if self.tab.read_only {
             self.state.active_slot_id = None;
             self.state.tool = self.tab.tool.sanitize_for_read_only(true);
+            self.state.text_only_selection =
+                self.tab.text_only_selection && self.state.tool == Tool::Select;
             self.state.ink = self.tab.builtin_ink.clone();
         } else if let Some(slot_id) = self.tab.active_slot_id.clone()
             && let Some(slot) = self.state.toolbar_profiles.active().slot(&slot_id).cloned()
@@ -479,13 +532,17 @@ impl Editor {
         {
             self.state.active_slot_id = Some(slot_id);
             self.state.tool = tool;
+            self.state.text_only_selection = false;
             self.state.ink = slot.preset.apply_to_ink(&self.tab.builtin_ink);
         } else {
             self.state.active_slot_id = None;
             self.state.tool = self.tab.tool.sanitize_for_read_only(false);
+            self.state.text_only_selection =
+                self.tab.text_only_selection && self.state.tool == Tool::Select;
             self.state.ink = self.tab.builtin_ink.clone();
         }
         self.prev_non_hand_tool = self.tab.prev_non_hand_tool;
+        self.prev_non_hand_text_only = self.tab.prev_non_hand_text_only;
         self.state.tint = self.tab.tint;
         self.focus.focus(window, cx);
         cx.notify();
@@ -533,6 +590,7 @@ impl Editor {
             to,
         ) {
             self.state.tab_menu = None;
+            self.state.annotation_menu = None;
             if self.tab.id != 0 {
                 self.state.tab_scroll.scroll_to_item(self.state.active);
             }
@@ -575,6 +633,9 @@ impl Editor {
             uid: 0,
             id: source.id,
             path: source.path.clone(),
+            modified: source.modified,
+            saved: None,
+            bookmarks: source.bookmarks.clone(),
             view: source.view.clone(),
             sizes: source.sizes.clone(),
             history,
@@ -584,7 +645,10 @@ impl Editor {
             jumps: VecDeque::new(),
             read_only: true,
             tool: source.tool.sanitize_for_read_only(true),
+            text_only_selection: source.text_only_selection
+                && source.tool.sanitize_for_read_only(true) == Tool::Select,
             prev_non_hand_tool: None,
+            prev_non_hand_text_only: false,
             active_slot_id: None,
             builtin_ink: source.builtin_ink.clone(),
             tint: source.tint,
@@ -598,23 +662,23 @@ impl Editor {
         let Some(target) = slot_at(&self.tab, &self.others, self.state.active, index) else {
             return;
         };
-        if target.path.as_os_str().is_empty() {
+        if target.path().as_os_str().is_empty() {
             self.show_toast("This tab has no file on disk.", ToastKind::Error);
             cx.notify();
             return;
         }
-        if !target.path.exists() {
+        if !target.path().exists() {
             self.show_toast(
                 format!(
                     "Could not reveal file on disk: {}",
-                    bidi_isolate(&target.path.display().to_string())
+                    bidi_isolate(&target.path().display().to_string())
                 ),
                 ToastKind::Error,
             );
             cx.notify();
             return;
         }
-        cx.reveal_path(&target.path);
+        cx.reveal_path(target.path());
     }
 
     fn apply_close_result(
@@ -631,6 +695,7 @@ impl Editor {
             self.renderer.close(source_id);
         }
         self.state.tab_menu = None;
+        self.state.annotation_menu = None;
         if close_dropdown
             || self.tab_count() == 0
             || !use_tab_dropdown(
@@ -766,6 +831,7 @@ impl Editor {
         while let Some(path) = self.queue.pop_front() {
             let path = canonical_path(path);
             if let Some(existing) = self.find_editable_by_path(&path) {
+                self.state.show_shelf = false;
                 self.switch_to(existing, w, cx);
                 continue;
             }

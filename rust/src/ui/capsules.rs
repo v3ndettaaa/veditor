@@ -231,6 +231,11 @@ mod tests {
         use gpui::{ScrollHandle, UniformListScrollHandle};
 
         State {
+            file_dialog: None,
+            writing: false,
+            page_selection: None,
+            bookmarks: Default::default(),
+            library: Default::default(),
             tabs: vec![],
             tab_items: vec![],
             active: 0,
@@ -238,6 +243,7 @@ mod tests {
             tab_display: TabDisplayMode::Auto,
             tab_dropdown: false,
             tab_menu: None,
+            annotation_menu: None,
             read_only: false,
             window_width: 1366.0,
             window_height: 850.0,
@@ -320,12 +326,24 @@ mod tests {
             pages: 1,
             zoom: 1.0,
             tool: Tool::Hand,
+            text_only_selection: false,
+            shape: Default::default(),
             ink: InkSettings::default(),
             builtin_ink: InkSettings::default(),
             input_settings: GlobalInputSettings::default(),
             can_undo: false,
             can_redo: false,
             dirty: false,
+            rect_corner_lock_mode: false,
+            floating_selection: None,
+            selection_style_preview: None,
+            properties_inspector: None,
+            properties_view: None,
+            properties_scroll: ScrollHandle::new(),
+            properties_anim_gen: 0,
+            custom_palette: Vec::new(),
+            color_picker: None,
+            color_picker_anim_gen: 0,
             thumbnails: vec![],
             sidebar_scroll: UniformListScrollHandle::new(),
         }
@@ -347,5 +365,20 @@ mod tests {
 
         let right_edge = capsule_offsets(&dummy_state(false, ToolbarDock::Right, true));
         assert_eq!(right_edge.1, 16.0 + 54.0);
+    }
+
+    #[test]
+    fn command_palette_exposes_text_select_in_read_only_and_gates_lasso() {
+        let mut writable = dummy_state(true, ToolbarDock::Top, false);
+        writable.read_only = false;
+        let w_cmds = crate::app::build_palette_commands(&writable);
+        assert!(w_cmds.iter().any(|c| c.id == "tool-text-select"));
+        assert!(w_cmds.iter().any(|c| c.id == "tool-lasso"));
+
+        let mut ro = dummy_state(true, ToolbarDock::Top, false);
+        ro.read_only = true;
+        let ro_cmds = crate::app::build_palette_commands(&ro);
+        assert!(ro_cmds.iter().any(|c| c.id == "tool-text-select"));
+        assert!(!ro_cmds.iter().any(|c| c.id == "tool-lasso"));
     }
 }

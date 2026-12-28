@@ -23,7 +23,7 @@ pub mod shape_fit;
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{Bounds, Corners, Pixels, Point, Rgba, Window};
+use gpui::{Bounds, Corners, Pixels, Point, Rgba, Window, point, px, size};
 
 use crate::input::{
     PressureCurve, PressureStrength, STYLUS_MIN_POSITIVE_PRESSURE, VelocityPressureSimulator,
@@ -34,9 +34,9 @@ pub use eraser::{EraseEval, EraserTarget, evaluate_eraser_batch, slice_stroke_po
 pub use filter::{OneEuroParams, OneEuroStrokeFilter, filter_stroke_points_one_euro};
 pub use geometry::{
     IncrementalHighlighterBuilder, IncrementalPenBuilder, OutlineCmd, PageRect, PrimChunk,
-    RenderPrim, StrokePoint, StrokePrimitives, Vec2, build_gpui_path, build_highlighter_outline,
-    build_highlighter_outline_and_prims, build_pen_outline, build_pen_outline_and_prims,
-    point_to_segment_dist_sq, rotate_point, sample_page_radius,
+    RenderPrim, StrokePoint, StrokePrimitives, Vec2, build_gpui_path, build_gpui_path_transformed,
+    build_highlighter_outline, build_highlighter_outline_and_prims, build_pen_outline,
+    build_pen_outline_and_prims, point_to_segment_dist_sq, rotate_point, sample_page_radius,
 };
 pub use highlighter_color::{
     HighlighterPaintSpec, composite_source_over_rgb, contrast_ratio, oklch_to_srgb01,
@@ -56,8 +56,8 @@ pub use shape_fit::{
     HoldAdjustHandle, HoldAdjustOptions, HoldAdjustResult, ReferenceEdge, RightAngleMarker,
     ShapeAdjustmentGuides, ShapeGuideLine, ShapeGuideLineKind, ShapeStroke,
     adjust_fitted_shape_with_guides, evaluate_initial_hold_fit_and_guides, fit_stroke,
-    get_fitted_shape_active_tip, paint_fitted_shape, paint_shape_guides,
-    resolve_hold_adjust_handle,
+    get_fitted_shape_active_tip, map_shape_point_for_paint, paint_fitted_shape,
+    paint_fitted_shape_transformed, paint_shape_guides, resolve_hold_adjust_handle,
 };
 
 /// Nominal pressure stored for uniform fallback strokes (`has_pressure == false`).
@@ -206,7 +206,7 @@ impl Stroke {
             kind,
             width,
             color: color & 0x00FF_FFFF,
-            opacity: opacity.clamp(0.05, 1.0),
+            opacity: opacity.clamp(0.01, 1.0),
             has_pressure,
             pressure_curve,
             pressure_strength,
@@ -221,12 +221,18 @@ impl Stroke {
         }
     }
 
-    /// Creates a surviving sub-stroke slice preserving all visual attributes (`INK-07`).
-    pub fn sliced_with_points(&self, new_points: Vec<StrokePoint>) -> Self {
-        let mut sliced = Self::from_parts(
+    /// Creates a transformed copy of this stroke with new points and width,
+    /// preserving all visual attributes, pressure settings, lock state, and rotation.
+    pub fn with_points_and_width(&self, new_points: Vec<StrokePoint>, new_width: f32) -> Self {
+        let width = if new_width.is_finite() {
+            new_width.max(0.5)
+        } else {
+            self.width
+        };
+        let mut next = Self::from_parts(
             self.page,
             self.kind,
-            self.width,
+            width,
             self.color,
             self.opacity,
             self.has_pressure,
@@ -235,9 +241,104 @@ impl Stroke {
             self.smoothing,
             new_points,
         );
-        sliced.locked = self.locked;
-        sliced.rotation = self.rotation;
-        sliced
+        next.locked = self.locked;
+        next.rotation = self.rotation;
+        next
+    }
+
+    /// Creates a copy of this stroke with an updated rotation angle (radians)
+    /// and a fresh raster tile cache, preserving all points, pressure, tilt,
+    /// outline, primitives, style, and lock state in O(1) without rebuilding geometry.
+    pub fn with_rotation(&self, rotation: f32) -> Self {
+        let mut next = self.clone();
+        next.rotation = if rotation.is_finite() { rotation } else { 0.0 };
+        next.cached_raster = Arc::new(Mutex::new(CommittedRasterCache::default()));
+        next
+    }
+
+    /// Creates a copy of this stroke with an updated stroke width (clamped to
+    /// `0.5..=120.0`), preserving points, pressure, tilt, timestamps, kind,
+    /// color, opacity, curve/strength, smoothing, lock state, and rotation.
+    pub fn with_width(&self, new_width: f32) -> Self {
+        let width = if new_width.is_finite() {
+            new_width.clamp(0.5, 120.0)
+        } else {
+            self.width
+        };
+        self.with_points_and_width(self.points.clone(), width)
+    }
+
+    /// Creates a copy of this stroke with an updated opacity (`0.01..=1.0`) and a
+    /// fresh raster tile cache, preserving points, pressure, tilt, timestamps,
+    /// kind, width, color, curve/strength, smoothing, lock state, and rotation
+    /// in O(1) without rebuilding stroke geometry.
+    pub fn with_opacity(&self, opacity: f32) -> Self {
+        let mut next = self.clone();
+        if opacity.is_finite() {
+            next.opacity = opacity.clamp(0.01, 1.0);
+        }
+        next.cached_raster = Arc::new(Mutex::new(CommittedRasterCache::default()));
+        next
+    }
+
+    /// Builds only the vector outline commands for a live width preview without
+    /// allocating `StrokePrimitives` spatial chunks or a raster tile cache.
+    pub fn build_preview_outline(&self, preview_width: f32) -> Vec<OutlineCmd> {
+        let width = if preview_width.is_finite() {
+            preview_width.clamp(0.5, 120.0)
+        } else {
+            self.width
+        };
+        match self.kind {
+            StrokeKind::Pen(mode) => {
+                let eff_mode = if mode == PenMode::Pressure && !self.has_pressure {
+                    PenMode::Basic
+                } else {
+                    mode
+                };
+                build_pen_outline(
+                    &self.points,
+                    eff_mode,
+                    width,
+                    self.pressure_curve,
+                    self.pressure_strength,
+                )
+            }
+            StrokeKind::Highlighter { tip, .. } => build_highlighter_outline(
+                &self.points,
+                width,
+                tip,
+                self.pressure_curve,
+                self.has_pressure,
+                self.pressure_strength,
+            ),
+        }
+    }
+
+    /// Creates a copy of this stroke with an updated RGB color (`0xRRGGBB`) and a
+    /// fresh raster tile cache, preserving points, pressure, tilt, timestamps,
+    /// kind, width, opacity, curve/strength, smoothing, lock state, and rotation
+    /// in O(1) without rebuilding stroke geometry.
+    pub fn with_color(&self, color: u32) -> Self {
+        let mut next = self.clone();
+        next.color = color & 0x00FF_FFFF;
+        next.cached_raster = Arc::new(Mutex::new(CommittedRasterCache::default()));
+        next
+    }
+
+    /// Creates an independent deep copy of this stroke targeting `page` with a
+    /// fresh raster tile cache, preserving points, pressure, tilt, timestamps,
+    /// kind, style, lock state, and rotation.
+    pub fn with_page_cloned(&self, page: usize) -> Self {
+        let mut next = self.clone();
+        next.page = page;
+        next.cached_raster = Arc::new(Mutex::new(CommittedRasterCache::default()));
+        next
+    }
+
+    /// Creates a surviving sub-stroke slice preserving all visual attributes (`INK-07`).
+    pub fn sliced_with_points(&self, new_points: Vec<StrokePoint>) -> Self {
+        self.with_points_and_width(new_points, self.width)
     }
 
     #[inline]
@@ -381,6 +482,12 @@ impl Stroke {
             .map_or(0, |cache| cache.resident_tile_count())
     }
 
+    /// Returns the precomputed analytical spatial primitives for this stroke.
+    #[inline]
+    pub(crate) fn render_prims(&self) -> &StrokePrimitives {
+        &self.render_prims
+    }
+
     /// Paints this stroke into `window` at `origin + page_point * zoom`.
     ///
     /// Culls off-screen strokes against `window.content_mask()`, reuses cached
@@ -401,13 +508,246 @@ impl Stroke {
         }
     }
 
-    pub fn resolve_paint_rgba(&self, dark_paper: bool) -> Rgba {
-        match self.kind {
-            StrokeKind::Pen(_) => color_with_opacity(self.color, self.opacity),
-            StrokeKind::Highlighter { blend_mode, .. } => {
-                resolve_gpui_highlighter_rgba(self.color, self.opacity, dark_paper, blend_mode)
+    /// Paints a live rotated preview of this stroke around `pivot` by `delta`
+    /// radians without mutating committed geometry or churning the raster cache.
+    pub fn paint_rotated_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        pivot: Vec2,
+        delta: f32,
+        dark_paper: bool,
+        window: &mut Window,
+    ) {
+        if self.cached_outline.is_empty()
+            || !zoom.is_finite()
+            || zoom <= 0.0
+            || !pivot.x.is_finite()
+            || !pivot.y.is_finite()
+            || !delta.is_finite()
+        {
+            return;
+        }
+        if delta.abs() <= 1e-6 {
+            self.paint(origin, zoom, dark_paper, window);
+            return;
+        }
+        let own_center = self.bbox.center();
+        let own_rot = self.rotation;
+        if let Some(path) = build_gpui_path_transformed(&self.cached_outline, origin, zoom, |p| {
+            let p0 = if own_rot.abs() > 1e-6 {
+                rotate_point(p, own_center, own_rot)
+            } else {
+                p
+            };
+            rotate_point(p0, pivot, delta)
+        }) {
+            window.paint_path(path, self.resolve_paint_rgba(dark_paper));
+        }
+    }
+
+    /// Paints a live affine-transformed preview of this stroke without mutating
+    /// committed geometry or churning the raster tile cache.
+    ///
+    /// Unrotated strokes GPU-scale their existing [`CommittedRasterCache`] tiles
+    /// directly in `O(tiles)`; rotated strokes map their cached vector outline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_transformed(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        dx: f32,
+        dy: f32,
+        scale_x: f32,
+        scale_y: f32,
+        origin_x: f32,
+        origin_y: f32,
+        dark_paper: bool,
+        window: &mut Window,
+    ) {
+        if self.render_prims.prims.is_empty()
+            || !zoom.is_finite()
+            || zoom <= 0.0
+            || !dx.is_finite()
+            || !dy.is_finite()
+            || !scale_x.is_finite()
+            || !scale_y.is_finite()
+            || !origin_x.is_finite()
+            || !origin_y.is_finite()
+            || scale_x.abs() <= 1e-5
+            || scale_y.abs() <= 1e-5
+        {
+            return;
+        }
+        if dx.abs() <= 1e-6
+            && dy.abs() <= 1e-6
+            && (scale_x - 1.0).abs() <= 1e-6
+            && (scale_y - 1.0).abs() <= 1e-6
+        {
+            self.paint(origin, zoom, dark_paper, window);
+            return;
+        }
+        if self.rotation.abs() > 1e-6 {
+            let map_page = |p: Vec2| {
+                Vec2::new(
+                    origin_x + (p.x - origin_x) * scale_x + dx,
+                    origin_y + (p.y - origin_y) * scale_y + dy,
+                )
+            };
+            let c1 = map_page(Vec2::new(self.bbox.x, self.bbox.y));
+            let c2 = map_page(Vec2::new(
+                self.bbox.x + self.bbox.width,
+                self.bbox.y + self.bbox.height,
+            ));
+            let new_center = PageRect::from_minmax(
+                c1.x.min(c2.x),
+                c1.y.min(c2.y),
+                c1.x.max(c2.x),
+                c1.y.max(c2.y),
+            )
+            .center();
+            if let Some(path) =
+                build_gpui_path_transformed(&self.cached_outline, origin, zoom, |p| {
+                    rotate_point(map_page(p), new_center, self.rotation)
+                })
+            {
+                window.paint_path(path, self.resolve_paint_rgba(dark_paper));
+            }
+            return;
+        }
+
+        let ox = f32::from(origin.x);
+        let oy = f32::from(origin.y);
+        let anchor_sx = ox + origin_x * zoom;
+        let anchor_sy = oy + origin_y * zoom;
+        let shift_sx = dx * zoom;
+        let shift_sy = dy * zoom;
+
+        let mask = window.content_mask().bounds;
+        let unmap_x = |sx: f32| anchor_sx + (sx - shift_sx - anchor_sx) / scale_x;
+        let unmap_y = |sy: f32| anchor_sy + (sy - shift_sy - anchor_sy) / scale_y;
+        let ux0 = unmap_x(f32::from(mask.left()));
+        let ux1 = unmap_x(f32::from(mask.right()));
+        let uy0 = unmap_y(f32::from(mask.top()));
+        let uy1 = unmap_y(f32::from(mask.bottom()));
+        let inv_clip = Bounds::new(
+            point(px(ux0.min(ux1)), px(uy0.min(uy1))),
+            size(px((ux1 - ux0).abs()), px((uy1 - uy0).abs())),
+        );
+
+        let prepared = self.prepare_committed_render(
+            origin,
+            zoom,
+            window.scale_factor(),
+            dark_paper,
+            Some(inv_clip),
+        );
+        for dropped in prepared.dropped_images {
+            let _ = window.drop_image(dropped);
+        }
+        let map_x = |sx: f32| anchor_sx + (sx - anchor_sx) * scale_x + shift_sx;
+        let map_y = |sy: f32| anchor_sy + (sy - anchor_sy) * scale_y + shift_sy;
+        for (tile_bounds, image) in prepared.draw_tiles {
+            let x0 = map_x(f32::from(tile_bounds.left()));
+            let x1 = map_x(f32::from(tile_bounds.right()));
+            let y0 = map_y(f32::from(tile_bounds.top()));
+            let y1 = map_y(f32::from(tile_bounds.bottom()));
+            let w = (x1 - x0).abs();
+            let h = (y1 - y0).abs();
+            if w > 0.0
+                && h > 0.0
+                && x0.is_finite()
+                && y0.is_finite()
+                && w.is_finite()
+                && h.is_finite()
+            {
+                let dest = Bounds::new(point(px(x0.min(x1)), px(y0.min(y1))), size(px(w), px(h)));
+                let _ = window.paint_image(dest, dest, Corners::default(), image, 0, false);
             }
         }
+    }
+
+    /// Paints a live recolored preview of this stroke without mutating
+    /// committed geometry or churning the raster tile cache.
+    pub fn paint_color_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        preview_color: u32,
+        dark_paper: bool,
+        window: &mut Window,
+    ) {
+        self.paint_style_preview(
+            origin,
+            zoom,
+            preview_color,
+            self.opacity,
+            None,
+            dark_paper,
+            window,
+        );
+    }
+
+    /// Paints a live styled preview (color, opacity, and optional prebuilt
+    /// outline for width drags) without mutating committed history or churning
+    /// the raster tile cache.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_style_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        preview_color: u32,
+        preview_opacity: f32,
+        preview_outline: Option<&[OutlineCmd]>,
+        dark_paper: bool,
+        window: &mut Window,
+    ) {
+        let outline = preview_outline.unwrap_or(&self.cached_outline);
+        if outline.is_empty() || !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
+        let own_center = self.bbox.center();
+        let own_rot = self.rotation;
+        let paint_color =
+            self.resolve_paint_rgba_with_style(preview_color, preview_opacity, dark_paper);
+        let path = if own_rot.abs() > 1e-6 {
+            build_gpui_path_transformed(outline, origin, zoom, |p| {
+                rotate_point(p, own_center, own_rot)
+            })
+        } else {
+            build_gpui_path(outline, origin, zoom)
+        };
+        if let Some(path) = path {
+            window.paint_path(path, paint_color);
+        }
+    }
+
+    pub fn resolve_paint_rgba_with_style(
+        &self,
+        color: u32,
+        opacity: f32,
+        dark_paper: bool,
+    ) -> Rgba {
+        let rgb = color & 0x00FF_FFFF;
+        let eff_opacity = if opacity.is_finite() {
+            opacity.clamp(0.01, 1.0)
+        } else {
+            self.opacity
+        };
+        match self.kind {
+            StrokeKind::Pen(_) => color_with_opacity(rgb, eff_opacity),
+            StrokeKind::Highlighter { blend_mode, .. } => {
+                resolve_gpui_highlighter_rgba(rgb, eff_opacity, dark_paper, blend_mode)
+            }
+        }
+    }
+
+    pub fn resolve_paint_rgba_with_color(&self, color: u32, dark_paper: bool) -> Rgba {
+        self.resolve_paint_rgba_with_style(color, self.opacity, dark_paper)
+    }
+
+    pub fn resolve_paint_rgba(&self, dark_paper: bool) -> Rgba {
+        self.resolve_paint_rgba_with_color(self.color, dark_paper)
     }
 }
 
@@ -418,7 +758,7 @@ pub fn color_with_opacity(color_rgb: u32, opacity: f32) -> Rgba {
     } else {
         gpui::rgba(color_rgb)
     };
-    c.a = (c.a * opacity.clamp(0.05, 1.0)).clamp(0.0, 1.0);
+    c.a = (c.a * opacity.clamp(0.01, 1.0)).clamp(0.0, 1.0);
     c
 }
 

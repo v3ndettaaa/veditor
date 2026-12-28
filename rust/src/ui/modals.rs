@@ -3,7 +3,7 @@ use crate::app::{
     RenderQuality, SUPPORTED_LIBRARY_TOOLS, SettingsTab, ShortcutAction, SlotDraftChange,
     SlotPreset, State, TabDisplayMode, ThemeMode, ToastKind, Tool, ToolIconStyle,
     ToolLibraryCategory, ToolbarDock, ToolbarPopoverTrigger, UiDensity, id_to_supported_tool,
-    is_supported_configurable, tool_description, tool_short_label, tool_to_id,
+    is_selection_id, is_supported_configurable, tool_description, tool_short_label, tool_to_id,
 };
 use crate::ink::{
     EraserCursor, EraserMode, HighlighterBlendMode, HighlighterCursor, HighlighterTip, PenCursor,
@@ -17,9 +17,10 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, anchored, deferred, div, point, px, rgb,
 };
 
-use super::icons::{Icon, icon, render_tool_icon};
+use super::color_picker::{render_color_hex_trigger, render_palette_swatch_strip};
+use super::icons::{Icon, icon, render_tool_icon, render_toolbar_item_icon};
 use super::theme::{
-    ACCENT_PRESETS, FONT_MONO, Palette, SHELF_HEADER_H, dot_grid_layer, format_hex, format_width,
+    ACCENT_PRESETS, FONT_MONO, Palette, SHELF_HEADER_H, dot_grid_layer, format_width,
     neo_logo_badge,
 };
 use super::toolbar::{
@@ -1149,6 +1150,12 @@ pub fn render_slot_editor_modal(
     let h = 560.0_f32.min((state.window_height - 44.0).max(340.0));
     let x = ((state.window_width - w) * 0.5).max(16.0);
     let y = ((state.window_height - h) * 0.5).max(22.0);
+    let slot_picker_anchor = crate::app::ColorPickerAnchor {
+        left: x + w - 280.0,
+        top: y + 180.0,
+        width: 260.0,
+        height: 40.0,
+    };
     let is_edit = draft.editing_slot_id.is_some();
     let heading = format!(
         "{} {} Preset",
@@ -1337,13 +1344,23 @@ pub fn render_slot_editor_modal(
                                 .items_center()
                                 .justify_between()
                                 .child(settings_section_title("Ink Color", p))
-                                .child(neo_kbd(format_hex(active_color), p)),
+                                .child(render_color_hex_trigger(
+                                    "slot-pen-color-hex-btn",
+                                    active_color,
+                                    crate::app::ColorPickerTarget::SlotDraftPen,
+                                    slot_picker_anchor,
+                                    p,
+                                    cx,
+                                )),
                         )
-                        .child(slot_color_swatches(
+                        .child(render_palette_swatch_strip(
                             "slot-pen-col",
                             &PEN_COLOR_SWATCHES,
+                            &state.custom_palette,
                             active_color,
                             |c| Action::UpdateSlotDraft(SlotDraftChange::PenColor(c)),
+                            crate::app::ColorPickerTarget::SlotDraftPen,
+                            slot_picker_anchor,
                             p,
                             cx,
                         )),
@@ -1508,13 +1525,23 @@ pub fn render_slot_editor_modal(
                                 .items_center()
                                 .justify_between()
                                 .child(settings_section_title("Tint Color", p))
-                                .child(neo_kbd(format_hex(active_col), p)),
+                                .child(render_color_hex_trigger(
+                                    "slot-hl-color-hex-btn",
+                                    active_col,
+                                    crate::app::ColorPickerTarget::SlotDraftHighlighter,
+                                    slot_picker_anchor,
+                                    p,
+                                    cx,
+                                )),
                         )
-                        .child(slot_color_swatches(
+                        .child(render_palette_swatch_strip(
                             "slot-hl-col",
                             &HL_COLOR_SWATCHES,
+                            &state.custom_palette,
                             active_col,
                             |c| Action::UpdateSlotDraft(SlotDraftChange::HlColor(c)),
+                            crate::app::ColorPickerTarget::SlotDraftHighlighter,
+                            slot_picker_anchor,
                             p,
                             cx,
                         )),
@@ -1847,50 +1874,6 @@ pub fn render_slot_editor_modal(
     )
 }
 
-fn slot_color_swatches(
-    id_prefix: &'static str,
-    swatches: &[u32],
-    active_rgb: u32,
-    make_action: fn(u32) -> Action,
-    p: Palette,
-    cx: &mut Context<Editor>,
-) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(5.0))
-        .children(swatches.iter().copied().enumerate().map(|(ix, swatch)| {
-            let active = active_rgb == swatch;
-            div()
-                .id((id_prefix, ix))
-                .size(px(30.0))
-                .rounded_full()
-                .border(px(if active { 2.5 } else { 0.0 }))
-                .border_color(if active {
-                    p.accent_shadow
-                } else {
-                    gpui::transparent_black()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(cx.listener(move |editor, _ev, window, cx| {
-                    editor.act(make_action(swatch), window, cx);
-                }))
-                .child(
-                    div()
-                        .size(px(if active { 21.0 } else { 24.0 }))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(p.ink)
-                        .bg(rgb(swatch)),
-                )
-        }))
-}
-
 /// Renders the Neo-Brutalist Toolbar Profile JSON Import Dialog (`TBR-04`).
 pub fn render_import_json_modal(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
     let w = 510.0_f32.min((state.window_width - 32.0).max(320.0));
@@ -2196,6 +2179,10 @@ fn render_shortcuts_reference(state: &State, p: Palette) -> Div {
             .unwrap_or_else(|| "—".to_owned());
         tool_rows.push((profile.item_label(item_id), key_str));
     }
+    if !flat.iter().any(|id| id == "lasso") {
+        tool_rows.push(("Lasso Select (freehand loop)".into(), "Q".into()));
+    }
+    tool_rows.push(("Freehand Lasso (in Select)".into(), "Alt + Drag".into()));
     tool_rows.push(("Decrease / Increase tool size".into(), "[ / ]".into()));
     tool_rows.push(("Temporary / Toggle Pan".into(), "Space".into()));
     tool_rows.push(("Straight line (Highlighter)".into(), "Shift + Drag".into()));
@@ -2223,7 +2210,13 @@ fn render_shortcuts_reference(state: &State, p: Palette) -> Div {
         ),
         ("Open PDF".into(), "Ctrl + O".into()),
         ("Close Current Tab".into(), "Ctrl + W".into()),
-        ("Copy Selected PDF Text".into(), "Ctrl + C".into()),
+        (
+            "Copy Selection (PDF Text / Annotations)".into(),
+            "Ctrl + C".into(),
+        ),
+        ("Cut Selected Annotations".into(), "Ctrl + X".into()),
+        ("Paste Annotations / Plain Text".into(), "Ctrl + V".into()),
+        ("Duplicate Selected Annotations".into(), "Ctrl + D".into()),
         ("Dismiss Popovers & Modals".into(), "Esc".into()),
     ];
 
@@ -2916,6 +2909,7 @@ fn render_settings_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) 
     let names = state.toolbar_profiles.profile_names();
     let active_name = state.toolbar_profiles.active_name().to_owned();
     let can_delete = state.toolbar_profiles.profile_count() > 1;
+    let selection_group = profile.selection_group();
     let fav_groups = profile.visible_supported_favorite_groups();
     let flat_ids = profile.visible_supported_flat_ids();
     let hidden_slots = profile.hidden_supported_slots();
@@ -2926,6 +2920,7 @@ fn render_settings_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) 
     let preview_tools = [
         (Tool::Hand, None),
         (Tool::Select, None),
+        (Tool::Lasso, None),
         (Tool::Pen, Some(state.builtin_ink.pen_color)),
         (Tool::Highlighter, Some(state.builtin_ink.highlighter_color)),
         (Tool::Eraser, None),
@@ -3228,32 +3223,113 @@ fn render_settings_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) 
                 .child(
                     div()
                         .px(px(9.0))
-                        .py(px(6.0))
+                        .py(px(7.0))
                         .rounded(px(9.0))
                         .border_1()
                         .border_color(p.ink)
                         .bg(p.surface_recessed)
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
+                        .gap(px(6.0))
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
-                                .child(icon(Icon::Pin, 12.0, p.text_muted))
+                                .justify_between()
                                 .child(
                                     div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(p.text_secondary)
-                                        .child("Always Pinned: Hand · Select"),
-                                ),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(icon(Icon::Pin, 12.0, p.text_muted))
+                                        .child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(p.text_secondary)
+                                                .child("Always Pinned: Hand · Select"),
+                                        ),
+                                )
+                                .child(neo_kbd("1 · 2", p)),
                         )
-                        .child(neo_kbd("1 · 2", p)),
+                        .when(selection_group.len() > 1, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .children(selection_group.iter().skip(1).enumerate().map(
+                                        |(v_idx, var_id)| {
+                                            let var_tool = id_to_supported_tool(var_id)
+                                                .unwrap_or(Tool::Select);
+                                            let detach_id = var_id.clone();
+                                            div()
+                                                .px(px(7.0))
+                                                .py(px(3.0))
+                                                .rounded(px(7.0))
+                                                .border_1()
+                                                .border_color(p.ink)
+                                                .bg(p.surface)
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .child(render_toolbar_item_icon(
+                                                    var_id,
+                                                    var_tool,
+                                                    state.ui.tool_icon_style,
+                                                    12.0,
+                                                    p.text_primary,
+                                                    None,
+                                                    p,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .font_family(FONT_MONO)
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(p.text_primary)
+                                                        .child(profile.item_label(var_id)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("settings-select-detach", v_idx))
+                                                        .size(px(18.0))
+                                                        .rounded(px(5.0))
+                                                        .border_1()
+                                                        .border_color(p.ink)
+                                                        .bg(p.surface_elevated)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hover(move |s| s.bg(p.tile_5))
+                                                        .on_click(cx.listener(
+                                                            move |editor, _ev, window, cx| {
+                                                                editor.act(
+                                                                    Action::DetachToolbarMember(
+                                                                        detach_id.clone(),
+                                                                    ),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(icon(
+                                                            Icon::Plus,
+                                                            10.0,
+                                                            p.text_primary,
+                                                        )),
+                                                )
+                                        },
+                                    )),
+                            )
+                        }),
                 )
                 .when_some(grouping_source.clone(), |el, src| {
                     let src_label = profile.item_label(&src);
@@ -3309,10 +3385,15 @@ fn render_settings_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) 
                     let can_up = g_idx > 0;
                     let can_down = g_idx + 1 < fav_groups.len();
                     let first_slot = profile.slot(&first_id);
-                    let first_tool = first_slot
-                        .and_then(CustomToolbarSlot::supported_tool)
-                        .or_else(|| id_to_supported_tool(&first_id))
-                        .unwrap_or(Tool::Pen);
+                    let first_tool = if first_id == "text-select" {
+                        Tool::Select
+                    } else {
+                        first_slot
+                            .and_then(CustomToolbarSlot::supported_tool)
+                            .or_else(|| id_to_supported_tool(&first_id))
+                            .unwrap_or(Tool::Pen)
+                    };
+                    let first_is_selection = is_selection_id(&first_id);
                     let first_color = first_slot
                         .and_then(CustomToolbarSlot::primary_color)
                         .or(match first_tool {
@@ -3365,7 +3446,8 @@ fn render_settings_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) 
                                         .flex_row()
                                         .items_center()
                                         .gap(px(7.0))
-                                        .child(render_tool_icon(
+                                        .child(render_toolbar_item_icon(
+                                            &first_id,
                                             first_tool,
                                             state.ui.tool_icon_style,
                                             16.0,
@@ -3544,7 +3626,11 @@ fn render_settings_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) 
                                         .when(!is_stack, |inner| {
                                             inner.child(small_pill_btn(
                                                 ("settings-grp-hide", g_idx),
-                                                "Hide",
+                                                if first_is_selection {
+                                                    "Return"
+                                                } else {
+                                                    "Hide"
+                                                },
                                                 p.surface,
                                                 p.text_primary,
                                                 p,
@@ -3981,7 +4067,7 @@ fn render_settings_shortcuts(state: &State, p: Palette, cx: &mut Context<Editor>
 
     let rebind_row = |action: ShortcutAction,
                       title: String,
-                      sub_icon: Option<(Tool, Option<u32>)>,
+                      sub_icon: Option<(String, Tool, Option<u32>)>,
                       cx: &mut Context<Editor>| {
         let listening = state.listening_shortcut == Some(action);
         let bound_raw = state.shortcuts.get(action);
@@ -4009,8 +4095,9 @@ fn render_settings_shortcuts(state: &State, p: Palette, cx: &mut Context<Editor>
                     .flex_row()
                     .items_center()
                     .gap(px(7.0))
-                    .when_some(sub_icon, |el, (tool, col)| {
-                        el.child(render_tool_icon(
+                    .when_some(sub_icon, |el, (item_id, tool, col)| {
+                        el.child(render_toolbar_item_icon(
+                            &item_id,
                             tool,
                             state.ui.tool_icon_style,
                             14.0,
@@ -4117,10 +4204,13 @@ fn render_settings_shortcuts(state: &State, p: Palette, cx: &mut Context<Editor>
     {
         let (title, sub_icon) = if let Some(item_id) = flat.get(idx) {
             let slot = profile.slot(item_id);
-            let tool = slot
-                .and_then(CustomToolbarSlot::supported_tool)
-                .or_else(|| id_to_supported_tool(item_id))
-                .unwrap_or(Tool::Pen);
+            let tool = if item_id == "text-select" {
+                Tool::Select
+            } else {
+                slot.and_then(CustomToolbarSlot::supported_tool)
+                    .or_else(|| id_to_supported_tool(item_id))
+                    .unwrap_or(Tool::Pen)
+            };
             let col = slot
                 .and_then(CustomToolbarSlot::primary_color)
                 .or(match tool {
@@ -4130,7 +4220,7 @@ fn render_settings_shortcuts(state: &State, p: Palette, cx: &mut Context<Editor>
                 });
             (
                 format!("Slot {} · {}", idx + 1, profile.item_label(item_id)),
-                Some((tool, col)),
+                Some((item_id.clone(), tool, col)),
             )
         } else {
             (format!("Slot {} (empty)", idx + 1), None)

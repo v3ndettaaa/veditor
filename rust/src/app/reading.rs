@@ -247,6 +247,12 @@ impl Editor {
             self.renderer.request(id, Request::Links(page));
             return;
         }
+        if self.state.tool == Tool::Select
+            && let Some(&page) = visible.iter().find(|p| !self.text_pages.contains_key(p))
+        {
+            self.renderer.request(id, Request::Text(page));
+            return;
+        }
         let bg_batch = self.renderer.missing_batch(
             &self.wanted[vis_end..],
             MAX_BACKGROUND_BATCH_TILES,
@@ -373,9 +379,17 @@ impl Editor {
         }
     }
 
-    pub(super) fn copy_selection(&self, cx: &mut Context<Self>) {
-        if let Some(hit) = self.selection.as_ref().and_then(|s| s.hit.as_ref()) {
+    pub(super) fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        if let Some(hit) = self
+            .selection
+            .as_ref()
+            .and_then(|s| s.hit.as_ref())
+            .filter(|h| !h.text.is_empty())
+        {
             cx.write_to_clipboard(ClipboardItem::new_string(hit.text.clone()));
+            true
+        } else {
+            false
         }
     }
 

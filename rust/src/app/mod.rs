@@ -1,7 +1,14 @@
+mod clipboard;
 mod commands;
+mod files;
+pub use files::{FileCommand, FileDialog};
+pub(crate) mod library;
+mod loupe;
+mod objects;
 mod panels;
 mod reading;
 mod renderer;
+mod selection_actions;
 mod shortcuts;
 mod tabs;
 mod toolbar_state;
@@ -39,13 +46,13 @@ pub use toolbar_state::{
     CustomToolbarSlot, EraserSlotPreset, GroupMoveAction, HighlighterSlotPreset,
     ImportedProfileOutcome, MAX_PROFILE_IMPORT_BYTES, MAX_PROFILE_NAME_CHARS, PenSlotPreset,
     SUPPORTED_CONFIGURABLE_TOOLS, SUPPORTED_LIBRARY_TOOLS, SlotPreset, ToolbarProfile,
-    ToolbarProfileManager, id_to_supported_tool, is_pinned_tool, is_supported_configurable,
-    sanitize_profile_filename, suggest_next_color_for_tool, tool_description, tool_short_label,
-    tool_to_id,
+    ToolbarProfileManager, id_to_supported_tool, is_item_read_only_allowed, is_pinned_tool,
+    is_selection_id, is_supported_configurable, sanitize_profile_filename,
+    suggest_next_color_for_tool, tool_description, tool_short_label, tool_to_id,
 };
 
 use crate::{
-    document::{Edit, EditCategory, History, HistoryEntry},
+    document::{Edit, EditCategory, History, HistoryEntry, MultiAlignAction, ZOrderPosition},
     input,
     text::{self, TextBox},
     ui,
@@ -107,17 +114,37 @@ pub fn run_paths(paths: Vec<PathBuf>) {
 pub enum Tool {
     Hand,
     Select,
+    Lasso,
     Pen,
     Highlighter,
     Eraser,
+    Rectangle,
+    Ellipse,
+    Line,
+    Arrow,
+    Polygon,
     Text,
 }
 
 impl Tool {
+    pub const fn is_shape(self) -> bool {
+        matches!(
+            self,
+            Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Polygon
+        )
+    }
+
+    pub const fn is_selection_tool(self) -> bool {
+        matches!(self, Self::Select | Self::Lasso)
+    }
+
     pub const fn is_read_only_allowed(self) -> bool {
         matches!(self, Self::Hand | Self::Select)
     }
 
+    pub const fn has_tool_panel(self) -> bool {
+        self.is_shape() || self.is_ink_configurable()
+    }
     pub const fn is_ink_configurable(self) -> bool {
         matches!(self, Self::Pen | Self::Highlighter | Self::Eraser)
     }
@@ -137,19 +164,40 @@ pub fn resolve_spacebar_toggle_pan(
     prev_non_hand: Option<Tool>,
     read_only: bool,
 ) -> (Tool, Option<Tool>) {
+    let (tool, prev, _, _) =
+        resolve_spacebar_toggle_pan_mode(active_tool, false, prev_non_hand, false, read_only);
+    (tool, prev)
+}
+
+/// Text-select-aware Spacebar "Toggle Pan" transition matching `main:src/main.ts` (`_spacePrevTextOnly`).
+pub fn resolve_spacebar_toggle_pan_mode(
+    active_tool: Tool,
+    text_only_selection: bool,
+    prev_non_hand: Option<Tool>,
+    prev_non_hand_text_only: bool,
+    read_only: bool,
+) -> (Tool, Option<Tool>, bool, bool) {
     if active_tool != Tool::Hand {
-        (Tool::Hand, Some(active_tool))
+        let saved_text_only = active_tool == Tool::Select && text_only_selection;
+        (Tool::Hand, Some(active_tool), false, saved_text_only)
     } else {
-        let candidate = prev_non_hand
+        let raw_prev = prev_non_hand
             .filter(|&t| t != Tool::Hand)
-            .unwrap_or(Tool::Select)
-            .sanitize_for_read_only(read_only);
+            .unwrap_or(Tool::Select);
+        let candidate = raw_prev.sanitize_for_read_only(read_only);
         let restored = if candidate == Tool::Hand {
             Tool::Select
         } else {
             candidate
         };
-        (restored, Some(restored))
+        let restored_text_only =
+            restored == Tool::Select && raw_prev == Tool::Select && prev_non_hand_text_only;
+        (
+            restored,
+            Some(restored),
+            restored_text_only,
+            restored_text_only,
+        )
     }
 }
 
@@ -163,6 +211,33 @@ pub(super) const fn should_text_boxes_be_interactive(
     has_overlay: bool,
 ) -> bool {
     !read_only && matches!(tool, Tool::Text) && !has_overlay
+}
+
+/// Per-annotation text interactivity policy: locked text boxes are never
+/// editable even when the Text tool is active on a writable tab.
+pub(super) const fn should_text_box_be_interactive(
+    read_only: bool,
+    tool: Tool,
+    has_overlay: bool,
+    locked: bool,
+) -> bool {
+    !locked && should_text_boxes_be_interactive(read_only, tool, has_overlay)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeStyle {
+    pub color: u32,
+    pub width: f32,
+    pub sides: u8,
+}
+impl Default for ShapeStyle {
+    fn default() -> Self {
+        Self {
+            color: 0xef4444,
+            width: 2.,
+            sides: 5,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -274,20 +349,10 @@ impl SettingsTab {
 pub enum ShelfFilter {
     #[default]
     Home,
-    OpenTabs,
-    Modified,
-    ReadOnly,
-}
-
-impl ShelfFilter {
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Home => "Home",
-            Self::OpenTabs => "Open Tabs",
-            Self::Modified => "Modified",
-            Self::ReadOnly => "Read-Only",
-        }
-    }
+    Starred,
+    Unfiled,
+    Trash,
+    Folder(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -315,16 +380,18 @@ pub enum ToolLibraryCategory {
     #[default]
     All,
     Freeform,
+    Shapes,
     Insert,
 }
 
 impl ToolLibraryCategory {
-    pub const ALL: [Self; 3] = [Self::All, Self::Freeform, Self::Insert];
+    pub const ALL: [Self; 4] = [Self::All, Self::Freeform, Self::Shapes, Self::Insert];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
             Self::Freeform => "Free-form",
+            Self::Shapes => "Shapes",
             Self::Insert => "Insert",
         }
     }
@@ -333,6 +400,7 @@ impl ToolLibraryCategory {
         match self {
             Self::All => true,
             Self::Freeform => matches!(tool, Tool::Pen | Tool::Highlighter | Tool::Eraser),
+            Self::Shapes => tool.is_shape(),
             Self::Insert => matches!(tool, Tool::Text),
         }
     }
@@ -381,6 +449,10 @@ pub struct SessionDocSummary {
     pub title: String,
     pub pages: usize,
     pub opened_seq: u64,
+    pub folder: Option<usize>,
+    pub starred: bool,
+    pub trashed: bool,
+    pub order: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,6 +473,8 @@ pub struct AnnotationItemSummary {
     pub preview: Option<String>,
     pub category: EditCategory,
     pub color: u32,
+    pub locked: bool,
+    pub history_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -456,12 +530,525 @@ pub struct ToolbarDragState {
     pub target: Option<(ToolbarDock, bool)>,
 }
 
+/// Floating contextual rectangle corner-lock pill anchored to a single selected
+/// unlocked rectangle (`fp-rect-corner-mode-btn` in `floating-props.ts`).
+/// Contextual action variant rendered in the floating single-shape pill
+/// (`fp-rect-corner-mode-btn` / `fp-make-rect-btn` in `floating-props.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatingRectControlKind {
+    /// Toggle between `90° Rect` (`locked == true`) and `Free Vertex` (`locked == false`)
+    /// for a single selected unlocked `Rectangle`.
+    CornerLock { locked: bool },
+    /// Convert a single selected unlocked 4-vertex `Polygon` back into a clean 90° `Rectangle`
+    /// (`Make 90° Rect`).
+    MakeRect,
+}
+
+/// Color control metadata for the floating selection bar when the active
+/// selection contains at least one editable colorable annotation (`Edit::Ink`
+/// pen/highlighter or `Edit::Shape`, unlocked).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloatingColorControl {
+    /// Active color displayed on the floating color bubble (`0xRRGGBB`,
+    /// reflecting live Studio Color Picker preview while open for Selection).
+    pub current_color: u32,
+    /// True when every editable colorable annotation in the selection is a highlighter.
+    pub all_highlighters: bool,
+    /// True when the Studio Color Picker is currently open targeting this selection.
+    pub picker_open: bool,
+}
+
+/// Stroke style preview archetype derived from the primary selected styled annotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SelectionPreviewKind {
+    Pen {
+        mode: PenMode,
+        has_pressure: bool,
+        curve: PressureCurve,
+        strength: PressureStrength,
+    },
+    Highlighter {
+        tip: HighlighterTip,
+        blend: HighlighterBlendMode,
+        has_pressure: bool,
+        curve: PressureCurve,
+        strength: PressureStrength,
+    },
+    Shape,
+}
+
+/// Live stroke width / opacity drag preview snapshot without mutating `History`.
+/// Borrowed directly by `viewport.rs` at paint time (zero per-frame clones or
+/// `StrokePrimitives`/raster rebuilds); commits in ONE atomic undo step on release.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionStylePreview {
+    pub tab_uid: u64,
+    pub revision: u64,
+    pub page: usize,
+    /// Strictly ascending sorted indices of unlocked editable Ink/Shape items.
+    pub indices: Vec<usize>,
+    pub width: Option<f32>,
+    pub opacity: Option<f32>,
+    /// Cached outline overrides for `Edit::Ink` indices when `width` is previewed,
+    /// sorted ascending by index for O(log k) binary search during painting.
+    pub ink_outlines: Vec<(usize, Arc<[crate::ink::OutlineCmd]>)>,
+    pub cached_width_q: Option<i32>,
+}
+
+impl SelectionStylePreview {
+    #[inline]
+    pub fn outline_for(&self, index: usize) -> Option<&[crate::ink::OutlineCmd]> {
+        self.ink_outlines
+            .binary_search_by_key(&index, |&(idx, _)| idx)
+            .ok()
+            .map(|pos| self.ink_outlines[pos].1.as_ref())
+    }
+}
+
+/// Live stroke width and opacity metadata for the floating selection bar when
+/// the active selection contains editable styled annotations (`Edit::Ink` or `Edit::Shape`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatingStyleControl {
+    /// Active displayed stroke width (`0.5..=120.0`, reflecting live preview while dragging).
+    pub current_width: f32,
+    /// Maximum value for the inline width slider (`60.0` for ink/shapes, matching `main`).
+    pub width_slider_max: f32,
+    /// Active displayed opacity (`0.01..=1.0`, reflecting live preview while dragging).
+    pub current_opacity: f32,
+}
+
+/// Positioned native floating selection control bar incorporating color controls,
+/// live stroke width & opacity controls, single-shape contextual controls
+/// (`90° Rect` / `Free Vertex`, `Make 90° Rect`), multi-object align/distribute
+/// actions, Properties Inspector toggle, Lock/Unlock, and Delete (`Phase 5.1`,
+/// `floating-props.ts`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatingSelectionBar {
+    /// Left X in window coordinates (logical px).
+    pub left: f32,
+    /// Top Y in window coordinates (logical px).
+    pub top: f32,
+    /// Exact computed width in logical px (responsive, never clips viewport).
+    pub width: f32,
+    /// Exact computed height in logical px (single-row or wrapped multi-row).
+    pub height: f32,
+    /// Maximum inner content width available for wrapping sections cleanly.
+    pub max_inner_width: f32,
+    /// True when the bar flipped above the selection to avoid clipping at the bottom edge.
+    pub placed_above: bool,
+    /// Optional color bubble + quick swatch strip for selected editable ink/highlighters/shapes.
+    pub color_control: Option<FloatingColorControl>,
+    /// Optional live stroke width & opacity controls for selected editable ink/highlighters/shapes.
+    pub style_control: Option<FloatingStyleControl>,
+    /// Optional single-shape contextual control (`90° Rect`/`Free Vertex` or `Make 90° Rect`).
+    pub rect_control: Option<FloatingRectControlKind>,
+    /// Show the 6 multi-object alignment buttons (`>= 2` unlocked).
+    pub show_align: bool,
+    /// Show the 2 equal-gap distribution buttons (`>= 3` unlocked).
+    pub show_distribute: bool,
+    /// True when the native Properties Inspector panel is open.
+    pub properties_open: bool,
+    /// True when Delete is permitted (no locked items in selection).
+    pub can_delete: bool,
+    /// True when every selected annotation is locked (renders active `Unlock` state).
+    pub locked: bool,
+    /// Number of selected annotations.
+    pub selected_count: usize,
+}
+
+/// Identifies one of the editable text fields inside the Properties Inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PropertiesFieldKind {
+    ColorHex,
+    Width,
+    Opacity,
+}
+
+/// Exact selection target captured when the user starts editing a Properties
+/// Inspector input field, ensuring drafts commit only to the original selection
+/// and stale queued `on_blur` callbacks are strict no-ops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertiesDraftTarget {
+    pub tab_uid: u64,
+    pub revision: u64,
+    pub page: usize,
+    pub indices: Vec<usize>,
+}
+
+/// Uncommitted draft text captured against a specific [`PropertiesDraftTarget`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertiesPendingDraft {
+    pub target: PropertiesDraftTarget,
+    pub raw: String,
+    pub generation: u64,
+}
+
+/// Per-field draft tracker owned by an open [`PropertiesInspectorState`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PropertiesDraftSet {
+    pub color_hex: Option<PropertiesPendingDraft>,
+    pub width: Option<PropertiesPendingDraft>,
+    pub opacity: Option<PropertiesPendingDraft>,
+    pub next_gen: u64,
+}
+
+impl PropertiesDraftSet {
+    pub(super) fn slot(&self, kind: PropertiesFieldKind) -> &Option<PropertiesPendingDraft> {
+        match kind {
+            PropertiesFieldKind::ColorHex => &self.color_hex,
+            PropertiesFieldKind::Width => &self.width,
+            PropertiesFieldKind::Opacity => &self.opacity,
+        }
+    }
+
+    pub(super) fn slot_mut(
+        &mut self,
+        kind: PropertiesFieldKind,
+    ) -> &mut Option<PropertiesPendingDraft> {
+        match kind {
+            PropertiesFieldKind::ColorHex => &mut self.color_hex,
+            PropertiesFieldKind::Width => &mut self.width,
+            PropertiesFieldKind::Opacity => &mut self.opacity,
+        }
+    }
+
+    pub(super) fn record_edit(
+        &mut self,
+        kind: PropertiesFieldKind,
+        raw: String,
+        target: Option<PropertiesDraftTarget>,
+    ) -> Option<u64> {
+        let target = target?;
+        self.next_gen += 1;
+        let generation = self.next_gen;
+        *self.slot_mut(kind) = Some(PropertiesPendingDraft {
+            target,
+            raw,
+            generation,
+        });
+        Some(generation)
+    }
+
+    pub(super) fn cancel(&mut self, kind: PropertiesFieldKind) {
+        *self.slot_mut(kind) = None;
+    }
+
+    pub(super) fn clear_all(&mut self) {
+        self.color_hex = None;
+        self.width = None;
+        self.opacity = None;
+    }
+
+    pub(super) fn has_matching_target(
+        &self,
+        kind: PropertiesFieldKind,
+        target: &PropertiesDraftTarget,
+    ) -> bool {
+        self.slot(kind)
+            .as_ref()
+            .is_some_and(|d| &d.target == target)
+    }
+
+    pub(super) fn drop_if_stale(
+        &mut self,
+        kind: PropertiesFieldKind,
+        target: &PropertiesDraftTarget,
+    ) {
+        if self
+            .slot(kind)
+            .as_ref()
+            .is_some_and(|d| &d.target != target)
+        {
+            *self.slot_mut(kind) = None;
+        }
+    }
+
+    pub(super) fn advance_matching_revision(&mut self, tab_uid: u64, old_rev: u64, new_rev: u64) {
+        for slot in [&mut self.color_hex, &mut self.width, &mut self.opacity] {
+            if let Some(draft) = slot.as_mut()
+                && draft.target.tab_uid == tab_uid
+                && draft.target.revision == old_rev
+            {
+                draft.target.revision = new_rev;
+            }
+        }
+    }
+}
+
+/// Outcome of committing a Properties Inspector field draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PropertiesDraftCommitOutcome {
+    /// No matching pending draft, stale callback/target, or active slider preview -> strict no-op.
+    NoOp,
+    /// Draft belonged to the current selection but could not be parsed -> dropped without mutating history.
+    RevertedInvalid,
+    /// Draft belonged to the current selection and parsed cleanly (`changed` indicates history mutation).
+    Committed { changed: bool },
+}
+
+/// Captures the current valid selection as a [`PropertiesDraftTarget`].
+fn capture_properties_draft_target(
+    tab_uid: u64,
+    history_revision: u64,
+    object: &Option<objects::ObjectSelection>,
+) -> Option<PropertiesDraftTarget> {
+    let sel = object.as_ref()?;
+    if sel.revision != history_revision || sel.is_dragging() || sel.indices.is_empty() {
+        return None;
+    }
+    Some(PropertiesDraftTarget {
+        tab_uid,
+        revision: history_revision,
+        page: sel.page,
+        indices: sel.indices.clone(),
+    })
+}
+
+/// Pure draft-commit state machine shared by Enter, pre-mutation flush, and queued `on_blur`.
+///
+/// Guarantees:
+/// - Stale `anim_gen`, mismatched tab/revision/page/selection indices, or already-consumed
+///   drafts (flushed or canceled via Escape) are strict no-ops.
+/// - Queued `on_blur` callbacks NEVER overwrite or cancel an active slider preview.
+/// - Valid drafts commit only to the original captured selection indices.
+#[allow(clippy::too_many_arguments)]
+fn commit_properties_draft_state(
+    drafts: &mut PropertiesDraftSet,
+    kind: PropertiesFieldKind,
+    from_blur: bool,
+    expected_anim_gen: Option<u64>,
+    inspector_anim_gen: u64,
+    has_active_style_preview: bool,
+    has_blocking_overlay: bool,
+    tab_uid: u64,
+    read_only: bool,
+    object: &mut Option<objects::ObjectSelection>,
+    select_gesture: &Option<objects::SelectGesture>,
+    history: &mut History,
+) -> PropertiesDraftCommitOutcome {
+    if expected_anim_gen.is_some_and(|g| g != inspector_anim_gen) {
+        return PropertiesDraftCommitOutcome::NoOp;
+    }
+    if from_blur && (has_active_style_preview || has_blocking_overlay) {
+        return PropertiesDraftCommitOutcome::NoOp;
+    }
+    let Some(draft) = drafts.slot(kind).clone() else {
+        return PropertiesDraftCommitOutcome::NoOp;
+    };
+    let matches_target = !read_only
+        && draft.target.tab_uid == tab_uid
+        && draft.target.revision == history.revision
+        && object.as_ref().is_some_and(|sel| {
+            sel.revision == history.revision
+                && !sel.is_dragging()
+                && sel.page == draft.target.page
+                && sel.indices == draft.target.indices
+        });
+    if !matches_target {
+        drafts.cancel(kind);
+        return PropertiesDraftCommitOutcome::NoOp;
+    }
+    drafts.cancel(kind);
+    match kind {
+        PropertiesFieldKind::ColorHex => match ui::normalize_hex_color(&draft.raw) {
+            Some(color) => {
+                let changed = objects::apply_color_to_selection_state(
+                    object,
+                    select_gesture,
+                    history,
+                    read_only,
+                    Some(&draft.target.indices),
+                    color,
+                );
+                PropertiesDraftCommitOutcome::Committed { changed }
+            }
+            None => PropertiesDraftCommitOutcome::RevertedInvalid,
+        },
+        PropertiesFieldKind::Width => match ui::parse_width_input(&draft.raw) {
+            Some(width) => {
+                let changed = objects::apply_width_to_selection_state(
+                    object,
+                    select_gesture,
+                    history,
+                    read_only,
+                    Some(&draft.target.indices),
+                    width,
+                );
+                PropertiesDraftCommitOutcome::Committed { changed }
+            }
+            None => PropertiesDraftCommitOutcome::RevertedInvalid,
+        },
+        PropertiesFieldKind::Opacity => match ui::parse_opacity_pct_input(&draft.raw) {
+            Some(pct) => {
+                let changed = objects::apply_opacity_to_selection_state(
+                    object,
+                    select_gesture,
+                    history,
+                    read_only,
+                    Some(&draft.target.indices),
+                    pct as f32 / 100.0,
+                );
+                PropertiesDraftCommitOutcome::Committed { changed }
+            }
+            None => PropertiesDraftCommitOutcome::RevertedInvalid,
+        },
+    }
+}
+
+/// Outside-click dismissal decision for the Studio Color Picker,
+/// mirroring `main:src/ui/components/color-picker.ts`:
+/// - Changed valid color -> commit (`ApplyColorPicker`)
+/// - Unchanged color or invalid hex -> cancel (`CancelColorPicker`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorPickerOutsideAction {
+    Commit,
+    Cancel,
+}
+
+#[inline]
+pub fn resolve_color_picker_outside_click(
+    initial_color: u32,
+    current_color: u32,
+    hex_invalid: bool,
+) -> ColorPickerOutsideAction {
+    if !hex_invalid && (current_color & 0x00FF_FFFF) != (initial_color & 0x00FF_FFFF) {
+        ColorPickerOutsideAction::Commit
+    } else {
+        ColorPickerOutsideAction::Cancel
+    }
+}
+
+/// Recognizes `Ctrl+V` / `Cmd+V` across Latin and normalized non-Latin keyboard
+/// layouts (including Persian `Ctrl+ر`, Cyrillic `Ctrl+м`, Greek `Ctrl+ω`),
+/// while rejecting `AltGr` (`Ctrl+Alt`) and shifted chords.
+pub fn is_paste_keystroke(key: &str, key_char: Option<&str>, mods: Modifiers) -> bool {
+    if (mods.control && mods.alt) || mods.alt || mods.shift || !(mods.control || mods.platform) {
+        return false;
+    }
+    let key_lower = key.to_lowercase();
+    if normalize_shortcut_key(&key_lower) == "v" {
+        return true;
+    }
+    key_char.is_some_and(|ch| normalize_shortcut_key(&ch.to_lowercase()) == "v")
+}
+
+/// Live editable input state owned by an open native Properties Inspector panel.
+#[derive(Clone)]
+pub struct PropertiesInspectorState {
+    pub color_hex_field: Entity<TextBox>,
+    pub width_field: Entity<TextBox>,
+    pub opacity_field: Entity<TextBox>,
+    pub color_hex_invalid: bool,
+    pub width_invalid: bool,
+    pub opacity_invalid: bool,
+    pub last_synced_color_hex: String,
+    pub last_synced_width: String,
+    pub last_synced_opacity: String,
+    pub drafts: PropertiesDraftSet,
+    pub anim_gen: u64,
+}
+
+impl PropertiesInspectorState {
+    pub(super) fn field(&self, kind: PropertiesFieldKind) -> &Entity<TextBox> {
+        match kind {
+            PropertiesFieldKind::ColorHex => &self.color_hex_field,
+            PropertiesFieldKind::Width => &self.width_field,
+            PropertiesFieldKind::Opacity => &self.opacity_field,
+        }
+    }
+}
+
+/// Effective style values rendered in the Properties Inspector (accounting for
+/// live color picker and width/opacity slider previews).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropertiesStyleSnapshot {
+    pub color: u32,
+    pub width: f32,
+    pub width_slider_max: f32,
+    pub opacity: f32,
+    pub preview_kind: SelectionPreviewKind,
+}
+
+/// Computed view-model snapshot passed to `ui::properties` each frame when open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertiesInspectorView {
+    pub selected_count: usize,
+    pub editable_style_count: usize,
+    pub all_locked: bool,
+    pub has_locked: bool,
+    pub all_highlighters: bool,
+    pub has_shape: bool,
+    pub style: Option<PropertiesStyleSnapshot>,
+    pub rect_control: Option<FloatingRectControlKind>,
+    pub show_align: bool,
+    pub show_distribute: bool,
+    pub color_picker_open: bool,
+}
+
+/// Window-space anchor rectangle used to place the reusable Studio Color Picker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorPickerAnchor {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Logical caller target when opening the reusable GPUI Studio Color Picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColorPickerTarget {
+    Selection,
+    Pen { slot_id: Option<String> },
+    Highlighter { slot_id: Option<String> },
+    Shape,
+    SlotDraftPen,
+    SlotDraftHighlighter,
+}
+
+/// Resolved snapshot target owned by an open [`ColorPickerState`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ColorPickerResolvedTarget {
+    Selection {
+        tab_uid: u64,
+        revision: u64,
+        page: usize,
+        indices: Vec<usize>,
+    },
+    Pen {
+        slot_id: Option<String>,
+    },
+    Highlighter {
+        slot_id: Option<String>,
+    },
+    Shape,
+    SlotDraftPen,
+    SlotDraftHighlighter,
+}
+
+/// Live state for the reusable GPUI Studio Color Picker overlay.
+#[derive(Clone)]
+pub struct ColorPickerState {
+    pub target: ColorPickerResolvedTarget,
+    pub title: &'static str,
+    pub anchor: ColorPickerAnchor,
+    pub initial_color: u32,
+    pub current_color: u32,
+    pub hue: f32,
+    pub sat: f32,
+    pub val: f32,
+    pub hex_field: Entity<TextBox>,
+    pub hex_invalid: bool,
+    pub last_synced_hex: String,
+    pub anim_gen: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct OverlayMenuFlags {
     pub panel: bool,
     pub view_menu: bool,
     pub tab_dropdown: bool,
     pub tab_menu: bool,
+    pub annotation_menu: bool,
     pub fullscreen_menu: bool,
 }
 
@@ -471,20 +1058,30 @@ impl OverlayMenuFlags {
             || self.view_menu
             || self.tab_dropdown
             || self.tab_menu
+            || self.annotation_menu
             || self.fullscreen_menu;
         self.panel = false;
         self.view_menu = false;
         self.tab_dropdown = false;
         self.tab_menu = false;
+        self.annotation_menu = false;
         self.fullscreen_menu = false;
         had_any
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarGroupMenu {
+    Selection,
+    Favorite(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SpacebarOutcome {
     pub tool: Tool,
+    pub text_only_selection: bool,
     pub prev_non_hand: Option<Tool>,
+    pub prev_non_hand_text_only: bool,
     pub space_hold_active: bool,
     pub dismissed_menus: bool,
     pub changed: bool,
@@ -493,10 +1090,34 @@ pub(super) struct SpacebarOutcome {
 /// Pure Spacebar transition for both `HoldHand` and `TogglePan` modes.
 /// Always dismisses all open menus (`panel`, `view_menu`, `tab_dropdown`, `tab_menu`)
 /// consistently regardless of active tool or spacebar mode.
+#[cfg(test)]
 pub(super) fn resolve_spacebar_down(
     behavior: SpacebarBehavior,
     active_tool: Tool,
     prev_non_hand: Option<Tool>,
+    space_hold_active: bool,
+    read_only: bool,
+    menus: &mut OverlayMenuFlags,
+) -> SpacebarOutcome {
+    resolve_spacebar_down_mode(
+        behavior,
+        active_tool,
+        false,
+        prev_non_hand,
+        false,
+        space_hold_active,
+        read_only,
+        menus,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_spacebar_down_mode(
+    behavior: SpacebarBehavior,
+    active_tool: Tool,
+    text_only_selection: bool,
+    prev_non_hand: Option<Tool>,
+    prev_non_hand_text_only: bool,
     space_hold_active: bool,
     read_only: bool,
     menus: &mut OverlayMenuFlags,
@@ -507,7 +1128,9 @@ pub(super) fn resolve_spacebar_down(
             if active_tool != Tool::Hand && !space_hold_active {
                 SpacebarOutcome {
                     tool: Tool::Hand,
+                    text_only_selection: false,
                     prev_non_hand: Some(active_tool),
+                    prev_non_hand_text_only: active_tool == Tool::Select && text_only_selection,
                     space_hold_active: true,
                     dismissed_menus,
                     changed: true,
@@ -515,7 +1138,9 @@ pub(super) fn resolve_spacebar_down(
             } else {
                 SpacebarOutcome {
                     tool: active_tool,
+                    text_only_selection: active_tool == Tool::Select && text_only_selection,
                     prev_non_hand,
+                    prev_non_hand_text_only,
                     space_hold_active,
                     dismissed_menus,
                     changed: dismissed_menus,
@@ -523,10 +1148,18 @@ pub(super) fn resolve_spacebar_down(
             }
         }
         SpacebarBehavior::TogglePan => {
-            let (next, prev) = resolve_spacebar_toggle_pan(active_tool, prev_non_hand, read_only);
+            let (next, prev, next_text_only, prev_text_only) = resolve_spacebar_toggle_pan_mode(
+                active_tool,
+                text_only_selection,
+                prev_non_hand,
+                prev_non_hand_text_only,
+                read_only,
+            );
             SpacebarOutcome {
                 tool: next,
+                text_only_selection: next_text_only,
                 prev_non_hand: prev,
+                prev_non_hand_text_only: prev_text_only,
                 space_hold_active: false,
                 dismissed_menus,
                 changed: true,
@@ -544,6 +1177,7 @@ pub enum TabDisplayMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabSummary {
+    pub path: PathBuf,
     pub uid: u64,
     pub title: String,
     pub dirty: bool,
@@ -559,11 +1193,38 @@ pub struct TabMenu {
     pub y: f32,
 }
 
+/// Active native GPUI right-click context menu for canvas annotations / paste.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationContextMenu {
+    /// Window-space anchor coordinates (logical px) where the user right-clicked.
+    pub x: f32,
+    pub y: f32,
+    /// Owning tab UID (stale guard across tab switches / closes).
+    pub tab_uid: u64,
+    /// Document history revision when opened (stale guard).
+    pub revision: u64,
+    /// Target PDF page index.
+    pub page: usize,
+    /// Target page-space point where right-click occurred (used for Paste).
+    pub page_point: Vec2,
+    /// Number of selected unlocked annotations (`0` = empty-canvas menu).
+    pub selected_count: usize,
+    /// Number of unlocked selectable annotations on `page` (enables/disables "Select all on page").
+    pub page_selectable_count: usize,
+    /// Label for the Paste action when pasteable clipboard content is available.
+    pub paste_label: Option<String>,
+}
+
 pub use renderer::RenderQuality;
 pub use tabs::use_tab_dropdown;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    File(FileCommand, usize),
+    Bookmark(usize),
+    TogglePageSelection,
+    AllPages,
+    SelectPage(usize, bool),
     Open,
     OpenHomeShelf,
     ReturnToEditor,
@@ -657,7 +1318,7 @@ pub enum Action {
     RestoreToolbarSlot(String),
     DeleteToolbarSlot(String),
     ToggleHiddenPresetsDrawer,
-    ToggleGroupMenu(usize),
+    ToggleGroupMenu(ToolbarGroupMenu),
     CloseGroupMenu,
     ShiftToolbarGroup(usize, i32),
     StartSettingsGrouping(Option<String>),
@@ -697,9 +1358,13 @@ pub enum Action {
     DismissToast,
     // Tools & Ink
     Tool(Tool),
+    TextSelect,
     Panel,
     OpenToolPanel(Tool),
     // Pen configuration (INK-01..INK-05)
+    ShapeColor(u32),
+    ShapeWidth(f32),
+    PolygonSides(f32),
     Color(u32),
     Width(f32),
     PenMode(PenMode),
@@ -728,6 +1393,75 @@ pub enum Action {
     ToggleStylusEraser,
     SpacebarBehavior(SpacebarBehavior),
     AdjustToolSize(f32),
+    // Clipboard, Context Menu & Z-Order (`Phase 5.1`)
+    CopySelection,
+    CutSelection,
+    PasteClipboard,
+    PasteClipboardAt {
+        tab_uid: u64,
+        page: usize,
+        x: f32,
+        y: f32,
+    },
+    DuplicateSelection,
+    SelectAllOnPage {
+        tab_uid: u64,
+        page: usize,
+        revision: u64,
+    },
+    BringSelectionToFront,
+    SendSelectionToBack,
+    DeleteSelection,
+    // Direct shape vertex editing, multi-object align/distribute & lock (`Phase 5.1`)
+    ToggleRectCornerLock,
+    MakeQuadPolygonRect,
+    AlignSelection(MultiAlignAction),
+    ToggleSelectionLock,
+    SelectLockedAnnotation {
+        index: usize,
+        revision: u64,
+    },
+    SelectSidebarAnnotation {
+        index: usize,
+        page: usize,
+        revision: u64,
+    },
+    ToggleAnnotationLockAt {
+        index: usize,
+        revision: u64,
+    },
+    // Reusable Studio Color Picker & shared custom palette (`Phase 5.1`)
+    ApplySelectionColor(u32),
+    // Native Properties Inspector & live selection width/opacity controls (`Phase 5.1`)
+    OpenPropertiesInspector,
+    ClosePropertiesInspector,
+    TogglePropertiesInspector,
+    PreviewSelectionWidth(f32),
+    PreviewSelectionOpacity(f32),
+    CommitSelectionStylePreview,
+    CancelSelectionStylePreview,
+    ApplySelectionWidth(f32),
+    StepSelectionWidth(f32),
+    ApplySelectionOpacity(f32),
+    OpenColorPicker {
+        target: ColorPickerTarget,
+        anchor: ColorPickerAnchor,
+    },
+    ColorPickerSetSv {
+        sat: f32,
+        val: f32,
+    },
+    ColorPickerSetHue(f32),
+    ColorPickerSelectSwatch {
+        color: u32,
+        commit: bool,
+    },
+    ColorPickerRevert,
+    AddCustomPaletteColor(u32),
+    RemoveCustomPaletteColor(u32),
+    ApplyColorPicker,
+    CancelColorPicker,
+    DismissColorPickerOutside,
     Undo,
     Redo,
     ZoomIn,
@@ -745,6 +1479,7 @@ pub struct State {
     pub tab_display: TabDisplayMode,
     pub tab_dropdown: bool,
     pub tab_menu: Option<TabMenu>,
+    pub annotation_menu: Option<AnnotationContextMenu>,
     pub read_only: bool,
     pub window_width: f32,
     pub window_height: f32,
@@ -769,7 +1504,7 @@ pub struct State {
     pub import_json_open: bool,
     pub import_json_field: Option<Entity<TextBox>>,
     pub import_json_error: Option<String>,
-    pub open_group_menu: Option<usize>,
+    pub open_group_menu: Option<ToolbarGroupMenu>,
     pub tool_library_open: bool,
     pub tool_library_category: ToolLibraryCategory,
     pub tool_library_query: String,
@@ -784,6 +1519,7 @@ pub struct State {
     pub group_menu_anim_gen: u64,
     pub modal_anim_gen: u64,
     pub show_shelf: bool,
+    pub(crate) library: library::Library,
     pub shelf_filter: ShelfFilter,
     pub shelf_sidebar_open: bool,
     pub shelf_recents_expanded: bool,
@@ -823,14 +1559,67 @@ pub struct State {
     pub pages: usize,
     pub zoom: f32,
     pub tool: Tool,
+    /// Dedicated PDF-text-only selection mode (`store.textOnlySelection` in `main`),
+    /// active only when `tool == Tool::Select` and `active_slot_id.is_none()`.
+    pub text_only_selection: bool,
+    pub shape: ShapeStyle,
     pub ink: InkSettings,
     pub builtin_ink: InkSettings,
     pub input_settings: GlobalInputSettings,
+    pub file_dialog: Option<FileDialog>,
+    pub writing: bool,
+    pub page_selection: Option<std::collections::BTreeSet<usize>>,
+    pub bookmarks: std::collections::BTreeSet<usize>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub dirty: bool,
+    /// Independent rectangle corner-drag mode (`false` = Free Vertex, `true` = 90° Rect).
+    pub rect_corner_lock_mode: bool,
+    /// Floating contextual selection bar shown over the active selection in Select mode.
+    pub floating_selection: Option<FloatingSelectionBar>,
+    /// Live stroke width / opacity drag preview (borrowed at paint time without mutating History).
+    pub selection_style_preview: Option<SelectionStylePreview>,
+    /// Native Properties Inspector panel state (open when `Some`).
+    pub properties_inspector: Option<PropertiesInspectorState>,
+    /// Computed per-frame Properties Inspector snapshot derived from active selection.
+    pub properties_view: Option<PropertiesInspectorView>,
+    pub properties_scroll: ScrollHandle,
+    pub properties_anim_gen: u64,
+    /// Shared in-memory user custom color palette ("My Colors", capped at 24; persisted in Phase 6).
+    pub custom_palette: Vec<u32>,
+    /// Active reusable GPUI Studio Color Picker overlay, if open.
+    pub color_picker: Option<ColorPickerState>,
+    pub color_picker_anim_gen: u64,
     pub thumbnails: Vec<(usize, Arc<RenderImage>)>,
     pub sidebar_scroll: UniformListScrollHandle,
+}
+
+impl State {
+    #[inline]
+    pub fn is_regular_select(&self) -> bool {
+        self.active_slot_id.is_none() && self.tool == Tool::Select && !self.text_only_selection
+    }
+
+    #[inline]
+    pub fn is_text_select(&self) -> bool {
+        self.active_slot_id.is_none() && self.tool == Tool::Select && self.text_only_selection
+    }
+
+    #[inline]
+    pub fn is_lasso(&self) -> bool {
+        self.active_slot_id.is_none() && self.tool == Tool::Lasso
+    }
+
+    /// Canonical active toolbar item ID (`"slot_*"`, `"text-select"`, or `tool_to_id(tool)`).
+    pub fn active_toolbar_item_id(&self) -> &str {
+        if let Some(slot_id) = self.active_slot_id.as_deref() {
+            slot_id
+        } else if self.tool == Tool::Select && self.text_only_selection {
+            "text-select"
+        } else {
+            tool_to_id(self.tool)
+        }
+    }
 }
 
 fn dark(window: &Window) -> bool {
@@ -844,6 +1633,10 @@ fn dark(window: &Window) -> bool {
 pub(super) enum KeyCommand {
     Fullscreen,
     CopySelection,
+    CutSelection,
+    PasteClipboard,
+    DuplicateSelection,
+    SelectAllOnPage,
     CycleTab { backward: bool },
     SpaceDown,
     Action(Action),
@@ -955,6 +1748,9 @@ pub(super) fn resolve_key_shortcut_with_bindings(
                 if let Some(idx) = slot_action.tool_slot_index()
                     && let Some(item_id) = visible_toolbar_ids.get(idx)
                 {
+                    if item_id == "text-select" {
+                        return Some(KeyCommand::Action(Action::TextSelect));
+                    }
                     if let Some(tool) = id_to_supported_tool(item_id) {
                         return Some(KeyCommand::Action(Action::Tool(tool)));
                     }
@@ -973,6 +1769,18 @@ pub(super) fn resolve_key_shortcut_with_bindings(
 
     if ctrl_only && !mods.shift && norm == "c" {
         return Some(KeyCommand::CopySelection);
+    }
+    if ctrl_only && !mods.shift && norm == "x" {
+        return Some(KeyCommand::CutSelection);
+    }
+    if ctrl_only && !mods.shift && norm == "v" {
+        return Some(KeyCommand::PasteClipboard);
+    }
+    if ctrl_only && !mods.shift && norm == "d" {
+        return Some(KeyCommand::DuplicateSelection);
+    }
+    if ctrl_only && !mods.shift && norm == "a" {
+        return Some(KeyCommand::SelectAllOnPage);
     }
     if alt_only && !mods.shift && norm == "left" {
         return Some(KeyCommand::Action(Action::Back));
@@ -1001,6 +1809,7 @@ pub(super) fn resolve_key_shortcut_with_bindings(
     let action = match norm {
         "h" => Action::Tool(Tool::Hand),
         "s" => Action::Tool(Tool::Select),
+        "q" => Action::Tool(Tool::Lasso),
         "p" => Action::Tool(Tool::Pen),
         "m" => Action::Tool(Tool::Highlighter),
         "e" => Action::Tool(Tool::Eraser),
@@ -1018,7 +1827,8 @@ pub(super) fn resolve_key_shortcut_with_bindings(
 }
 
 pub struct Editor {
-    state: State,
+    pub(crate) dragging_slider: Option<&'static str>,
+    pub(crate) state: State,
     focus: FocusHandle,
     renderer: Renderer,
     pub(super) render_quality: RenderQuality,
@@ -1036,6 +1846,7 @@ pub struct Editor {
     link_press: Option<(Point<Pixels>, Target)>,
     next_id: u64,
     next_tab_uid: u64,
+    generated_docs: Vec<tempfile::TempDir>,
     next_session_seq: u64,
     pan: Option<Point<Pixels>>,
     ink: Ink,
@@ -1044,17 +1855,32 @@ pub struct Editor {
     hold_task_gen: u64,
     /// Latched effective tool for the in-progress stroke (may be `Tool::Eraser`
     /// during a stylus tail/barrel erase without changing `state.tool`).
+    object: Option<objects::ObjectSelection>,
+    select_gesture: Option<objects::SelectGesture>,
+    loupe_surface: loupe::SharedLoupeSurface,
+    color_picker_surface: ui::SharedColorPickerSurface,
+    annotation_clipboard: Option<clipboard::AnnotationClipboard>,
+    next_clipboard_token: u64,
+    shape_drag: Option<viewport::ShapeDrag>,
     stroke_tool: Option<Tool>,
     tablet_owner: Option<i64>,
     eraser_page: Option<usize>,
     eraser_last_pt: Option<Vec2>,
     hover_pos: Option<Point<Pixels>>,
     prev_non_hand_tool: Option<Tool>,
+    prev_non_hand_text_only: bool,
     space_hold_active: bool,
     system_dark: bool,
     palette_observer: Option<Subscription>,
     shelf_search_observer: Option<Subscription>,
     tool_library_observer: Option<Subscription>,
+    color_picker_observer: Option<Subscription>,
+    properties_color_hex_observer: Option<Subscription>,
+    properties_width_observer: Option<Subscription>,
+    properties_opacity_observer: Option<Subscription>,
+    properties_color_hex_blur: Option<Subscription>,
+    properties_width_blur: Option<Subscription>,
+    properties_opacity_blur: Option<Subscription>,
     toast_gen: u64,
     toast: Option<ToastState>,
     confirm_dialog: Option<ConfirmDialogState>,
@@ -1116,9 +1942,11 @@ impl Editor {
         .detach();
         cx.observe_window_activation(window, |this, w, cx| {
             if !w.is_window_active() {
+                this.flush_properties_inspector_drafts(cx);
                 input::clear_contact();
                 this.cancel();
                 this.hover_pos = None;
+                this.note_clipboard_window_deactivated();
                 if this.space_hold_active {
                     this.release_space_hold();
                 }
@@ -1128,6 +1956,9 @@ impl Editor {
         .detach();
         cx.on_blur(&focus, window, |this, _, cx| {
             if this.hold_task.is_some()
+                || this.moving_object()
+                || this.has_active_select_gesture()
+                || this.shape_drag.is_some()
                 || this.ink.is_active()
                 || this.eraser_page.is_some()
                 || this.pan.is_some()
@@ -1140,12 +1971,29 @@ impl Editor {
         cx.observe_window_appearance(window, |this, w, cx| {
             this.system_dark = dark(w);
             this.state.dark = this.state.ui.theme_mode.resolve_dark(this.system_dark);
+            if let Some(picker) = &this.state.color_picker {
+                let d = this.state.dark;
+                picker.hex_field.update(cx, |f, cx| f.set_field_dark(d, cx));
+            }
+            if let Some(inspector) = &this.state.properties_inspector {
+                let d = this.state.dark;
+                inspector
+                    .color_hex_field
+                    .update(cx, |f, cx| f.set_field_dark(d, cx));
+                inspector
+                    .width_field
+                    .update(cx, |f, cx| f.set_field_dark(d, cx));
+                inspector
+                    .opacity_field
+                    .update(cx, |f, cx| f.set_field_dark(d, cx));
+            }
             cx.notify();
         })
         .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |this, cx| {
+                this.flush_properties_inspector_drafts(cx);
                 if !this.tab.dirty() && !this.others.iter().any(Tab::dirty) {
                     true
                 } else {
@@ -1160,6 +2008,7 @@ impl Editor {
         let ui_settings = UiSettings::default();
         let start_on_shelf = paths.is_empty();
         let mut editor = Self {
+            dragging_slider: None,
             state: State {
                 active: 0,
                 tab_scroll: ScrollHandle::new(),
@@ -1168,6 +2017,7 @@ impl Editor {
                 tab_display: TabDisplayMode::Auto,
                 tab_dropdown: false,
                 tab_menu: None,
+                annotation_menu: None,
                 read_only: false,
                 window_width: f32::from(vp.width).max(1.),
                 window_height: f32::from(vp.height).max(1.),
@@ -1207,6 +2057,7 @@ impl Editor {
                 group_menu_anim_gen: 0,
                 modal_anim_gen: 0,
                 show_shelf: start_on_shelf,
+                library: Default::default(),
                 shelf_filter: ShelfFilter::Home,
                 shelf_sidebar_open: true,
                 shelf_recents_expanded: true,
@@ -1246,12 +2097,28 @@ impl Editor {
                 pages: 0,
                 zoom: 1.,
                 tool: Tool::Hand,
+                text_only_selection: false,
+                shape: Default::default(),
                 ink: InkSettings::default(),
                 builtin_ink: InkSettings::default(),
                 input_settings,
+                file_dialog: None,
+                writing: false,
+                page_selection: None,
+                bookmarks: Default::default(),
                 can_undo: false,
                 can_redo: false,
                 dirty: false,
+                rect_corner_lock_mode: false,
+                floating_selection: None,
+                selection_style_preview: None,
+                properties_inspector: None,
+                properties_view: None,
+                properties_scroll: ScrollHandle::new(),
+                properties_anim_gen: 0,
+                custom_palette: Vec::new(),
+                color_picker: None,
+                color_picker_anim_gen: 0,
                 thumbnails: vec![],
                 sidebar_scroll: UniformListScrollHandle::new(),
             },
@@ -1272,22 +2139,38 @@ impl Editor {
             link_press: None,
             next_id: 0,
             next_tab_uid: 1,
+            generated_docs: vec![],
             next_session_seq: 1,
             pan: None,
             ink: Ink::default(),
             hold_task: None,
             hold_task_gen: 0,
+            object: None,
+            select_gesture: None,
+            loupe_surface: loupe::SharedLoupeSurface::default(),
+            color_picker_surface: ui::SharedColorPickerSurface::default(),
+            annotation_clipboard: None,
+            next_clipboard_token: 0,
+            shape_drag: None,
             stroke_tool: None,
             tablet_owner: None,
             eraser_page: None,
             eraser_last_pt: None,
             hover_pos: None,
             prev_non_hand_tool: None,
+            prev_non_hand_text_only: false,
             space_hold_active: false,
             system_dark: sys_dark,
             palette_observer: None,
             shelf_search_observer: None,
             tool_library_observer: None,
+            color_picker_observer: None,
+            properties_color_hex_observer: None,
+            properties_width_observer: None,
+            properties_opacity_observer: None,
+            properties_color_hex_blur: None,
+            properties_width_blur: None,
+            properties_opacity_blur: None,
             toast_gen: 0,
             toast: None,
             confirm_dialog: None,
@@ -1295,6 +2178,12 @@ impl Editor {
         };
         editor.open_next(window, cx);
         editor
+    }
+
+    pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) && !self.has_modal_overlay() {
+            self.focus.focus(window, cx);
+        }
     }
 
     pub(super) fn show_toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
@@ -1326,6 +2215,7 @@ impl Editor {
         self.state.fullscreen_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
+        self.state.annotation_menu = None;
         self.state.profiles_menu_open = false;
         self.state.profile_form_mode = None;
         self.state.profile_form_field = None;
@@ -1360,6 +2250,14 @@ impl Editor {
                 title,
                 pages,
                 opened_seq: seq,
+                order: seq,
+                folder: self
+                    .state
+                    .shelf_filter
+                    .category()
+                    .filter(|_| self.state.show_shelf),
+                starred: false,
+                trashed: false,
             });
         }
         self.state
@@ -1383,6 +2281,7 @@ impl Editor {
         self.state.fullscreen_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
+        self.state.annotation_menu = None;
         self.state.toolbar_drag = Some(ToolbarDragState {
             start_x: x,
             start_y: y,
@@ -1456,6 +2355,7 @@ impl Editor {
         self.state.fullscreen_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
+        self.state.annotation_menu = None;
         self.state.shortcuts_open = false;
         self.state.settings_open = false;
         let dark = self.state.dark;
@@ -1517,7 +2417,7 @@ impl Editor {
         }
         let dark = self.state.dark;
         let field = cx.new(|cx| {
-            let mut tb = TextBox::field("Filter session PDFs…", false, cx);
+            let mut tb = TextBox::field("Search documents and categories…", false, cx);
             tb.set_field_dark(dark, cx);
             tb
         });
@@ -1547,6 +2447,7 @@ impl Editor {
                 match result {
                     Ok(doc) => {
                         self.password = None;
+                        self.flush_properties_inspector_drafts(cx);
                         let path = tabs::canonical_path(path);
                         self.record_session_doc(&path, doc.sizes.len());
                         if let Some(existing) = self.find_editable_by_path(&path) {
@@ -1560,6 +2461,7 @@ impl Editor {
                             let mut tab = Tab::empty();
                             tab.uid = self.alloc_tab_uid();
                             tab.id = id;
+                            tab.modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                             tab.path = path;
                             tab.view = Viewer::new(doc.sizes.clone(), w, h);
                             tab.sizes = doc.sizes;
@@ -1572,6 +2474,7 @@ impl Editor {
                         self.cancel();
                         self.state.tab_dropdown = false;
                         self.state.tab_menu = None;
+                        self.state.annotation_menu = None;
                         self.state.panel = false;
                         self.state.view_menu = false;
                         self.state.fullscreen_menu = false;
@@ -1606,6 +2509,7 @@ impl Editor {
 
     pub(super) fn has_modal_overlay(&self) -> bool {
         self.password.is_some()
+            || self.state.file_dialog.is_some()
             || self.confirm_dialog.is_some()
             || self.state.palette_open
             || self.state.shortcuts_open
@@ -1615,33 +2519,813 @@ impl Editor {
             || self.state.import_json_open
     }
 
-    pub(super) fn has_menu_or_modal_overlay(&self) -> bool {
+    pub(super) fn has_menu_or_modal_overlay_except_color_picker(&self) -> bool {
         self.state.panel
             || self.state.view_menu
             || self.state.fullscreen_menu
             || self.state.tab_dropdown
             || self.state.tab_menu.is_some()
+            || self.state.annotation_menu.is_some()
             || self.state.profiles_menu_open
             || self.state.open_group_menu.is_some()
             || self.has_modal_overlay()
+    }
+
+    pub(super) fn has_menu_or_modal_overlay(&self) -> bool {
+        self.state.color_picker.is_some() || self.has_menu_or_modal_overlay_except_color_picker()
     }
 
     pub(super) fn has_dismissible_overlay(&self) -> bool {
         self.has_menu_or_modal_overlay() || self.toast.is_some()
     }
 
-    pub(super) fn text_boxes_interactive(&self) -> bool {
-        should_text_boxes_be_interactive(
+    pub(super) fn text_box_interactive(&self, locked: bool) -> bool {
+        should_text_box_be_interactive(
             self.tab.read_only,
             self.state.tool,
             self.has_dismissible_overlay(),
+            locked,
         )
+    }
+
+    /// Reverts any in-flight Studio Color Picker preview back to its initial
+    /// color and closes the picker without committing history or presets.
+    pub(super) fn revert_and_clear_color_picker(&mut self) {
+        let Some(picker) = self.state.color_picker.take() else {
+            return;
+        };
+        self.color_picker_observer = None;
+        if matches!(self.dragging_slider, Some("vcp-sv-area" | "vcp-hue-bar")) {
+            self.dragging_slider = None;
+        }
+        let init = picker.initial_color & 0x00FF_FFFF;
+        match picker.target {
+            ColorPickerResolvedTarget::Selection { .. } => {
+                // Live preview never mutates committed history; clearing state reverts immediately.
+            }
+            ColorPickerResolvedTarget::Pen { ref slot_id } => {
+                if self.state.active_slot_id.as_deref() == slot_id.as_deref() {
+                    self.state.ink.pen_color = init;
+                }
+            }
+            ColorPickerResolvedTarget::Highlighter { ref slot_id } => {
+                if self.state.active_slot_id.as_deref() == slot_id.as_deref() {
+                    self.state.ink.highlighter_color = init;
+                }
+            }
+            ColorPickerResolvedTarget::Shape => {
+                self.state.shape.color = init;
+            }
+            ColorPickerResolvedTarget::SlotDraftPen => {
+                if let Some(draft) = &mut self.state.slot_editor
+                    && let SlotPreset::Pen(p) = &mut draft.preset
+                {
+                    p.color = init;
+                }
+            }
+            ColorPickerResolvedTarget::SlotDraftHighlighter => {
+                if let Some(draft) = &mut self.state.slot_editor
+                    && let SlotPreset::Highlighter(h) = &mut draft.preset
+                {
+                    h.color = init;
+                }
+            }
+        }
+    }
+
+    pub(super) fn cancel_color_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.color_picker.is_none() {
+            return;
+        }
+        self.revert_and_clear_color_picker();
+        self.color_picker_surface.drop_cached_in_app(cx);
+        if !self.has_modal_overlay() {
+            self.focus.focus(w, cx);
+        }
+    }
+
+    pub(super) fn dismiss_color_picker_outside(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(decision) = self.state.color_picker.as_ref().map(|picker| {
+            resolve_color_picker_outside_click(
+                picker.initial_color,
+                picker.current_color,
+                picker.hex_invalid,
+            )
+        }) else {
+            return;
+        };
+        match decision {
+            ColorPickerOutsideAction::Commit => self.apply_color_picker(w, cx),
+            ColorPickerOutsideAction::Cancel => self.cancel_color_picker(w, cx),
+        }
+    }
+
+    fn apply_color_picker_live_preview(&mut self, target: &ColorPickerResolvedTarget, color: u32) {
+        let rgb = color & 0x00FF_FFFF;
+        match target {
+            ColorPickerResolvedTarget::Selection { .. } => {
+                // Rendered live in viewport.rs without mutating History until Apply.
+            }
+            ColorPickerResolvedTarget::Pen { slot_id } => {
+                if !self.tab.read_only && self.state.active_slot_id.as_deref() == slot_id.as_deref()
+                {
+                    self.state.ink.pen_color = rgb;
+                }
+            }
+            ColorPickerResolvedTarget::Highlighter { slot_id } => {
+                if !self.tab.read_only && self.state.active_slot_id.as_deref() == slot_id.as_deref()
+                {
+                    self.state.ink.highlighter_color = rgb;
+                }
+            }
+            ColorPickerResolvedTarget::Shape => {
+                if !self.tab.read_only {
+                    self.state.shape.color = rgb;
+                }
+            }
+            ColorPickerResolvedTarget::SlotDraftPen => {
+                if let Some(draft) = &mut self.state.slot_editor
+                    && let SlotPreset::Pen(p) = &mut draft.preset
+                {
+                    p.color = rgb;
+                }
+            }
+            ColorPickerResolvedTarget::SlotDraftHighlighter => {
+                if let Some(draft) = &mut self.state.slot_editor
+                    && let SlotPreset::Highlighter(h) = &mut draft.preset
+                {
+                    h.color = rgb;
+                }
+            }
+        }
+    }
+
+    fn open_color_picker(
+        &mut self,
+        target: ColorPickerTarget,
+        anchor: ColorPickerAnchor,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.renderer.loading || self.confirm_dialog.is_some() || self.password.is_some() {
+            return;
+        }
+        let allows_in_read_only = matches!(
+            target,
+            ColorPickerTarget::SlotDraftPen | ColorPickerTarget::SlotDraftHighlighter
+        );
+        if self.tab.read_only && !allows_in_read_only {
+            return;
+        }
+        // Revert any prior open color picker cleanly before opening a new one.
+        self.revert_and_clear_color_picker();
+
+        let (resolved, title, initial_color) = match target {
+            ColorPickerTarget::Selection => {
+                if self.state.show_shelf
+                    || self.tab.sizes.is_empty()
+                    || !self.state.tool.is_selection_tool()
+                    || self.state.text_only_selection
+                {
+                    return;
+                }
+                let Some(sel) = self.object.as_ref().filter(|s| {
+                    s.revision == self.tab.history.revision
+                        && !s.is_dragging()
+                        && !s.indices.is_empty()
+                }) else {
+                    return;
+                };
+                let Some(summary) = objects::selection_color_summary(sel, &self.tab.history.edits)
+                else {
+                    return;
+                };
+                let title = if summary.all_highlighters {
+                    "Highlighter Color"
+                } else {
+                    "Selection Color"
+                };
+                (
+                    ColorPickerResolvedTarget::Selection {
+                        tab_uid: self.tab.uid,
+                        revision: self.tab.history.revision,
+                        page: sel.page,
+                        indices: summary.editable_indices,
+                    },
+                    title,
+                    summary.primary_color,
+                )
+            }
+            ColorPickerTarget::Pen { slot_id } => {
+                let effective_slot = slot_id.or_else(|| self.state.active_slot_id.clone());
+                let col = self.state.ink.pen_color & 0x00FF_FFFF;
+                (
+                    ColorPickerResolvedTarget::Pen {
+                        slot_id: effective_slot,
+                    },
+                    "Ink Color",
+                    col,
+                )
+            }
+            ColorPickerTarget::Highlighter { slot_id } => {
+                let effective_slot = slot_id.or_else(|| self.state.active_slot_id.clone());
+                let col = self.state.ink.highlighter_color & 0x00FF_FFFF;
+                (
+                    ColorPickerResolvedTarget::Highlighter {
+                        slot_id: effective_slot,
+                    },
+                    "Highlighter Color",
+                    col,
+                )
+            }
+            ColorPickerTarget::Shape => (
+                ColorPickerResolvedTarget::Shape,
+                "Shape Color",
+                self.state.shape.color & 0x00FF_FFFF,
+            ),
+            ColorPickerTarget::SlotDraftPen => {
+                let Some(SlotPreset::Pen(p)) = self.state.slot_editor.as_ref().map(|d| &d.preset)
+                else {
+                    return;
+                };
+                (
+                    ColorPickerResolvedTarget::SlotDraftPen,
+                    "Preset Ink Color",
+                    p.color & 0x00FF_FFFF,
+                )
+            }
+            ColorPickerTarget::SlotDraftHighlighter => {
+                let Some(SlotPreset::Highlighter(h)) =
+                    self.state.slot_editor.as_ref().map(|d| &d.preset)
+                else {
+                    return;
+                };
+                (
+                    ColorPickerResolvedTarget::SlotDraftHighlighter,
+                    "Preset Tint Color",
+                    h.color & 0x00FF_FFFF,
+                )
+            }
+        };
+
+        let init_rgb = initial_color & 0x00FF_FFFF;
+        let (h, s, v) = ui::u32_to_hsv(init_rgb);
+        let hex_str = ui::format_hex_upper(init_rgb);
+        let dark = self.state.dark;
+        let init_hex_clone = hex_str.clone();
+        let hex_field = cx.new(|cx| {
+            let mut tb = TextBox::field("#RRGGBB", false, cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_hex_clone, cx);
+            tb
+        });
+        let observer = cx.observe(&hex_field, |this, field, cx| {
+            this.on_color_picker_hex_changed(&field, cx);
+        });
+        self.color_picker_observer = Some(observer);
+        self.state.color_picker_anim_gen += 1;
+        let anim_gen = self.state.color_picker_anim_gen;
+        self.state.color_picker = Some(ColorPickerState {
+            target: resolved,
+            title,
+            anchor,
+            initial_color: init_rgb,
+            current_color: init_rgb,
+            hue: h,
+            sat: s,
+            val: v,
+            hex_field,
+            hex_invalid: false,
+            last_synced_hex: hex_str,
+            anim_gen,
+        });
+        // Keep focus on editor so Enter/Escape/Ctrl+V work immediately while hex input remains clickable.
+        if !self.has_modal_overlay() {
+            self.focus.focus(w, cx);
+        }
+    }
+
+    fn on_color_picker_hex_changed(&mut self, field: &Entity<TextBox>, cx: &mut Context<Self>) {
+        let raw = field.read(cx).value().to_owned();
+        let preview_update = {
+            let Some(picker) = self.state.color_picker.as_mut() else {
+                return;
+            };
+            if raw == picker.last_synced_hex {
+                return;
+            }
+            picker.last_synced_hex = raw.clone();
+            match ui::normalize_hex_color(&raw) {
+                Some(parsed) => {
+                    picker.hex_invalid = false;
+                    picker.current_color = parsed;
+                    let (nh, ns, nv) = ui::u32_to_hsv(parsed);
+                    if ns > 0.001 {
+                        picker.hue = nh;
+                    }
+                    picker.sat = ns;
+                    picker.val = nv;
+                    Some((picker.target.clone(), parsed))
+                }
+                None => {
+                    picker.hex_invalid = true;
+                    None
+                }
+            }
+        };
+        if let Some((target, col)) = preview_update {
+            self.apply_color_picker_live_preview(&target, col);
+        }
+        cx.notify();
+    }
+
+    fn sync_color_picker_from_hsv(&mut self, cx: &mut Context<Self>) {
+        let Some((target, next_rgb, next_hex, field)) =
+            self.state.color_picker.as_mut().map(|picker| {
+                let next_rgb = ui::hsv_to_u32(picker.hue, picker.sat, picker.val);
+                let next_hex = ui::format_hex_upper(next_rgb);
+                picker.current_color = next_rgb;
+                picker.hex_invalid = false;
+                picker.last_synced_hex = next_hex.clone();
+                (
+                    picker.target.clone(),
+                    next_rgb,
+                    next_hex,
+                    picker.hex_field.clone(),
+                )
+            })
+        else {
+            return;
+        };
+        field.update(cx, |f, cx| f.set_value(&next_hex, cx));
+        self.apply_color_picker_live_preview(&target, next_rgb);
+    }
+
+    fn set_color_picker_from_rgb(&mut self, color: u32, cx: &mut Context<Self>) {
+        let rgb = color & 0x00FF_FFFF;
+        let Some((target, next_hex, field)) = self.state.color_picker.as_mut().map(|picker| {
+            let (nh, ns, nv) = ui::u32_to_hsv(rgb);
+            if ns > 0.001 {
+                picker.hue = nh;
+            }
+            picker.sat = ns;
+            picker.val = nv;
+            picker.current_color = rgb;
+            picker.hex_invalid = false;
+            let next_hex = ui::format_hex_upper(rgb);
+            picker.last_synced_hex = next_hex.clone();
+            (picker.target.clone(), next_hex, picker.hex_field.clone())
+        }) else {
+            return;
+        };
+        field.update(cx, |f, cx| f.set_value(&next_hex, cx));
+        self.apply_color_picker_live_preview(&target, rgb);
+    }
+
+    fn apply_color_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.state.color_picker.as_ref() else {
+            return;
+        };
+        if picker.hex_invalid {
+            return;
+        }
+        let Some(picker) = self.state.color_picker.take() else {
+            return;
+        };
+        self.color_picker_observer = None;
+        if matches!(self.dragging_slider, Some("vcp-sv-area" | "vcp-hue-bar")) {
+            self.dragging_slider = None;
+        }
+        self.color_picker_surface.drop_cached_in_app(cx);
+        let chosen = picker.current_color & 0x00FF_FFFF;
+        match picker.target {
+            ColorPickerResolvedTarget::Selection {
+                tab_uid,
+                revision,
+                indices,
+                ..
+            } => {
+                if !self.tab.read_only
+                    && self.tab.uid == tab_uid
+                    && self.tab.history.revision == revision
+                {
+                    self.apply_color_to_selection(chosen, Some(&indices), cx);
+                }
+            }
+            ColorPickerResolvedTarget::Pen { slot_id } => {
+                if !self.tab.read_only {
+                    self.commit_preset_color(Tool::Pen, slot_id.as_deref(), chosen);
+                }
+            }
+            ColorPickerResolvedTarget::Highlighter { slot_id } => {
+                if !self.tab.read_only {
+                    self.commit_preset_color(Tool::Highlighter, slot_id.as_deref(), chosen);
+                }
+            }
+            ColorPickerResolvedTarget::Shape => {
+                if !self.tab.read_only {
+                    self.state.shape.color = chosen;
+                }
+            }
+            ColorPickerResolvedTarget::SlotDraftPen => {
+                if let Some(draft) = &mut self.state.slot_editor
+                    && let SlotPreset::Pen(p) = &mut draft.preset
+                {
+                    p.color = chosen;
+                }
+            }
+            ColorPickerResolvedTarget::SlotDraftHighlighter => {
+                if let Some(draft) = &mut self.state.slot_editor
+                    && let SlotPreset::Highlighter(h) = &mut draft.preset
+                {
+                    h.color = chosen;
+                }
+            }
+        }
+        if !self.has_modal_overlay() {
+            self.focus.focus(w, cx);
+        }
+    }
+
+    /// Commits a Pen or Highlighter color to the exact target preset (`slot_id == None`
+    /// => built-in tab preset; `slot_id == Some(id)` => that custom toolbar slot preset),
+    /// without leaking across built-in vs custom slots.
+    fn commit_preset_color(&mut self, tool: Tool, slot_id: Option<&str>, color: u32) {
+        commit_preset_color_to_targets(
+            &mut self.state.toolbar_profiles,
+            &mut self.tab.builtin_ink,
+            &mut self.state.ink,
+            self.state.active_slot_id.as_deref(),
+            tool,
+            slot_id,
+            color,
+        );
+    }
+
+    pub(super) fn clear_properties_inspector_state(&mut self) {
+        self.state.properties_inspector = None;
+        self.state.properties_view = None;
+        self.properties_color_hex_observer = None;
+        self.properties_width_observer = None;
+        self.properties_opacity_observer = None;
+        self.properties_color_hex_blur = None;
+        self.properties_width_blur = None;
+        self.properties_opacity_blur = None;
+    }
+
+    pub(super) fn close_properties_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.properties_inspector.is_none() {
+            return;
+        }
+        self.cancel_selection_style_preview();
+        if self
+            .state
+            .color_picker
+            .as_ref()
+            .is_some_and(|p| matches!(p.target, ColorPickerResolvedTarget::Selection { .. }))
+        {
+            self.revert_and_clear_color_picker();
+            self.color_picker_surface.drop_cached_in_app(cx);
+        }
+        self.clear_properties_inspector_state();
+        if !self.has_modal_overlay() {
+            self.focus.focus(w, cx);
+        }
+    }
+
+    pub(super) fn open_properties_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab.read_only
+            || self.state.show_shelf
+            || self.tab.sizes.is_empty()
+            || self.renderer.loading
+            || self.has_modal_overlay()
+        {
+            return;
+        }
+        let valid_sel = self.object.as_ref().is_some_and(|sel| {
+            sel.revision == self.tab.history.revision
+                && !sel.indices.is_empty()
+                && sel.page < self.tab.sizes.len()
+        });
+        if !valid_sel {
+            return;
+        }
+        if !self.state.tool.is_selection_tool() || self.state.text_only_selection {
+            if self.state.active_slot_id.take().is_some() {
+                self.state.ink = self.tab.builtin_ink.clone();
+            }
+            self.prev_non_hand_tool = Some(Tool::Select);
+            self.prev_non_hand_text_only = false;
+            self.space_hold_active = false;
+            self.state.tool = Tool::Select;
+            self.state.text_only_selection = false;
+        }
+        // Dismiss transient popovers/menus cleanly without dropping selection.
+        self.state.annotation_menu = None;
+        self.state.panel = false;
+        self.state.view_menu = false;
+        self.state.fullscreen_menu = false;
+        self.state.tab_dropdown = false;
+        self.state.tab_menu = None;
+        self.state.profiles_menu_open = false;
+        self.state.open_group_menu = None;
+        if self.state.properties_inspector.is_some() {
+            self.flush_properties_inspector_drafts(cx);
+            self.focus.focus(w, cx);
+            return;
+        }
+
+        let summary = self
+            .object
+            .as_ref()
+            .and_then(|sel| objects::selection_style_summary(sel, &self.tab.history.edits));
+        let init_hex = summary
+            .as_ref()
+            .map(|s| ui::format_hex_upper(s.primary_color))
+            .unwrap_or_else(|| "#4F46E5".to_owned());
+        let init_w = summary
+            .as_ref()
+            .map(|s| ui::format_width_number(s.primary_width))
+            .unwrap_or_else(|| "3".to_owned());
+        let init_op = summary
+            .as_ref()
+            .map(|s| ui::opacity_to_pct(s.primary_opacity).to_string())
+            .unwrap_or_else(|| "100".to_owned());
+        let dark = self.state.dark;
+        let init_hex_clone = init_hex.clone();
+        let init_w_clone = init_w.clone();
+        let init_op_clone = init_op.clone();
+
+        let color_hex_field = cx.new(|cx| {
+            let mut tb = TextBox::compact_field("#RRGGBB", cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_hex_clone, cx);
+            tb
+        });
+        let width_field = cx.new(|cx| {
+            let mut tb = TextBox::compact_field("px", cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_w_clone, cx);
+            tb
+        });
+        let opacity_field = cx.new(|cx| {
+            let mut tb = TextBox::compact_field("%", cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_op_clone, cx);
+            tb
+        });
+
+        self.state.properties_anim_gen += 1;
+        let anim_gen = self.state.properties_anim_gen;
+
+        let hex_obs = cx.observe(&color_hex_field, |this, field, cx| {
+            this.on_properties_field_changed(PropertiesFieldKind::ColorHex, &field, cx);
+        });
+        let w_obs = cx.observe(&width_field, |this, field, cx| {
+            this.on_properties_field_changed(PropertiesFieldKind::Width, &field, cx);
+        });
+        let op_obs = cx.observe(&opacity_field, |this, field, cx| {
+            this.on_properties_field_changed(PropertiesFieldKind::Opacity, &field, cx);
+        });
+        let hex_focus = color_hex_field.read(cx).focus_handle(cx);
+        let w_focus = width_field.read(cx).focus_handle(cx);
+        let op_focus = opacity_field.read(cx).focus_handle(cx);
+        let hex_blur = cx.on_blur(&hex_focus, w, move |this, _w, cx| {
+            if this.commit_properties_field(PropertiesFieldKind::ColorHex, Some(anim_gen), true, cx)
+                != PropertiesDraftCommitOutcome::NoOp
+            {
+                cx.notify();
+            }
+        });
+        let w_blur = cx.on_blur(&w_focus, w, move |this, _w, cx| {
+            if this.commit_properties_field(PropertiesFieldKind::Width, Some(anim_gen), true, cx)
+                != PropertiesDraftCommitOutcome::NoOp
+            {
+                cx.notify();
+            }
+        });
+        let op_blur = cx.on_blur(&op_focus, w, move |this, _w, cx| {
+            if this.commit_properties_field(PropertiesFieldKind::Opacity, Some(anim_gen), true, cx)
+                != PropertiesDraftCommitOutcome::NoOp
+            {
+                cx.notify();
+            }
+        });
+
+        self.properties_color_hex_observer = Some(hex_obs);
+        self.properties_width_observer = Some(w_obs);
+        self.properties_opacity_observer = Some(op_obs);
+        self.properties_color_hex_blur = Some(hex_blur);
+        self.properties_width_blur = Some(w_blur);
+        self.properties_opacity_blur = Some(op_blur);
+        self.state.properties_inspector = Some(PropertiesInspectorState {
+            color_hex_field,
+            width_field,
+            opacity_field,
+            color_hex_invalid: false,
+            width_invalid: false,
+            opacity_invalid: false,
+            last_synced_color_hex: init_hex,
+            last_synced_width: init_w,
+            last_synced_opacity: init_op,
+            drafts: PropertiesDraftSet::default(),
+            anim_gen,
+        });
+        self.focus.focus(w, cx);
+    }
+
+    fn on_properties_field_changed(
+        &mut self,
+        kind: PropertiesFieldKind,
+        field: &Entity<TextBox>,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = field.read(cx).value().to_owned();
+        let target =
+            capture_properties_draft_target(self.tab.uid, self.tab.history.revision, &self.object);
+        let Some(inspector) = self.state.properties_inspector.as_mut() else {
+            return;
+        };
+        let last_synced = match kind {
+            PropertiesFieldKind::ColorHex => &mut inspector.last_synced_color_hex,
+            PropertiesFieldKind::Width => &mut inspector.last_synced_width,
+            PropertiesFieldKind::Opacity => &mut inspector.last_synced_opacity,
+        };
+        if raw == *last_synced {
+            return;
+        }
+        *last_synced = raw.clone();
+        match kind {
+            PropertiesFieldKind::ColorHex => {
+                inspector.color_hex_invalid = ui::normalize_hex_color(&raw).is_none();
+            }
+            PropertiesFieldKind::Width => {
+                inspector.width_invalid = ui::parse_width_input(&raw).is_none();
+            }
+            PropertiesFieldKind::Opacity => {
+                inspector.opacity_invalid = ui::parse_opacity_pct_input(&raw).is_none();
+            }
+        }
+        inspector.drafts.record_edit(kind, raw, target);
+        cx.notify();
+    }
+
+    /// Flushes any uncommitted Properties Inspector text drafts to the original
+    /// selection before canvas clicks, selection changes, slider previews, or
+    /// tab close/switch mutations occur.
+    pub(crate) fn flush_properties_inspector_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.state.properties_inspector.is_none()
+            || self.state.selection_style_preview.is_some()
+            || self.tab.read_only
+            || self.state.show_shelf
+            || self.tab.sizes.is_empty()
+            || self.renderer.loading
+            || self.has_modal_overlay()
+            || !self.state.tool.is_selection_tool()
+            || self.state.text_only_selection
+            || self.ink.is_active()
+            || self.shape_drag.is_some()
+        {
+            return false;
+        }
+        let mut any_changed = false;
+        for kind in [
+            PropertiesFieldKind::ColorHex,
+            PropertiesFieldKind::Width,
+            PropertiesFieldKind::Opacity,
+        ] {
+            let old_rev = self.tab.history.revision;
+            let outcome = self.commit_properties_field(kind, None, false, cx);
+            if matches!(
+                outcome,
+                PropertiesDraftCommitOutcome::Committed { changed: true }
+            ) {
+                any_changed = true;
+                let new_rev = self.tab.history.revision;
+                if let Some(inspector) = self.state.properties_inspector.as_mut() {
+                    inspector
+                        .drafts
+                        .advance_matching_revision(self.tab.uid, old_rev, new_rev);
+                }
+            }
+        }
+        if any_changed {
+            cx.notify();
+        }
+        any_changed
+    }
+
+    fn commit_properties_field(
+        &mut self,
+        kind: PropertiesFieldKind,
+        expected_anim_gen: Option<u64>,
+        from_blur: bool,
+        cx: &mut Context<Self>,
+    ) -> PropertiesDraftCommitOutcome {
+        let has_blocking_overlay = self.has_menu_or_modal_overlay()
+            || self.state.show_shelf
+            || self.tab.sizes.is_empty()
+            || self.renderer.loading
+            || !self.state.tool.is_selection_tool()
+            || self.state.text_only_selection
+            || self.ink.is_active()
+            || self.shape_drag.is_some();
+        let has_active_style_preview = self.state.selection_style_preview.is_some();
+        let tab_uid = self.tab.uid;
+        let read_only = self.tab.read_only;
+
+        let Some(inspector) = self.state.properties_inspector.as_mut() else {
+            return PropertiesDraftCommitOutcome::NoOp;
+        };
+        let inspector_anim_gen = inspector.anim_gen;
+        let outcome = commit_properties_draft_state(
+            &mut inspector.drafts,
+            kind,
+            from_blur,
+            expected_anim_gen,
+            inspector_anim_gen,
+            has_active_style_preview,
+            has_blocking_overlay,
+            tab_uid,
+            read_only,
+            &mut self.object,
+            &self.select_gesture,
+            &mut self.tab.history,
+        );
+        match outcome {
+            PropertiesDraftCommitOutcome::NoOp => PropertiesDraftCommitOutcome::NoOp,
+            PropertiesDraftCommitOutcome::RevertedInvalid
+            | PropertiesDraftCommitOutcome::Committed { .. } => {
+                self.sync_properties_field_to_selection(kind, cx);
+                outcome
+            }
+        }
+    }
+
+    fn cancel_properties_field_edit(&mut self, kind: PropertiesFieldKind, cx: &mut Context<Self>) {
+        if let Some(inspector) = self.state.properties_inspector.as_mut() {
+            inspector.drafts.cancel(kind);
+        }
+        self.sync_properties_field_to_selection(kind, cx);
+    }
+
+    fn sync_properties_field_to_selection(
+        &mut self,
+        kind: PropertiesFieldKind,
+        cx: &mut Context<Self>,
+    ) {
+        let summary = self
+            .object
+            .as_ref()
+            .and_then(|sel| objects::selection_style_summary(sel, &self.tab.history.edits));
+        let current = match kind {
+            PropertiesFieldKind::ColorHex => summary
+                .as_ref()
+                .map(|s| ui::format_hex_upper(s.primary_color))
+                .unwrap_or_else(|| "#4F46E5".to_owned()),
+            PropertiesFieldKind::Width => summary
+                .as_ref()
+                .map(|s| ui::format_width_number(s.primary_width))
+                .unwrap_or_else(|| "3".to_owned()),
+            PropertiesFieldKind::Opacity => summary
+                .as_ref()
+                .map(|s| ui::opacity_to_pct(s.primary_opacity).to_string())
+                .unwrap_or_else(|| "100".to_owned()),
+        };
+        let Some(field) = self.state.properties_inspector.as_mut().map(|p| {
+            p.drafts.cancel(kind);
+            match kind {
+                PropertiesFieldKind::ColorHex => {
+                    p.color_hex_invalid = false;
+                    p.last_synced_color_hex = current.clone();
+                    p.color_hex_field.clone()
+                }
+                PropertiesFieldKind::Width => {
+                    p.width_invalid = false;
+                    p.last_synced_width = current.clone();
+                    p.width_field.clone()
+                }
+                PropertiesFieldKind::Opacity => {
+                    p.opacity_invalid = false;
+                    p.last_synced_opacity = current.clone();
+                    p.opacity_field.clone()
+                }
+            }
+        }) else {
+            return;
+        };
+        field.update(cx, |f, cx| f.set_value(&current, cx));
     }
 
     fn cancel(&mut self) {
         self.clear_hold_timer();
+        self.revert_and_clear_color_picker();
+        self.cancel_selection_style_preview();
+        self.state.annotation_menu = None;
         self.pan = None;
         self.link_press = None;
+        self.cancel_object_gesture();
+        self.shape_drag = None;
         self.stroke_tool = None;
         self.tablet_owner = None;
         self.eraser_page = None;
@@ -1659,7 +3343,11 @@ impl Editor {
             if self.state.tool == Tool::Hand
                 && let Some(prev) = self.prev_non_hand_tool
             {
-                self.state.tool = prev.sanitize_for_read_only(self.tab.read_only);
+                let restored = prev.sanitize_for_read_only(self.tab.read_only);
+                self.state.tool = restored;
+                self.state.text_only_selection = restored == Tool::Select
+                    && prev == Tool::Select
+                    && self.prev_non_hand_text_only;
             }
         }
     }
@@ -1671,6 +3359,7 @@ impl Editor {
         self.state.fullscreen_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
+        self.state.annotation_menu = None;
         self.state.profiles_menu_open = false;
         self.state.open_group_menu = None;
         self.state.palette_open = false;
@@ -2053,19 +3742,47 @@ impl Editor {
     }
 
     fn activate_builtin_tool(&mut self, tool: Tool) {
+        self.activate_builtin_tool_mode(tool, false);
+    }
+
+    fn activate_builtin_tool_mode(&mut self, tool: Tool, text_only: bool) {
         if self.tab.read_only && !tool.is_read_only_allowed() {
             return;
         }
-        if self.state.active_slot_id.take().is_some() {
+        let next_text_only = tool == Tool::Select && text_only;
+        let had_slot = self.state.active_slot_id.take().is_some();
+        if had_slot {
             self.state.ink = self.tab.builtin_ink.clone();
         }
+        let prev_tool = self.state.tool;
+        let prev_text_only = self.state.text_only_selection;
         if tool != Tool::Hand {
             self.prev_non_hand_tool = Some(tool);
+            self.prev_non_hand_text_only = next_text_only;
         }
         self.space_hold_active = false;
         self.state.tool = tool;
+        self.state.text_only_selection = next_text_only;
         self.state.panel_scroll = ScrollHandle::new();
-        self.selection = None;
+
+        if !had_slot && prev_tool == tool && prev_text_only == next_text_only {
+            return;
+        }
+
+        if next_text_only {
+            self.clear_object_selection();
+            if prev_tool != Tool::Select {
+                self.selection = None;
+            }
+        } else if tool == Tool::Select {
+            self.selection = None;
+            if !prev_tool.is_selection_tool() {
+                self.clear_object_selection();
+            }
+        } else {
+            self.selection = None;
+            self.clear_object_selection();
+        }
     }
 
     fn activate_custom_slot(&mut self, slot_id: &str) -> bool {
@@ -2083,11 +3800,14 @@ impl Editor {
         }
         self.state.active_slot_id = Some(slot.id);
         self.state.tool = tool;
+        self.state.text_only_selection = false;
         self.prev_non_hand_tool = Some(tool);
+        self.prev_non_hand_text_only = false;
         self.space_hold_active = false;
         self.state.ink = slot.preset.apply_to_ink(&self.tab.builtin_ink);
         self.state.panel_scroll = ScrollHandle::new();
         self.selection = None;
+        self.clear_object_selection();
         true
     }
 
@@ -2126,6 +3846,8 @@ impl Editor {
     }
 
     pub fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.library.panel = None;
+        self.state.library.field = None;
         // Dialog-owned actions work even while a modal/confirm/password dialog is open.
         match action {
             Action::PasswordToggleMask => {
@@ -2320,8 +4042,162 @@ impl Editor {
                 cx.notify();
                 return;
             }
+            Action::OpenColorPicker { target, anchor } => {
+                self.flush_properties_inspector_drafts(cx);
+                self.open_color_picker(target, anchor, window, cx);
+                cx.notify();
+                return;
+            }
+            Action::ColorPickerSetSv { sat, val } => {
+                if let Some(picker) = self.state.color_picker.as_mut() {
+                    picker.sat = if sat.is_finite() {
+                        sat.clamp(0.0, 1.0)
+                    } else {
+                        picker.sat
+                    };
+                    picker.val = if val.is_finite() {
+                        val.clamp(0.0, 1.0)
+                    } else {
+                        picker.val
+                    };
+                }
+                self.sync_color_picker_from_hsv(cx);
+                cx.notify();
+                return;
+            }
+            Action::ColorPickerSetHue(hue) => {
+                if let Some(picker) = self.state.color_picker.as_mut()
+                    && hue.is_finite()
+                {
+                    picker.hue = hue.clamp(0.0, 359.9);
+                }
+                self.sync_color_picker_from_hsv(cx);
+                cx.notify();
+                return;
+            }
+            Action::ColorPickerSelectSwatch { color, commit } => {
+                self.set_color_picker_from_rgb(color, cx);
+                if commit {
+                    self.apply_color_picker(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::ColorPickerRevert => {
+                if let Some(init) = self.state.color_picker.as_ref().map(|p| p.initial_color) {
+                    self.set_color_picker_from_rgb(init, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::AddCustomPaletteColor(color) => {
+                ui::add_custom_palette_color(&mut self.state.custom_palette, color);
+                cx.notify();
+                return;
+            }
+            Action::RemoveCustomPaletteColor(color) => {
+                ui::remove_custom_palette_color(&mut self.state.custom_palette, color);
+                cx.notify();
+                return;
+            }
+            Action::ApplyColorPicker => {
+                self.apply_color_picker(window, cx);
+                cx.notify();
+                return;
+            }
+            Action::CancelColorPicker => {
+                self.cancel_color_picker(window, cx);
+                cx.notify();
+                return;
+            }
+            Action::DismissColorPickerOutside => {
+                self.dismiss_color_picker_outside(window, cx);
+                cx.notify();
+                return;
+            }
+            Action::OpenPropertiesInspector => {
+                self.open_properties_inspector(window, cx);
+                cx.notify();
+                return;
+            }
+            Action::ClosePropertiesInspector => {
+                self.flush_properties_inspector_drafts(cx);
+                self.close_properties_inspector(window, cx);
+                cx.notify();
+                return;
+            }
+            Action::TogglePropertiesInspector => {
+                if self.state.properties_inspector.is_some() {
+                    self.flush_properties_inspector_drafts(cx);
+                    self.close_properties_inspector(window, cx);
+                } else {
+                    self.open_properties_inspector(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::PreviewSelectionWidth(width) => {
+                self.flush_properties_inspector_drafts(cx);
+                if !self.focus.is_focused(window) && !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                self.preview_selection_width(width, cx);
+                return;
+            }
+            Action::PreviewSelectionOpacity(opacity) => {
+                self.flush_properties_inspector_drafts(cx);
+                if !self.focus.is_focused(window) && !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                self.preview_selection_opacity(opacity, cx);
+                return;
+            }
+            Action::CommitSelectionStylePreview => {
+                self.commit_selection_style_preview(cx);
+                cx.notify();
+                return;
+            }
+            Action::CancelSelectionStylePreview => {
+                if self.cancel_selection_style_preview() && !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::ApplySelectionWidth(width) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.apply_width_to_selection(width, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::StepSelectionWidth(delta) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.step_width_on_selection(delta, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::ApplySelectionOpacity(opacity) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.apply_opacity_to_selection(opacity, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
             Action::DismissTabOverlays => {
+                self.flush_properties_inspector_drafts(cx);
                 self.state.tab_menu = None;
+                self.state.annotation_menu = None;
                 self.state.tab_dropdown = false;
                 self.state.fullscreen_menu = false;
                 self.state.profiles_menu_open = false;
@@ -2330,6 +4206,7 @@ impl Editor {
                 self.state.profile_form_error = None;
                 self.state.open_group_menu = None;
                 self.cancel();
+                self.color_picker_surface.drop_cached_in_app(cx);
                 if !self.has_modal_overlay() {
                     self.focus.focus(window, cx);
                 }
@@ -2337,7 +4214,9 @@ impl Editor {
                 return;
             }
             Action::DismissOverlays => {
+                self.flush_properties_inspector_drafts(cx);
                 self.state.tab_menu = None;
+                self.state.annotation_menu = None;
                 self.state.tab_dropdown = false;
                 self.state.fullscreen_menu = false;
                 self.state.panel = false;
@@ -2348,6 +4227,7 @@ impl Editor {
                 self.state.profile_form_error = None;
                 self.state.open_group_menu = None;
                 self.cancel();
+                self.color_picker_surface.drop_cached_in_app(cx);
                 if !self.has_modal_overlay() {
                     self.focus.focus(window, cx);
                 }
@@ -2360,6 +4240,7 @@ impl Editor {
         if self.renderer.loading || self.confirm_dialog.is_some() || self.password.is_some() {
             return;
         }
+        self.flush_properties_inspector_drafts(cx);
         self.cancel();
         let keeps_settings = matches!(
             action,
@@ -2452,6 +4333,9 @@ impl Editor {
                 | Action::OpenSlotPanel(_)
                 | Action::SelectToolbarToolFromBar(_)
                 | Action::SelectToolbarSlotFromBar(_)
+                | Action::ShapeColor(_)
+                | Action::ShapeWidth(_)
+                | Action::PolygonSides(_)
                 | Action::Color(_)
                 | Action::Width(_)
                 | Action::PenMode(_)
@@ -2536,6 +4420,35 @@ impl Editor {
             self.state.tab_menu = None;
         }
         match action {
+            Action::File(cmd, page) => self.file_dialog(cmd, page, window, cx),
+            Action::TogglePageSelection => {
+                self.state.sidebar_tab = SidebarTab::Thumbnails;
+                self.state.page_selection =
+                    self.state.page_selection.is_none().then(Default::default);
+                if self.state.page_selection.is_some() {
+                    self.clear_object_selection();
+                }
+            }
+            Action::AllPages => {
+                self.state.page_selection = Some((0..self.tab.sizes.len()).collect())
+            }
+            Action::SelectPage(page, range) => {
+                let set = self
+                    .state
+                    .page_selection
+                    .get_or_insert_with(Default::default);
+                if range {
+                    let first = set.last().copied().unwrap_or(self.state.page);
+                    set.extend(first.min(page)..=first.max(page));
+                } else if !set.insert(page) {
+                    set.remove(&page);
+                }
+            }
+            Action::Bookmark(page) => {
+                if page < self.tab.sizes.len() && !self.tab.bookmarks.insert(page) {
+                    self.tab.bookmarks.remove(&page);
+                }
+            }
             Action::OpenHomeShelf => {
                 self.state.show_shelf = true;
             }
@@ -2632,7 +4545,27 @@ impl Editor {
             | Action::UndoHideToolbarItem
             | Action::CloseProfilesMenu
             | Action::CloseGroupMenu
-            | Action::DismissToast => unreachable!(),
+            | Action::DismissToast
+            | Action::OpenColorPicker { .. }
+            | Action::ColorPickerSetSv { .. }
+            | Action::ColorPickerSetHue(_)
+            | Action::ColorPickerSelectSwatch { .. }
+            | Action::ColorPickerRevert
+            | Action::AddCustomPaletteColor(_)
+            | Action::RemoveCustomPaletteColor(_)
+            | Action::ApplyColorPicker
+            | Action::CancelColorPicker
+            | Action::DismissColorPickerOutside
+            | Action::OpenPropertiesInspector
+            | Action::ClosePropertiesInspector
+            | Action::TogglePropertiesInspector
+            | Action::PreviewSelectionWidth(_)
+            | Action::PreviewSelectionOpacity(_)
+            | Action::CommitSelectionStylePreview
+            | Action::CancelSelectionStylePreview
+            | Action::ApplySelectionWidth(_)
+            | Action::StepSelectionWidth(_)
+            | Action::ApplySelectionOpacity(_) => unreachable!(),
             Action::ViewMenu => {
                 self.state.view_menu = !self.state.view_menu;
                 if self.state.view_menu {
@@ -2692,6 +4625,9 @@ impl Editor {
                 self.state.sidebar_tab = SidebarTab::Outline;
             }
             Action::SidebarTab(tab) => {
+                if tab != SidebarTab::Thumbnails {
+                    self.state.page_selection = None;
+                }
                 self.state.sidebar = true;
                 self.state.sidebar_tab = tab;
                 if tab == SidebarTab::Search {
@@ -2713,6 +4649,7 @@ impl Editor {
             }
             Action::JumpHistoryStep(step) => {
                 if !self.tab.read_only {
+                    self.clear_object_selection();
                     self.tab.history.jump_to_step(step);
                 }
             }
@@ -2841,6 +4778,7 @@ impl Editor {
             Action::CopyToolbarProfileJson => {
                 let json = self.state.toolbar_profiles.export_active_json();
                 cx.write_to_clipboard(ClipboardItem::new_string(json));
+                self.clear_internal_clipboard_preference();
                 self.show_toast(
                     "Copied version 1 profile JSON to clipboard",
                     ToastKind::Success,
@@ -2861,7 +4799,7 @@ impl Editor {
             }
             Action::SelectToolbarToolFromBar(tool) => {
                 let already_active = self.state.active_slot_id.is_none() && self.state.tool == tool;
-                if already_active && tool.is_ink_configurable() && !self.tab.read_only {
+                if already_active && tool.has_tool_panel() && !self.tab.read_only {
                     self.state.panel = !self.state.panel;
                     if self.state.panel {
                         self.state.panel_scroll = ScrollHandle::new();
@@ -2870,7 +4808,7 @@ impl Editor {
                 } else {
                     self.activate_builtin_tool(tool);
                     let open_now = !self.tab.read_only
-                        && tool.is_ink_configurable()
+                        && tool.has_tool_panel()
                         && self.state.ui.toolbar_popover_trigger
                             == ToolbarPopoverTrigger::SingleClick;
                     self.state.panel = open_now;
@@ -2910,16 +4848,27 @@ impl Editor {
                 }
             }
             Action::HideToolbarItem(item_id) => {
+                let returning_selection = is_selection_id(&item_id) && item_id != "select";
+                let label = self.state.toolbar_profiles.active().item_label(&item_id);
                 if self.state.toolbar_profiles.hide_tool(&item_id) {
-                    let was_active = self.state.active_slot_id.as_deref() == Some(item_id.as_str())
-                        || (self.state.active_slot_id.is_none()
-                            && tool_to_id(self.state.tool) == item_id);
-                    if was_active {
-                        self.activate_builtin_tool(Tool::Hand);
-                        self.state.panel = false;
+                    if returning_selection {
+                        self.state.settings_grouping_source = None;
+                        self.show_toast(
+                            format!("Returned \"{label}\" to Select menu"),
+                            ToastKind::Info,
+                        );
+                    } else {
+                        let was_active = self.state.active_slot_id.as_deref()
+                            == Some(item_id.as_str())
+                            || (self.state.active_slot_id.is_none()
+                                && self.state.active_toolbar_item_id() == item_id);
+                        if was_active {
+                            self.activate_builtin_tool(Tool::Hand);
+                            self.state.panel = false;
+                        }
+                        self.state.settings_grouping_source = None;
+                        self.show_undo_hide_toast("Removed from toolbar");
                     }
-                    self.state.settings_grouping_source = None;
-                    self.show_undo_hide_toast("Removed from toolbar");
                 }
             }
             Action::RestoreToolbarSlot(slot_id) => {
@@ -2942,11 +4891,11 @@ impl Editor {
             Action::ToggleHiddenPresetsDrawer => {
                 self.state.settings_hidden_presets_open = !self.state.settings_hidden_presets_open;
             }
-            Action::ToggleGroupMenu(idx) => {
-                if self.state.open_group_menu == Some(idx) {
+            Action::ToggleGroupMenu(menu) => {
+                if self.state.open_group_menu == Some(menu) {
                     self.state.open_group_menu = None;
                 } else {
-                    self.state.open_group_menu = Some(idx);
+                    self.state.open_group_menu = Some(menu);
                     self.state.group_menu_anim_gen += 1;
                 }
             }
@@ -3083,8 +5032,11 @@ impl Editor {
             Action::Tool(tool) => {
                 self.activate_builtin_tool(tool);
             }
+            Action::TextSelect => {
+                self.activate_builtin_tool_mode(Tool::Select, true);
+            }
             Action::OpenToolPanel(tool) => {
-                if !self.tab.read_only && tool.is_ink_configurable() {
+                if !self.tab.read_only && tool.has_tool_panel() {
                     if self.state.active_slot_id.is_none()
                         && self.state.tool == tool
                         && self.state.panel
@@ -3099,7 +5051,7 @@ impl Editor {
             }
             Action::Panel => {
                 if !self.tab.read_only {
-                    if !self.state.tool.is_ink_configurable() {
+                    if !self.state.tool.has_tool_panel() {
                         self.activate_builtin_tool(Tool::Pen);
                         self.state.panel = true;
                         self.state.panel_anim_gen += 1;
@@ -3112,6 +5064,9 @@ impl Editor {
                     }
                 }
             }
+            Action::ShapeColor(c) => self.state.shape.color = c & 0xffffff,
+            Action::ShapeWidth(w) => self.state.shape.width = w.clamp(0.5, 24.),
+            Action::PolygonSides(n) => self.state.shape.sides = n.round().clamp(3., 12.) as u8,
             Action::Color(c) => {
                 if !self.tab.read_only {
                     self.state.ink.pen_color = c & 0x00FF_FFFF;
@@ -3258,6 +5213,10 @@ impl Editor {
             Action::AdjustToolSize(delta) => {
                 if !self.tab.read_only {
                     match self.state.tool {
+                        tool if tool.is_shape() => {
+                            self.state.shape.width =
+                                (self.state.shape.width + delta * 0.5).clamp(0.5, 24.)
+                        }
                         Tool::Pen => {
                             let step = if self.state.ink.pen_width >= 8.0 {
                                 1.0
@@ -3285,13 +5244,123 @@ impl Editor {
                     }
                 }
             }
+            Action::CopySelection => {
+                self.copy_selection_or_annotations(cx);
+            }
+            Action::CutSelection => {
+                self.cut_selected_annotations(cx);
+            }
+            Action::PasteClipboard => {
+                self.paste_from_clipboard(window, cx);
+            }
+            Action::PasteClipboardAt {
+                tab_uid,
+                page,
+                x,
+                y,
+            } => {
+                if self.tab.uid == tab_uid {
+                    self.paste_from_clipboard_at(Some((page, Vec2::new(x, y))), window, cx);
+                }
+            }
+            Action::DuplicateSelection => {
+                self.duplicate_selected_annotations(cx);
+            }
+            Action::SelectAllOnPage {
+                tab_uid,
+                page,
+                revision,
+            } => {
+                self.select_all_annotations_on_page_from_menu(tab_uid, page, revision, cx);
+            }
+            Action::BringSelectionToFront => {
+                self.reorder_selected_annotations(ZOrderPosition::Front, cx);
+            }
+            Action::SendSelectionToBack => {
+                self.reorder_selected_annotations(ZOrderPosition::Back, cx);
+            }
+            Action::DeleteSelection => {
+                self.delete_selected_annotations(cx);
+            }
+            Action::ToggleRectCornerLock => {
+                if !self.tab.read_only {
+                    self.state.rect_corner_lock_mode = !self.state.rect_corner_lock_mode;
+                }
+            }
+            Action::MakeQuadPolygonRect => {
+                if !self.tab.read_only
+                    && !self.state.show_shelf
+                    && !self.has_menu_or_modal_overlay()
+                    && self.state.tool.is_selection_tool()
+                    && !self.state.text_only_selection
+                {
+                    self.make_selected_quad_polygon_rect();
+                }
+            }
+            Action::AlignSelection(align_action) => {
+                if !self.tab.read_only
+                    && !self.state.show_shelf
+                    && !self.has_menu_or_modal_overlay()
+                    && self.state.tool.is_selection_tool()
+                    && !self.state.text_only_selection
+                {
+                    self.align_selected_annotations(align_action, cx);
+                }
+            }
+            Action::ToggleSelectionLock => {
+                if !self.tab.read_only
+                    && !self.state.show_shelf
+                    && !self.has_menu_or_modal_overlay()
+                    && self.state.tool.is_selection_tool()
+                    && !self.state.text_only_selection
+                {
+                    self.toggle_selected_lock(window, cx);
+                }
+            }
+            Action::SelectLockedAnnotation { index, revision } => {
+                if !self.tab.read_only
+                    && !self.state.show_shelf
+                    && !self.has_menu_or_modal_overlay()
+                    && self.state.tool.is_selection_tool()
+                    && !self.state.text_only_selection
+                {
+                    self.select_locked_annotation(index, revision, cx);
+                }
+            }
+            Action::SelectSidebarAnnotation {
+                index,
+                page,
+                revision,
+            } => {
+                self.select_annotation_from_sidebar(index, page, revision, window, cx);
+            }
+            Action::ToggleAnnotationLockAt { index, revision } => {
+                if !self.tab.read_only && !self.state.show_shelf && !self.has_modal_overlay() {
+                    self.toggle_annotation_lock_at(index, revision, window, cx);
+                }
+            }
+            Action::ApplySelectionColor(color) => {
+                if !self.tab.read_only
+                    && !self.state.show_shelf
+                    && !self.has_menu_or_modal_overlay_except_color_picker()
+                    && self.state.tool.is_selection_tool()
+                    && !self.state.text_only_selection
+                {
+                    self.apply_color_to_selection(color, None, cx);
+                    if !self.has_modal_overlay() {
+                        self.focus.focus(window, cx);
+                    }
+                }
+            }
             Action::Undo => {
                 if !self.tab.read_only {
+                    self.clear_object_selection();
                     self.tab.history.undo();
                 }
             }
             Action::Redo => {
                 if !self.tab.read_only {
+                    self.clear_object_selection();
                     self.tab.history.redo();
                 }
             }
@@ -3316,6 +5385,91 @@ impl Editor {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
+        if self.state.file_dialog.is_some() {
+            if plain && key == "escape" {
+                self.dismiss_file(w, cx);
+            } else if plain && key == "enter" && !event.is_held {
+                self.submit_file(w, cx);
+            }
+            return;
+        }
+        if self.confirm_dialog.is_none()
+            && self.password.is_none()
+            && self.state.color_picker.is_some()
+        {
+            if plain && !mods.shift && key == "escape" {
+                self.cancel_color_picker(w, cx);
+                cx.notify();
+            } else if plain && !mods.shift && key == "enter" && !event.is_held {
+                self.apply_color_picker(w, cx);
+                cx.notify();
+            } else if is_paste_keystroke(key, event.keystroke.key_char.as_deref(), mods)
+                && let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text())
+            {
+                let single = raw.trim().lines().next().unwrap_or("").trim().to_owned();
+                if let Some(field) = self
+                    .state
+                    .color_picker
+                    .as_ref()
+                    .map(|p| p.hex_field.clone())
+                {
+                    field.update(cx, |f, cx| f.set_value(&single, cx));
+                    self.on_color_picker_hex_changed(&field, cx);
+                }
+            }
+            return;
+        }
+        if !self.state.show_shelf
+            && !self.has_modal_overlay()
+            && (mods.control || mods.platform)
+            && !mods.alt
+            && !event.is_held
+        {
+            let cmd = match key.to_ascii_lowercase().as_str() {
+                "s" if mods.shift => Some(FileCommand::SaveAs),
+                "s" => Some(FileCommand::Save),
+                "p" if !mods.shift => Some(FileCommand::Print),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                self.act(Action::File(cmd, self.state.page), w, cx);
+                return;
+            }
+        }
+        if self.state.page_selection.is_some()
+            && !self.has_menu_or_modal_overlay()
+            && !self.state.show_shelf
+            && self.state.sidebar
+            && self.state.sidebar_tab == SidebarTab::Thumbnails
+        {
+            if plain && key == "escape" {
+                self.act(Action::TogglePageSelection, w, cx);
+                return;
+            }
+            if mods.control
+                && !mods.alt
+                && !mods.shift
+                && !mods.platform
+                && normalize_shortcut_key(&key.to_lowercase()) == "a"
+            {
+                self.act(Action::AllPages, w, cx);
+                return;
+            }
+        }
+        if self.state.show_shelf && self.state.library.panel.is_some() {
+            if key == "escape" {
+                self.shelf_panel(None, w, cx);
+            }
+            if key == "enter" {
+                self.create_shelf_item(w, cx);
+            }
+            return;
+        }
+        if mods.control && mods.shift && key.eq_ignore_ascii_case("l") && !self.has_modal_overlay()
+        {
+            self.act(Action::Theme, w, cx);
+            return;
+        }
         if self.confirm_dialog.is_some() {
             if plain && !mods.shift && key == "escape" {
                 self.act(Action::ConfirmCancel, w, cx);
@@ -3454,7 +5608,82 @@ impl Editor {
             }
             return;
         }
+        if let Some((hex_focused, w_focused, op_focused)) =
+            self.state.properties_inspector.as_ref().map(|p| {
+                (
+                    p.color_hex_field.read(cx).focus_handle(cx).is_focused(w),
+                    p.width_field.read(cx).focus_handle(cx).is_focused(w),
+                    p.opacity_field.read(cx).focus_handle(cx).is_focused(w),
+                )
+            })
+            && (hex_focused || w_focused || op_focused)
+        {
+            let kind = if hex_focused {
+                PropertiesFieldKind::ColorHex
+            } else if w_focused {
+                PropertiesFieldKind::Width
+            } else {
+                PropertiesFieldKind::Opacity
+            };
+            if plain && !mods.shift && key == "escape" {
+                self.cancel_properties_field_edit(kind, cx);
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
+            if plain && !mods.shift && key == "enter" && !event.is_held {
+                self.commit_properties_field(kind, None, false, cx);
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
+            if is_paste_keystroke(key, event.keystroke.key_char.as_deref(), mods)
+                && let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text())
+            {
+                let single = raw.trim().lines().next().unwrap_or("").trim().to_owned();
+                if let Some(field) = self
+                    .state
+                    .properties_inspector
+                    .as_ref()
+                    .map(|p| p.field(kind).clone())
+                {
+                    field.update(cx, |f, cx| f.set_value(&single, cx));
+                    self.on_properties_field_changed(kind, &field, cx);
+                }
+                return;
+            }
+            // Let the focused TextBox handle typing, navigation, and clipboard shortcuts safely.
+            return;
+        }
+        if plain && !mods.shift && key == "escape" && self.state.selection_style_preview.is_some() {
+            self.cancel_selection_style_preview();
+            self.focus.focus(w, cx);
+            cx.notify();
+            return;
+        }
+        if plain
+            && !mods.shift
+            && key == "escape"
+            && self.state.properties_inspector.is_some()
+            && self.state.annotation_menu.is_none()
+            && !self.has_menu_or_modal_overlay()
+            && self.object.as_ref().is_none_or(|s| !s.is_dragging())
+            && self.select_gesture.is_none()
+        {
+            self.close_properties_inspector(w, cx);
+            cx.notify();
+            return;
+        }
+        if self.handle_object_key(event, w, cx) {
+            return;
+        }
         if plain && !mods.shift && key == "escape" {
+            if self.state.annotation_menu.is_some() {
+                self.state.annotation_menu = None;
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
             if self.state.profiles_menu_open {
                 self.state.profiles_menu_open = false;
                 self.focus.focus(w, cx);
@@ -3485,6 +5714,18 @@ impl Editor {
                 cx.notify();
                 return;
             }
+            if self.state.view_menu {
+                self.state.view_menu = false;
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
+            if self.state.panel {
+                self.state.panel = false;
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
             if self.state.shelf_search_open && self.state.show_shelf {
                 self.toggle_shelf_search(w, cx);
                 cx.notify();
@@ -3499,6 +5740,7 @@ impl Editor {
             }
             self.reset_panel();
             self.selection = None;
+            self.clear_object_selection();
             self.state.view_menu = false;
             self.cancel();
             self.toast = None;
@@ -3536,7 +5778,31 @@ impl Editor {
         };
         match command {
             KeyCommand::Fullscreen => w.toggle_fullscreen(),
-            KeyCommand::CopySelection => self.copy_selection(cx),
+            KeyCommand::CopySelection => {
+                if !event.is_held {
+                    self.copy_selection_or_annotations(cx);
+                }
+            }
+            KeyCommand::CutSelection => {
+                if !event.is_held {
+                    self.cut_selected_annotations(cx);
+                }
+            }
+            KeyCommand::PasteClipboard => {
+                if !event.is_held {
+                    self.paste_from_clipboard(w, cx);
+                }
+            }
+            KeyCommand::DuplicateSelection => {
+                if !event.is_held {
+                    self.duplicate_selected_annotations(cx);
+                }
+            }
+            KeyCommand::SelectAllOnPage => {
+                if !event.is_held {
+                    self.select_all_annotations_on_current_page(cx);
+                }
+            }
             KeyCommand::CycleTab { backward } => {
                 let len = self.tab_count();
                 if len > 1 {
@@ -3553,12 +5819,15 @@ impl Editor {
                     view_menu: self.state.view_menu,
                     tab_dropdown: self.state.tab_dropdown,
                     tab_menu: self.state.tab_menu.is_some(),
+                    annotation_menu: self.state.annotation_menu.is_some(),
                     fullscreen_menu: self.state.fullscreen_menu,
                 };
-                let outcome = resolve_spacebar_down(
+                let outcome = resolve_spacebar_down_mode(
                     self.state.input_settings.spacebar_behavior,
                     self.state.tool,
+                    self.state.text_only_selection,
                     self.prev_non_hand_tool,
+                    self.prev_non_hand_text_only,
                     self.space_hold_active,
                     self.tab.read_only,
                     &mut menus,
@@ -3572,14 +5841,23 @@ impl Editor {
                 if !menus.tab_menu {
                     self.state.tab_menu = None;
                 }
+                if !menus.annotation_menu {
+                    self.state.annotation_menu = None;
+                }
                 if outcome.changed {
                     self.prev_non_hand_tool = outcome.prev_non_hand;
+                    self.prev_non_hand_text_only = outcome.prev_non_hand_text_only;
                     self.space_hold_active = outcome.space_hold_active;
                     self.cancel();
-                    if outcome.tool == Tool::Hand && self.state.active_slot_id.take().is_some() {
-                        self.state.ink = self.tab.builtin_ink.clone();
+                    if outcome.tool == Tool::Hand {
+                        self.selection = None;
+                        self.clear_object_selection();
+                        if self.state.active_slot_id.take().is_some() {
+                            self.state.ink = self.tab.builtin_ink.clone();
+                        }
                     }
                     self.state.tool = outcome.tool;
+                    self.state.text_only_selection = outcome.text_only_selection;
                     cx.notify();
                 }
             }
@@ -3610,6 +5888,54 @@ impl Editor {
         }
         self.tab.history.push(edit);
         self.prune_unreachable_boxes();
+    }
+}
+
+/// Pure preset-routing commit for Studio Color Picker Pen/Highlighter targets.
+pub(super) fn commit_preset_color_to_targets(
+    profiles: &mut ToolbarProfileManager,
+    builtin_ink: &mut InkSettings,
+    active_ink: &mut InkSettings,
+    active_slot_id: Option<&str>,
+    tool: Tool,
+    target_slot_id: Option<&str>,
+    color: u32,
+) {
+    let rgb = color & 0x00FF_FFFF;
+    match target_slot_id {
+        Some(id) => {
+            if let Some(slot) = profiles.active().slot(id).cloned() {
+                let mut next_preset = slot.preset.clone();
+                match (&mut next_preset, tool) {
+                    (SlotPreset::Pen(p), Tool::Pen) => p.color = rgb,
+                    (SlotPreset::Highlighter(h), Tool::Highlighter) => h.color = rgb,
+                    _ => {}
+                }
+                profiles.update_custom_slot(id, slot.label, next_preset);
+            }
+            if active_slot_id == Some(id) {
+                match tool {
+                    Tool::Pen => active_ink.pen_color = rgb,
+                    Tool::Highlighter => active_ink.highlighter_color = rgb,
+                    _ => {}
+                }
+            }
+        }
+        None => match tool {
+            Tool::Pen => {
+                builtin_ink.pen_color = rgb;
+                if active_slot_id.is_none() {
+                    active_ink.pen_color = rgb;
+                }
+            }
+            Tool::Highlighter => {
+                builtin_ink.highlighter_color = rgb;
+                if active_slot_id.is_none() {
+                    active_ink.highlighter_color = rgb;
+                }
+            }
+            _ => {}
+        },
     }
 }
 
@@ -3916,6 +6242,33 @@ mod tests {
             Some(KeyCommand::CopySelection)
         );
         assert_eq!(
+            resolve_key_shortcut("ط", Some("ط"), ctrl, true, 0, 3, 2),
+            Some(KeyCommand::CutSelection)
+        );
+        assert_eq!(
+            resolve_key_shortcut("ر", Some("ر"), ctrl, true, 0, 3, 2),
+            Some(KeyCommand::PasteClipboard)
+        );
+        assert_eq!(
+            resolve_key_shortcut("ی", Some("ی"), ctrl, true, 0, 3, 2),
+            Some(KeyCommand::DuplicateSelection)
+        );
+        // When a TextBox or modal input is focused (`editor_focused == false`),
+        // canvas clipboard & duplicate shortcuts must not hijack text editing.
+        for key in ["c", "x", "v", "d", "ز", "ط", "ر", "ی"] {
+            assert_eq!(
+                resolve_key_shortcut(key, Some(key), ctrl, false, 0, 3, 2),
+                None
+            );
+        }
+        // Shift+Ctrl+C/X/V/D do not fire canvas clipboard/duplicate shortcuts.
+        for key in ["c", "x", "v", "d"] {
+            assert_eq!(
+                resolve_key_shortcut(key, Some(key), ctrl_shift, true, 0, 3, 2),
+                None
+            );
+        }
+        assert_eq!(
             resolve_key_shortcut("ج", Some("ج"), alt, false, 0, 3, 2),
             Some(KeyCommand::CycleTab { backward: true })
         );
@@ -3951,9 +6304,21 @@ mod tests {
 
     #[test]
     fn text_boxes_are_interactive_only_in_editable_text_mode_without_overlays() {
-        use super::should_text_boxes_be_interactive;
+        use super::{should_text_box_be_interactive, should_text_boxes_be_interactive};
 
         assert!(should_text_boxes_be_interactive(false, Tool::Text, false));
+        assert!(should_text_box_be_interactive(
+            false,
+            Tool::Text,
+            false,
+            false
+        ));
+        assert!(!should_text_box_be_interactive(
+            false,
+            Tool::Text,
+            false,
+            true
+        ));
         assert!(!should_text_boxes_be_interactive(true, Tool::Text, false));
         assert!(!should_text_boxes_be_interactive(false, Tool::Text, true));
         for tool in [
@@ -3976,12 +6341,13 @@ mod tests {
         use super::{OverlayMenuFlags, resolve_spacebar_down};
         use crate::input::SpacebarBehavior;
 
-        // TogglePan dismisses panel, view_menu, tab_dropdown, tab_menu, and fullscreen_menu together.
+        // TogglePan dismisses panel, view_menu, tab_dropdown, tab_menu, annotation_menu, and fullscreen_menu together.
         let mut menus = OverlayMenuFlags {
             panel: true,
             view_menu: true,
             tab_dropdown: true,
             tab_menu: true,
+            annotation_menu: true,
             fullscreen_menu: true,
         };
         let out = resolve_spacebar_down(
@@ -4004,6 +6370,7 @@ mod tests {
             view_menu: true,
             tab_dropdown: true,
             tab_menu: false,
+            annotation_menu: true,
             fullscreen_menu: true,
         };
         let out = resolve_spacebar_down(
@@ -4026,6 +6393,7 @@ mod tests {
             view_menu: true,
             tab_dropdown: false,
             tab_menu: true,
+            annotation_menu: true,
             fullscreen_menu: false,
         };
         let out = resolve_spacebar_down(
@@ -4361,7 +6729,732 @@ mod tests {
         assert_eq!(Tool::Pen.sanitize_for_read_only(true), Tool::Hand);
         assert_eq!(Tool::Highlighter.sanitize_for_read_only(true), Tool::Hand);
         assert_eq!(Tool::Eraser.sanitize_for_read_only(true), Tool::Hand);
+        assert_eq!(Tool::Lasso.sanitize_for_read_only(true), Tool::Hand);
         assert_eq!(Tool::Hand.sanitize_for_read_only(true), Tool::Hand);
         assert_eq!(Tool::Select.sanitize_for_read_only(true), Tool::Select);
+        assert!(!Tool::Lasso.is_read_only_allowed());
+        assert!(Tool::Lasso.is_selection_tool());
+        assert!(Tool::Select.is_selection_tool());
+        assert!(!super::should_text_boxes_be_interactive(
+            false,
+            Tool::Lasso,
+            false
+        ));
+    }
+
+    #[test]
+    fn lasso_and_text_select_shortcuts_and_spacebar_roundtrip_match_main() {
+        use super::{
+            OverlayMenuFlags, resolve_spacebar_down_mode, resolve_spacebar_toggle_pan_mode,
+        };
+        use crate::input::SpacebarBehavior;
+
+        let plain = mods(false, false, false, false);
+        let altgr = mods(true, true, false, false);
+
+        // Q (and Persian ض / Cyrillic й) activates Lasso when editor is focused.
+        for key in ["q", "ض", "й"] {
+            assert_eq!(
+                resolve_key_shortcut(key, Some(key), plain, true, 0, 3, 1),
+                Some(KeyCommand::Action(Action::Tool(Tool::Lasso)))
+            );
+            assert_eq!(
+                resolve_key_shortcut(key, Some(key), plain, false, 0, 3, 1),
+                None
+            );
+            assert_eq!(
+                resolve_key_shortcut(key, Some(key), altgr, true, 0, 3, 1),
+                None
+            );
+        }
+
+        // Detached Lasso and Text Select resolve through dynamic positional toolbar slots.
+        let mut mgr = ToolbarProfileManager::default();
+        assert!(mgr.apply_group_move("lasso", "pen", GroupMoveAction::Before, true));
+        assert!(mgr.apply_group_move("text-select", "lasso", GroupMoveAction::After, true));
+        let visible = mgr.active().visible_supported_flat_ids();
+        assert_eq!(visible[2], "lasso");
+        assert_eq!(visible[3], "text-select");
+
+        let bindings = ShortcutBindings::default();
+        assert_eq!(
+            resolve_key_shortcut_with_bindings(
+                "3", None, plain, true, 0, 3, 1, &bindings, &visible
+            ),
+            Some(KeyCommand::Action(Action::Tool(Tool::Lasso)))
+        );
+        assert_eq!(
+            resolve_key_shortcut_with_bindings(
+                "4", None, plain, true, 0, 3, 1, &bindings, &visible
+            ),
+            Some(KeyCommand::Action(Action::TextSelect))
+        );
+
+        // Spacebar TogglePan preserves Text Select across Hand roundtrip (even in read-only!).
+        let (t1, p1, to1, pto1) =
+            resolve_spacebar_toggle_pan_mode(Tool::Select, true, None, false, true);
+        assert_eq!(
+            (t1, p1, to1, pto1),
+            (Tool::Hand, Some(Tool::Select), false, true)
+        );
+        let (t2, p2, to2, pto2) = resolve_spacebar_toggle_pan_mode(t1, to1, p1, pto1, true);
+        assert_eq!(
+            (t2, p2, to2, pto2),
+            (Tool::Select, Some(Tool::Select), true, true)
+        );
+
+        // Spacebar HoldHand preserves Lasso on writable tabs and sanitizes on read-only tabs.
+        let mut menus = OverlayMenuFlags {
+            view_menu: true,
+            ..Default::default()
+        };
+        let hold = resolve_spacebar_down_mode(
+            SpacebarBehavior::HoldHand,
+            Tool::Select,
+            true,
+            None,
+            false,
+            false,
+            false,
+            &mut menus,
+        );
+        assert!(hold.dismissed_menus);
+        assert!(hold.space_hold_active);
+        assert_eq!(hold.tool, Tool::Hand);
+        assert!(!hold.text_only_selection);
+        assert_eq!(hold.prev_non_hand, Some(Tool::Select));
+        assert!(hold.prev_non_hand_text_only);
+
+        // Read-only TogglePan never restores Lasso; falls back to regular Select.
+        let (rt, _, rto, _) =
+            resolve_spacebar_toggle_pan_mode(Tool::Hand, false, Some(Tool::Lasso), false, true);
+        assert_eq!(rt, Tool::Select);
+        assert!(!rto);
+    }
+
+    #[test]
+    fn studio_color_picker_commits_to_exact_active_preset_without_cross_leak() {
+        use super::{HighlighterSlotPreset, commit_preset_color_to_targets};
+
+        let mut profiles = ToolbarProfileManager::default();
+        let mut builtin = InkSettings {
+            pen_color: 0x111111,
+            highlighter_color: 0xfef08a,
+            ..InkSettings::default()
+        };
+
+        let pen_slot = profiles.add_custom_slot(
+            Tool::Pen,
+            "Red Pen".into(),
+            SlotPreset::Pen(PenSlotPreset {
+                color: 0xef4444,
+                ..PenSlotPreset::from_ink(&builtin)
+            }),
+        );
+        let hl_slot = profiles.add_custom_slot(
+            Tool::Highlighter,
+            "Pink HL".into(),
+            SlotPreset::Highlighter(HighlighterSlotPreset {
+                color: 0xf472b6,
+                ..HighlighterSlotPreset::from_ink(&builtin)
+            }),
+        );
+
+        // 1. Custom pen slot active: updates ONLY pen_slot + active_ink, leaves builtin & hl_slot untouched.
+        let mut active_ink = pen_slot.preset.apply_to_ink(&builtin);
+        commit_preset_color_to_targets(
+            &mut profiles,
+            &mut builtin,
+            &mut active_ink,
+            Some(&pen_slot.id),
+            Tool::Pen,
+            Some(&pen_slot.id),
+            0x22c55e,
+        );
+        assert_eq!(active_ink.pen_color, 0x22c55e);
+        assert_eq!(builtin.pen_color, 0x111111);
+        assert_eq!(
+            profiles
+                .active()
+                .slot(&pen_slot.id)
+                .unwrap()
+                .primary_color(),
+            Some(0x22c55e)
+        );
+        assert_eq!(
+            profiles.active().slot(&hl_slot.id).unwrap().primary_color(),
+            Some(0xf472b6)
+        );
+
+        // 2. Built-in highlighter active: updates ONLY builtin + active_ink, leaves custom slots untouched.
+        let mut active_hl = builtin.clone();
+        commit_preset_color_to_targets(
+            &mut profiles,
+            &mut builtin,
+            &mut active_hl,
+            None,
+            Tool::Highlighter,
+            None,
+            0x7dd3fc,
+        );
+        assert_eq!(active_hl.highlighter_color, 0x7dd3fc);
+        assert_eq!(builtin.highlighter_color, 0x7dd3fc);
+        assert_eq!(
+            profiles.active().slot(&hl_slot.id).unwrap().primary_color(),
+            Some(0xf472b6)
+        );
+        assert_eq!(
+            profiles
+                .active()
+                .slot(&pen_slot.id)
+                .unwrap()
+                .primary_color(),
+            Some(0x22c55e)
+        );
+    }
+
+    fn make_test_pen_edit(
+        page: usize,
+        width: f32,
+        color: u32,
+        opacity: f32,
+        y: f32,
+    ) -> crate::document::Edit {
+        crate::document::Edit::Ink(crate::ink::Stroke::from_parts(
+            page,
+            crate::ink::StrokeKind::Pen(crate::ink::PenMode::Basic),
+            width,
+            color,
+            opacity,
+            false,
+            crate::input::PressureCurve::Linear,
+            crate::input::PressureStrength::Balanced,
+            crate::ink::SmoothingPreset::Medium,
+            vec![
+                crate::ink::StrokePoint::new(20.0, y, 0.5),
+                crate::ink::StrokePoint::new(100.0, y, 0.5),
+            ],
+        ))
+    }
+
+    #[test]
+    fn properties_draft_guards_canvas_click_shift_click_b_slider_preview_tab_switch_and_escape() {
+        use super::objects::{
+            ObjectSelection, commit_selection_style_preview_state,
+            update_selection_opacity_preview_state, update_selection_width_preview_state,
+        };
+        use super::{
+            PropertiesDraftCommitOutcome, PropertiesDraftSet, PropertiesFieldKind,
+            capture_properties_draft_target, commit_properties_draft_state,
+        };
+        use crate::document::History;
+
+        let mut h = History::default();
+        h.push(make_test_pen_edit(0, 3.0, 0x111111, 1.0, 20.0)); // Object A (index 0)
+        h.push(make_test_pen_edit(0, 6.0, 0x3b82f6, 0.8, 80.0)); // Object B (index 1)
+        let tab1_uid = 101;
+        let tab2_uid = 202;
+        let no_gesture = None;
+
+        // 1. Clicking empty canvas: flush commits width draft to A BEFORE deselect;
+        //    queued on_blur after deselect is a strict no-op (draft not lost).
+        let mut sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]);
+        let mut drafts = PropertiesDraftSet::default();
+        let target_a = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "12".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                false,
+                None,
+                1,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::Committed { changed: true }
+        );
+        assert!((h.edits[0].stroke_width().unwrap() - 12.0).abs() < 1e-4);
+        assert!((h.edits[1].stroke_width().unwrap() - 6.0).abs() < 1e-4);
+        // Canvas click clears selection; queued on_blur fires later -> strict no-op.
+        sel = None;
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+
+        // 2. Shift+click B: flush commits opacity draft to original [A] BEFORE adding B;
+        //    queued on_blur fires after selection becomes [A, B] -> strict no-op; B untouched.
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]);
+        let target_a = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Opacity, "2%".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Opacity,
+                false,
+                None,
+                1,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::Committed { changed: true }
+        );
+        assert!((h.edits[0].opacity().unwrap() - 0.02).abs() < 1e-4);
+        assert!((h.edits[1].opacity().unwrap() - 0.80).abs() < 1e-4);
+        // Shift+click adds B -> [0, 1]; queued on_blur is a strict no-op.
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0, 1]);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Opacity,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert!((h.edits[1].opacity().unwrap() - 0.80).abs() < 1e-4);
+
+        // 2b. Even if an unflushed stale on_blur targets [A] after selection mutated to [A, B]
+        //     or [B], it MUST be a strict no-op and never commit to B.
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]);
+        let target_a_only = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "99".into(), target_a_only);
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0, 1]);
+        let rev_before = h.revision;
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.revision, rev_before);
+        assert!((h.edits[0].stroke_width().unwrap() - 12.0).abs() < 1e-4);
+        assert!((h.edits[1].stroke_width().unwrap() - 6.0).abs() < 1e-4);
+
+        // 3. Clicking/dragging a slider:
+        //    (a) Edit width draft to "120", then start opacity slider preview (0.5):
+        //        flush commits width=120 BEFORE opacity preview starts, then queued on_blur
+        //        is a strict no-op and NEVER overwrites or clears the active slider preview.
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]);
+        let target_a = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "120".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                false,
+                None,
+                1,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::Committed { changed: true }
+        );
+        let mut preview = None;
+        assert!(update_selection_opacity_preview_state(
+            &mut preview,
+            &sel,
+            &no_gesture,
+            &h,
+            tab1_uid,
+            false,
+            0.50,
+        ));
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(1),
+                1,
+                preview.is_some(),
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(preview.as_ref().and_then(|p| p.opacity), Some(0.50));
+        assert!(commit_selection_style_preview_state(
+            &mut preview,
+            &mut sel,
+            &no_gesture,
+            &mut h,
+            tab1_uid,
+            false,
+        ));
+        assert!((h.edits[0].stroke_width().unwrap() - 120.0).abs() < 1e-4);
+        assert!((h.edits[0].opacity().unwrap() - 0.50).abs() < 1e-4);
+
+        //    (b) Even an unflushed queued on_blur arriving while a new width slider preview
+        //        is active MUST be a strict no-op and NEVER overwrite the slider preview!
+        let target_a = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "8".into(), target_a);
+        assert!(update_selection_width_preview_state(
+            &mut preview,
+            &sel,
+            &no_gesture,
+            &h,
+            tab1_uid,
+            false,
+            25.0,
+        ));
+        let rev_during_preview = h.revision;
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(1),
+                1,
+                preview.is_some(),
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.revision, rev_during_preview);
+        assert_eq!(preview.as_ref().and_then(|p| p.width), Some(25.0));
+        assert!(commit_selection_style_preview_state(
+            &mut preview,
+            &mut sel,
+            &no_gesture,
+            &mut h,
+            tab1_uid,
+            false,
+        ));
+        assert!((h.edits[0].stroke_width().unwrap() - 25.0).abs() < 1e-4);
+        drafts.clear_all();
+
+        // 4. Tab switch / close: unflushed blur arriving on Tab 2 (different tab_uid) is a no-op,
+        //    and stale anim_gen (closed & reopened inspector) is also a no-op.
+        let target_tab1 = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "40".into(), target_tab1);
+        let rev_before_tab = h.revision;
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab2_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.revision, rev_before_tab);
+
+        let target_tab1 = capture_properties_draft_target(tab1_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "40".into(), target_tab1);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(1),
+                2, // inspector reopened -> anim_gen incremented
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.revision, rev_before_tab);
+
+        // 5. Escape cancels draft -> queued on_blur is a strict no-op, zero history mutation.
+        drafts.cancel(PropertiesFieldKind::Width);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                true,
+                Some(2),
+                2,
+                false,
+                false,
+                tab1_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.revision, rev_before_tab);
+    }
+
+    #[test]
+    fn properties_inspector_direct_hex_editing_commits_valid_reverts_invalid_and_preserves_ranges()
+    {
+        use super::objects::ObjectSelection;
+        use super::{
+            PropertiesDraftCommitOutcome, PropertiesDraftSet, PropertiesFieldKind,
+            capture_properties_draft_target, commit_properties_draft_state,
+        };
+        use crate::document::History;
+
+        let mut h = History::default();
+        h.push(make_test_pen_edit(0, 3.0, 0x111111, 1.0, 20.0)); // A
+        h.push(make_test_pen_edit(0, 6.0, 0x3b82f6, 0.8, 80.0)); // B
+        let tab_uid = 7;
+        let no_gesture = None;
+        let mut sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]);
+        let mut drafts = PropertiesDraftSet::default();
+
+        // Valid shorthand hex (`#f0a` -> `0xff00aa`) commits to A only in 1 undo step.
+        let target_a = capture_properties_draft_target(tab_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::ColorHex, " #f0a ".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::ColorHex,
+                false,
+                None,
+                1,
+                false,
+                false,
+                tab_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::Committed { changed: true }
+        );
+        assert_eq!(h.edits[0].accent_color() & 0x00FF_FFFF, 0xff00aa);
+        assert_eq!(h.edits[1].accent_color() & 0x00FF_FFFF, 0x3b82f6);
+
+        // Invalid hex returns RevertedInvalid without mutating history.
+        let rev_before = h.revision;
+        let target_a = capture_properties_draft_target(tab_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::ColorHex, "#zzzz".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::ColorHex,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::RevertedInvalid
+        );
+        assert_eq!(h.revision, rev_before);
+        assert_eq!(h.edits[0].accent_color() & 0x00FF_FFFF, 0xff00aa);
+
+        // Escape cancels pending hex draft -> queued on_blur is a no-op.
+        let target_a = capture_properties_draft_target(tab_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::ColorHex, "#22c55e".into(), target_a);
+        drafts.cancel(PropertiesFieldKind::ColorHex);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::ColorHex,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.edits[0].accent_color() & 0x00FF_FFFF, 0xff00aa);
+
+        // Stale hex blur after Shift+click B does NOT color B.
+        let target_a = capture_properties_draft_target(tab_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::ColorHex, "22c55e".into(), target_a);
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0, 1]);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::ColorHex,
+                true,
+                Some(1),
+                1,
+                false,
+                false,
+                tab_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::NoOp
+        );
+        assert_eq!(h.edits[1].accent_color() & 0x00FF_FFFF, 0x3b82f6);
+
+        // Numeric range preservation: 0.5..=120 width and 1..=100% opacity still work cleanly.
+        sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]);
+        let target_a = capture_properties_draft_target(tab_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Width, "0.5".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Width,
+                false,
+                None,
+                1,
+                false,
+                false,
+                tab_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::Committed { changed: true }
+        );
+        assert!((h.edits[0].stroke_width().unwrap() - 0.5).abs() < 1e-4);
+
+        let target_a = capture_properties_draft_target(tab_uid, h.revision, &sel);
+        drafts.record_edit(PropertiesFieldKind::Opacity, "1".into(), target_a);
+        assert_eq!(
+            commit_properties_draft_state(
+                &mut drafts,
+                PropertiesFieldKind::Opacity,
+                false,
+                None,
+                1,
+                false,
+                false,
+                tab_uid,
+                false,
+                &mut sel,
+                &no_gesture,
+                &mut h,
+            ),
+            PropertiesDraftCommitOutcome::Committed { changed: true }
+        );
+        assert!((h.edits[0].opacity().unwrap() - 0.01).abs() < 1e-4);
+    }
+
+    #[test]
+    fn color_picker_outside_click_and_persian_paste_shortcuts() {
+        use super::{
+            ColorPickerOutsideAction, is_paste_keystroke, resolve_color_picker_outside_click,
+        };
+
+        // Outside-click: changed valid color commits; unchanged or invalid cancels.
+        assert_eq!(
+            resolve_color_picker_outside_click(0x111111, 0x22c55e, false),
+            ColorPickerOutsideAction::Commit
+        );
+        assert_eq!(
+            resolve_color_picker_outside_click(0x111111, 0x111111, false),
+            ColorPickerOutsideAction::Cancel
+        );
+        assert_eq!(
+            resolve_color_picker_outside_click(0xff_111111, 0x00_111111, false),
+            ColorPickerOutsideAction::Cancel
+        );
+        assert_eq!(
+            resolve_color_picker_outside_click(0x111111, 0x22c55e, true),
+            ColorPickerOutsideAction::Cancel
+        );
+        assert_eq!(
+            resolve_color_picker_outside_click(0x111111, 0x111111, true),
+            ColorPickerOutsideAction::Cancel
+        );
+
+        // Ctrl+V / Cmd+V works across Latin, Persian (`ر`), Cyrillic (`м`), and Greek (`ω`),
+        // while rejecting plain keys, Shift combos, and AltGr (`Ctrl+Alt`).
+        let ctrl = mods(true, false, false, false);
+        let cmd = mods(false, false, false, true);
+        let altgr = mods(true, true, false, false);
+        let ctrl_shift = mods(true, false, true, false);
+        let plain = mods(false, false, false, false);
+
+        assert!(is_paste_keystroke("v", Some("v"), ctrl));
+        assert!(is_paste_keystroke("V", Some("V"), ctrl));
+        assert!(is_paste_keystroke("v", Some("v"), cmd));
+        assert!(is_paste_keystroke("ر", Some("ر"), ctrl));
+        assert!(is_paste_keystroke("", Some("ر"), ctrl));
+        assert!(is_paste_keystroke("ر", Some("ر"), cmd));
+        assert!(is_paste_keystroke("м", Some("м"), ctrl));
+        assert!(is_paste_keystroke("ω", Some("ω"), ctrl));
+
+        assert!(!is_paste_keystroke("v", Some("v"), altgr));
+        assert!(!is_paste_keystroke("ر", Some("ر"), altgr));
+        assert!(!is_paste_keystroke("v", Some("v"), ctrl_shift));
+        assert!(!is_paste_keystroke("ر", Some("ر"), ctrl_shift));
+        assert!(!is_paste_keystroke("v", Some("v"), plain));
+        assert!(!is_paste_keystroke("ر", Some("ر"), plain));
+        assert!(!is_paste_keystroke("c", Some("c"), ctrl));
     }
 }

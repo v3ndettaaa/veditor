@@ -28,19 +28,46 @@ pub fn neo_slider(
     p: Palette,
     cx: &mut Context<Editor>,
 ) -> impl IntoElement {
+    neo_slider_with_commit(id, value, min, max, step, false, make_action, None, p, cx)
+}
+
+/// Neo-Brutalist slider supporting live preview updates (`make_action` on drag)
+/// plus a single gesture-completion `commit_action` dispatched on pointer release
+/// (or when a drag ends). Set `compact = true` for inline floating bar sliders.
+#[allow(clippy::too_many_arguments)]
+pub fn neo_slider_with_commit(
+    id: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    compact: bool,
+    make_action: impl Fn(f32) -> Action + 'static,
+    commit_action: Option<Action>,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> impl IntoElement {
     let make_action = Rc::new(make_action);
     let make_action_down = Rc::clone(&make_action);
     let make_action_move = Rc::clone(&make_action);
+    let commit_move = commit_action.clone();
+    let commit_up = commit_action.clone();
+    let commit_up_out = commit_action;
+
     let frac = if max > min {
         ((value - min) / (max - min)).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let track_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-    let dragging: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let (row_h, track_h, thumb_d, thumb_border, shadow_off) = if compact {
+        (22.0_f32, 7.0_f32, 14.0_f32, 2.0_f32, 1.5_f32)
+    } else {
+        (24.0_f32, 11.0_f32, 20.0_f32, 2.5_f32, 2.0_f32)
+    };
+    let thumb_r = thumb_d * 0.5;
 
     let resolve_val = move |x: Pixels, bounds: Bounds<Pixels>| -> f32 {
-        let thumb_r = 10.0_f32;
         let left = f32::from(bounds.left()) + thumb_r;
         let usable = (f32::from(bounds.size.width) - thumb_r * 2.0).max(1.0);
         let t = ((f32::from(x) - left) / usable).clamp(0.0, 1.0);
@@ -62,12 +89,9 @@ pub fn neo_slider(
         move |bounds, _, window, _| {
             let x0 = f32::from(bounds.left());
             let y0 = f32::from(bounds.top());
-            let w = f32::from(bounds.size.width).max(24.0);
+            let w = f32::from(bounds.size.width).max(thumb_d + 4.0);
             let h = f32::from(bounds.size.height);
-            let track_h = 11.0;
             let track_y = y0 + (h - track_h) * 0.5;
-            let thumb_d = 20.0;
-            let thumb_r = thumb_d * 0.5;
             let usable = (w - thumb_d).max(1.0);
             let thumb_cx = x0 + thumb_r + usable * frac;
 
@@ -81,35 +105,35 @@ pub fn neo_slider(
 
             // Cyan filled portion inside track
             let fill_w = (thumb_cx - x0).clamp(0.0, w);
-            if fill_w > 4.0 {
+            if fill_w > 3.5 {
                 let fill_rect = Bounds::new(
                     point(px(x0 + 2.0), px(track_y + 2.0)),
                     size(px((fill_w - 2.0).max(2.0)), px((track_h - 4.0).max(2.0))),
                 );
                 let mut fill_quad = fill(fill_rect, p.secondary);
-                fill_quad.corner_radii = Corners::all(px((track_h - 4.0) * 0.5));
+                fill_quad.corner_radii = Corners::all(px((track_h - 4.0).max(1.0) * 0.5));
                 window.paint_quad(fill_quad);
             }
 
-            // Hard zero-blur offset shadow under thumb (`2px 2px 0 0 ink`)
+            // Hard zero-blur offset shadow under thumb
             let thumb_x = thumb_cx - thumb_r;
             let thumb_y = y0 + (h - thumb_d) * 0.5;
             let shadow_rect = Bounds::new(
-                point(px(thumb_x + 2.0), px(thumb_y + 2.0)),
+                point(px(thumb_x + shadow_off), px(thumb_y + shadow_off)),
                 size(px(thumb_d), px(thumb_d)),
             );
             let mut sh_quad = fill(shadow_rect, p.ink);
             sh_quad.corner_radii = Corners::all(px(thumb_r));
             window.paint_quad(sh_quad);
 
-            // Yellow circular thumb (`20×20`, `2.5px` ink border)
+            // Yellow circular thumb
             let thumb_rect = Bounds::new(
                 point(px(thumb_x), px(thumb_y)),
                 size(px(thumb_d), px(thumb_d)),
             );
             let mut thumb_quad = fill(thumb_rect, p.primary);
             thumb_quad.corner_radii = Corners::all(px(thumb_r));
-            thumb_quad.border_widths = Edges::all(px(2.5));
+            thumb_quad.border_widths = Edges::all(px(thumb_border));
             thumb_quad.border_color = p.ink;
             window.paint_quad(thumb_quad);
         },
@@ -117,22 +141,18 @@ pub fn neo_slider(
     .size_full();
 
     let down_bounds = Rc::clone(&track_bounds);
-    let down_drag = Rc::clone(&dragging);
     let move_bounds = Rc::clone(&track_bounds);
-    let move_drag = Rc::clone(&dragging);
-    let up_drag = Rc::clone(&dragging);
-    let up_out_drag = Rc::clone(&dragging);
 
     div()
         .id(id)
         .w_full()
-        .h(px(24.0))
+        .h(px(row_h))
         .cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |editor, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                down_drag.set(true);
+                editor.dragging_slider = Some(id);
                 if let Some(bounds) = down_bounds.get() {
                     let next = resolve_val(ev.position.x, bounds);
                     editor.act(make_action_down(next), window, cx);
@@ -140,11 +160,14 @@ pub fn neo_slider(
             }),
         )
         .on_mouse_move(cx.listener(move |editor, ev: &MouseMoveEvent, window, cx| {
-            if !move_drag.get() {
+            if editor.dragging_slider != Some(id) {
                 return;
             }
             if !ev.dragging() {
-                move_drag.set(false);
+                editor.dragging_slider = None;
+                if let Some(action) = commit_move.clone() {
+                    editor.act(action, window, cx);
+                }
                 return;
             }
             cx.stop_propagation();
@@ -155,17 +178,25 @@ pub fn neo_slider(
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(move |_editor, _ev: &MouseUpEvent, _window, cx| {
-                if up_drag.replace(false) {
+            cx.listener(move |editor, _ev: &MouseUpEvent, window, cx| {
+                if editor.dragging_slider == Some(id) {
+                    editor.dragging_slider = None;
                     cx.stop_propagation();
+                    if let Some(action) = commit_up.clone() {
+                        editor.act(action, window, cx);
+                    }
                 }
             }),
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(move |_editor, _ev: &MouseUpEvent, _window, cx| {
-                if up_out_drag.replace(false) {
+            cx.listener(move |editor, _ev: &MouseUpEvent, window, cx| {
+                if editor.dragging_slider == Some(id) {
+                    editor.dragging_slider = None;
                     cx.stop_propagation();
+                    if let Some(action) = commit_up_out.clone() {
+                        editor.act(action, window, cx);
+                    }
                 }
             }),
         )
@@ -305,4 +336,66 @@ pub fn modal_backdrop(
     deferred(anchored().position(point(px(0.0), px(0.0))).child(shield))
         .with_priority(priority)
         .into_any_element()
+}
+
+#[derive(gpui::IntoElement)]
+pub(super) struct Lift {
+    button: gpui::Stateful<Div>,
+    id: ElementId,
+    palette: Palette,
+}
+
+struct Motion {
+    start: std::time::Instant,
+    from: f32,
+    to: f32,
+}
+impl Motion {
+    fn position(&self) -> f32 {
+        self.from + (self.to - self.from) * nb_ease_out(self.start.elapsed().as_secs_f32() / 0.13)
+    }
+}
+
+pub(super) fn lift(button: gpui::Stateful<Div>, id: impl Into<ElementId>, p: Palette) -> Lift {
+    Lift {
+        button,
+        id: id.into(),
+
+        palette: p,
+    }
+}
+
+impl gpui::RenderOnce for Lift {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        if self.palette.reduced_motion {
+            return self.button;
+        }
+        let motion = window.use_keyed_state(self.id, cx, |_, _| Motion {
+            start: std::time::Instant::now(),
+            from: 0.,
+            to: 0.,
+        });
+        let current = motion.read(cx);
+        let offset = current.position();
+        if (current.to - offset).abs() > 0.001 {
+            window.request_animation_frame();
+        }
+        self.button
+            .relative()
+            .left(px(offset))
+            .top(px(offset))
+            .active(move |s| {
+                s.left(px(2.))
+                    .top(px(2.))
+                    .shadow(self.palette.shadow_ctrl_press())
+            })
+            .on_hover(move |over, _, cx| {
+                motion.update(cx, |m, cx| {
+                    m.from = m.position();
+                    m.to = if *over { -1.5 } else { 0. };
+                    m.start = std::time::Instant::now();
+                    cx.notify();
+                });
+            })
+    }
 }

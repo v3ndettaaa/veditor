@@ -206,8 +206,146 @@ impl ShapeStroke {
         self.shape.hits_boundary(pt, (self.width * 0.5).max(3.0))
     }
 
+    /// Collects vertices and edges of this shape rotated into page space.
+    pub fn collect_references(&self, verts: &mut Vec<Vec2>, edges: &mut Vec<ReferenceEdge>) {
+        let v_start = verts.len();
+        let e_start = edges.len();
+        self.shape.collect_references(verts, edges);
+        if self.rotation.is_finite() && self.rotation.abs() > 1e-6 {
+            let center = self.bounding_box().center();
+            for v in &mut verts[v_start..] {
+                *v = rotate_point(*v, center, self.rotation);
+            }
+            for e in &mut edges[e_start..] {
+                e.a = rotate_point(e.a, center, self.rotation);
+                e.b = rotate_point(e.b, center, self.rotation);
+            }
+        }
+    }
+
+    /// Maps an unrotated shape point through this shape's committed rotation
+    /// and an optional live rotation preview `(pivot, delta)`.
+    #[inline]
+    pub fn map_paint_point(
+        &self,
+        pt: Vec2,
+        preview_pivot: Option<Vec2>,
+        preview_delta: f32,
+    ) -> Vec2 {
+        map_shape_point_for_paint(
+            pt,
+            self.bounding_box().center(),
+            self.rotation,
+            preview_pivot,
+            preview_delta,
+        )
+    }
+
+    /// Creates a copy of this shape with an updated RGB color (`0xRRGGBB`),
+    /// preserving geometry, width, opacity, lock state, and rotation.
+    pub fn with_color(&self, color: u32) -> Self {
+        let mut next = self.clone();
+        next.color = color & 0x00FF_FFFF;
+        next
+    }
+
+    /// Creates a copy of this shape with an updated stroke width (`0.5..=120.0`),
+    /// preserving geometry, color, opacity, lock state, and rotation.
+    pub fn with_width(&self, width: f32) -> Self {
+        let mut next = self.clone();
+        if width.is_finite() {
+            next.width = width.clamp(0.5, 120.0);
+        }
+        next
+    }
+
+    /// Creates a copy of this shape with an updated opacity (`0.01..=1.0`),
+    /// preserving geometry, color, width, lock state, and rotation.
+    pub fn with_opacity(&self, opacity: f32) -> Self {
+        let mut next = self.clone();
+        if opacity.is_finite() {
+            next.opacity = opacity.clamp(0.01, 1.0);
+        }
+        next
+    }
+
     pub fn paint(&self, origin: Point<Pixels>, zoom: f32, window: &mut Window) {
-        paint_fitted_shape(
+        self.paint_style_preview(origin, zoom, self.color, self.width, self.opacity, window);
+    }
+
+    /// Paints this shape using `preview_color` without mutating committed state.
+    pub fn paint_color_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        preview_color: u32,
+        window: &mut Window,
+    ) {
+        self.paint_style_preview(
+            origin,
+            zoom,
+            preview_color,
+            self.width,
+            self.opacity,
+            window,
+        );
+    }
+
+    /// Paints this shape using live preview `(color, width, opacity)` without
+    /// mutating committed state.
+    pub fn paint_style_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        preview_color: u32,
+        preview_width: f32,
+        preview_opacity: f32,
+        window: &mut Window,
+    ) {
+        let eff_width = if preview_width.is_finite() {
+            preview_width.clamp(0.5, 120.0)
+        } else {
+            self.width
+        };
+        let eff_opacity = if preview_opacity.is_finite() {
+            preview_opacity.clamp(0.01, 1.0)
+        } else {
+            self.opacity
+        };
+        let own_center = self.bounding_box().center();
+        let own_rot = self.rotation;
+        paint_fitted_shape_transformed(
+            &self.shape,
+            preview_color & 0x00FF_FFFF,
+            eff_width,
+            eff_opacity,
+            origin,
+            zoom,
+            window,
+            |p| map_shape_point_for_paint(p, own_center, own_rot, None, 0.0),
+        );
+    }
+
+    /// Paints a live rotated preview of this shape around `pivot` by `delta`
+    /// radians without mutating committed geometry.
+    pub fn paint_rotated_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        pivot: Vec2,
+        delta: f32,
+        window: &mut Window,
+    ) {
+        if !pivot.x.is_finite() || !pivot.y.is_finite() || !delta.is_finite() {
+            return;
+        }
+        if delta.abs() <= 1e-6 {
+            self.paint(origin, zoom, window);
+            return;
+        }
+        let own_center = self.bounding_box().center();
+        let own_rot = self.rotation;
+        paint_fitted_shape_transformed(
             &self.shape,
             self.color,
             self.width,
@@ -215,6 +353,7 @@ impl ShapeStroke {
             origin,
             zoom,
             window,
+            |p| map_shape_point_for_paint(p, own_center, own_rot, Some(pivot), delta),
         );
     }
 }
@@ -1820,6 +1959,35 @@ pub fn adjust_fitted_shape_with_guides(
     }
 }
 
+/// Maps an unrotated shape coordinate through its own committed `own_rotation`
+/// around `own_center`, then optionally through a live group/single preview
+/// rotation `preview_delta` around `preview_pivot`.
+#[inline]
+pub fn map_shape_point_for_paint(
+    pt: Vec2,
+    own_center: Vec2,
+    own_rotation: f32,
+    preview_pivot: Option<Vec2>,
+    preview_delta: f32,
+) -> Vec2 {
+    let p0 = if own_rotation.is_finite() && own_rotation.abs() > 1e-6 {
+        rotate_point(pt, own_center, own_rotation)
+    } else {
+        pt
+    };
+    match preview_pivot {
+        Some(pivot)
+            if pivot.x.is_finite()
+                && pivot.y.is_finite()
+                && preview_delta.is_finite()
+                && preview_delta.abs() > 1e-6 =>
+        {
+            rotate_point(p0, pivot, preview_delta)
+        }
+        _ => p0,
+    }
+}
+
 /// Paints a [`FittedShape`] into GPUI at `(origin + page_pt * zoom)`.
 pub fn paint_fitted_shape(
     shape: &FittedShape,
@@ -1830,15 +1998,43 @@ pub fn paint_fitted_shape(
     zoom: f32,
     window: &mut Window,
 ) {
+    paint_fitted_shape_transformed(
+        shape,
+        color_rgb,
+        width_pt,
+        opacity,
+        origin,
+        zoom,
+        window,
+        |p| p,
+    );
+}
+
+/// Paints a [`FittedShape`] into GPUI after mapping every page-space vertex and
+/// Bézier control point through `transform_pt`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_fitted_shape_transformed(
+    shape: &FittedShape,
+    color_rgb: u32,
+    width_pt: f32,
+    opacity: f32,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+    transform_pt: impl Fn(Vec2) -> Vec2,
+) {
     if !zoom.is_finite() || zoom <= 0.0 {
         return;
     }
     let ox = f32::from(origin.x);
     let oy = f32::from(origin.y);
-    let map = |p: Vec2| point(px(ox + p.x * zoom), px(oy + p.y * zoom));
+    let map = |p: Vec2| {
+        let q = transform_pt(p);
+        point(px(ox + q.x * zoom), px(oy + q.y * zoom))
+    };
     let stroke_w = (width_pt * zoom).max(0.9);
     let mut color: Rgba = gpui::rgb(color_rgb & 0x00FF_FFFF);
-    color.a = opacity.clamp(0.05, 1.0);
+    color.a = opacity.clamp(0.01, 1.0);
 
     let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
         line_width: stroke_w,
@@ -2209,5 +2405,153 @@ mod tests {
             !rect_res.guides.right_angles.is_empty(),
             "expected interior 90° markers"
         );
+    }
+
+    #[test]
+    fn shape_stroke_paint_and_preview_rotate_all_variants_and_match_after_release() {
+        let pivot = Vec2::new(200.0, 200.0);
+        let delta = std::f32::consts::FRAC_PI_2;
+        let samples = vec![
+            (
+                FittedShape::Line {
+                    p0: Vec2::new(100.0, 80.0),
+                    p1: Vec2::new(180.0, 80.0),
+                },
+                vec![Vec2::new(100.0, 80.0), Vec2::new(180.0, 80.0)],
+            ),
+            (
+                FittedShape::Arrow {
+                    p0: Vec2::new(90.0, 120.0),
+                    p1: Vec2::new(170.0, 120.0),
+                },
+                vec![Vec2::new(90.0, 120.0), Vec2::new(170.0, 120.0)],
+            ),
+            (
+                FittedShape::Rectangle {
+                    box_rect: PageRect {
+                        x: 110.0,
+                        y: 60.0,
+                        width: 80.0,
+                        height: 30.0,
+                    },
+                },
+                vec![
+                    Vec2::new(110.0, 60.0),
+                    Vec2::new(190.0, 60.0),
+                    Vec2::new(190.0, 90.0),
+                    Vec2::new(110.0, 90.0),
+                ],
+            ),
+            (
+                FittedShape::Ellipse {
+                    cx: 140.0,
+                    cy: 110.0,
+                    rx: 40.0,
+                    ry: 20.0,
+                },
+                vec![
+                    Vec2::new(140.0, 90.0),
+                    Vec2::new(180.0, 110.0),
+                    Vec2::new(140.0, 130.0),
+                    Vec2::new(100.0, 110.0),
+                ],
+            ),
+            (
+                FittedShape::Polygon {
+                    points: vec![
+                        Vec2::new(100.0, 140.0),
+                        Vec2::new(160.0, 140.0),
+                        Vec2::new(130.0, 95.0),
+                    ],
+                },
+                vec![
+                    Vec2::new(100.0, 140.0),
+                    Vec2::new(160.0, 140.0),
+                    Vec2::new(130.0, 95.0),
+                ],
+            ),
+        ];
+
+        for (fitted, pts) in samples {
+            let orig = ShapeStroke {
+                page: 0,
+                shape: fitted,
+                color: 0x2563eb,
+                width: 3.0,
+                opacity: 1.0,
+                locked: false,
+                rotation: 0.3,
+            };
+
+            // 1. Committed shape paint actually rotates points relative to unrotated coordinates.
+            let c0 = orig.bounding_box().center();
+            for &p in &pts {
+                let painted = orig.map_paint_point(p, None, 0.0);
+                let expected = rotate_point(p, c0, 0.3);
+                assert!(painted.dist(expected) < 1e-4);
+            }
+
+            // 2. Live group rotation preview matches exact post-release committed paint coordinates.
+            let c1 = rotate_point(c0, pivot, delta);
+            let dx = c1.x - c0.x;
+            let dy = c1.y - c0.y;
+            let shifted_shape = match &orig.shape {
+                FittedShape::Line { p0, p1 } => FittedShape::Line {
+                    p0: Vec2::new(p0.x + dx, p0.y + dy),
+                    p1: Vec2::new(p1.x + dx, p1.y + dy),
+                },
+                FittedShape::Arrow { p0, p1 } => FittedShape::Arrow {
+                    p0: Vec2::new(p0.x + dx, p0.y + dy),
+                    p1: Vec2::new(p1.x + dx, p1.y + dy),
+                },
+                FittedShape::Rectangle { box_rect } => FittedShape::Rectangle {
+                    box_rect: PageRect {
+                        x: box_rect.x + dx,
+                        y: box_rect.y + dy,
+                        ..*box_rect
+                    },
+                },
+                FittedShape::Ellipse { cx, cy, rx, ry } => FittedShape::Ellipse {
+                    cx: cx + dx,
+                    cy: cy + dy,
+                    rx: *rx,
+                    ry: *ry,
+                },
+                FittedShape::Polygon { points } => FittedShape::Polygon {
+                    points: points
+                        .iter()
+                        .map(|p| Vec2::new(p.x + dx, p.y + dy))
+                        .collect(),
+                },
+            };
+            let committed = ShapeStroke {
+                shape: shifted_shape,
+                rotation: orig.rotation + delta,
+                ..orig
+            };
+            for &p in &pts {
+                let preview = orig.map_paint_point(p, Some(pivot), delta);
+                let after_release =
+                    committed.map_paint_point(Vec2::new(p.x + dx, p.y + dy), None, 0.0);
+                assert!(
+                    preview.dist(after_release) < 1e-3,
+                    "preview {preview:?} != after_release {after_release:?}"
+                );
+            }
+
+            // 3. collect_references rotates vertices & edges in page space.
+            let mut raw_verts = Vec::new();
+            let mut raw_edges = Vec::new();
+            orig.shape
+                .collect_references(&mut raw_verts, &mut raw_edges);
+            let mut rot_verts = Vec::new();
+            let mut rot_edges = Vec::new();
+            orig.collect_references(&mut rot_verts, &mut rot_edges);
+            assert_eq!(raw_verts.len(), rot_verts.len());
+            assert_eq!(raw_edges.len(), rot_edges.len());
+            for (rv, v) in raw_verts.iter().zip(rot_verts.iter()) {
+                assert!(v.dist(rotate_point(*rv, c0, orig.rotation)) < 1e-4);
+            }
+        }
     }
 }

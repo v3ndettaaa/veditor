@@ -382,6 +382,7 @@ pub fn blend_over_rgb(bg: u32, fg: u32, alpha: f32) -> [u8; 4] {
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    pub reduced_motion: bool,
     pub ink_hex: u32,
     pub backdrop_hex: u32,
     pub backdrop_editor_hex: u32,
@@ -434,6 +435,7 @@ impl Palette {
         let mut p = if dark {
             Self {
                 dark: true,
+                reduced_motion: false,
                 ink_hex: 0x12151d,
                 backdrop_hex: 0x244f6f,
                 backdrop_editor_hex: 0x1f4562,
@@ -476,6 +478,7 @@ impl Palette {
         } else {
             Self {
                 dark: false,
+                reduced_motion: false,
                 ink_hex: 0x181b22,
                 backdrop_hex: 0x4e7d9e,
                 backdrop_editor_hex: 0x4c7896,

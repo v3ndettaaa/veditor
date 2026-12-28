@@ -88,19 +88,23 @@ pub(super) fn step_eraser_points(
 
 impl Editor {
     fn dismiss_overlays(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.state.panel
+        if self.state.color_picker.is_some()
+            || self.state.panel
             || self.state.view_menu
             || self.state.fullscreen_menu
             || self.state.tab_dropdown
             || self.state.tab_menu.is_some()
+            || self.state.annotation_menu.is_some()
             || self.state.profiles_menu_open
             || self.state.open_group_menu.is_some()
         {
+            self.dismiss_color_picker_outside(w, cx);
             self.state.view_menu = false;
             self.state.fullscreen_menu = false;
             self.state.panel = false;
             self.state.tab_dropdown = false;
             self.state.tab_menu = None;
+            self.state.annotation_menu = None;
             self.state.profiles_menu_open = false;
             self.state.profile_form_mode = None;
             self.state.profile_form_field = None;
@@ -114,7 +118,7 @@ impl Editor {
         }
     }
 
-    fn clamp_local_to_page(&self, page: usize, lx: f32, ly: f32) -> Option<(f32, f32)> {
+    pub(super) fn clamp_local_to_page(&self, page: usize, lx: f32, ly: f32) -> Option<(f32, f32)> {
         let &size = self.tab.sizes.get(page)?;
         clamp_to_page_coords(lx, ly, self.tab.view.rect(page), size, self.tab.view.zoom)
     }
@@ -171,7 +175,7 @@ impl Editor {
         )
     }
 
-    fn local(&self, pos: Point<Pixels>) -> (f32, f32) {
+    pub(super) fn local(&self, pos: Point<Pixels>) -> (f32, f32) {
         (
             f32::from(pos.x) - self.left(),
             f32::from(pos.y) - self.viewport_top(),
@@ -236,6 +240,8 @@ impl Editor {
                     preview,
                     category: edit.category(),
                     color: edit.accent_color(),
+                    locked: edit.is_locked(),
+                    history_revision: self.tab.history.revision,
                 }
             })
             .collect()
@@ -248,7 +254,7 @@ impl Editor {
             if let Edit::Shape(sh) = edit
                 && sh.page == page
             {
-                sh.shape.collect_references(&mut verts, &mut edges);
+                sh.collect_references(&mut verts, &mut edges);
             }
         }
         (edges, verts)
@@ -294,9 +300,16 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         use input::ContactPhase::*;
+        if self.state.annotation_menu.is_some() && matches!(phase, Down | Cancel) {
+            self.state.annotation_menu = None;
+            cx.notify();
+        }
         // A toolbar or other overlay may consume the release. The tip still
         // owns the in-progress canvas gesture until we see its actual Up.
         if self.tablet_owner == Some(id) && matches!(phase, Up | Cancel) {
+            if phase == Cancel {
+                self.cancel_object_gesture();
+            }
             self.finish();
             cx.notify();
         }
@@ -313,12 +326,88 @@ impl Editor {
         self.tablet_owner.is_some() && self.tablet_owner != input::tablet_event_id()
     }
 
-    fn right_down(&mut self, _: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    fn right_down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.renderer.loading || self.has_modal_overlay() || self.foreign_pointer() {
             return;
         }
+        if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
+            return;
+        }
+        self.flush_properties_inspector_drafts(cx);
+        let had_active_gesture = self.pan.is_some()
+            || self.moving_object()
+            || self.has_active_select_gesture()
+            || self.shape_drag.is_some()
+            || self.ink.is_active()
+            || self.eraser_page.is_some()
+            || self.selection.as_ref().is_some_and(|s| s.dragging);
+        let active_tablet = self.tablet_owner.is_some()
+            || input::pressure().is_some()
+            || (input::has_active_pen() && self.state.tool.is_ink_configurable());
+        let had_overlay = self.dismiss_overlays(w, cx);
         self.cancel();
-        self.dismiss_overlays(w, cx);
+        if had_active_gesture || active_tablet || had_overlay {
+            cx.notify();
+            return;
+        }
+        if self.tab.read_only || self.tab.sizes.is_empty() || self.state.show_shelf {
+            cx.notify();
+            return;
+        }
+        self.focus.focus(w, cx);
+        let (lx, ly) = self.local(event.position);
+        let Some((page, x, y)) = self.tab.view.hit(lx, ly) else {
+            cx.notify();
+            return;
+        };
+
+        let outcome = objects::handle_context_right_click(
+            &mut self.object,
+            &self.tab.history.edits,
+            self.tab.history.revision,
+            self.tab.read_only,
+            page,
+            x,
+            y,
+            self.tab.view.zoom,
+        );
+        let paste_label = self.context_menu_paste_label(cx);
+        let page_selectable_count =
+            selection_actions::count_selectable_annotations_on_page(&self.tab.history.edits, page);
+        let selected_count = match outcome {
+            objects::RightClickHitOutcome::Ignore => {
+                cx.notify();
+                return;
+            }
+            objects::RightClickHitOutcome::Selection { selected_count } => selected_count,
+            objects::RightClickHitOutcome::EmptyArea => 0,
+        };
+
+        self.selection = None;
+        if selected_count > 0
+            && (!self.state.tool.is_selection_tool() || self.state.text_only_selection)
+        {
+            if self.state.active_slot_id.take().is_some() {
+                self.state.ink = self.tab.builtin_ink.clone();
+            }
+            self.prev_non_hand_tool = Some(Tool::Select);
+            self.prev_non_hand_text_only = false;
+            self.space_hold_active = false;
+            self.state.tool = Tool::Select;
+            self.state.text_only_selection = false;
+        }
+        self.state.annotation_menu = Some(AnnotationContextMenu {
+            x: f32::from(event.position.x),
+            y: f32::from(event.position.y),
+            tab_uid: self.tab.uid,
+            revision: self.tab.history.revision,
+            page,
+            page_point: Vec2::new(x, y),
+            selected_count,
+            page_selectable_count,
+            paste_label,
+        });
+        cx.notify();
     }
 
     fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -328,11 +417,13 @@ impl Editor {
         if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
             return;
         }
+        self.flush_properties_inspector_drafts(cx);
         self.focus.focus(w, cx);
-        self.cancel();
         if self.dismiss_overlays(w, cx) {
+            self.cancel();
             return;
         }
+        self.cancel();
         self.hover_pos = Some(event.position);
 
         let mut tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
@@ -344,7 +435,10 @@ impl Editor {
             tool = Tool::Eraser;
         }
         self.stroke_tool = Some(tool);
-        if tool.is_ink_configurable() && !self.tab.read_only && !self.tab.sizes.is_empty() {
+        if (tool.is_ink_configurable() || tool.is_shape())
+            && !self.tab.read_only
+            && !self.tab.sizes.is_empty()
+        {
             self.tablet_owner = input::tablet_event_id();
             input::use_tool_cursor();
         }
@@ -353,6 +447,10 @@ impl Editor {
         let sx = f32::from(event.position.x);
         let sy = f32::from(event.position.y);
         let now_ms = input::monotonic_ms();
+
+        if !tool.is_selection_tool() || self.state.text_only_selection {
+            self.clear_object_selection();
+        }
 
         if tool == Tool::Hand {
             if event.click_count == 2 {
@@ -372,15 +470,44 @@ impl Editor {
             }
         } else if let Some((page, x, y)) = self.tab.view.hit(lx, ly) {
             match tool {
-                Tool::Select => {
-                    self.selection = Some(Selection {
+                Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Polygon => {
+                    self.shape_drag = Some(ShapeDrag {
+                        style: self.state.shape,
                         page,
-                        start: (x, y),
-                        end: (x, y),
-                        dragging: true,
-                        hit: None,
+                        tool,
+                        start: Vec2::new(x, y),
+                        end: Vec2::new(x, y),
                     });
-                    self.update_selection();
+                }
+                Tool::Select => match self.begin_select_down(page, x, y, event.modifiers) {
+                    objects::SelectDownOutcome::HandledObject { capture_tablet } => {
+                        self.selection = None;
+                        if capture_tablet {
+                            self.tablet_owner = input::tablet_event_id();
+                        }
+                    }
+                    objects::SelectDownOutcome::StartPdfText => {
+                        self.tablet_owner = input::tablet_event_id();
+                        self.selection = Some(Selection {
+                            page,
+                            start: (x, y),
+                            end: (x, y),
+                            dragging: true,
+                            hit: None,
+                        });
+                        self.update_selection();
+                    }
+                },
+                Tool::Lasso if !self.tab.read_only => {
+                    match self.begin_lasso_down(page, x, y, event.modifiers) {
+                        objects::SelectDownOutcome::HandledObject { capture_tablet } => {
+                            self.selection = None;
+                            if capture_tablet {
+                                self.tablet_owner = input::tablet_event_id();
+                            }
+                        }
+                        objects::SelectDownOutcome::StartPdfText => {}
+                    }
                 }
                 Tool::Pen if !self.tab.read_only => {
                     if let Some(hold_gen) = self.ink.begin_pen(
@@ -425,24 +552,117 @@ impl Editor {
                     );
                 }
                 Tool::Text if !self.tab.read_only => {
-                    let id = self.next_id;
-                    self.next_id += 1;
-                    let entity = cx.new(TextBox::new);
-                    // Prevent root mouse-down from stealing focus before the first keystroke.
-                    w.prevent_default();
-                    entity.read(cx).focus_handle(cx).focus(w, cx);
-                    let (pw, ph) = self.tab.sizes[page];
-                    self.commit(Edit::Text {
-                        id,
-                        page,
-                        x: x.min((pw - 320.).max(0.)),
-                        y: y.min((ph - 38.).max(0.)),
-                        locked: false,
-                        rotation: 0.0,
+                    let hits_locked_text = self.tab.history.edits.iter().any(|e| {
+                        matches!(e, Edit::Text { locked: true, .. }) && e.contains(page, x, y)
                     });
-                    self.tab.boxes.insert(id, entity);
+                    if hits_locked_text {
+                        self.show_toast(
+                            "Text annotation is locked — unlock it in Select mode or Sidebar",
+                            ToastKind::Info,
+                        );
+                    } else {
+                        let (id, entity) = self.spawn_annotation_text_box("", cx);
+                        // Prevent root mouse-down from stealing focus before the first keystroke.
+                        w.prevent_default();
+                        entity.read(cx).focus_handle(cx).focus(w, cx);
+                        let (pw, ph) = self.tab.sizes[page];
+                        self.commit(Edit::Text {
+                            id,
+                            page,
+                            x: x.min((pw - 320.).max(0.)),
+                            y: y.min((ph - 38.).max(0.)),
+                            locked: false,
+                            rotation: 0.0,
+                        });
+                        self.tab.boxes.insert(id, entity);
+                    }
                 }
-                Tool::Pen | Tool::Highlighter | Tool::Eraser | Tool::Text | Tool::Hand => {}
+                Tool::Lasso
+                | Tool::Pen
+                | Tool::Highlighter
+                | Tool::Eraser
+                | Tool::Text
+                | Tool::Hand => {}
+            }
+        } else if tool.is_selection_tool() && !self.state.text_only_selection {
+            let allow_outer_handle = if tool == Tool::Lasso {
+                !event.modifiers.shift
+                    && !event.modifiers.control
+                    && !event.modifiers.platform
+                    && !event.modifiers.alt
+            } else {
+                !event.modifiers.control && !event.modifiers.platform && !event.modifiers.alt
+            };
+            let grabbed_outer_handle = if !self.tab.read_only
+                && allow_outer_handle
+                && let Some(sel) = self.object.as_mut()
+                && sel.revision == self.tab.history.revision
+            {
+                let (left, top, _, _) = self.tab.view.rect(sel.page);
+                let zoom = self.tab.view.zoom;
+                if zoom.is_finite() && zoom > 0.0 {
+                    let px_pt = (lx - left) / zoom;
+                    let py_pt = (ly - top) / zoom;
+                    if let Some(handle) = sel.hit_selection_handle(
+                        &self.tab.history.edits,
+                        sel.page,
+                        px_pt,
+                        py_pt,
+                        zoom,
+                    ) {
+                        let started = match handle {
+                            crate::document::SelectionHandle::Rotate => sel.begin_rotate(
+                                &self.tab.history.edits,
+                                px_pt,
+                                py_pt,
+                                event.modifiers.shift,
+                            ),
+                            crate::document::SelectionHandle::Resize(rh) => sel.begin_resize(
+                                &self.tab.history.edits,
+                                rh,
+                                px_pt,
+                                py_pt,
+                                event.modifiers.shift,
+                            ),
+                            crate::document::SelectionHandle::Endpoint(ep) => sel.begin_endpoint(
+                                &self.tab.history.edits,
+                                ep,
+                                px_pt,
+                                py_pt,
+                                event.modifiers.shift,
+                            ),
+                            crate::document::SelectionHandle::Vertex(idx) => sel
+                                .begin_vertex_with_rect_lock(
+                                    &self.tab.history.edits,
+                                    idx,
+                                    px_pt,
+                                    py_pt,
+                                    event.modifiers.shift,
+                                    self.state.rect_corner_lock_mode,
+                                ),
+                        };
+                        if started {
+                            self.selection = None;
+                            self.tablet_owner = input::tablet_event_id();
+                        }
+                        started
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !grabbed_outer_handle
+                && !(event.modifiers.shift
+                    || event.modifiers.control
+                    || event.modifiers.platform
+                    || event.modifiers.alt)
+            {
+                self.clear_object_selection();
+                self.selection = None;
             }
         }
         cx.notify();
@@ -463,6 +683,9 @@ impl Editor {
                 return;
             }
             let had_active = self.pan.is_some()
+                || self.moving_object()
+                || self.has_active_select_gesture()
+                || self.shape_drag.is_some()
                 || self.ink.is_active()
                 || self.eraser_page.is_some()
                 || self.selection.as_ref().is_some_and(|s| s.dragging);
@@ -494,12 +717,17 @@ impl Editor {
             return;
         }
 
-        if self.tablet_owner.is_some() {
+        if self.tablet_owner.is_some() && !self.moving_object() && !self.has_active_select_gesture()
+        {
             input::use_tool_cursor();
         }
         self.hover_pos = Some(event.position);
 
-        if self.selection.as_ref().is_some_and(|s| s.dragging) {
+        if self.moving_object() {
+            self.drag_object(event.position, event.modifiers.shift);
+        } else if self.has_active_select_gesture() {
+            self.drag_select_gesture(event.position);
+        } else if self.selection.as_ref().is_some_and(|s| s.dragging) {
             self.drag_selection(event.position);
         } else if let Some(last) = self.pan {
             if let Some((start, _)) = &self.link_press {
@@ -514,6 +742,14 @@ impl Editor {
                 (last.y - event.position.y).into(),
             );
             self.pan = Some(event.position);
+        } else if let Some(drag) = self.shape_drag {
+            let (lx, ly) = self.local(event.position);
+            if let Some((x, y)) = self.clamp_local_to_page(drag.page, lx, ly) {
+                self.shape_drag = Some(ShapeDrag {
+                    end: Vec2::new(x, y),
+                    ..drag
+                });
+            }
         } else if let Some(page) = self.eraser_page {
             if self.tab.read_only {
                 self.cancel();
@@ -577,6 +813,12 @@ impl Editor {
         self.clear_hold_timer();
         self.pan = None;
         self.stroke_tool = None;
+        if let Some(s) = &mut self.selection {
+            s.dragging = false;
+        }
+        self.finish_select_gesture();
+        self.finish_object();
+        let drag = self.shape_drag.take();
         self.tablet_owner = None;
         if self.tab.read_only {
             self.ink.cancel();
@@ -590,6 +832,9 @@ impl Editor {
             if self.tab.history.commit_live_erase() {
                 self.prune_unreachable_boxes();
             }
+        }
+        if let Some(shape) = drag.and_then(ShapeDrag::stroke) {
+            self.commit(Edit::Shape(shape));
         }
         if let Some(finished) = self.ink.finish_detailed() {
             match finished {
@@ -622,6 +867,10 @@ impl Editor {
         if self.foreign_pointer() {
             return;
         }
+        if self.tablet_owner.is_none() {
+            self.drag_object(event.position, event.modifiers.shift);
+            self.drag_select_gesture(event.position);
+        }
         self.drag_selection(event.position);
         if let Some(s) = &mut self.selection {
             s.dragging = false;
@@ -638,7 +887,13 @@ impl Editor {
     }
 
     fn zoom_by(&mut self, factor: f32, p: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.ink.is_active() || self.eraser_page.is_some() || self.has_menu_or_modal_overlay() {
+        if self.moving_object()
+            || self.has_active_select_gesture()
+            || self.shape_drag.is_some()
+            || self.ink.is_active()
+            || self.eraser_page.is_some()
+            || self.has_menu_or_modal_overlay()
+        {
             return;
         }
         let (x, y) = self.local(p);
@@ -647,7 +902,13 @@ impl Editor {
     }
 
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ink.is_active() || self.eraser_page.is_some() || self.has_menu_or_modal_overlay() {
+        if self.moving_object()
+            || self.has_active_select_gesture()
+            || self.shape_drag.is_some()
+            || self.ink.is_active()
+            || self.eraser_page.is_some()
+            || self.has_menu_or_modal_overlay()
+        {
             return;
         }
         if event.modifiers.control && !event.modifiers.alt && !event.modifiers.platform {
@@ -685,6 +946,35 @@ impl Editor {
         }
 
         let editor = cx.entity();
+        let selected = (!self.tab.read_only)
+            .then(|| {
+                self.object
+                    .as_ref()
+                    .filter(|s| s.page == page && s.revision == self.tab.history.revision)
+                    .cloned()
+            })
+            .flatten();
+        let active_gesture = (!self.tab.read_only)
+            .then(|| {
+                self.select_gesture
+                    .as_ref()
+                    .filter(|g| g.page() == page)
+                    .cloned()
+            })
+            .flatten();
+        let selected_for_canvas = selected.clone();
+        let active_vertex_preview = selected_for_canvas
+            .as_ref()
+            .and_then(|s| s.active_vertex_or_endpoint_preview(&self.tab.history.edits));
+        let active_resize = selected_for_canvas
+            .as_ref()
+            .and_then(objects::ObjectSelection::active_resize_transform);
+        let active_rotate = selected_for_canvas
+            .as_ref()
+            .and_then(objects::ObjectSelection::active_rotation_preview);
+        let active_move = selected_for_canvas
+            .as_ref()
+            .map_or((0., 0.), objects::ObjectSelection::active_move_offset);
         let paper = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -707,13 +997,95 @@ impl Editor {
                 // 2. Search & PDF text-selection highlights
                 editor.highlights(page, origin, zoom, window);
 
+                let is_selected = |index: usize| {
+                    selected_for_canvas
+                        .as_ref()
+                        .is_some_and(|s| s.contains_index(index))
+                };
+                // Borrow the sorted indices at paint time. Avoid cloning the selection
+                // each frame or scanning it for every annotation during color drags.
+                let active_color_preview = editor.state.color_picker.as_ref().and_then(|picker| {
+                    if let ColorPickerResolvedTarget::Selection {
+                        tab_uid,
+                        revision,
+                        page: target_page,
+                        indices,
+                    } = &picker.target
+                        && !editor.tab.read_only
+                        && *tab_uid == editor.tab.uid
+                        && *revision == editor.tab.history.revision
+                        && *target_page == page
+                    {
+                        Some((picker.current_color, indices.as_slice()))
+                    } else {
+                        None
+                    }
+                });
+                let preview_color_for = |index: usize| {
+                    active_color_preview
+                        .filter(|(_, indices)| indices.binary_search(&index).is_ok())
+                        .map(|(color, _)| color)
+                };
+                // Borrow any live width/opacity slider drag preview directly without
+                // cloning indices or rebuilding outlines on idle repaints.
+                let active_style_preview =
+                    editor
+                        .state
+                        .selection_style_preview
+                        .as_ref()
+                        .filter(|preview| {
+                            !editor.tab.read_only
+                                && preview.tab_uid == editor.tab.uid
+                                && preview.revision == editor.tab.history.revision
+                                && preview.page == page
+                        });
+                let preview_style_for = |index: usize| {
+                    active_style_preview
+                        .filter(|preview| preview.indices.binary_search(&index).is_ok())
+                };
+                let moved_origin = point(
+                    origin.x + px(active_move.0 * zoom),
+                    origin.y + px(active_move.1 * zoom),
+                );
                 // 3. Dedicated Highlighter layer (always beneath pen strokes & shapes) (`INK-06`)
-                for edit in &editor.tab.history.edits {
+                for (index, edit) in editor.tab.history.edits.iter().enumerate() {
                     if let Edit::Ink(stroke) = edit
                         && stroke.page == page
                         && stroke.is_highlighter()
                     {
-                        stroke.paint(origin, zoom, dark_paper, window);
+                        let preview_col = preview_color_for(index);
+                        let style_hit = preview_style_for(index);
+                        if preview_col.is_some() || style_hit.is_some() {
+                            let eff_col = preview_col.unwrap_or_else(|| stroke.color());
+                            let eff_op = style_hit
+                                .and_then(|p| p.opacity)
+                                .unwrap_or_else(|| stroke.opacity());
+                            let eff_outline = style_hit.and_then(|p| p.outline_for(index));
+                            stroke.paint_style_preview(
+                                origin,
+                                zoom,
+                                eff_col,
+                                eff_op,
+                                eff_outline,
+                                dark_paper,
+                                window,
+                            );
+                        } else if is_selected(index) {
+                            if let Some((pivot, delta)) = active_rotate {
+                                stroke.paint_rotated_preview(
+                                    origin, zoom, pivot, delta, dark_paper, window,
+                                );
+                            } else if let Some(t) = active_resize {
+                                stroke.paint_transformed(
+                                    origin, zoom, t.dx, t.dy, t.scale_x, t.scale_y, t.origin_x,
+                                    t.origin_y, dark_paper, window,
+                                );
+                            } else {
+                                stroke.paint(moved_origin, zoom, dark_paper, window);
+                            }
+                        } else {
+                            stroke.paint(origin, zoom, dark_paper, window);
+                        }
                     }
                 }
                 if editor.ink.is_live_highlighter_on(page) {
@@ -723,16 +1095,80 @@ impl Editor {
                 }
 
                 // 4. Pen & Snapped Shape layer (`INK-01..INK-05`)
-                for edit in &editor.tab.history.edits {
+                for (index, edit) in editor.tab.history.edits.iter().enumerate() {
                     match edit {
                         Edit::Ink(stroke) if stroke.page == page && !stroke.is_highlighter() => {
-                            stroke.paint(origin, zoom, dark_paper, window);
+                            let preview_col = preview_color_for(index);
+                            let style_hit = preview_style_for(index);
+                            if preview_col.is_some() || style_hit.is_some() {
+                                let eff_col = preview_col.unwrap_or_else(|| stroke.color());
+                                let eff_op = style_hit
+                                    .and_then(|p| p.opacity)
+                                    .unwrap_or_else(|| stroke.opacity());
+                                let eff_outline = style_hit.and_then(|p| p.outline_for(index));
+                                stroke.paint_style_preview(
+                                    origin,
+                                    zoom,
+                                    eff_col,
+                                    eff_op,
+                                    eff_outline,
+                                    dark_paper,
+                                    window,
+                                );
+                            } else if is_selected(index) {
+                                if let Some((pivot, delta)) = active_rotate {
+                                    stroke.paint_rotated_preview(
+                                        origin, zoom, pivot, delta, dark_paper, window,
+                                    );
+                                } else if let Some(t) = active_resize {
+                                    stroke.paint_transformed(
+                                        origin, zoom, t.dx, t.dy, t.scale_x, t.scale_y, t.origin_x,
+                                        t.origin_y, dark_paper, window,
+                                    );
+                                } else {
+                                    stroke.paint(moved_origin, zoom, dark_paper, window);
+                                }
+                            } else {
+                                stroke.paint(origin, zoom, dark_paper, window);
+                            }
                         }
                         Edit::Shape(shape) if shape.page == page => {
-                            shape.paint(origin, zoom, window);
+                            let preview_col = preview_color_for(index);
+                            let style_hit = preview_style_for(index);
+                            if preview_col.is_some() || style_hit.is_some() {
+                                let eff_col = preview_col.unwrap_or(shape.color);
+                                let eff_w = style_hit.and_then(|p| p.width).unwrap_or(shape.width);
+                                let eff_op =
+                                    style_hit.and_then(|p| p.opacity).unwrap_or(shape.opacity);
+                                shape.paint_style_preview(
+                                    origin, zoom, eff_col, eff_w, eff_op, window,
+                                );
+                            } else if is_selected(index) {
+                                if let Some(Edit::Shape(preview_shape)) =
+                                    active_vertex_preview.as_ref()
+                                {
+                                    preview_shape.paint(origin, zoom, window);
+                                } else if let Some((pivot, delta)) = active_rotate {
+                                    shape.paint_rotated_preview(origin, zoom, pivot, delta, window);
+                                } else if let Some(t) = active_resize {
+                                    crate::document::transform_shape_stroke(shape, t)
+                                        .paint(origin, zoom, window);
+                                } else {
+                                    shape.paint(moved_origin, zoom, window);
+                                }
+                            } else {
+                                shape.paint(origin, zoom, window);
+                            }
                         }
                         _ => {}
                     }
+                }
+                if let Some(shape) = editor
+                    .shape_drag
+                    .filter(|d| d.page == page)
+                    .and_then(ShapeDrag::stroke)
+                {
+                    shape.paint(origin, zoom, window);
                 }
                 if editor.ink.is_live_pen_on(page) {
                     editor.ink.paint_live_pen(page, origin, zoom, window);
@@ -764,13 +1200,22 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(u32::from_be_bytes([0, r, g, b])))
             .child(paper);
-        let text_interactive = self.text_boxes_interactive();
-        for edit in &self.tab.history.edits {
+        for (index, edit) in self.tab.history.edits.iter().enumerate() {
             if let Edit::Text {
-                id, page: p, x, y, ..
+                id,
+                page: p,
+                x,
+                y,
+                locked,
+                ..
             } = *edit
                 && p == page
             {
+                let (dx, dy) = selected
+                    .as_ref()
+                    .filter(|s| s.contains_index(index))
+                    .map_or((0., 0.), objects::ObjectSelection::active_move_offset);
+                let (x, y) = (x + dx, y + dy);
                 if self.tab.read_only {
                     // Never mount interactive TextBox entities in a read-only tab.
                     let content = self
@@ -815,9 +1260,10 @@ impl Editor {
                             .child(display),
                     );
                 } else if let Some(entity) = self.tab.boxes.get(&id) {
+                    let box_interactive = self.text_box_interactive(locked);
                     entity.update(cx, |text, cx| {
                         text.set_zoom(zoom, cx);
-                        text.set_interactive(text_interactive, cx);
+                        text.set_interactive(box_interactive, cx);
                     });
                     page_el = page_el.child(
                         div()
@@ -829,7 +1275,526 @@ impl Editor {
                 }
             }
         }
+        if let Some(s) = &selected {
+            page_el = append_selection_overlay(page_el, s, &self.tab.history.edits, zoom);
+        }
+        if !self.tab.read_only
+            && !self.state.show_shelf
+            && !self.has_menu_or_modal_overlay()
+            && self.state.tool.is_selection_tool()
+            && !self.state.text_only_selection
+            && active_gesture.is_none()
+            && !self.moving_object()
+        {
+            let rev = self.tab.history.revision;
+            for (index, edit) in self.tab.history.edits.iter().enumerate() {
+                if edit.page() != page || !edit.is_locked() {
+                    continue;
+                }
+                let Some(raw_b) = crate::document::edit_bounds(edit) else {
+                    continue;
+                };
+                let rot = match edit {
+                    Edit::Ink(s) => s.rotation,
+                    Edit::Shape(s) => s.rotation,
+                    Edit::Text { rotation, .. } => *rotation,
+                };
+                let world_b = crate::document::rotated_world_aabb(raw_b, rot);
+                let badge_x =
+                    ((world_b.x + world_b.width) * zoom - 18.0).clamp(4.0, (w - 26.0).max(4.0));
+                let badge_y = (world_b.y * zoom - 10.0).clamp(4.0, (h - 26.0).max(4.0));
+                let is_sel = selected.as_ref().is_some_and(|s| s.contains_index(index));
+                page_el = page_el.child(ui::render_locked_canvas_badge(
+                    index, rev, badge_x, badge_y, is_sel, palette, cx,
+                ));
+            }
+        }
+        if let Some(gesture) = active_gesture {
+            match gesture {
+                objects::SelectGesture::Marquee { .. } => {
+                    if let Some(r) = gesture.marquee_rect()
+                        && (r.width > 0.0 || r.height > 0.0)
+                    {
+                        page_el = page_el.child(
+                            div()
+                                .absolute()
+                                .left(px(r.x * zoom))
+                                .top(px(r.y * zoom))
+                                .w(px((r.width * zoom).max(1.0)))
+                                .h(px((r.height * zoom).max(1.0)))
+                                .bg(rgba(0x4f46e514))
+                                .border_2()
+                                .border_dashed()
+                                .border_color(rgb(0x4f46e5)),
+                        );
+                    }
+                }
+                objects::SelectGesture::Lasso { points, .. } if points.len() >= 2 => {
+                    page_el = page_el.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                paint_lasso_overlay(&points, bounds.origin, zoom, window);
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    );
+                }
+                objects::SelectGesture::Lasso { .. } => {}
+            }
+        }
         page_el
+    }
+
+    /// Builds the circular 2.5x handle-drag magnifier loupe overlay when a
+    /// resize, vertex, or endpoint handle drag is active; otherwise immediately
+    /// releases any cached GPU loupe image.
+    fn handle_loupe_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tab.read_only
+            || self.tab.sizes.is_empty()
+            || self.state.show_shelf
+            || self.has_menu_or_modal_overlay()
+        {
+            self.loupe_surface.drop_cached_in_app(cx);
+            return None;
+        }
+        let Some(sel) = self
+            .object
+            .as_ref()
+            .filter(|s| s.revision == self.tab.history.revision)
+            .cloned()
+        else {
+            self.loupe_surface.drop_cached_in_app(cx);
+            return None;
+        };
+        let Some(target_pt) = sel.active_handle_loupe_target(&self.tab.history.edits) else {
+            self.loupe_surface.drop_cached_in_app(cx);
+            return None;
+        };
+        let page = sel.page;
+        let Some(&page_size) = self.tab.sizes.get(page) else {
+            self.loupe_surface.drop_cached_in_app(cx);
+            return None;
+        };
+        let (px_vp, py_vp, pw_vp, ph_vp) = self.tab.view.rect(page);
+        if pw_vp <= 0.0 || ph_vp <= 0.0 {
+            self.loupe_surface.drop_cached_in_app(cx);
+            return None;
+        }
+        let zoom = self.tab.view.zoom;
+        let placement = crate::document::compute_handle_loupe_placement(
+            target_pt,
+            page_size.0,
+            page_size.1,
+            zoom,
+        );
+        let view_half = placement.radius_page / placement.magnification + 2.0;
+        let cull_box = crate::ink::PageRect {
+            x: target_pt.x - view_half,
+            y: target_pt.y - view_half,
+            width: view_half * 2.0,
+            height: view_half * 2.0,
+        };
+        let tile_intersects_cull = |t: Tile| {
+            if t.scale == 0 || t.w == 0 || t.h == 0 {
+                return false;
+            }
+            let inv = 1024.0 / t.scale as f32;
+            crate::ink::PageRect {
+                x: t.x as f32 * inv,
+                y: t.y as f32 * inv,
+                width: t.w as f32 * inv,
+                height: t.h as f32 * inv,
+            }
+            .intersects(cull_box)
+        };
+
+        // Gather only the existing cached PDF tiles intersecting the tiny lens patch.
+        let mut tiles = Vec::new();
+        let mut missing = None;
+        for &tile in self
+            .wanted
+            .iter()
+            .filter(|t| t.page == page && tile_intersects_cull(**t))
+        {
+            if let Some(image) = self.renderer.get(tile) {
+                tiles.push((tile, image));
+            } else {
+                missing = Some(tile.scale);
+            }
+        }
+        if let Some(scale) = missing {
+            let mut old: Vec<_> = self
+                .renderer
+                .previous(page, scale)
+                .into_iter()
+                .filter(|(t, _)| tile_intersects_cull(*t))
+                .collect();
+            old.append(&mut tiles);
+            tiles = old;
+        }
+
+        let active_vertex_preview = sel.active_vertex_or_endpoint_preview(&self.tab.history.edits);
+        let active_resize = sel.active_resize_transform();
+        let mut paper_color = [255u8; 4];
+        self.state.tint.apply(&mut paper_color);
+        let dark_paper = self.state.tint.is_dark();
+
+        Some(loupe::render_handle_loupe_overlay(
+            cx.entity(),
+            self.loupe_surface.clone(),
+            page,
+            (px_vp, py_vp),
+            page_size,
+            target_pt,
+            zoom,
+            paper_color,
+            dark_paper,
+            tiles,
+            sel,
+            active_vertex_preview,
+            active_resize,
+            self.tab.history.revision,
+        ))
+    }
+
+    /// Computes window-space placement for the unified native floating selection
+    /// bar (color controls, `90° Rect`/`Free Vertex`, `Make 90° Rect`, multi-object
+    /// Align & Distribute, and Lock/Unlock), or `None` when hidden.
+    fn compute_floating_selection_bar(&self, vp_w: f32, vp_h: f32) -> Option<FloatingSelectionBar> {
+        let picker_targets_selection = self
+            .state
+            .color_picker
+            .as_ref()
+            .is_some_and(|p| matches!(p.target, ColorPickerResolvedTarget::Selection { .. }));
+        if self.tab.read_only
+            || self.state.show_shelf
+            || self.has_menu_or_modal_overlay_except_color_picker()
+            || (self.state.color_picker.is_some() && !picker_targets_selection)
+            || !self.state.tool.is_selection_tool()
+            || self.state.text_only_selection
+            || self.tab.sizes.is_empty()
+            || self.select_gesture.is_some()
+        {
+            return None;
+        }
+        let sel = self.object.as_ref().filter(|s| {
+            s.revision == self.tab.history.revision && !s.is_dragging() && !s.indices.is_empty()
+        })?;
+        for &idx in &sel.indices {
+            let edit = self.tab.history.edits.get(idx)?;
+            if edit.page() != sel.page {
+                return None;
+            }
+        }
+
+        let all_locked = sel.all_locked(&self.tab.history.edits);
+        let has_locked = sel.has_locked(&self.tab.history.edits);
+        let unlocked_count = sel.unlocked_count(&self.tab.history.edits);
+        let active_style_preview = self.state.selection_style_preview.as_ref().filter(|p| {
+            p.tab_uid == self.tab.uid
+                && p.revision == self.tab.history.revision
+                && p.page == sel.page
+        });
+        let style_summary = (!all_locked)
+            .then(|| objects::selection_style_summary(sel, &self.tab.history.edits))
+            .flatten();
+        let color_control = style_summary.as_ref().map(|summary| {
+            let current_color = if picker_targets_selection {
+                self.state
+                    .color_picker
+                    .as_ref()
+                    .map_or(summary.primary_color, |p| p.current_color)
+            } else {
+                summary.primary_color
+            };
+            FloatingColorControl {
+                current_color,
+                all_highlighters: summary.all_highlighters,
+                picker_open: picker_targets_selection,
+            }
+        });
+        let style_control = style_summary.as_ref().map(|summary| {
+            let current_width = active_style_preview
+                .and_then(|p| p.width)
+                .unwrap_or(summary.primary_width);
+            let current_opacity = active_style_preview
+                .and_then(|p| p.opacity)
+                .unwrap_or(summary.primary_opacity);
+            let width_slider_max = ui::PROPERTIES_WIDTH_SLIDER_MAX;
+            FloatingStyleControl {
+                current_width,
+                width_slider_max,
+                current_opacity,
+            }
+        });
+
+        let (anchor_world_b, rect_control) =
+            if !all_locked && sel.is_single_unlocked_rectangle(&self.tab.history.edits) {
+                let Edit::Shape(sh) = self.tab.history.edits.get(sel.indices[0])? else {
+                    return None;
+                };
+                let crate::ink::FittedShape::Rectangle { box_rect } = sh.shape else {
+                    return None;
+                };
+                (
+                    crate::document::rotated_world_aabb(box_rect, sh.rotation),
+                    Some(FloatingRectControlKind::CornerLock {
+                        locked: self.state.rect_corner_lock_mode,
+                    }),
+                )
+            } else if !all_locked && sel.is_single_unlocked_quad_polygon(&self.tab.history.edits) {
+                let Edit::Shape(sh) = self.tab.history.edits.get(sel.indices[0])? else {
+                    return None;
+                };
+                (
+                    crate::document::rotated_world_aabb(
+                        crate::document::shape_geometry_box(sh),
+                        sh.rotation,
+                    ),
+                    Some(FloatingRectControlKind::MakeRect),
+                )
+            } else {
+                (
+                    crate::document::rotated_world_aabb(sel.bounds, sel.rotation),
+                    None,
+                )
+            };
+
+        let show_align = !all_locked && unlocked_count >= 2;
+        let show_distribute = !all_locked && unlocked_count >= 3;
+
+        let (px_vp, py_vp, pw_vp, ph_vp) = self.tab.view.rect(sel.page);
+        if pw_vp <= 0.0 || ph_vp <= 0.0 {
+            return None;
+        }
+        let zoom = self.tab.view.zoom;
+        ui::compute_floating_selection_bar(
+            px_vp + anchor_world_b.x * zoom,
+            py_vp + anchor_world_b.y * zoom,
+            anchor_world_b.width * zoom,
+            anchor_world_b.height * zoom,
+            self.left(),
+            self.viewport_top(),
+            vp_w,
+            vp_h,
+            color_control,
+            style_control,
+            rect_control,
+            show_align,
+            show_distribute,
+            self.state.properties_inspector.is_some(),
+            !has_locked,
+            all_locked,
+            sel.len(),
+        )
+    }
+
+    /// Synchronizes the native Properties Inspector view snapshot and numeric
+    /// fields with the active selection without clobbering user text input.
+    fn sync_properties_inspector(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.state.properties_inspector.is_none() {
+            self.state.properties_view = None;
+            return;
+        }
+        if self.tab.read_only
+            || self.state.show_shelf
+            || self.tab.sizes.is_empty()
+            || !self.state.tool.is_selection_tool()
+            || self.state.text_only_selection
+        {
+            self.clear_properties_inspector_state();
+            return;
+        }
+        let Some(sel) = self.object.as_ref().filter(|s| {
+            s.revision == self.tab.history.revision
+                && !s.indices.is_empty()
+                && s.page < self.tab.sizes.len()
+        }) else {
+            self.clear_properties_inspector_state();
+            return;
+        };
+        for &idx in &sel.indices {
+            let Some(edit) = self.tab.history.edits.get(idx) else {
+                self.clear_properties_inspector_state();
+                return;
+            };
+            if edit.page() != sel.page {
+                self.clear_properties_inspector_state();
+                return;
+            }
+        }
+        if self.has_modal_overlay() {
+            self.state.properties_view = None;
+            return;
+        }
+
+        let all_locked = sel.all_locked(&self.tab.history.edits);
+        let has_locked = sel.has_locked(&self.tab.history.edits);
+        let unlocked_count = sel.unlocked_count(&self.tab.history.edits);
+        let picker_targets_selection = self
+            .state
+            .color_picker
+            .as_ref()
+            .is_some_and(|p| matches!(p.target, ColorPickerResolvedTarget::Selection { .. }));
+        let active_style_preview = self.state.selection_style_preview.as_ref().filter(|p| {
+            p.tab_uid == self.tab.uid
+                && p.revision == self.tab.history.revision
+                && p.page == sel.page
+        });
+        let style_summary = (!all_locked)
+            .then(|| objects::selection_style_summary(sel, &self.tab.history.edits))
+            .flatten();
+
+        let (editable_style_count, all_highlighters, has_shape, style) =
+            if let Some(summary) = style_summary {
+                let color = if picker_targets_selection {
+                    self.state
+                        .color_picker
+                        .as_ref()
+                        .map_or(summary.primary_color, |p| p.current_color)
+                } else {
+                    summary.primary_color
+                };
+                let width = active_style_preview
+                    .and_then(|p| p.width)
+                    .unwrap_or(summary.primary_width);
+                let opacity = active_style_preview
+                    .and_then(|p| p.opacity)
+                    .unwrap_or(summary.primary_opacity);
+                let width_slider_max = ui::PROPERTIES_WIDTH_SLIDER_MAX;
+                (
+                    summary.editable_indices.len(),
+                    summary.all_highlighters,
+                    summary.has_shape,
+                    Some(PropertiesStyleSnapshot {
+                        color,
+                        width,
+                        width_slider_max,
+                        opacity,
+                        preview_kind: summary.preview_kind,
+                    }),
+                )
+            } else {
+                (0, false, false, None)
+            };
+
+        let rect_control =
+            if !all_locked && sel.is_single_unlocked_rectangle(&self.tab.history.edits) {
+                Some(FloatingRectControlKind::CornerLock {
+                    locked: self.state.rect_corner_lock_mode,
+                })
+            } else if !all_locked && sel.is_single_unlocked_quad_polygon(&self.tab.history.edits) {
+                Some(FloatingRectControlKind::MakeRect)
+            } else {
+                None
+            };
+
+        let current_target = PropertiesDraftTarget {
+            tab_uid: self.tab.uid,
+            revision: self.tab.history.revision,
+            page: sel.page,
+            indices: sel.indices.clone(),
+        };
+        let dark = self.state.dark;
+        if let Some(inspector) = self.state.properties_inspector.as_mut() {
+            inspector
+                .color_hex_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+            inspector
+                .width_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+            inspector
+                .opacity_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+            if let Some(st) = style {
+                inspector
+                    .drafts
+                    .drop_if_stale(PropertiesFieldKind::ColorHex, &current_target);
+                let hex_focused = inspector
+                    .color_hex_field
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                if !hex_focused
+                    && !inspector
+                        .drafts
+                        .has_matching_target(PropertiesFieldKind::ColorHex, &current_target)
+                {
+                    let target_hex = ui::format_hex_upper(st.color);
+                    if inspector.last_synced_color_hex != target_hex || inspector.color_hex_invalid
+                    {
+                        inspector.last_synced_color_hex = target_hex.clone();
+                        inspector.color_hex_invalid = false;
+                        inspector
+                            .color_hex_field
+                            .update(cx, |f, cx| f.set_value(&target_hex, cx));
+                    }
+                }
+                inspector
+                    .drafts
+                    .drop_if_stale(PropertiesFieldKind::Width, &current_target);
+                let w_focused = inspector
+                    .width_field
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                if !w_focused
+                    && !inspector
+                        .drafts
+                        .has_matching_target(PropertiesFieldKind::Width, &current_target)
+                {
+                    let target_w = ui::format_width_number(st.width);
+                    if inspector.last_synced_width != target_w || inspector.width_invalid {
+                        inspector.last_synced_width = target_w.clone();
+                        inspector.width_invalid = false;
+                        inspector
+                            .width_field
+                            .update(cx, |f, cx| f.set_value(&target_w, cx));
+                    }
+                }
+                inspector
+                    .drafts
+                    .drop_if_stale(PropertiesFieldKind::Opacity, &current_target);
+                let op_focused = inspector
+                    .opacity_field
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                if !op_focused
+                    && !inspector
+                        .drafts
+                        .has_matching_target(PropertiesFieldKind::Opacity, &current_target)
+                {
+                    let target_op = ui::opacity_to_pct(st.opacity).to_string();
+                    if inspector.last_synced_opacity != target_op || inspector.opacity_invalid {
+                        inspector.last_synced_opacity = target_op.clone();
+                        inspector.opacity_invalid = false;
+                        inspector
+                            .opacity_field
+                            .update(cx, |f, cx| f.set_value(&target_op, cx));
+                    }
+                }
+            } else {
+                inspector.drafts.clear_all();
+            }
+        }
+
+        self.state.properties_view = Some(PropertiesInspectorView {
+            selected_count: sel.len(),
+            editable_style_count,
+            all_locked,
+            has_locked,
+            all_highlighters,
+            has_shape,
+            style,
+            rect_control,
+            show_align: !all_locked && unlocked_count >= 2,
+            show_distribute: !all_locked && unlocked_count >= 3,
+            color_picker_open: picker_targets_selection,
+        });
     }
 
     /// Paints a real-size vector cursor indicator over the viewport for Pen,
@@ -898,10 +1863,982 @@ impl Editor {
                 h: edge(h),
             };
             if let Some(img) = self.renderer.get(t) {
+                if p == 0
+                    && !self.tab.read_only
+                    && !self.state.library.covers.contains_key(&self.tab.path)
+                    && self
+                        .state
+                        .session_docs
+                        .iter()
+                        .take(64)
+                        .any(|doc| doc.path == self.tab.path)
+                {
+                    let covers = Arc::make_mut(&mut self.state.library.covers);
+                    if covers.len() >= 64 {
+                        covers.retain(|path, _| {
+                            self.state
+                                .session_docs
+                                .iter()
+                                .take(64)
+                                .any(|d| d.path == *path)
+                        });
+                    }
+                    covers
+                        .entry(self.tab.path.clone())
+                        .or_insert_with(|| img.clone());
+                }
                 self.state.thumbnails.push((p, img));
             }
             self.wanted.push(t);
         }
+    }
+}
+
+/// Appends the active selection border, multi-select item boxes, rotated
+/// 8-handle resize indicators, top-center rotation stem & handle (when every
+/// selected annotation supports rotation), and floating dimension/angle badge
+/// onto `page_el` matching `src/annotations/selection.ts`.
+fn append_selection_overlay(
+    mut page_el: Div,
+    s: &objects::ObjectSelection,
+    edits: &[Edit],
+    zoom: f32,
+) -> Div {
+    if s.is_single_vertex_shape(edits) {
+        return append_vertex_selection_overlay(page_el, s, edits, zoom);
+    }
+
+    let b = s.preview_bounds();
+    let display_rot = s.preview_rotation();
+    let is_locked = s.has_locked(edits);
+    let is_multi = s.len() > 1;
+    let item_boxes = if is_multi {
+        s.preview_item_boxes(edits)
+    } else {
+        Vec::new()
+    };
+    let can_resize = s.supports_resize(edits);
+    let can_rotate = s.supports_rotate(edits);
+    let active_resize = s.active_resize_handle();
+    let is_rotating = s.is_rotating();
+    let metrics = crate::document::compute_resize_handle_metrics(b, zoom);
+
+    // 1. Vector canvas layer for rotated selection border, item boxes, stem & handles.
+    let item_boxes_paint = item_boxes;
+    page_el = page_el.child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                paint_selection_overlay(
+                    b,
+                    display_rot,
+                    &item_boxes_paint,
+                    is_locked,
+                    can_resize,
+                    can_rotate,
+                    active_resize,
+                    is_rotating,
+                    metrics,
+                    bounds.origin,
+                    zoom,
+                    window,
+                );
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full(),
+    );
+
+    // 2. Transparent cursor-hint hit targets for body + rotated handle centers.
+    let center = b.center();
+    let body_cursor = if is_locked {
+        CursorStyle::Arrow
+    } else if is_rotating || s.is_moving() {
+        CursorStyle::ClosedHand
+    } else if let Some(handle) = active_resize {
+        objects::rotated_resize_handle_cursor(handle, display_rot)
+    } else {
+        CursorStyle::OpenHand
+    };
+    let box_w_px = (b.width * zoom).max(1.0);
+    let box_h_px = (b.height * zoom).max(1.0);
+    if display_rot.abs() <= 1e-4 {
+        page_el = page_el.child(
+            div()
+                .absolute()
+                .left(px(b.x * zoom))
+                .top(px(b.y * zoom))
+                .w(px(box_w_px))
+                .h(px(box_h_px))
+                .cursor(body_cursor),
+        );
+    } else {
+        let inner_side = (box_w_px.min(box_h_px) * std::f32::consts::FRAC_1_SQRT_2).max(1.0);
+        page_el = page_el.child(
+            div()
+                .absolute()
+                .left(px(center.x * zoom - inner_side * 0.5))
+                .top(px(center.y * zoom - inner_side * 0.5))
+                .w(px(inner_side))
+                .h(px(inner_side))
+                .cursor(body_cursor),
+        );
+    }
+    if can_resize {
+        let hit_size = (metrics.grab_radius_px * 2.0).max(metrics.handle_size_px + 4.0);
+        for handle in crate::document::ResizeHandle::ALL {
+            if !metrics.is_handle_visible(handle) {
+                continue;
+            }
+            let pos = if display_rot.abs() > 1e-6 {
+                crate::ink::rotate_point(handle.position(b), center, display_rot)
+            } else {
+                handle.position(b)
+            };
+            page_el = page_el.child(
+                div()
+                    .absolute()
+                    .left(px(pos.x * zoom - hit_size * 0.5))
+                    .top(px(pos.y * zoom - hit_size * 0.5))
+                    .w(px(hit_size))
+                    .h(px(hit_size))
+                    .cursor(objects::rotated_resize_handle_cursor(handle, display_rot)),
+            );
+        }
+    }
+    if can_rotate {
+        let rot_pos = crate::document::rotate_handle_position(b, zoom, display_rot);
+        let rot_hit = (metrics.rotate_grab_radius_px * 2.0).max(16.0);
+        page_el = page_el.child(
+            div()
+                .absolute()
+                .left(px(rot_pos.x * zoom - rot_hit * 0.5))
+                .top(px(rot_pos.y * zoom - rot_hit * 0.5))
+                .w(px(rot_hit))
+                .h(px(rot_hit))
+                .cursor(if is_rotating {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                }),
+        );
+    }
+
+    // 3. Floating upright dimension + angle badge below the rotated bounding box.
+    let show_badge = !is_locked
+        && (s.is_resizing()
+            || is_rotating
+            || (can_resize && box_w_px >= 44.0 && box_h_px >= 24.0)
+            || (can_rotate && display_rot.abs() > 1e-4));
+    if show_badge {
+        page_el = append_selection_badge(page_el, b, display_rot, is_rotating, zoom);
+    }
+
+    page_el
+}
+
+/// Appends the contour-hugging selection overlay for a single vertex/endpoint
+/// editable shape (`Line`, `Arrow`, `Rectangle`, or `Polygon`), matching
+/// `SelectionManager.renderVertexSelection` in `src/annotations/selection.ts`.
+fn append_vertex_selection_overlay(
+    mut page_el: Div,
+    s: &objects::ObjectSelection,
+    edits: &[Edit],
+    zoom: f32,
+) -> Div {
+    let Some(preview_edit) = s.preview_single_edit(edits) else {
+        return page_el;
+    };
+    let Edit::Shape(ref sh) = preview_edit else {
+        return page_el;
+    };
+    let Some(vertices) = crate::document::edit_vertices(&preview_edit) else {
+        return page_el;
+    };
+    if vertices.is_empty() {
+        return page_el;
+    }
+
+    let is_endpoint_shape = crate::document::edit_endpoints(&preview_edit).is_some();
+    let is_closed = crate::document::shape_contour_is_closed(&sh.shape);
+    let geom_box = crate::document::shape_geometry_box(sh);
+    let bounds = sh.bounding_box();
+    let display_rot = if sh.rotation.is_finite() {
+        sh.rotation
+    } else {
+        0.0
+    };
+    let metrics =
+        crate::document::compute_vertex_handle_metrics(geom_box, &vertices, is_closed, zoom);
+    let rot_metrics = crate::document::compute_resize_handle_metrics(bounds, zoom);
+    let can_rotate = !is_endpoint_shape;
+    let rect_box = match sh.shape {
+        crate::ink::FittedShape::Rectangle { box_rect } => Some(box_rect),
+        _ => None,
+    };
+    let active_vertex_idx = s.active_vertex_index().or_else(|| {
+        s.active_endpoint_handle().map(|ep| match ep {
+            crate::document::EndpointHandle::Start => 0,
+            crate::document::EndpointHandle::End => 1,
+        })
+    });
+    let active_resize = s.active_resize_handle();
+    let is_rotating = s.is_rotating();
+
+    let verts_paint = vertices.clone();
+    page_el = page_el.child(
+        canvas(
+            |_, _, _| (),
+            move |canvas_bounds, _, window, _| {
+                paint_vertex_selection_overlay(
+                    &verts_paint,
+                    is_closed,
+                    geom_box,
+                    bounds,
+                    rect_box,
+                    display_rot,
+                    can_rotate,
+                    active_vertex_idx,
+                    active_resize,
+                    is_rotating,
+                    metrics,
+                    rot_metrics,
+                    canvas_bounds.origin,
+                    zoom,
+                    window,
+                );
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full(),
+    );
+
+    // Body cursor hint for rectangles (lines/arrows/polygons skip empty bbox corners).
+    if let Some(rbox) = rect_box {
+        let body_cursor = if is_rotating || s.is_moving() {
+            CursorStyle::ClosedHand
+        } else if s.is_editing_vertex_or_endpoint() {
+            CursorStyle::Crosshair
+        } else if let Some(handle) = active_resize {
+            objects::rotated_resize_handle_cursor(handle, display_rot)
+        } else {
+            CursorStyle::OpenHand
+        };
+        let rw_px = (rbox.width * zoom).max(1.0);
+        let rh_px = (rbox.height * zoom).max(1.0);
+        if display_rot.abs() <= 1e-4 {
+            page_el = page_el.child(
+                div()
+                    .absolute()
+                    .left(px(rbox.x * zoom))
+                    .top(px(rbox.y * zoom))
+                    .w(px(rw_px))
+                    .h(px(rh_px))
+                    .cursor(body_cursor),
+            );
+        } else {
+            let center = rbox.center();
+            let inner_side = (rw_px.min(rh_px) * std::f32::consts::FRAC_1_SQRT_2).max(1.0);
+            page_el = page_el.child(
+                div()
+                    .absolute()
+                    .left(px(center.x * zoom - inner_side * 0.5))
+                    .top(px(center.y * zoom - inner_side * 0.5))
+                    .w(px(inner_side))
+                    .h(px(inner_side))
+                    .cursor(body_cursor),
+            );
+        }
+
+        if metrics.show_rect_edges {
+            let center = rbox.center();
+            let hit_size = (metrics.edge_grab_page * zoom * 2.0).max(12.0);
+            for edge in crate::document::ResizeHandle::EDGES {
+                let pos = if display_rot.abs() > 1e-6 {
+                    crate::ink::rotate_point(edge.position(rbox), center, display_rot)
+                } else {
+                    edge.position(rbox)
+                };
+                page_el = page_el.child(
+                    div()
+                        .absolute()
+                        .left(px(pos.x * zoom - hit_size * 0.5))
+                        .top(px(pos.y * zoom - hit_size * 0.5))
+                        .w(px(hit_size))
+                        .h(px(hit_size))
+                        .cursor(objects::rotated_resize_handle_cursor(edge, display_rot)),
+                );
+            }
+        }
+    }
+
+    if can_rotate {
+        let rot_pos = crate::document::rotate_handle_position(bounds, zoom, display_rot);
+        let rot_hit = (rot_metrics.rotate_grab_radius_px * 2.0).max(16.0);
+        page_el = page_el.child(
+            div()
+                .absolute()
+                .left(px(rot_pos.x * zoom - rot_hit * 0.5))
+                .top(px(rot_pos.y * zoom - rot_hit * 0.5))
+                .w(px(rot_hit))
+                .h(px(rot_hit))
+                .cursor(if is_rotating {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                }),
+        );
+    }
+
+    // Crosshair cursor targets on every vertex / endpoint handle.
+    let vertex_hit = (metrics.vertex_grab_page * zoom * 2.0)
+        .max(metrics.outer_radius_px * 2.0 + 4.0)
+        .min(24.0);
+    for &pt in &vertices {
+        page_el = page_el.child(
+            div()
+                .absolute()
+                .left(px(pt.x * zoom - vertex_hit * 0.5))
+                .top(px(pt.y * zoom - vertex_hit * 0.5))
+                .w(px(vertex_hit))
+                .h(px(vertex_hit))
+                .cursor(CursorStyle::Crosshair),
+        );
+    }
+
+    let show_badge = s.is_resizing()
+        || is_rotating
+        || (can_rotate && display_rot.abs() > 1e-4)
+        || (s.is_editing_vertex_or_endpoint() && rect_box.is_some());
+    if show_badge {
+        let badge_box = rect_box.unwrap_or(geom_box);
+        page_el = append_selection_badge(page_el, badge_box, display_rot, is_rotating, zoom);
+    }
+
+    page_el
+}
+
+fn append_selection_badge(
+    page_el: Div,
+    b: crate::ink::PageRect,
+    display_rot: f32,
+    is_rotating: bool,
+    zoom: f32,
+) -> Div {
+    let dim_label = crate::document::format_selection_badge(b, display_rot, is_rotating);
+    let world_b = crate::document::rotated_world_aabb(b, display_rot);
+    let cx_px = (world_b.x + world_b.width * 0.5) * zoom;
+    let top_px = (world_b.y + world_b.height) * zoom + 6.0;
+    page_el.child(
+        div()
+            .absolute()
+            .left(px(cx_px - 105.0))
+            .top(px(top_px))
+            .w(px(210.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0x0f172ad1))
+                    .text_color(rgb(0xffffff))
+                    .font_family(ui::FONT_MONO)
+                    .text_size(px(10.0))
+                    .whitespace_nowrap()
+                    .child(dim_label),
+            ),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_vertex_selection_overlay(
+    vertices: &[Vec2],
+    is_closed: bool,
+    geom_box: crate::ink::PageRect,
+    bounds: crate::ink::PageRect,
+    rect_box: Option<crate::ink::PageRect>,
+    display_rot: f32,
+    can_rotate: bool,
+    active_vertex_idx: Option<usize>,
+    active_resize: Option<crate::document::ResizeHandle>,
+    is_rotating: bool,
+    metrics: crate::document::VertexHandleMetrics,
+    rot_metrics: crate::document::ResizeHandleMetrics,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+) {
+    if !zoom.is_finite() || zoom <= 0.0 || vertices.is_empty() {
+        return;
+    }
+    let ox = f32::from(origin.x);
+    let oy = f32::from(origin.y);
+    let to_screen_xy = |p: Vec2| (ox + p.x * zoom, oy + p.y * zoom);
+    let to_screen_pt = |p: Vec2| point(px(ox + p.x * zoom), px(oy + p.y * zoom));
+    let indigo = rgb(0x4f46e5);
+    let white = rgb(0xffffff);
+
+    // 1. Dashed contour directly hugging the shape's geometry.
+    paint_dashed_polyline(
+        vertices, is_closed, 1.5, 5.0, 3.0, indigo, origin, zoom, window,
+    );
+
+    // 2. Rotation stem & circular handle (for rectangles and polygons; omitted on 2-point line/arrow).
+    if can_rotate {
+        let center = bounds.center();
+        let top_local = Vec2::new(geom_box.x + geom_box.width * 0.5, geom_box.y);
+        let top_pt = if display_rot.abs() > 1e-6 {
+            crate::ink::rotate_point(top_local, center, display_rot)
+        } else {
+            top_local
+        };
+        let rot_pt = crate::document::rotate_handle_position(bounds, zoom, display_rot);
+
+        let mut stem = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: (1.4 * metrics.size_factor).max(1.0),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            miter_limit: 4.0,
+        }));
+        stem.move_to(to_screen_pt(top_pt));
+        stem.line_to(to_screen_pt(rot_pt));
+        if let Ok(built) = stem.build() {
+            window.paint_path(built, indigo);
+        }
+
+        if is_rotating {
+            let (pcx, pcy) = to_screen_xy(center);
+            paint_filled_circle(pcx, pcy, 4.0, rgba(0xffffffd9), window);
+            paint_filled_circle(pcx, pcy, 2.2, indigo, window);
+        }
+
+        let (rcx, rcy) = to_screen_xy(rot_pt);
+        let r = rot_metrics.rotate_handle_radius_px;
+        paint_filled_circle(
+            rcx,
+            rcy,
+            r,
+            if is_rotating { indigo } else { white },
+            window,
+        );
+        paint_stroked_circle(
+            rcx,
+            rcy,
+            r,
+            metrics.stroke_width_px.max(1.5),
+            if is_rotating { white } else { indigo },
+            window,
+        );
+        paint_filled_circle(
+            rcx,
+            rcy,
+            metrics.center_dot_radius_px.max(1.5),
+            if is_rotating { white } else { indigo },
+            window,
+        );
+    }
+
+    // 3. Subtle edge-midpoint pills for rectangles (N, E, S, W).
+    if let Some(rbox) = rect_box
+        && metrics.show_rect_edges
+    {
+        let center = rbox.center();
+        for edge in crate::document::ResizeHandle::EDGES {
+            let pos = if display_rot.abs() > 1e-6 {
+                crate::ink::rotate_point(edge.position(rbox), center, display_rot)
+            } else {
+                edge.position(rbox)
+            };
+            let (hx, hy) = to_screen_xy(pos);
+            let (pw, ph) = match edge {
+                crate::document::ResizeHandle::N | crate::document::ResizeHandle::S => {
+                    (metrics.edge_pill_long_px, metrics.edge_pill_short_px)
+                }
+                _ => (metrics.edge_pill_short_px, metrics.edge_pill_long_px),
+            };
+            let is_active = active_resize == Some(edge);
+            paint_rotated_rect(
+                hx,
+                hy,
+                pw,
+                ph,
+                display_rot,
+                if is_active { indigo } else { white },
+                if is_active { white } else { indigo },
+                (1.4 * metrics.size_factor).max(1.1),
+                window,
+            );
+        }
+    }
+
+    // 4. Circular draggable vertex / endpoint handles on every vertex.
+    for (i, &pt) in vertices.iter().enumerate() {
+        let (hx, hy) = to_screen_xy(pt);
+        let is_active = active_vertex_idx == Some(i);
+        let halo = if is_active {
+            rgba(0x4f46e545)
+        } else {
+            rgba(0x4f46e529)
+        };
+        paint_filled_circle(hx, hy, metrics.outer_radius_px, halo, window);
+        paint_filled_circle(
+            hx,
+            hy,
+            metrics.handle_radius_px,
+            if is_active { indigo } else { white },
+            window,
+        );
+        paint_stroked_circle(
+            hx,
+            hy,
+            metrics.handle_radius_px,
+            metrics.stroke_width_px,
+            if is_active { white } else { indigo },
+            window,
+        );
+        paint_filled_circle(
+            hx,
+            hy,
+            metrics.center_dot_radius_px,
+            if is_active { white } else { indigo },
+            window,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_dashed_polyline(
+    pts: &[Vec2],
+    closed: bool,
+    line_width: f32,
+    dash_len: f32,
+    gap_len: f32,
+    color: Rgba,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let ox = f32::from(origin.x);
+    let oy = f32::from(origin.y);
+    let to_screen_xy = |p: Vec2| (ox + p.x * zoom, oy + p.y * zoom);
+
+    let mut border = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }));
+    let mut drawing = true;
+    let mut remain = dash_len;
+    let seg_count = if closed && pts.len() >= 3 {
+        pts.len()
+    } else {
+        pts.len() - 1
+    };
+    for i in 0..seg_count {
+        let (mut ax, mut ay) = to_screen_xy(pts[i]);
+        let (bx, by) = to_screen_xy(pts[(i + 1) % pts.len()]);
+        let dx = bx - ax;
+        let dy = by - ay;
+        let mut seg_len = dx.hypot(dy);
+        if seg_len <= 1e-4 {
+            continue;
+        }
+        let ux = dx / seg_len;
+        let uy = dy / seg_len;
+        while seg_len > 1e-4 {
+            let step = seg_len.min(remain);
+            let nx = ax + ux * step;
+            let ny = ay + uy * step;
+            if drawing {
+                border.move_to(point(px(ax), px(ay)));
+                border.line_to(point(px(nx), px(ny)));
+            }
+            ax = nx;
+            ay = ny;
+            seg_len -= step;
+            remain -= step;
+            if remain <= 1e-4 {
+                drawing = !drawing;
+                remain = if drawing { dash_len } else { gap_len };
+            }
+        }
+    }
+    if let Ok(built) = border.build() {
+        window.paint_path(built, color);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_rotated_rect(
+    cx: f32,
+    cy: f32,
+    width: f32,
+    height: f32,
+    rotation: f32,
+    fill_color: Rgba,
+    stroke_color: Rgba,
+    stroke_width: f32,
+    window: &mut Window,
+) {
+    let hw = width * 0.5;
+    let hh = height * 0.5;
+    let (sin_r, cos_r) = if rotation.is_finite() && rotation.abs() > 1e-6 {
+        rotation.sin_cos()
+    } else {
+        (0.0, 1.0)
+    };
+    let local = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)];
+    let pts = local.map(|(lx, ly)| {
+        point(
+            px(cx + lx * cos_r - ly * sin_r),
+            px(cy + lx * sin_r + ly * cos_r),
+        )
+    });
+
+    let mut fill = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    fill.move_to(pts[0]);
+    for &p in &pts[1..] {
+        fill.line_to(p);
+    }
+    fill.close();
+    if let Ok(built) = fill.build() {
+        window.paint_path(built, fill_color);
+    }
+
+    let mut stroke = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: stroke_width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }));
+    stroke.move_to(pts[0]);
+    for &p in &pts[1..] {
+        stroke.line_to(p);
+    }
+    stroke.close();
+    if let Ok(built) = stroke.build() {
+        window.paint_path(built, stroke_color);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_selection_overlay(
+    box_rect: crate::ink::PageRect,
+    display_rot: f32,
+    item_boxes: &[(crate::ink::PageRect, f32)],
+    is_locked: bool,
+    can_resize: bool,
+    can_rotate: bool,
+    active_resize: Option<crate::document::ResizeHandle>,
+    is_rotating: bool,
+    metrics: crate::document::ResizeHandleMetrics,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+) {
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return;
+    }
+    let ox = f32::from(origin.x);
+    let oy = f32::from(origin.y);
+    let to_screen_xy = |p: Vec2| (ox + p.x * zoom, oy + p.y * zoom);
+    let to_screen_pt = |p: Vec2| point(px(ox + p.x * zoom), px(oy + p.y * zoom));
+    let rect_corners = |r: crate::ink::PageRect, rot: f32| -> [Vec2; 4] {
+        let c = r.center();
+        let raw = [
+            Vec2::new(r.x, r.y),
+            Vec2::new(r.x + r.width, r.y),
+            Vec2::new(r.x + r.width, r.y + r.height),
+            Vec2::new(r.x, r.y + r.height),
+        ];
+        if rot.is_finite() && rot.abs() > 1e-6 {
+            raw.map(|p| crate::ink::rotate_point(p, c, rot))
+        } else {
+            raw
+        }
+    };
+
+    let indigo = if is_locked {
+        rgb(0xd97706)
+    } else {
+        rgb(0x4f46e5)
+    };
+    let item_outline_color = if is_locked {
+        rgba(0xd9770699)
+    } else {
+        rgba(0x4f46e580)
+    };
+    let group_fill_color = if is_locked {
+        rgba(0xd9770610)
+    } else {
+        rgba(0x4f46e50a)
+    };
+    let white = rgb(0xffffff);
+
+    // 1. Individual item outlines for multi-selection.
+    for &(item_rect, item_rot) in item_boxes {
+        let corners = rect_corners(item_rect, item_rot);
+        let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: 1.0,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            miter_limit: 4.0,
+        }));
+        path.move_to(to_screen_pt(corners[0]));
+        for &c in &corners[1..] {
+            path.line_to(to_screen_pt(c));
+        }
+        path.close();
+        if let Ok(built) = path.build() {
+            window.paint_path(built, item_outline_color);
+        }
+    }
+
+    // 2. Main selection box fill (multi-select) + dashed border.
+    let main_corners = rect_corners(box_rect, display_rot);
+    if !item_boxes.is_empty() {
+        let mut fill = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+            fill_rule: FillRule::NonZero,
+        }));
+        fill.move_to(to_screen_pt(main_corners[0]));
+        for &c in &main_corners[1..] {
+            fill.line_to(to_screen_pt(c));
+        }
+        fill.close();
+        if let Ok(built) = fill.build() {
+            window.paint_path(built, group_fill_color);
+        }
+    }
+
+    paint_dashed_polyline(
+        &main_corners,
+        true,
+        1.5,
+        5.0,
+        3.0,
+        indigo,
+        origin,
+        zoom,
+        window,
+    );
+
+    if is_locked {
+        return;
+    }
+
+    let center = box_rect.center();
+
+    // 3. Rotation stem, pivot marker (during live rotation), and circular handle.
+    if can_rotate {
+        let top_local = Vec2::new(box_rect.x + box_rect.width * 0.5, box_rect.y);
+        let top_pt = if display_rot.abs() > 1e-6 {
+            crate::ink::rotate_point(top_local, center, display_rot)
+        } else {
+            top_local
+        };
+        let rot_pt = crate::document::rotate_handle_position(box_rect, zoom, display_rot);
+
+        let mut stem = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: 1.4,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            miter_limit: 4.0,
+        }));
+        stem.move_to(to_screen_pt(top_pt));
+        stem.line_to(to_screen_pt(rot_pt));
+        if let Ok(built) = stem.build() {
+            window.paint_path(built, indigo);
+        }
+
+        if is_rotating {
+            let (pcx, pcy) = to_screen_xy(center);
+            paint_filled_circle(pcx, pcy, 4.0, rgba(0xffffffd9), window);
+            paint_filled_circle(pcx, pcy, 2.2, indigo, window);
+        }
+
+        let (rcx, rcy) = to_screen_xy(rot_pt);
+        let r = metrics.rotate_handle_radius_px;
+        paint_filled_circle(
+            rcx,
+            rcy,
+            r,
+            if is_rotating { indigo } else { white },
+            window,
+        );
+        paint_stroked_circle(
+            rcx,
+            rcy,
+            r,
+            1.8,
+            if is_rotating { white } else { indigo },
+            window,
+        );
+        paint_filled_circle(
+            rcx,
+            rcy,
+            1.8,
+            if is_rotating { white } else { indigo },
+            window,
+        );
+    }
+
+    // 4. Rotated square resize handles (corners + visible edge midpoints).
+    if can_resize {
+        for handle in crate::document::ResizeHandle::ALL {
+            if !metrics.is_handle_visible(handle) {
+                continue;
+            }
+            let pos = if display_rot.abs() > 1e-6 {
+                crate::ink::rotate_point(handle.position(box_rect), center, display_rot)
+            } else {
+                handle.position(box_rect)
+            };
+            let (hx, hy) = to_screen_xy(pos);
+            let is_active = active_resize == Some(handle);
+            paint_rotated_rect(
+                hx,
+                hy,
+                metrics.handle_size_px,
+                metrics.handle_size_px,
+                display_rot,
+                if is_active { indigo } else { white },
+                if is_active { white } else { indigo },
+                1.6,
+                window,
+            );
+        }
+    }
+}
+
+fn trace_circle_path(b: &mut PathBuilder, cx: f32, cy: f32, r: f32) {
+    const K: f32 = 0.552_284_8;
+    b.move_to(point(px(cx), px(cy - r)));
+    b.cubic_bezier_to(
+        point(px(cx + r), px(cy)),
+        point(px(cx + r * K), px(cy - r)),
+        point(px(cx + r), px(cy - r * K)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx), px(cy + r)),
+        point(px(cx + r), px(cy + r * K)),
+        point(px(cx + r * K), px(cy + r)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx - r), px(cy)),
+        point(px(cx - r * K), px(cy + r)),
+        point(px(cx - r), px(cy + r * K)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx), px(cy - r)),
+        point(px(cx - r), px(cy - r * K)),
+        point(px(cx - r * K), px(cy - r)),
+    );
+    b.close();
+}
+
+fn paint_filled_circle(cx: f32, cy: f32, r: f32, color: Rgba, window: &mut Window) {
+    let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    trace_circle_path(&mut builder, cx, cy, r);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_stroked_circle(cx: f32, cy: f32, r: f32, width: f32, color: Rgba, window: &mut Window) {
+    let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }));
+    trace_circle_path(&mut builder, cx, cy, r);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_lasso_overlay(points: &[Vec2], origin: Point<Pixels>, zoom: f32, window: &mut Window) {
+    if points.len() < 2 {
+        return;
+    }
+    let ox = f32::from(origin.x);
+    let oy = f32::from(origin.y);
+    let to_screen = |p: Vec2| (ox + p.x * zoom, oy + p.y * zoom);
+
+    if points.len() >= 3 {
+        let mut fill_path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+            fill_rule: FillRule::EvenOdd,
+        }));
+        let (x0, y0) = to_screen(points[0]);
+        fill_path.move_to(point(px(x0), px(y0)));
+        for &pt in &points[1..] {
+            let (sx, sy) = to_screen(pt);
+            fill_path.line_to(point(px(sx), px(sy)));
+        }
+        fill_path.close();
+        if let Ok(path) = fill_path.build() {
+            window.paint_path(path, rgba(0x4f46e514));
+        }
+    }
+
+    const DASH_LEN: f32 = 5.0;
+    const GAP_LEN: f32 = 4.0;
+    let mut stroke = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: 1.5,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }));
+    let mut drawing = true;
+    let mut remain = DASH_LEN;
+    let edge_count = if points.len() >= 3 {
+        points.len()
+    } else {
+        points.len() - 1
+    };
+    for i in 0..edge_count {
+        let (mut ax, mut ay) = to_screen(points[i]);
+        let (bx, by) = to_screen(points[(i + 1) % points.len()]);
+        let dx = bx - ax;
+        let dy = by - ay;
+        let mut seg_len = dx.hypot(dy);
+        if seg_len <= 1e-4 {
+            continue;
+        }
+        let ux = dx / seg_len;
+        let uy = dy / seg_len;
+        while seg_len > 1e-4 {
+            let step = seg_len.min(remain);
+            let nx = ax + ux * step;
+            let ny = ay + uy * step;
+            if drawing {
+                stroke.move_to(point(px(ax), px(ay)));
+                stroke.line_to(point(px(nx), px(ny)));
+            }
+            ax = nx;
+            ay = ny;
+            seg_len -= step;
+            remain -= step;
+            if remain <= 1e-4 {
+                drawing = !drawing;
+                remain = if drawing { DASH_LEN } else { GAP_LEN };
+            }
+        }
+    }
+    if let Ok(path) = stroke.build() {
+        window.paint_path(path, rgb(0x4f46e5));
     }
 }
 
@@ -1259,8 +3196,42 @@ impl Render for Editor {
         self.state.tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
         if self.tab.read_only {
             self.state.panel = false;
+            self.state.annotation_menu = None;
+            self.cancel_selection_style_preview();
+            self.clear_properties_inspector_state();
+        }
+        if let Some(preview) = self.state.selection_style_preview.as_ref()
+            && (self.state.show_shelf
+                || self.tab.read_only
+                || self.tab.sizes.is_empty()
+                || preview.tab_uid != self.tab.uid
+                || preview.revision != self.tab.history.revision
+                || self.object.as_ref().is_none_or(|sel| {
+                    sel.revision != self.tab.history.revision || sel.page != preview.page
+                }))
+        {
+            self.cancel_selection_style_preview();
+        }
+        if let Some(menu) = self.state.annotation_menu.as_ref() {
+            let stale_selection = menu.selected_count > 0
+                && self.object.as_ref().is_none_or(|sel| {
+                    sel.revision != self.tab.history.revision
+                        || sel.page != menu.page
+                        || sel.indices.len() != menu.selected_count
+                });
+            let invalid = self.state.show_shelf
+                || self.tab.read_only
+                || self.tab.sizes.is_empty()
+                || menu.tab_uid != self.tab.uid
+                || menu.revision != self.tab.history.revision
+                || menu.page >= self.tab.sizes.len()
+                || stale_selection;
+            if invalid {
+                self.state.annotation_menu = None;
+            }
         }
         self.state.can_undo = !self.tab.read_only && self.tab.history.can_undo();
+        self.state.bookmarks.clone_from(&self.tab.bookmarks);
         self.state.dirty = self.tab.dirty();
         self.state.can_redo = !self.tab.read_only && self.tab.history.can_redo();
         self.state.can_jump_back = !self.tab.jumps.is_empty();
@@ -1324,8 +3295,25 @@ impl Render for Editor {
             let cursor = match self.state.tool {
                 Tool::Hand if self.pan.is_some() => CursorStyle::ClosedHand,
                 Tool::Hand => CursorStyle::OpenHand,
-                Tool::Text | Tool::Select => CursorStyle::IBeam,
-                Tool::Pen | Tool::Highlighter | Tool::Eraser => CursorStyle::Crosshair,
+                Tool::Select if self.state.text_only_selection => CursorStyle::IBeam,
+                Tool::Select | Tool::Lasso if self.is_rotating_object() => CursorStyle::ClosedHand,
+                Tool::Select | Tool::Lasso if self.is_editing_vertex_or_endpoint() => {
+                    CursorStyle::Crosshair
+                }
+                Tool::Select | Tool::Lasso if self.active_resize_cursor().is_some() => {
+                    self.active_resize_cursor().unwrap()
+                }
+                Tool::Select | Tool::Lasso if self.moving_object() => CursorStyle::ClosedHand,
+                Tool::Select | Tool::Lasso if self.has_active_select_gesture() => {
+                    CursorStyle::Crosshair
+                }
+                Tool::Select if self.selection.as_ref().is_some_and(|s| s.dragging) => {
+                    CursorStyle::IBeam
+                }
+                Tool::Select => CursorStyle::Arrow,
+                Tool::Lasso => CursorStyle::Crosshair,
+                Tool::Text => CursorStyle::IBeam,
+                _ => CursorStyle::Crosshair,
             };
             let mut viewport = div()
                 .absolute()
@@ -1348,9 +3336,14 @@ impl Render for Editor {
             for page in self.tab.view.visible() {
                 viewport = viewport.child(self.page(page, cx));
             }
+            if let Some(loupe_el) = self.handle_loupe_overlay(cx) {
+                viewport = viewport.child(loupe_el);
+            }
             if let Some(overlay) = self.cursor_overlay() {
                 viewport = viewport.child(overlay);
             }
+            self.state.floating_selection = self.compute_floating_selection_bar(w, h);
+            self.sync_properties_inspector(window, cx);
             // The viewer emits visible tiles before its overscan. Give on-screen
             // thumbnails priority over off-screen work, even in a long document.
             let visible = self.wanted.partition_point(|t| {
@@ -1370,6 +3363,10 @@ impl Render for Editor {
         } else {
             self.wanted.clear();
             self.state.thumbnails.clear();
+            self.state.floating_selection = None;
+            self.clear_properties_inspector_state();
+            self.cancel_selection_style_preview();
+            self.loupe_surface.drop_cached_in_app(cx);
             None
         };
 
@@ -1386,7 +3383,12 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _w, cx| {
+                if this.update_resize_modifiers(ev.modifiers.shift) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, w, cx| {
                 if this.state.toolbar_drag.is_some() {
                     if ev.dragging() {
                         this.move_toolbar_drag(
@@ -1398,6 +3400,16 @@ impl Render for Editor {
                         this.finish_toolbar_drag(cx);
                     }
                     return;
+                }
+                if !ev.dragging() && this.hover_pos.is_some() {
+                    let (vw, vh) = this.dimensions(w);
+                    let (lx, ly) = this.local(ev.position);
+                    if lx < 0.0 || ly < 0.0 || lx > vw || ly > vh {
+                        this.hover_pos = None;
+                        if this.state.tool.is_ink_configurable() {
+                            cx.notify();
+                        }
+                    }
                 }
                 let auto_hidden = !this.state.show_shelf
                     && (this.state.ui.focus_mode
@@ -1436,11 +3448,72 @@ impl Render for Editor {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 this.state.tab_dropdown = false;
                 this.state.tab_menu = None;
+                this.state.annotation_menu = None;
                 this.queue.extend(paths.paths().iter().cloned());
                 this.open_next(w, cx);
             }))
             .children(viewport_el)
-            .child(ui::chrome(self.state.clone(), cx))
+            .child({
+                if self.state.color_picker.is_none() {
+                    self.color_picker_surface.drop_cached_in_app(cx);
+                }
+                ui::chrome(self.state.clone(), self.color_picker_surface.clone(), cx)
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShapeDrag {
+    style: ShapeStyle,
+    page: usize,
+    tool: Tool,
+    start: Vec2,
+    end: Vec2,
+}
+
+impl ShapeDrag {
+    fn stroke(self) -> Option<crate::ink::ShapeStroke> {
+        use crate::ink::{FittedShape, PageRect, ShapeStroke};
+        let (p0, p1) = (self.start, self.end);
+        let width = (p1.x - p0.x).abs();
+        let height = (p1.y - p0.y).abs();
+        if width.hypot(height) < 1. {
+            return None;
+        }
+        let (cx, cy) = ((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+        let (rx, ry) = (width * 0.5, height * 0.5);
+        let shape = match self.tool {
+            Tool::Line => FittedShape::Line { p0, p1 },
+            Tool::Arrow => FittedShape::Arrow { p0, p1 },
+            _ if width < 1. || height < 1. => return None,
+            Tool::Rectangle => FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: cx - rx,
+                    y: cy - ry,
+                    width,
+                    height,
+                },
+            },
+            Tool::Ellipse => FittedShape::Ellipse { cx, cy, rx, ry },
+            Tool::Polygon => FittedShape::Polygon {
+                points: (0..self.style.sides)
+                    .map(|i| {
+                        let a = i as f32 * std::f32::consts::TAU / f32::from(self.style.sides);
+                        Vec2::new(cx + rx * a.sin(), cy - ry * a.cos())
+                    })
+                    .collect(),
+            },
+            _ => return None,
+        };
+        Some(ShapeStroke {
+            page: self.page,
+            shape,
+            width: self.style.width,
+            color: self.style.color,
+            opacity: 1.,
+            rotation: 0.,
+            locked: false,
+        })
     }
 }
 
@@ -1448,6 +3521,58 @@ impl Render for Editor {
 mod tests {
     use super::wheel_zoom_factor;
     use gpui::{ScrollDelta, point, px};
+
+    #[test]
+    fn geometric_tools_use_page_coordinates_and_preserve_drag_direction() {
+        use super::{ShapeDrag, ShapeStyle, Tool, Vec2};
+        use crate::ink::{FittedShape, PageRect};
+        let drag = ShapeDrag {
+            page: 4,
+            tool: Tool::Rectangle,
+            start: Vec2::new(80., 95.),
+            end: Vec2::new(30., 15.),
+            style: ShapeStyle {
+                color: 0x876543,
+                width: 6.,
+                sides: 7,
+            },
+        };
+        let rect = drag.stroke().unwrap();
+        assert_eq!((rect.page, rect.color, rect.width), (4, 0x876543, 6.));
+        assert_eq!(
+            rect.shape,
+            FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 30.,
+                    y: 15.,
+                    width: 50.,
+                    height: 80.
+                }
+            }
+        );
+        let draw = |tool| ShapeDrag { tool, ..drag }.stroke().unwrap().shape;
+        let (p0, p1) = (drag.start, drag.end);
+        assert_eq!(draw(Tool::Line), FittedShape::Line { p0, p1 });
+        assert_eq!(draw(Tool::Arrow), FittedShape::Arrow { p0, p1 });
+        assert_eq!(
+            draw(Tool::Ellipse),
+            FittedShape::Ellipse {
+                cx: 55.,
+                cy: 55.,
+                rx: 25.,
+                ry: 40.
+            }
+        );
+        assert!(matches!(draw(Tool::Polygon), FittedShape::Polygon{points} if points.len()==7));
+        assert!(
+            ShapeDrag {
+                end: drag.start,
+                ..drag
+            }
+            .stroke()
+            .is_none()
+        );
+    }
 
     // Run in a separate process under Xvfb. Exercise real GPUI hit-testing,
     // including the unrelated pointer motion that used to cancel live ink.

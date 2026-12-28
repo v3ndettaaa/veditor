@@ -1,4 +1,4 @@
-use crate::app::{Action, Editor, State, Tool};
+use crate::app::{Action, Editor, State};
 use crate::pdf::tint::Tint;
 use crate::viewer::ViewMode;
 use gpui::prelude::*;
@@ -33,7 +33,7 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
     let is_continuous = matches!(state.mode, ViewMode::Continuous);
     let is_two_page = matches!(state.mode, ViewMode::TwoPage);
     let is_single_col = !is_two_page;
-    let is_select = matches!(state.tool, Tool::Select);
+    let is_text_select = state.is_text_select();
     let quality = state.quality;
     let zoom_pct = (state.zoom * 100.0).round().clamp(25.0, 400.0);
     let cur_page = if state.pages > 0 {
@@ -547,7 +547,7 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
                                                 .rounded(px(8.0))
                                                 .border_2()
                                                 .border_color(p.ink)
-                                                .bg(if is_select {
+                                                .bg(if is_text_select {
                                                     p.primary
                                                 } else {
                                                     p.surface_elevated
@@ -559,16 +559,12 @@ pub fn render(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
                                                 .cursor_pointer()
                                                 .hover(move |s| s.bg(p.tile_2))
                                                 .on_click(cx.listener(|editor, _ev, window, cx| {
-                                                    editor.act(
-                                                        Action::Tool(Tool::Select),
-                                                        window,
-                                                        cx,
-                                                    );
+                                                    editor.act(Action::TextSelect, window, cx);
                                                 }))
                                                 .child(icon(
                                                     Icon::TextCursor,
                                                     13.0,
-                                                    if is_select {
+                                                    if is_text_select {
                                                         p.primary_fg
                                                     } else {
                                                         p.text_primary

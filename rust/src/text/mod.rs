@@ -129,6 +129,14 @@ struct CachedRaster {
 enum TextBoxStyle {
     Annotation,
     Field,
+    CompactField,
+}
+
+impl TextBoxStyle {
+    #[inline]
+    const fn is_field(self) -> bool {
+        matches!(self, Self::Field | Self::CompactField)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +185,20 @@ impl BoxMetrics {
                 underline_offset: 2.0,
                 shadow_offset: 2.0,
                 radius: 8.0,
+            },
+            TextBoxStyle::CompactField => Self {
+                width: 68.0,
+                height: 28.0,
+                font_size: 12.0,
+                line_height: 18.0,
+                pad_x: 6.0,
+                pad_y: 3.0,
+                border_w: 2.0,
+                caret_w: 1.5,
+                underline_thickness: 1.5,
+                underline_offset: 2.0,
+                shadow_offset: 1.5,
+                radius: 7.0,
             },
         }
     }
@@ -247,6 +269,15 @@ impl TextBox {
         tb
     }
 
+    pub fn compact_field(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut tb = Self::build(TextBoxStyle::CompactField, placeholder, false, cx);
+        tb.fill_width = true;
+        tb
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.state.revision()
+    }
     pub fn value(&self) -> &str {
         self.state.content()
     }
@@ -277,7 +308,7 @@ impl TextBox {
     }
 
     pub fn set_field_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
-        if self.style == TextBoxStyle::Field && self.dark_field != dark {
+        if self.style.is_field() && self.dark_field != dark {
             self.dark_field = dark;
             cx.notify();
         }
@@ -298,9 +329,9 @@ impl TextBox {
     }
 
     /// Toggles pointer/focus/IME interactivity for PDF annotation text boxes.
-    /// UI form fields (`TextBoxStyle::Field`) always stay interactive.
+    /// UI form fields (`TextBoxStyle::Field` / `CompactField`) always stay interactive.
     pub fn set_interactive(&mut self, interactive: bool, cx: &mut Context<Self>) {
-        if self.style == TextBoxStyle::Field {
+        if self.style.is_field() {
             return;
         }
         if self.interactive != interactive {
@@ -313,7 +344,7 @@ impl TextBox {
     }
 
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut gpui::Context<Self>) {
-        if self.style == TextBoxStyle::Field {
+        if self.style.is_field() {
             return;
         }
         let clamped = if zoom.is_finite() {
@@ -336,6 +367,11 @@ impl TextBox {
         if let Some(cached) = self.raster_cache.take() {
             cx.drop_image(cached.image, None);
         }
+    }
+
+    /// Returns the currently cached rasterized text image without forcing re-rasterization.
+    pub(crate) fn cached_raster_image(&self) -> Option<Arc<RenderImage>> {
+        self.raster_cache.as_ref().map(|c| c.image.clone())
     }
 
     fn paragraph_rtl(&self) -> bool {
@@ -812,7 +848,7 @@ impl Render for TextBox {
                     rgb(0x334155)
                 },
             ),
-            TextBoxStyle::Field => {
+            TextBoxStyle::Field | TextBoxStyle::CompactField => {
                 if self.dark_field {
                     (
                         if focused {
@@ -846,7 +882,7 @@ impl Render for TextBox {
             .border(px(m.border_w))
             .border_color(border_color);
 
-        container = if self.style == TextBoxStyle::Field && self.fill_width {
+        container = if self.style.is_field() && self.fill_width {
             container.w_full()
         } else {
             container.w(px(m.width))
@@ -886,7 +922,7 @@ impl Render for TextBox {
                 .on_mouse_pressure(cx.listener(Self::on_mouse_pressure));
         }
 
-        if self.style == TextBoxStyle::Field {
+        if self.style.is_field() {
             container = container
                 .max_w(relative(1.0))
                 .min_w(px(0.0))
@@ -894,7 +930,7 @@ impl Render for TextBox {
         }
 
         if focused {
-            let shadow_col = if self.style == TextBoxStyle::Field {
+            let shadow_col = if self.style.is_field() {
                 if self.dark_field {
                     rgba(0xC8F228FF).into()
                 } else {
@@ -908,7 +944,7 @@ impl Render for TextBox {
                 px(m.shadow_offset),
                 shadow_col,
             )]);
-        } else if self.style == TextBoxStyle::Field {
+        } else if self.style.is_field() {
             container = container.shadow(vec![BoxShadow::new(
                 px(2.0),
                 px(2.0),
@@ -1024,7 +1060,7 @@ impl Element for TextCanvasElement {
         let width_px = ((viewport_w * safe_scale).round() as u32).clamp(1, MAX_RASTER_DIM_PX);
         let height_px = ((viewport_h * safe_scale).round() as u32).clamp(1, MAX_RASTER_DIM_PX);
 
-        let dark_field = input.style == TextBoxStyle::Field && input.dark_field;
+        let dark_field = input.style.is_field() && input.dark_field;
         let cache_key = RasterCacheKey {
             revision,
             is_placeholder,
@@ -1137,7 +1173,7 @@ impl Element for TextCanvasElement {
                 snapshot.caret_x(cursor_offset) - scroll_x
             };
             let caret_x = raw_x.clamp(0.0, (viewport_w - caret_w).max(0.0));
-            let caret_color = if input.style == TextBoxStyle::Field {
+            let caret_color = if input.style.is_field() {
                 if dark_field {
                     rgb(0xF6DF34)
                 } else {
@@ -1230,6 +1266,27 @@ impl Element for TextCanvasElement {
             let _ = window.drop_image(old_image);
         }
     }
+}
+
+/// Use the editor's font fallback and bidi layout for the transparent PDF overlay.
+pub(crate) fn pdf_text_mask(text: &str) -> (u32, u32, Vec<u8>) {
+    let image = rasterize_single_line_bgra(
+        text,
+        BASE_FONT_SIZE,
+        BASE_LINE_HEIGHT,
+        (
+            BASE_WIDTH - 2. * BASE_PADDING_X,
+            BASE_HEIGHT - 2. * BASE_PADDING_Y,
+        ),
+        0.,
+        3.,
+        TEXT_COLOR,
+    );
+    (
+        image.width_px,
+        image.height_px,
+        image.bgra.as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
+    )
 }
 
 #[cfg(test)]

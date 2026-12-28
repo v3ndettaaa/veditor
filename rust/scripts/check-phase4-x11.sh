@@ -4,7 +4,7 @@
 # - Session B: Multi-tab Editor (Light/Dark Pen Popover, Page Settings, Command Palette,
 #              Shortcuts, 5 Sidebar Tabs, Persian Search, Edge-Bar, Compact Density,
 #              Focus Mode, NAV-10 Safe Dismissal, 800x600)
-# - Session C: Matched-State Single-Tab Comparisons (single ink.pdf at Fit Page zoom,
+# - Session C: Matched-State Single-Tab Comparisons (single sample.pdf at Fit Page zoom,
 #              Light & Dark Pen Popover side-by-side against reference goldens)
 # - Session D: Toolbar Customization (Tool Library +, Custom Preset Slots & independent ink
 #              drawing, Dynamic Positional Shortcuts, Profiles Clone/Copy JSON/Roundtrip/
@@ -87,8 +87,8 @@ xvfb-run -n "$DISPLAY_START" -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
   # 1. Classic Brut Light Shelf (1366x850)
   import -window "$wid" "$OUT/01_shelf_light_1366x850.png"
 
-  # 2. Switch to Classic Brut Dark Shelf via Theme toggle (1189, 28)
-  click_win 1189 28
+  # 2. Switch to Classic Brut Dark Shelf via theme shortcut
+  xdotool key ctrl+shift+l
   sleep 0.45
   xdotool mousemove --window "$wid" 650 520
   sleep 0.2
@@ -102,7 +102,7 @@ xvfb-run -n "$DISPLAY_START" -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
   # Switch to Light mode, re-open Settings for light palette view
   xdotool key Escape
   sleep 0.25
-  click_win 1189 28
+  xdotool key ctrl+shift+l
   sleep 0.4
   click_win 1321 28
   sleep 0.5
@@ -127,6 +127,32 @@ xvfb-run -n "$DISPLAY_START" -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
   xdotool windowsize "$wid" 800 600
   sleep 0.55
   import -window "$wid" "$OUT/13_800x600_shelf.png"
+
+  # Create a grid notebook through the + menu, then exercise every shape tool.
+  xdotool windowsize "$wid" 1366 850
+  sleep 0.55
+  click_win 1110 28
+  sleep 0.3
+  click_win 950 88
+  sleep 0.35
+  xdotool type --delay 25 "Geometry"
+  click_win 745 406
+  click_win 900 589
+  sleep 1.2
+  for i in 0 1 2 3 4; do
+    click_win $((847+42*i)) 90
+    sleep 0.15
+    xdotool mousemove $((600+90*i)) 325 mousedown 1 mousemove $((628+90*i)) 380 mousemove $((670+90*i)) 414 mouseup 1
+    sleep 0.15
+  done
+  sleep 0.3
+  import -window "$wid" "$OUT/30_shapes.png"
+  for i in 1 2 3 4 5; do xdotool key ctrl+z; sleep 0.13; done
+  sleep 0.3
+  import -window "$wid" "$OUT/31_shapes_undo.png"
+  click_win 1015 90
+  sleep 0.4
+  import -window "$wid" "$OUT/32_polygon_settings.png"
 
   kill -0 "$pid"
 ' _ "$BIN" "$OUT_DIR"
@@ -178,29 +204,49 @@ xvfb-run -n $((DISPLAY_START + 5)) -a -s "-screen 0 1600x1000x24 -nolisten tcp" 
   sleep 0.2
   import -window "$wid" "$OUT/00_editor_baseline_light.png"
 
+  # Exercise the real page selection and dialog routes without submitting a print job.
+  click_win 25 81
+  sleep 0.3
+  click_win 65 323
+  click_win 220 320
+  sleep 0.3
+  import -window "$wid" "$OUT/33_multi.png"
+  click_win 135 173
+  sleep 0.35
+  import -window "$wid" "$OUT/34_extract.png"
+  xdotool key Escape
+  sleep 0.2
+  xdotool key Escape
+  sleep 0.3
+  xdotool key ctrl+shift+s
+  sleep 0.35
+  import -window "$wid" "$OUT/35_saveas.png"
+  xdotool key Escape
+  sleep 0.25
+
   # 2. Pen Tool (P) + open Pen Popover (Light 1366x850)
   xdotool key p
   sleep 0.2
-  click_win 826 90
+  click_win 721 90
   sleep 0.45
   xdotool mousemove --window "$wid" 520 520
   sleep 0.15
   import -window "$wid" "$OUT/03_editor_pen_light_1366x850.png"
 
   # 3. Toggle Dark mode while Pen Popover stays open (Dark 1366x850)
-  click_win 1214 24
+  xdotool key ctrl+shift+l
   sleep 0.45
   xdotool mousemove --window "$wid" 520 520
   sleep 0.15
   import -window "$wid" "$OUT/04_editor_pen_dark_1366x850.png"
 
-  # 4. NAV-10 check: click outside Pen Popover onto PDF page (600, 320) -> MUST dismiss without drawing ink!
-  click_win 600 320
+  # 4. NAV-10 check: click outside Pen Popover onto PDF page (960, 320) -> MUST dismiss without drawing ink!
+  click_win 960 320
   sleep 0.35
   import -window "$wid" "$OUT/04b_after_nav10_dismiss.png"
 
   # Switch back to Light mode
-  click_win 1214 24
+  xdotool key ctrl+shift+l
   sleep 0.4
 
   # 5. Open Page Settings Popover via bottom-right ^ % pill (1311, 814)
@@ -210,8 +256,8 @@ xvfb-run -n $((DISPLAY_START + 5)) -a -s "-screen 0 1600x1000x24 -nolisten tcp" 
   sleep 0.15
   import -window "$wid" "$OUT/05_page_settings_light_1366x850.png"
 
-  # Dismiss Page Settings via click outside (600, 320) -> zero stray ink!
-  click_win 600 320
+  # Dismiss Page Settings via click outside (960, 320) -> zero stray ink!
+  click_win 960 320
   sleep 0.3
 
   # 6. Command Palette (Ctrl+K) + Escape
@@ -249,14 +295,14 @@ xvfb-run -n $((DISPLAY_START + 5)) -a -s "-screen 0 1600x1000x24 -nolisten tcp" 
 
   xdotool key ctrl+shift+Tab
   sleep 0.55
-  click_win 86 77
+  click_win 111 80
   sleep 0.35
   import -window "$wid" "$OUT/16_sidebar_outline_tab.png"
 
   # Compact Density + Full Edge-Bar
   xdotool key ctrl+shift+Tab
   sleep 0.45
-  click_win 38 77
+  click_win 71 80
   sleep 0.25
   xdotool key ctrl+k
   sleep 0.35
@@ -307,7 +353,7 @@ xvfb-run -n $((DISPLAY_START + 5)) -a -s "-screen 0 1600x1000x24 -nolisten tcp" 
   sleep 0.25
   xdotool key p
   sleep 0.2
-  click_win 543 90
+  click_win 510 90
   sleep 0.45
   import -window "$wid" "$OUT/11_800x600_pen_popover.png"
 
@@ -315,12 +361,12 @@ xvfb-run -n $((DISPLAY_START + 5)) -a -s "-screen 0 1600x1000x24 -nolisten tcp" 
 ' _ "$BIN" "$RUST_DIR" "$OUT_DIR"
 
 # ---------------------------------------------------------------------------
-# Session C: Matched-State Single-Tab Comparisons (ink.pdf @ Fit Page zoom)
+# Session C: Matched-State Single-Tab Comparisons (sample.pdf @ Fit Page zoom)
 # ---------------------------------------------------------------------------
 xvfb-run -n $((DISPLAY_START + 10)) -a -s "-screen 0 1600x1000x24 -nolisten tcp" \
   dbus-run-session -- bash -euo pipefail -c '
   BIN="$1"; RUST_DIR="$2"; OUT="$3"
-  "$BIN" "$RUST_DIR/reference/ink.pdf" >"$OUT/work/matched.log" 2>&1 &
+  "$BIN" "$RUST_DIR/assets/sample.pdf" >"$OUT/work/matched.log" 2>&1 &
   pid=$!
   trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
 
@@ -363,14 +409,14 @@ xvfb-run -n $((DISPLAY_START + 10)) -a -s "-screen 0 1600x1000x24 -nolisten tcp"
   # Select Pen and open Pen Popover (Light)
   xdotool key p
   sleep 0.2
-  click_win 826 90
+  click_win 721 90
   sleep 0.45
   xdotool mousemove --window "$wid" 520 520
   sleep 0.15
   import -window "$wid" "$OUT/19_matched_editor_pen_light_1366x850.png"
 
   # Toggle Dark mode with Pen Popover open (Dark)
-  click_win 1214 24
+  xdotool key ctrl+shift+l
   sleep 0.45
   xdotool mousemove --window "$wid" 520 520
   sleep 0.15
@@ -428,8 +474,8 @@ xvfb-run -n $((DISPLAY_START + 15)) -a -s "-screen 0 1600x1000x24 -nolisten tcp"
     sleep 0.4
   }
 
-  # D1. Open Tool Library via [+] button (1006, 90)
-  click_win 1006 90
+  # D1. Open Tool Library via [+] button (1111, 90)
+  click_win 1111 90
   sleep 0.45
   import -window "$wid" "$OUT/21_tool_library_modal.png"
 
@@ -439,7 +485,7 @@ xvfb-run -n $((DISPLAY_START + 15)) -a -s "-screen 0 1600x1000x24 -nolisten tcp"
   import -window "$wid" "$OUT/21b_tool_library_nav10_closed.png"
 
   # Re-open Tool Library (+), click Pen "+ Preset" (835, 396) -> Slot Editor opens with auto-rotated Red (#ef4444)
-  click_win 1006 90
+  click_win 1111 90
   sleep 0.45
   click_win 835 396
   sleep 0.45
@@ -471,23 +517,23 @@ xvfb-run -n $((DISPLAY_START + 15)) -a -s "-screen 0 1600x1000x24 -nolisten tcp"
   sleep 0.3
   import -window "$wid" "$OUT/22b_custom_slot_vs_builtin_ink.png"
 
-  # D2. Toolbar Profiles Popover: open via [Layers] trigger (667, 90)
-  click_win 667 90
+  # D2. Toolbar Profiles Popover: open via [Layers] trigger (562, 90)
+  click_win 562 90
   sleep 0.45
   import -window "$wid" "$OUT/23_profiles_popover.png"
 
-  # Click "New Profile" (690, 238) -> type "Review" -> press Return (clones active profile with Red Note slot & switches to Pan)
-  click_win 690 238
+  # Click "New Profile" (585, 238) -> type "Review" -> press Return (clones active profile with Red Note slot & switches to Pan)
+  click_win 585 238
   sleep 0.35
   xdotool type --delay 20 "Review"
   sleep 0.2
   xdotool key Return
   sleep 0.45
 
-  # Re-open Profiles Popover (667, 90) and click "Copy JSON" (822, 342)
-  click_win 667 90
+  # Re-open Profiles Popover (562, 90) and click "Copy JSON" (717, 342)
+  click_win 562 90
   sleep 0.4
-  click_win 822 342
+  click_win 717 342
   sleep 0.35
   xclip -selection clipboard -target UTF8_STRING -o > "$OUT/work/exported_review_profile.json"
   xdotool key Escape
@@ -503,7 +549,7 @@ xvfb-run -n $((DISPLAY_START + 15)) -a -s "-screen 0 1600x1000x24 -nolisten tcp"
   sleep 0.4
   import -window "$wid" "$OUT/24_import_json_invalid.png"
 
-  # Now test VALID legacy v1 JSON with colliding name "Review" + unsupported Phase 5 rectangle & slot_rect_1!
+  # Now test VALID legacy v1 JSON with colliding name "Review" + built-in rectangle and unsupported slot_rect_1!
   cat << "JSONEOF" | xclip -selection clipboard -i
 {"version":1,"name":"Review","tools":["pan","select","pen","rectangle","slot_rect_1","highlighter"],"customSlots":[{"id":"slot_rect_1","tool":"rectangle","label":"Red Box","settings":{"shapeColor":"#ef4444","shapeWidth":3,"shapeStyle":"dashed"},"options":{"snapAngle15":true},"createdAt":1700000000}],"groups":[["select","lasso","text-select"],["pen","highlighter"],["rectangle"],["slot_rect_1"]]}
 JSONEOF
@@ -534,10 +580,8 @@ JSONEOF
   sleep 0.3
 
   # Click the stack chevron next to Pen on the toolbar (group [pen, highlighter] is active from imported profile!)
-  # With 1 favorite group (Pen + stack chevron 18px):
-  # items_row = drag(18)+6+prof(36)+6+hand(36)+6+sel(36)+6+div(6)+6 + [pen(36)+2+chev(18)] + 6+div(6)+6+add(36) = 278px, capsule=302px
-  # bar_left = 304 + (1062-302)/2 = 684, items_left = 696, pen = 696+162..198, chevron center = 696+198+2+9 = 905!
-  click_win 905 90
+  # The rectangle beside the stacked group shifts the centered chevron left by 21px.
+  click_win 884 90
   sleep 0.45
   import -window "$wid" "$OUT/27_group_stack_menu.png"
   # NAV-10 click outside group menu dismisses cleanly
@@ -558,7 +602,7 @@ JSONEOF
   xdotool key Escape
   sleep 0.25
 
-  # D4. Switch to "Review" (with custom Red Note slot + 4 built-in favorites) and verify 800x600 narrow layout usability!
+  # D4. Switch to "Review" (with custom Red Note slot + 9 built-in favorites) and verify 800x600 narrow layout usability!
   run_palette_cmd "Toolbar Customization"
   sleep 0.4
   # Click "Review" profile chip (3rd chip in Toolbar Profiles row: 691, 270)
@@ -716,10 +760,25 @@ sb_runs = scan_ink_runs_h(pen_l, 450, 295, 315)
 sb_right = sb_runs[0][1] + 1
 check("editor_sidebar_width", sb_right, 304, abs(sb_right - 304) <= 2)
 
-pop_x_runs = scan_ink_runs_h(pen_l, 300, 650, 1015)
+pop_x_runs = scan_ink_runs_h(pen_l, 300, 545, 910)
 pop_left = pop_x_runs[0][0]
 pop_w = (pop_x_runs[-2][1] + 1) - pop_left
 check("pen_popover_width", pop_w, 320, abs(pop_w - 320) <= 4)
+
+# The page cards end before the sidebar clipping boundary. Check both outlines.
+for x in [142, 286]:
+    pixels = sum(is_ink(pen_l.getpixel((xx,y))) for xx in range(x-1,x+3) for y in range(250,360))
+    check(f"thumbnail_border_{x}",pixels,">=100",pixels>=100)
+
+multi = load_rgb(os.path.join(out_dir, "33_multi.png"))
+for x in [68,212]:
+    r,g,b = multi.getpixel((x,418))
+    check(f"selected_page_{x}",[r,g,b],"cyan",r<140 and g>170 and b>190)
+for filename in ["34_extract.png","35_saveas.png"]:
+    dialog = load_rgb(os.path.join(out_dir,filename))
+    light = dialog.getpixel((485,404))
+    shade = dialog.getpixel((410,404))
+    check(filename, [light,shade], "modal over dimmed stage",min(light)>175 and max(shade)<160)
 
 # 5. NAV-10 safe dismissal
 def is_indigo(rgb):
@@ -730,8 +789,16 @@ def is_red_ink(rgb):
     r, g, b = rgb
     return r > 185 and (r - g) > 80 and (r - b) > 80
 
+for filename, drawn in [("30_shapes.png", True), ("31_shapes_undo.png", False)]:
+    sheet = load_rgb(os.path.join(out_dir, filename))
+    for i, tool in enumerate(["rectangle", "ellipse", "line", "arrow", "polygon"]):
+        red = sum(is_red_ink(sheet.getpixel((x, y)))
+                  for y in range(320, 420) for x in range(595+90*i, 675+90*i))
+        check(tool + ("_draw" if drawn else "_undo"), red, ">=70" if drawn else 0,
+              red >= 70 if drawn else red == 0)
+
 indigo_after_nav10 = sum(
-    1 for y in range(290, 350) for x in range(570, 630)
+    1 for y in range(290, 350) for x in range(930, 990)
     if is_indigo(nav10.getpixel((x, y)))
 )
 check("nav10_dismiss_zero_ink_dots", indigo_after_nav10, 0, indigo_after_nav10 <= 5)

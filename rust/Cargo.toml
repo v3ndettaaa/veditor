@@ -15,6 +15,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 hayro = "0.10.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
+lopdf = { version = "0.48", default-features = false }
 memmap2 = "0.9"
 raw-window-handle = "0.6"
 tempfile = "3"

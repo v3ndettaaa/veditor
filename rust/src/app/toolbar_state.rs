@@ -68,12 +68,32 @@ pub const LEGACY_CONFIGURABLE_CUSTOM_TOOLS: [&str; 12] = [
 ];
 
 /// Built-in tools supported interactively in the current build (no dead buttons for future tools).
-pub const SUPPORTED_BUILTIN_TOOLS: [&str; 6] =
-    ["hand", "select", "pen", "highlighter", "eraser", "text"];
+pub const SUPPORTED_BUILTIN_TOOLS: [&str; 11] = [
+    "hand",
+    "select",
+    "pen",
+    "highlighter",
+    "eraser",
+    "rectangle",
+    "ellipse",
+    "line",
+    "arrow",
+    "polygon",
+    "text",
+];
 
 /// Supported built-in favorites shown in the Tool Library (`+`).
-pub const SUPPORTED_LIBRARY_TOOLS: [Tool; 4] =
-    [Tool::Pen, Tool::Highlighter, Tool::Eraser, Tool::Text];
+pub const SUPPORTED_LIBRARY_TOOLS: [Tool; 9] = [
+    Tool::Pen,
+    Tool::Highlighter,
+    Tool::Eraser,
+    Tool::Rectangle,
+    Tool::Ellipse,
+    Tool::Line,
+    Tool::Arrow,
+    Tool::Polygon,
+    Tool::Text,
+];
 
 /// Supported tools that allow unlimited independent custom preset slots in the current build.
 pub const SUPPORTED_CONFIGURABLE_TOOLS: [Tool; 3] = [Tool::Pen, Tool::Highlighter, Tool::Eraser];
@@ -87,9 +107,15 @@ pub fn tool_to_id(tool: Tool) -> &'static str {
     match tool {
         Tool::Hand => "hand",
         Tool::Select => "select",
+        Tool::Lasso => "lasso",
         Tool::Pen => "pen",
         Tool::Highlighter => "highlighter",
         Tool::Eraser => "eraser",
+        Tool::Rectangle => "rectangle",
+        Tool::Ellipse => "ellipse",
+        Tool::Line => "line",
+        Tool::Arrow => "arrow",
+        Tool::Polygon => "polygon",
         Tool::Text => "text",
     }
 }
@@ -98,9 +124,15 @@ pub fn id_to_supported_tool(id: &str) -> Option<Tool> {
     match id {
         "hand" => Some(Tool::Hand),
         "select" => Some(Tool::Select),
+        "lasso" => Some(Tool::Lasso),
         "pen" => Some(Tool::Pen),
         "highlighter" => Some(Tool::Highlighter),
         "eraser" => Some(Tool::Eraser),
+        "rectangle" => Some(Tool::Rectangle),
+        "ellipse" => Some(Tool::Ellipse),
+        "line" => Some(Tool::Line),
+        "arrow" => Some(Tool::Arrow),
+        "polygon" => Some(Tool::Polygon),
         "text" => Some(Tool::Text),
         _ => None,
     }
@@ -110,9 +142,15 @@ pub fn tool_short_label(tool: Tool) -> &'static str {
     match tool {
         Tool::Hand => "Hand",
         Tool::Select => "Select",
+        Tool::Lasso => "Lasso",
         Tool::Pen => "Pen",
         Tool::Highlighter => "Highlighter",
         Tool::Eraser => "Eraser",
+        Tool::Rectangle => "Rectangle",
+        Tool::Ellipse => "Ellipse",
+        Tool::Line => "Line",
+        Tool::Arrow => "Arrow",
+        Tool::Polygon => "Polygon",
         Tool::Text => "Text",
     }
 }
@@ -120,10 +158,18 @@ pub fn tool_short_label(tool: Tool) -> &'static str {
 pub fn tool_description(tool: Tool) -> &'static str {
     match tool {
         Tool::Hand => "Drag to pan the page",
-        Tool::Select => "Select PDF text",
+        Tool::Select => {
+            "Select & move annotations, drag marquee, Alt+drag lasso, or select PDF text"
+        }
+        Tool::Lasso => "Freehand lasso selection loop around annotations",
         Tool::Pen => "Freehand ink & calligraphy",
         Tool::Highlighter => "Translucent text emphasis",
         Tool::Eraser => "Stroke, object, or pixel erase",
+        Tool::Rectangle => "Draw a rectangle",
+        Tool::Ellipse => "Draw a ellipse",
+        Tool::Line => "Draw a line",
+        Tool::Arrow => "Draw a arrow",
+        Tool::Polygon => "Draw a polygon",
         Tool::Text => "Editable typed text box",
     }
 }
@@ -145,6 +191,11 @@ pub fn is_pinned_tool(id: &str) -> bool {
 
 pub fn is_selection_id(id: &str) -> bool {
     SELECTION_IDS.contains(&id)
+}
+
+/// Whether a toolbar item ID remains interactive on read-only tabs (`toolbar.ts`).
+pub fn is_item_read_only_allowed(id: &str) -> bool {
+    matches!(id, "hand" | "select" | "text-select")
 }
 
 pub fn is_supported_builtin(id: &str) -> bool {
@@ -1702,10 +1753,25 @@ impl ToolbarProfile {
 
     /// Returns whether `id` is interactively supported in the current build.
     pub fn is_item_supported(&self, id: &str) -> bool {
-        if is_supported_builtin(id) {
+        if is_supported_builtin(id) || is_selection_id(id) {
             return true;
         }
         self.slot(id).is_some_and(CustomToolbarSlot::is_supported)
+    }
+
+    /// Anchored selection stack (`["select", "lasso", "text-select"]` by default,
+    /// shrinking as selection variants are detached onto the favorites bar).
+    pub fn selection_group(&self) -> Vec<String> {
+        let groups = self.normalized_groups();
+        let mut nav = groups
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| vec!["select".to_owned()]);
+        nav.retain(|id| self.is_item_supported(id));
+        if !nav.iter().any(|id| id == "select") {
+            nav.insert(0, "select".to_owned());
+        }
+        nav
     }
 
     /// Visible order across ALL tools (including preserved unsupported legacy tools for export).
@@ -1781,8 +1847,11 @@ impl ToolbarProfile {
         (tools, slots)
     }
 
-    /// Human-readable display name for any built-in or custom slot ID.
+    /// Human-readable display name for any built-in, selection variant, or custom slot ID.
     pub fn item_label(&self, id: &str) -> String {
+        if id == "text-select" {
+            return "Text Select".to_owned();
+        }
         if let Some(slot) = self.slot(id) {
             return slot.display_name(&self.custom_slots);
         }
@@ -1792,8 +1861,11 @@ impl ToolbarProfile {
         id.to_owned()
     }
 
-    /// Resolves the underlying supported `Tool` for a built-in or custom slot ID.
+    /// Resolves the underlying supported `Tool` for a built-in, selection variant, or custom slot ID.
     pub fn resolve_supported_tool(&self, id: &str) -> Option<Tool> {
+        if id == "text-select" {
+            return Some(Tool::Select);
+        }
         if let Some(slot) = self.slot(id) {
             slot.supported_tool()
         } else {
@@ -2229,7 +2301,22 @@ impl ToolbarProfileManager {
     }
 
     /// Hides a non-pinned tool or custom slot from the toolbar and records an undo token.
+    /// Detached selection variants (`"lasso"`, `"text-select"`) return to the pinned
+    /// `"select"` group instead of hiding (`src/ui/components/tool-library.ts`).
     pub fn hide_tool(&mut self, id: &str) -> bool {
+        if is_selection_id(id) {
+            if id == "select" {
+                return false;
+            }
+            let current = self.active.normalized_groups();
+            if current
+                .first()
+                .is_some_and(|nav| nav.iter().any(|m| m == id))
+            {
+                return false;
+            }
+            return self.apply_group_move(id, "select", GroupMoveAction::Join, true);
+        }
         if is_pinned_tool(id) || self.active.is_hidden(id) {
             return false;
         }
@@ -2597,21 +2684,28 @@ mod tests {
         let mut mgr = ToolbarProfileManager::default();
         let outcome = mgr.import_profile_json(mixed).unwrap();
         assert_eq!(outcome.profile_name, "Legacy Mixed");
-        assert_eq!(outcome.preserved_unsupported_tools, 1);
+        assert_eq!(outcome.preserved_unsupported_tools, 0);
         assert_eq!(outcome.preserved_unsupported_slots, 1);
 
-        // Toolbar renders ONLY supported tools/slots (NO dead rectangle/slot_rect_1 buttons!)
+        // Built-in rectangle is available. Its custom preset remains losslessly stored.
         assert_eq!(
             mgr.active().visible_supported_favorite_groups(),
             vec![
-                vec!["pen".to_owned()],
+                vec!["pen".to_owned(), "rectangle".to_owned()],
                 vec!["slot_pen_fa".to_owned(), "highlighter".to_owned()],
             ]
         );
         // Dynamic positional shortcut slots only reference supported visible tools
         assert_eq!(
             mgr.active().visible_supported_flat_ids(),
-            vec!["hand", "select", "pen", "slot_pen_fa", "highlighter"]
+            vec![
+                "hand",
+                "select",
+                "pen",
+                "rectangle",
+                "slot_pen_fa",
+                "highlighter"
+            ]
         );
 
         // Exporting round-trips ALL unsupported tools, customSlots, options, and groups with ZERO data loss!
@@ -2778,5 +2872,74 @@ mod tests {
         // Color rotation avoids base and existing slot colors
         let next = suggest_next_color_for_tool(Tool::Pen, &[], 0xef4444).unwrap();
         assert_eq!(next, 0x3b82f6);
+    }
+
+    #[test]
+    fn selection_group_detach_return_profiles_and_read_only_rules_match_main() {
+        let mut mgr = ToolbarProfileManager::default();
+        assert_eq!(
+            mgr.active().selection_group(),
+            vec!["select", "lasso", "text-select"]
+        );
+        assert_eq!(mgr.active().item_label("lasso"), "Lasso");
+        assert_eq!(mgr.active().item_label("text-select"), "Text Select");
+        assert!(is_item_read_only_allowed("hand"));
+        assert!(is_item_read_only_allowed("select"));
+        assert!(is_item_read_only_allowed("text-select"));
+        assert!(!is_item_read_only_allowed("lasso"));
+        assert!(!is_item_read_only_allowed("pen"));
+
+        // Default flat IDs keep positional shortcuts unchanged when lasso & text-select are grouped.
+        let initial_flat = mgr.active().visible_supported_flat_ids();
+        assert_eq!(initial_flat[0], "hand");
+        assert_eq!(initial_flat[1], "select");
+        assert!(!initial_flat.contains(&"lasso".to_owned()));
+        assert!(!initial_flat.contains(&"text-select".to_owned()));
+
+        // Hiding while already in the Select group is a no-op.
+        assert!(!mgr.hide_tool("select"));
+        assert!(!mgr.hide_tool("lasso"));
+        assert!(!mgr.hide_tool("text-select"));
+
+        // Detach Lasso and Text Select onto the main toolbar.
+        assert!(mgr.apply_group_move("lasso", "", GroupMoveAction::End, true));
+        assert!(mgr.apply_group_move("text-select", "", GroupMoveAction::End, true));
+        assert_eq!(mgr.active().selection_group(), vec!["select"]);
+        let favs = mgr.active().visible_supported_favorite_groups();
+        assert!(favs.contains(&vec!["lasso".to_owned()]));
+        assert!(favs.contains(&vec!["text-select".to_owned()]));
+        let detached_flat = mgr.active().visible_supported_flat_ids();
+        assert!(detached_flat.contains(&"lasso".to_owned()));
+        assert!(detached_flat.contains(&"text-select".to_owned()));
+
+        // Profile JSON export/import preserves detached selection variants losslessly.
+        let json = mgr.export_active_json();
+        let reparsed = ToolbarProfile::import_json(&json).unwrap();
+        assert_eq!(reparsed.selection_group(), vec!["select"]);
+        assert!(
+            reparsed
+                .visible_supported_favorite_groups()
+                .contains(&vec!["lasso".to_owned()])
+        );
+        assert!(
+            reparsed
+                .visible_supported_favorite_groups()
+                .contains(&vec!["text-select".to_owned()])
+        );
+
+        // Removing detached Lasso / Text Select returns them to the Select group (never hides them).
+        assert!(mgr.hide_tool("lasso"));
+        assert!(mgr.hide_tool("text-select"));
+        assert_eq!(
+            mgr.active().selection_group(),
+            vec!["select", "lasso", "text-select"]
+        );
+        assert!(
+            !mgr.active()
+                .visible_supported_favorite_groups()
+                .iter()
+                .flatten()
+                .any(|id| id == "lasso" || id == "text-select")
+        );
     }
 }
