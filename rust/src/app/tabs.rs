@@ -14,7 +14,9 @@ pub(super) struct Tab {
     pub outline: Vec<OutlineEntry>,
     pub jumps: VecDeque<Viewer>,
     pub read_only: bool,
-    pen: (Tool, u32, f32),
+    tool: Tool,
+    prev_non_hand_tool: Option<Tool>,
+    ink_settings: InkSettings,
     tint: Tint,
     scroll: UniformListScrollHandle,
 }
@@ -33,14 +35,16 @@ impl Tab {
             outline: vec![],
             jumps: VecDeque::new(),
             read_only: false,
-            pen: (Tool::Hand, 0x4f46e5, 3.),
+            tool: Tool::Hand,
+            prev_non_hand_tool: None,
+            ink_settings: InkSettings::default(),
             tint: Tint::Normal,
             scroll: UniformListScrollHandle::new(),
         }
     }
 
     pub fn dirty(&self) -> bool {
-        !self.read_only && !self.history.edits.is_empty()
+        !self.read_only && self.history.is_dirty()
     }
 
     pub(super) fn title(&self) -> String {
@@ -405,7 +409,9 @@ impl Editor {
 
     fn save_active_tab_state(&mut self) {
         if self.tab.id != 0 {
-            self.tab.pen = (self.state.tool, self.state.color, self.state.width);
+            self.tab.tool = self.state.tool;
+            self.tab.prev_non_hand_tool = self.prev_non_hand_tool;
+            self.tab.ink_settings = self.state.ink.clone();
             self.tab.tint = self.state.tint;
         }
     }
@@ -419,6 +425,7 @@ impl Editor {
         self.text_pages.clear();
         self.wanted.clear();
         self.error = None;
+        self.space_hold_active = false;
         if self.tab.id != 0 {
             self.state.tab_scroll.scroll_to_item(self.state.active);
         }
@@ -428,12 +435,14 @@ impl Editor {
         self.state.page = self.tab.view.current();
         self.state.sidebar_scroll = self.tab.scroll.clone();
         self.state.panel = false;
+        self.state.panel_scroll = ScrollHandle::new();
         self.state.view_menu = false;
         self.state.tab_dropdown = false;
         self.state.tab_menu = None;
         self.state.thumbnails.clear();
-        (self.state.tool, self.state.color, self.state.width) = self.tab.pen;
-        self.state.tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
+        self.state.tool = self.tab.tool.sanitize_for_read_only(self.tab.read_only);
+        self.prev_non_hand_tool = self.tab.prev_non_hand_tool;
+        self.state.ink = self.tab.ink_settings.clone();
         self.state.tint = self.tab.tint;
         self.focus.focus(window, cx);
         cx.notify();
@@ -515,11 +524,10 @@ impl Editor {
                         .boxes
                         .get(id)
                         .map(|entity| (*id, entity.read(cx).value().to_owned())),
-                    Edit::Ink(_) => None,
+                    Edit::Ink(_) | Edit::Shape(_) => None,
                 })
                 .collect()
         };
-        let (tool, color, width) = source.pen;
         let mut copy = Tab {
             uid: 0,
             id: source.id,
@@ -532,7 +540,9 @@ impl Editor {
             outline: source.outline.clone(),
             jumps: VecDeque::new(),
             read_only: true,
-            pen: (tool.sanitize_for_read_only(true), color, width),
+            tool: source.tool.sanitize_for_read_only(true),
+            prev_non_hand_tool: None,
+            ink_settings: source.ink_settings.clone(),
             tint: source.tint,
             scroll: UniformListScrollHandle::new(),
         };

@@ -1,4 +1,10 @@
+use std::time::Duration;
+
 use super::*;
+use crate::ink::{
+    EraserCursor, FinishedInk, HOLD_DELAY_MS, HighlighterCursor, PenCursor, ReferenceEdge, Vec2,
+    resolve_gpui_highlighter_rgba,
+};
 
 /// Normalizes `Ctrl+Wheel` zoom factors across discrete line-mode mouse wheels
 /// (where a single notch reports ±3 lines on Windows and X11) and smooth
@@ -17,22 +23,77 @@ pub(super) fn wheel_zoom_factor(delta: ScrollDelta) -> Option<f32> {
             if !y.is_finite() || y == 0.0 {
                 return None;
             }
-            // Standard discrete wheel detents report 3 lines (`SPI_GETWHEELSCROLLLINES = 3`
-            // on Windows and `SCROLL_LINES = 3.0` on X11). Map 3 lines to 1.15x instead of
-            // 3 * 42px -> ~1.66x, and bound large multi-line OS settings per event.
             let notches = (y / 3.0).clamp(-2.0, 2.0);
             Some(1.15_f32.powf(notches))
         }
     }
 }
 
+/// Projects viewport-local coordinates `(lx, ly)` onto a fixed page and clamps
+/// them to `[0, page_w] × [0, page_h]`. Used so Pen, Highlighter, and Draw-and-Hold
+/// gestures stay anchored to their starting page when the pointer drifts past a
+/// page margin until an explicit pointer-up or cancel (no premature commit and no
+/// cross-page contamination).
+pub(super) fn clamp_to_page_coords(
+    lx: f32,
+    ly: f32,
+    page_rect: (f32, f32, f32, f32),
+    page_size: (f32, f32),
+    zoom: f32,
+) -> Option<(f32, f32)> {
+    let (left, top, rw, rh) = page_rect;
+    let (pw, ph) = page_size;
+    if !lx.is_finite()
+        || !ly.is_finite()
+        || !zoom.is_finite()
+        || zoom <= 0.0
+        || rw <= 0.0
+        || rh <= 0.0
+        || pw < 0.0
+        || ph < 0.0
+    {
+        return None;
+    }
+    Some((
+        ((lx - left) / zoom).clamp(0.0, pw),
+        ((ly - top) / zoom).clamp(0.0, ph),
+    ))
+}
+
+/// Advances an atomic drag-eraser sweep on its originating page.
+///
+/// Leaving the original page clears `last_pt` (breaking sweep interpolation) so
+/// re-entering from another edge never draws a destructive erase chord across
+/// the middle of the page, while keeping the live eraser session open and atomic.
+pub(super) fn step_eraser_points(
+    last_pt: &mut Option<Vec2>,
+    hit_on_origin_page: Option<(f32, f32)>,
+) -> Option<Vec<Vec2>> {
+    match hit_on_origin_page {
+        Some((x, y)) if x.is_finite() && y.is_finite() => {
+            let next_pt = Vec2::new(x, y);
+            let batch = match *last_pt {
+                Some(prev) => vec![prev, next_pt],
+                None => vec![next_pt],
+            };
+            *last_pt = Some(next_pt);
+            Some(batch)
+        }
+        _ => {
+            *last_pt = None;
+            None
+        }
+    }
+}
+
 impl Editor {
     fn dismiss_overlays(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.state.panel
-            || self.state.view_menu
-            || self.state.tab_dropdown
-            || self.state.tab_menu.is_some()
-            || self.error.is_some()
+        if self.has_dismissible_overlay()
+            && (self.state.panel
+                || self.state.view_menu
+                || self.state.tab_dropdown
+                || self.state.tab_menu.is_some()
+                || self.error.is_some())
         {
             self.state.view_menu = false;
             self.state.panel = false;
@@ -47,9 +108,15 @@ impl Editor {
         }
     }
 
+    fn clamp_local_to_page(&self, page: usize, lx: f32, ly: f32) -> Option<(f32, f32)> {
+        let &size = self.tab.sizes.get(page)?;
+        clamp_to_page_coords(lx, ly, self.tab.view.rect(page), size, self.tab.view.zoom)
+    }
+
     fn left(&self) -> f32 {
         if self.state.sidebar { 304. } else { 0. }
     }
+
     pub(super) fn dimensions(&self, w: &Window) -> (f32, f32) {
         let size = w.viewport_size();
         (
@@ -57,9 +124,55 @@ impl Editor {
             (f32::from(size.height) - 48.).max(1.),
         )
     }
+
     fn local(&self, pos: Point<Pixels>) -> (f32, f32) {
         (f32::from(pos.x) - self.left(), f32::from(pos.y) - 48.)
     }
+
+    fn collect_page_shape_refs(&self, page: usize) -> (Vec<ReferenceEdge>, Vec<Vec2>) {
+        let mut edges = Vec::new();
+        let mut verts = Vec::new();
+        for edit in &self.tab.history.edits {
+            if let Edit::Shape(sh) = edit
+                && sh.page == page
+            {
+                sh.shape.collect_references(&mut verts, &mut edges);
+            }
+        }
+        (edges, verts)
+    }
+
+    fn schedule_hold_timer(&mut self, hold_gen: u64, w: &mut Window, cx: &mut Context<Self>) {
+        // Storing a single `Task` cancels any previous pending hold timer on drop.
+        self.hold_task_gen = hold_gen;
+        let delay = cx
+            .background_executor()
+            .timer(Duration::from_millis(HOLD_DELAY_MS));
+        self.hold_task = Some(cx.spawn_in(w, async move |this, cx| {
+            delay.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.hold_task_gen != hold_gen {
+                    return;
+                }
+                this.hold_task = None;
+                this.hold_task_gen = 0;
+                if this.tab.read_only || !this.ink.is_active() {
+                    return;
+                }
+                let Some(page) = this.ink.active_page() else {
+                    return;
+                };
+                let (edges, verts) = this.collect_page_shape_refs(page);
+                if this
+                    .ink
+                    .try_fire_hold(hold_gen, this.tab.view.zoom, &edges, &verts)
+                {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn right_down(&mut self, _: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.renderer.loading || self.confirming || self.password.is_some() {
             return;
@@ -67,8 +180,12 @@ impl Editor {
         self.cancel();
         self.dismiss_overlays(w, cx);
     }
+
     fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.renderer.loading || self.confirming || self.password.is_some() {
+            return;
+        }
+        if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
             return;
         }
         self.focus.focus(w, cx);
@@ -76,25 +193,40 @@ impl Editor {
         if self.dismiss_overlays(w, cx) {
             return;
         }
-        let tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
-        let (x, y) = self.local(event.position);
+        self.hover_pos = Some(event.position);
+
+        let mut tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
+        // Stylus inverted/barrel eraser auto-latches eraser for this stroke only (`INP-03`).
+        if !self.tab.read_only
+            && self.state.input_settings.stylus_inverted_eraser_enabled
+            && input::is_eraser()
+        {
+            tool = Tool::Eraser;
+        }
+        self.stroke_tool = Some(tool);
+
+        let (lx, ly) = self.local(event.position);
+        let sx = f32::from(event.position.x);
+        let sy = f32::from(event.position.y);
+        let now_ms = input::monotonic_ms();
+
         if tool == Tool::Hand {
             if event.click_count == 2 {
                 if self.tab.view.zoom >= 1.99 {
                     self.tab.view.fit();
                 } else {
-                    self.tab.view.zoom_at(2., x, y);
+                    self.tab.view.zoom_at(2., lx, ly);
                 }
             } else {
                 self.link_press = self
                     .tab
                     .view
-                    .hit(x, y)
+                    .hit(lx, ly)
                     .and_then(|(page, x, y)| self.link_at(page, x, y))
                     .map(|t| (event.position, t));
                 self.pan = Some(event.position);
             }
-        } else if let Some((page, x, y)) = self.tab.view.hit(x, y) {
+        } else if let Some((page, x, y)) = self.tab.view.hit(lx, ly) {
             match tool {
                 Tool::Select => {
                     self.selection = Some(Selection {
@@ -106,20 +238,53 @@ impl Editor {
                     });
                     self.update_selection();
                 }
-                Tool::Pen if !self.tab.read_only => self.ink.begin(
-                    page,
-                    x,
-                    y,
-                    self.state.width,
-                    self.state.color,
-                    input::pressure(),
-                ),
+                Tool::Pen if !self.tab.read_only => {
+                    if let Some(hold_gen) = self.ink.begin_pen(
+                        page,
+                        x,
+                        y,
+                        sx,
+                        sy,
+                        self.tab.view.zoom,
+                        now_ms,
+                        &self.state.ink,
+                        input::pressure(),
+                        input::tilt(),
+                    ) {
+                        self.schedule_hold_timer(hold_gen, w, cx);
+                    }
+                }
+                Tool::Highlighter if !self.tab.read_only => {
+                    self.ink.begin_highlighter(
+                        page,
+                        x,
+                        y,
+                        sx,
+                        sy,
+                        self.tab.view.zoom,
+                        now_ms,
+                        &self.state.ink,
+                        input::pressure(),
+                        input::tilt(),
+                    );
+                }
+                Tool::Eraser if !self.tab.read_only => {
+                    let pt = Vec2::new(x, y);
+                    self.eraser_page = Some(page);
+                    self.eraser_last_pt = Some(pt);
+                    self.tab.history.begin_live_erase();
+                    self.tab.history.apply_live_erase(
+                        page,
+                        &[pt],
+                        self.state.ink.eraser_radius(),
+                        self.state.ink.eraser_mode,
+                    );
+                }
                 Tool::Text if !self.tab.read_only => {
                     let id = self.next_id;
                     self.next_id += 1;
                     let entity = cx.new(TextBox::new);
-                    // The root's default mouse-down handler would steal focus
-                    // before this new child can receive its first keystroke.
+                    // Prevent root mouse-down from stealing focus before the first keystroke.
                     w.prevent_default();
                     entity.read(cx).focus_handle(cx).focus(w, cx);
                     let (pw, ph) = self.tab.sizes[page];
@@ -128,25 +293,56 @@ impl Editor {
                         page,
                         x: x.min((pw - 320.).max(0.)),
                         y: y.min((ph - 38.).max(0.)),
+                        locked: false,
+                        rotation: 0.0,
                     });
                     self.tab.boxes.insert(id, entity);
                 }
-                Tool::Pen | Tool::Text | Tool::Hand => {}
+                Tool::Pen | Tool::Highlighter | Tool::Eraser | Tool::Text | Tool::Hand => {}
             }
         }
         cx.notify();
     }
-    fn motion(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+
+    fn motion(&mut self, event: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
+            return;
+        }
+
+        let has_overlay = self.has_menu_or_modal_overlay();
+
         if !event.dragging() {
-            if self.pan.is_some()
-                || self.ink.live().is_some()
-                || self.selection.as_ref().is_some_and(|s| s.dragging)
-            {
+            let had_active = self.pan.is_some()
+                || self.ink.is_active()
+                || self.eraser_page.is_some()
+                || self.selection.as_ref().is_some_and(|s| s.dragging);
+            if had_active {
                 self.cancel();
+            }
+            let next_hover = if has_overlay {
+                None
+            } else {
+                Some(event.position)
+            };
+            let show_cursor_preview = !self.tab.read_only
+                && !self.tab.sizes.is_empty()
+                && (self.state.tool.is_ink_configurable()
+                    || (self.state.input_settings.stylus_inverted_eraser_enabled
+                        && input::is_eraser()));
+            if self.hover_pos != next_hover && (show_cursor_preview || had_active) {
+                self.hover_pos = next_hover;
                 cx.notify();
+            } else {
+                self.hover_pos = next_hover;
+                if had_active {
+                    cx.notify();
+                }
             }
             return;
         }
+
+        self.hover_pos = Some(event.position);
+
         if self.selection.as_ref().is_some_and(|s| s.dragging) {
             self.drag_selection(event.position);
         } else if let Some(last) = self.pan {
@@ -162,17 +358,57 @@ impl Editor {
                 (last.y - event.position.y).into(),
             );
             self.pan = Some(event.position);
-        } else if let Some(stroke) = self.ink.live() {
+        } else if let Some(page) = self.eraser_page {
             if self.tab.read_only {
-                self.ink.cancel();
+                self.cancel();
             } else {
-                let page = stroke.page;
-                let (x, y) = self.local(event.position);
-                if let Some((p, x, y)) = self.tab.view.hit(x, y).filter(|hit| hit.0 == page) {
-                    debug_assert_eq!(p, page);
-                    self.ink.extend(x, y, input::pressure());
-                } else {
-                    self.finish();
+                let (lx, ly) = self.local(event.position);
+                let hit = self
+                    .tab
+                    .view
+                    .hit(lx, ly)
+                    .filter(|hit| hit.0 == page)
+                    .map(|(_, x, y)| (x, y));
+                if let Some(batch) = step_eraser_points(&mut self.eraser_last_pt, hit) {
+                    self.tab.history.apply_live_erase(
+                        page,
+                        &batch,
+                        self.state.ink.eraser_radius(),
+                        self.state.ink.eraser_mode,
+                    );
+                }
+            }
+        } else if let Some(page) = self.ink.active_page() {
+            if self.tab.read_only {
+                self.cancel();
+            } else {
+                let (lx, ly) = self.local(event.position);
+                if let Some((x, y)) = self.clamp_local_to_page(page, lx, ly) {
+                    let (left, top, _, _) = self.tab.view.rect(page);
+                    let zoom = self.tab.view.zoom;
+                    let sx = self.left() + left + x * zoom;
+                    let sy = 48.0 + top + y * zoom;
+                    let now_ms = input::monotonic_ms();
+                    let (edges, verts) = if self.ink.is_hold_snapped() {
+                        self.collect_page_shape_refs(page)
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    if let Some(new_hold_gen) = self.ink.extend_detailed(
+                        x,
+                        y,
+                        sx,
+                        sy,
+                        zoom,
+                        now_ms,
+                        event.modifiers.shift,
+                        input::pressure(),
+                        input::tilt(),
+                        &edges,
+                        &verts,
+                    ) {
+                        self.schedule_hold_timer(new_hold_gen, w, cx);
+                    }
                 }
             }
         } else {
@@ -180,16 +416,35 @@ impl Editor {
         }
         cx.notify();
     }
+
     fn finish(&mut self) {
+        self.clear_hold_timer();
         self.pan = None;
+        self.stroke_tool = None;
         if self.tab.read_only {
             self.ink.cancel();
+            self.eraser_page = None;
+            self.eraser_last_pt = None;
+            self.tab.history.cancel_live_erase();
             return;
         }
-        if let Some(stroke) = self.ink.finish() {
-            self.commit(Edit::Ink(stroke));
+        if self.eraser_page.take().is_some() {
+            self.eraser_last_pt = None;
+            if self.tab.history.commit_live_erase() {
+                self.prune_unreachable_boxes();
+            }
+        }
+        if let Some(finished) = self.ink.finish_detailed() {
+            match finished {
+                FinishedInk::Stroke(stroke) => self.commit(Edit::Ink(stroke)),
+                FinishedInk::SnappedShape { raw_stroke, shape } => {
+                    self.tab.history.push_hold_shape(raw_stroke, shape);
+                    self.prune_unreachable_boxes();
+                }
+            }
         }
     }
+
     fn drag_selection(&mut self, pos: Point<Pixels>) {
         let (x, y) = self.local(pos);
         if let Some(s) = &mut self.selection
@@ -205,6 +460,7 @@ impl Editor {
             self.update_selection();
         }
     }
+
     fn up(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.drag_selection(event.position);
         if let Some(s) = &mut self.selection {
@@ -215,11 +471,15 @@ impl Editor {
         {
             self.navigate(target, w, cx);
         }
+        // Exact contact-end termination (`INK-03`): commit immediately without
+        // appending stray post-lift coordinates.
         self.finish();
         cx.notify();
     }
+
     fn zoom_by(&mut self, factor: f32, p: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.ink.live().is_some()
+        if self.ink.is_active()
+            || self.eraser_page.is_some()
             || self.confirming
             || self.state.panel
             || self.state.view_menu
@@ -233,8 +493,10 @@ impl Editor {
         self.tab.view.zoom_at(self.tab.view.zoom * factor, x, y);
         cx.notify();
     }
+
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ink.live().is_some()
+        if self.ink.is_active()
+            || self.eraser_page.is_some()
             || self.confirming
             || self.state.panel
             || self.state.view_menu
@@ -283,6 +545,7 @@ impl Editor {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let origin = bounds.origin;
+                // 1. Base PDF tiles
                 for (t, image) in images {
                     let factor = zoom * 1024. / t.scale as f32;
                     let pos = point(
@@ -293,17 +556,42 @@ impl Editor {
                         Bounds::new(pos, size(px(t.w as f32 * factor), px(t.h as f32 * factor)));
                     let _ = window.paint_image(bounds, dest, Corners::default(), image, 0, false);
                 }
+
                 let editor = editor.read(cx);
+                let dark_paper = editor.state.tint.is_dark();
+
+                // 2. Search & PDF text-selection highlights
                 editor.highlights(page, origin, zoom, window);
+
+                // 3. Dedicated Highlighter layer (always beneath pen strokes & shapes) (`INK-06`)
                 for edit in &editor.tab.history.edits {
                     if let Edit::Ink(stroke) = edit
                         && stroke.page == page
+                        && stroke.is_highlighter()
                     {
-                        stroke.paint(origin, zoom, window);
+                        stroke.paint(origin, zoom, dark_paper, window);
                     }
                 }
-                if let Some(stroke) = editor.ink.live().filter(|s| s.page == page) {
-                    stroke.paint(origin, zoom, window);
+                if editor.ink.is_live_highlighter_on(page) {
+                    editor
+                        .ink
+                        .paint_live_highlighter(page, origin, zoom, dark_paper, window);
+                }
+
+                // 4. Pen & Snapped Shape layer (`INK-01..INK-05`)
+                for edit in &editor.tab.history.edits {
+                    match edit {
+                        Edit::Ink(stroke) if stroke.page == page && !stroke.is_highlighter() => {
+                            stroke.paint(origin, zoom, dark_paper, window);
+                        }
+                        Edit::Shape(shape) if shape.page == page => {
+                            shape.paint(origin, zoom, window);
+                        }
+                        _ => {}
+                    }
+                }
+                if editor.ink.is_live_pen_on(page) {
+                    editor.ink.paint_live_pen(page, origin, zoom, window);
                 }
             },
         )
@@ -325,8 +613,11 @@ impl Editor {
             .overflow_hidden()
             .bg(rgb(u32::from_be_bytes([0, r, g, b])))
             .child(paper);
+        let text_interactive = self.text_boxes_interactive();
         for edit in &self.tab.history.edits {
-            if let Edit::Text { id, page: p, x, y } = *edit
+            if let Edit::Text {
+                id, page: p, x, y, ..
+            } = *edit
                 && p == page
             {
                 if self.tab.read_only {
@@ -373,7 +664,10 @@ impl Editor {
                             .child(display),
                     );
                 } else if let Some(entity) = self.tab.boxes.get(&id) {
-                    entity.update(cx, |text, cx| text.set_zoom(zoom, cx));
+                    entity.update(cx, |text, cx| {
+                        text.set_zoom(zoom, cx);
+                        text.set_interactive(text_interactive, cx);
+                    });
                     page_el = page_el.child(
                         div()
                             .absolute()
@@ -385,6 +679,54 @@ impl Editor {
             }
         }
         page_el
+    }
+
+    /// Paints a real-size vector cursor indicator over the viewport for Pen,
+    /// Highlighter, and Eraser tools with adaptive dark-tint contrast (`INK-01`, `INK-06`, `INK-07`, `NAV-08`).
+    fn cursor_overlay(&self) -> Option<Canvas<()>> {
+        if self.tab.read_only
+            || self.tab.sizes.is_empty()
+            || self.state.panel
+            || self.state.view_menu
+            || self.state.tab_dropdown
+            || self.state.tab_menu.is_some()
+            || self.password.is_some()
+            || self.confirming
+        {
+            return None;
+        }
+        let pos = self.hover_pos?;
+        let eff_tool = if let Some(latched) = self.stroke_tool {
+            latched
+        } else if self.state.input_settings.stylus_inverted_eraser_enabled && input::is_eraser() {
+            Tool::Eraser
+        } else {
+            self.state.tool
+        };
+        if !eff_tool.is_ink_configurable() {
+            return None;
+        }
+        let zoom = self.tab.view.zoom.max(0.05);
+        let dark_paper = self.state.tint.is_dark();
+        let settings = self.state.ink.clone();
+        let erasing = self.eraser_page.is_some();
+
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    if !bounds.contains(&pos) {
+                        return;
+                    }
+                    paint_tool_cursor_overlay(
+                        eff_tool, pos, zoom, dark_paper, &settings, erasing, window,
+                    );
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
     }
 
     fn thumbnails(&mut self, height: f32) {
@@ -412,6 +754,309 @@ impl Editor {
     }
 }
 
+fn paint_ring(center: Point<Pixels>, radius: f32, dark_paper: bool, window: &mut Window) {
+    const K: f32 = 0.552_284_8;
+    let r = radius.clamp(3.5, 240.0);
+    let cx = f32::from(center.x);
+    let cy = f32::from(center.y);
+
+    let trace = |b: &mut PathBuilder| {
+        b.move_to(point(px(cx), px(cy - r)));
+        b.cubic_bezier_to(
+            point(px(cx + r), px(cy)),
+            point(px(cx + r * K), px(cy - r)),
+            point(px(cx + r), px(cy - r * K)),
+        );
+        b.cubic_bezier_to(
+            point(px(cx), px(cy + r)),
+            point(px(cx + r), px(cy + r * K)),
+            point(px(cx + r * K), px(cy + r)),
+        );
+        b.cubic_bezier_to(
+            point(px(cx - r), px(cy)),
+            point(px(cx - r * K), px(cy + r)),
+            point(px(cx - r), px(cy + r * K)),
+        );
+        b.cubic_bezier_to(
+            point(px(cx), px(cy - r)),
+            point(px(cx - r), px(cy - r * K)),
+            point(px(cx - r * K), px(cy - r)),
+        );
+        b.close();
+    };
+
+    let (halo_color, ring_color) = if dark_paper {
+        (rgba(0x090b10d8), rgba(0xf8fafcf0))
+    } else {
+        (rgba(0xffffffd8), rgba(0x0f172af0))
+    };
+
+    let mut halo = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: 2.8,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }));
+    trace(&mut halo);
+    if let Ok(path) = halo.build() {
+        window.paint_path(path, halo_color);
+    }
+
+    let mut ring = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: 1.25,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }));
+    trace(&mut ring);
+    if let Ok(path) = ring.build() {
+        window.paint_path(path, ring_color);
+    }
+}
+
+fn paint_filled_dot(
+    center: Point<Pixels>,
+    radius: f32,
+    fill: Rgba,
+    dark_paper: bool,
+    window: &mut Window,
+) {
+    const K: f32 = 0.552_284_8;
+    let r = radius.clamp(2.2, 240.0);
+    let cx = f32::from(center.x);
+    let cy = f32::from(center.y);
+    let mut b = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    b.move_to(point(px(cx), px(cy - r)));
+    b.cubic_bezier_to(
+        point(px(cx + r), px(cy)),
+        point(px(cx + r * K), px(cy - r)),
+        point(px(cx + r), px(cy - r * K)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx), px(cy + r)),
+        point(px(cx + r), px(cy + r * K)),
+        point(px(cx + r * K), px(cy + r)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx - r), px(cy)),
+        point(px(cx - r * K), px(cy + r)),
+        point(px(cx - r), px(cy + r * K)),
+    );
+    b.cubic_bezier_to(
+        point(px(cx), px(cy - r)),
+        point(px(cx - r), px(cy - r * K)),
+        point(px(cx - r * K), px(cy - r)),
+    );
+    b.close();
+    if let Ok(path) = b.build() {
+        window.paint_path(path, fill);
+    }
+    paint_ring(center, r, dark_paper, window);
+}
+
+fn paint_tool_cursor_overlay(
+    tool: Tool,
+    center: Point<Pixels>,
+    zoom: f32,
+    dark_paper: bool,
+    settings: &InkSettings,
+    erasing: bool,
+    window: &mut Window,
+) {
+    let cx = f32::from(center.x);
+    let cy = f32::from(center.y);
+    let outline_col = if dark_paper {
+        rgba(0xf8fafce0)
+    } else {
+        rgba(0x0f172ac8)
+    };
+    let halo_col = if dark_paper {
+        rgba(0x090b10c8)
+    } else {
+        rgba(0xffffffcc)
+    };
+
+    match tool {
+        Tool::Pen => match settings.pen_cursor {
+            PenCursor::Crosshair => {
+                // OS crosshair is already visible; add subtle adaptive center dot.
+                paint_filled_dot(center, 2.2, rgb(settings.pen_color), dark_paper, window);
+            }
+            PenCursor::Pen => {
+                // Compact nib cue offset slightly down-right from hotspot.
+                let mut nib = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 1.4,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    miter_limit: 4.0,
+                }));
+                nib.move_to(point(px(cx + 2.0), px(cy - 2.0)));
+                nib.line_to(point(px(cx + 12.0), px(cy - 12.0)));
+                nib.line_to(point(px(cx + 15.0), px(cy - 9.0)));
+                nib.line_to(point(px(cx + 5.0), px(cy + 1.0)));
+                nib.close();
+                if let Ok(path) = nib.build() {
+                    window.paint_path(path, outline_col);
+                }
+                paint_filled_dot(center, 2.2, rgb(settings.pen_color), dark_paper, window);
+            }
+            PenCursor::Circle => {
+                let r = (settings.pen_width * zoom * 0.5).max(3.5);
+                paint_ring(center, r, dark_paper, window);
+            }
+            PenCursor::Dot => {
+                let r = (settings.pen_width * zoom * 0.5).max(2.5);
+                let mut col: Rgba = rgb(settings.pen_color);
+                col.a = settings.pen_opacity.clamp(0.15, 1.0);
+                paint_filled_dot(center, r, col, dark_paper, window);
+            }
+        },
+        Tool::Highlighter => {
+            let h_px = (settings.highlighter_width * zoom).clamp(6.0, 240.0);
+            let mut hl_fill = resolve_gpui_highlighter_rgba(
+                settings.highlighter_color,
+                settings.highlighter_opacity,
+                dark_paper,
+                settings.highlighter_blend_mode,
+            );
+            hl_fill.a = (hl_fill.a * 0.45).clamp(0.08, 0.25);
+
+            match settings.highlighter_cursor {
+                HighlighterCursor::Crosshair => {
+                    paint_filled_dot(center, 2.5, hl_fill, dark_paper, window);
+                }
+                HighlighterCursor::Circle => {
+                    paint_ring(center, h_px * 0.5, dark_paper, window);
+                }
+                HighlighterCursor::Dot => {
+                    paint_filled_dot(center, h_px * 0.5, hl_fill, dark_paper, window);
+                }
+                HighlighterCursor::Rectangle => {
+                    let w_px = (h_px * 0.78).clamp(8.0, 200.0);
+                    let rect = Bounds::new(
+                        point(px(cx - w_px * 0.5), px(cy - h_px * 0.5)),
+                        size(px(w_px), px(h_px)),
+                    );
+                    window.paint_quad(fill(rect, hl_fill));
+                    let mut border =
+                        PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                            line_width: 1.2,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            miter_limit: 4.0,
+                        }));
+                    border.move_to(point(px(cx - w_px * 0.5), px(cy - h_px * 0.5)));
+                    border.line_to(point(px(cx + w_px * 0.5), px(cy - h_px * 0.5)));
+                    border.line_to(point(px(cx + w_px * 0.5), px(cy + h_px * 0.5)));
+                    border.line_to(point(px(cx - w_px * 0.5), px(cy + h_px * 0.5)));
+                    border.close();
+                    if let Ok(path) = border.build() {
+                        window.paint_path(path, outline_col);
+                    }
+                }
+                HighlighterCursor::Chisel => {
+                    let w = (h_px * 0.36).clamp(6.0, 120.0);
+                    let slant = (h_px * 0.22).max(3.0);
+                    let bevel = (w * 0.42).max(2.0);
+                    let hw = w * 0.5;
+                    let hh = h_px * 0.5;
+                    let hs = slant * 0.5;
+                    let pts = [
+                        point(px(cx - hw + hs), px(cy - hh)),
+                        point(px(cx + hw + hs), px(cy - hh + bevel)),
+                        point(px(cx + hw - hs), px(cy + hh)),
+                        point(px(cx - hw - hs), px(cy + hh - bevel)),
+                    ];
+                    let mut poly_fill =
+                        PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                            fill_rule: FillRule::NonZero,
+                        }));
+                    poly_fill.move_to(pts[0]);
+                    for &pt in &pts[1..] {
+                        poly_fill.line_to(pt);
+                    }
+                    poly_fill.close();
+                    if let Ok(path) = poly_fill.build() {
+                        window.paint_path(path, hl_fill);
+                    }
+                    let mut poly_stroke =
+                        PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                            line_width: 1.2,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            miter_limit: 4.0,
+                        }));
+                    poly_stroke.move_to(pts[0]);
+                    for &pt in &pts[1..] {
+                        poly_stroke.line_to(pt);
+                    }
+                    poly_stroke.close();
+                    if let Ok(path) = poly_stroke.build() {
+                        window.paint_path(path, outline_col);
+                    }
+                }
+            }
+        }
+        Tool::Eraser => {
+            let r = (settings.eraser_radius() * zoom).clamp(4.0, 240.0);
+            match settings.eraser_cursor {
+                EraserCursor::Circle => {
+                    let fill_col = if erasing {
+                        rgba(0xef44442c)
+                    } else {
+                        rgba(0xef444412)
+                    };
+                    paint_filled_dot(center, r, fill_col, dark_paper, window);
+                }
+                EraserCursor::Dot => {
+                    let dot_r = (r * 0.45).clamp(4.0, 18.0);
+                    paint_filled_dot(center, dot_r, rgba(0xef4444cc), dark_paper, window);
+                }
+                EraserCursor::Crosshair => {
+                    paint_filled_dot(center, 2.5, rgba(0xef4444e0), dark_paper, window);
+                }
+                EraserCursor::Eraser => {
+                    // Compact eraser diamond outline + red corner dot.
+                    let mut halo =
+                        PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                            line_width: 2.6,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            miter_limit: 4.0,
+                        }));
+                    halo.move_to(point(px(cx + 2.0), px(cy - 1.0)));
+                    halo.line_to(point(px(cx + 11.0), px(cy - 10.0)));
+                    halo.line_to(point(px(cx + 16.0), px(cy - 5.0)));
+                    halo.line_to(point(px(cx + 7.0), px(cy + 4.0)));
+                    halo.close();
+                    if let Ok(path) = halo.build() {
+                        window.paint_path(path, halo_col);
+                    }
+                    let mut edge =
+                        PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                            line_width: 1.4,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            miter_limit: 4.0,
+                        }));
+                    edge.move_to(point(px(cx + 2.0), px(cy - 1.0)));
+                    edge.line_to(point(px(cx + 11.0), px(cy - 10.0)));
+                    edge.line_to(point(px(cx + 16.0), px(cy - 5.0)));
+                    edge.line_to(point(px(cx + 7.0), px(cy + 4.0)));
+                    edge.close();
+                    if let Ok(path) = edge.build() {
+                        window.paint_path(path, rgba(0xef4444f0));
+                    }
+                    paint_filled_dot(center, 2.2, rgba(0xef4444f0), dark_paper, window);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.state.dark;
@@ -435,7 +1080,7 @@ impl Render for Editor {
         if self.tab.read_only {
             self.state.panel = false;
         }
-        self.state.can_undo = !self.tab.read_only && !self.tab.history.edits.is_empty();
+        self.state.can_undo = !self.tab.read_only && self.tab.history.can_undo();
         self.state.dirty = self.tab.dirty();
         self.state.can_redo = !self.tab.read_only && self.tab.history.can_redo();
         // Leave room for the border tiles and thumbnails on very large displays.
@@ -450,7 +1095,7 @@ impl Render for Editor {
             Tool::Hand if self.pan.is_some() => CursorStyle::ClosedHand,
             Tool::Hand => CursorStyle::OpenHand,
             Tool::Text | Tool::Select => CursorStyle::IBeam,
-            Tool::Pen => CursorStyle::Crosshair,
+            Tool::Pen | Tool::Highlighter | Tool::Eraser => CursorStyle::Crosshair,
         };
         let mut viewport = div()
             .absolute()
@@ -472,6 +1117,9 @@ impl Render for Editor {
             }));
         for page in self.tab.view.visible() {
             viewport = viewport.child(self.page(page, cx));
+        }
+        if let Some(overlay) = self.cursor_overlay() {
+            viewport = viewport.child(overlay);
         }
         // The viewer emits visible tiles before its overscan. Give on-screen
         // thumbnails priority over off-screen work, even in a long document.
@@ -535,6 +1183,7 @@ impl Render for Editor {
             .bg(rgb(if dark { 0x1f4562 } else { 0x4c7896 }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(Self::key_up))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 this.state.tab_dropdown = false;
                 this.state.tab_menu = None;
@@ -575,16 +1224,13 @@ mod tests {
         let up = wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 3.0))).unwrap();
         let down = wheel_zoom_factor(ScrollDelta::Lines(point(0.0, -3.0))).unwrap();
 
-        // Standard Windows/X11 3-line notch should be ~1.15x, well below the old ~1.66x jump.
         assert!((up - 1.15).abs() < 1e-4, "expected ~1.15x, got {up}");
         assert!((up * down - 1.0).abs() < 1e-5, "up*down={}", up * down);
 
-        // Smaller fractional/1-line deltas remain smooth and strictly monotonic.
         let half = wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 0.5))).unwrap();
         let one = wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 1.0))).unwrap();
         assert!(1.0 < half && half < one && one < up);
 
-        // Large Windows multi-line scroll settings are clamped per event.
         let huge = wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 12.0))).unwrap();
         let clamped = wheel_zoom_factor(ScrollDelta::Lines(point(0.0, 6.0))).unwrap();
         assert!((huge - clamped).abs() < 1e-6);
@@ -613,6 +1259,67 @@ mod tests {
         );
         assert_eq!(
             wheel_zoom_factor(ScrollDelta::Lines(point(0.0, f32::INFINITY))),
+            None
+        );
+    }
+
+    #[test]
+    fn eraser_breaks_interpolation_on_page_exit_and_never_slashes_across_reentry() {
+        use super::step_eraser_points;
+        use crate::ink::Vec2;
+
+        let mut last = Some(Vec2::new(8.0, 300.0));
+        // Dragging inside the page interpolates from previous point to next point.
+        let inside = step_eraser_points(&mut last, Some((4.0, 300.0))).unwrap();
+        assert_eq!(inside, vec![Vec2::new(8.0, 300.0), Vec2::new(4.0, 300.0)]);
+        assert_eq!(last, Some(Vec2::new(4.0, 300.0)));
+
+        // Leaving the page resets `last` without ending the gesture.
+        assert_eq!(step_eraser_points(&mut last, None), None);
+        assert_eq!(last, None);
+
+        // Re-entering on the opposite side emits ONLY the re-entry point (no chord across middle!).
+        let reentry = step_eraser_points(&mut last, Some((605.0, 300.0))).unwrap();
+        assert_eq!(reentry, vec![Vec2::new(605.0, 300.0)]);
+        assert_eq!(last, Some(Vec2::new(605.0, 300.0)));
+
+        // Continuing inside the page after re-entry resumes normal sweep interpolation.
+        let cont = step_eraser_points(&mut last, Some((598.0, 300.0))).unwrap();
+        assert_eq!(cont, vec![Vec2::new(605.0, 300.0), Vec2::new(598.0, 300.0)]);
+    }
+
+    #[test]
+    fn ink_clamps_to_original_page_bounds_when_pointer_leaves_margin() {
+        use super::clamp_to_page_coords;
+
+        let rect = (100.0, 80.0, 612.0, 792.0);
+        let size = (612.0, 792.0);
+        let zoom = 1.0;
+
+        // Inside page maps identically.
+        assert_eq!(
+            clamp_to_page_coords(250.0, 200.0, rect, size, zoom),
+            Some((150.0, 120.0))
+        );
+        // 1px outside left margin clamps to x=0 on original page instead of returning None.
+        assert_eq!(
+            clamp_to_page_coords(99.0, 200.0, rect, size, zoom),
+            Some((0.0, 120.0))
+        );
+        // Far outside right/bottom (e.g., over next page or right backdrop) clamps cleanly.
+        assert_eq!(
+            clamp_to_page_coords(900.0, 1200.0, rect, size, zoom),
+            Some((612.0, 792.0))
+        );
+        // Zoomed coordinates scale and clamp accurately.
+        let zoomed_rect = (50.0, 40.0, 1224.0, 1584.0);
+        assert_eq!(
+            clamp_to_page_coords(48.0, 240.0, zoomed_rect, size, 2.0),
+            Some((0.0, 100.0))
+        );
+        // Hidden single-page rect `(0,0,0,0)` returns None.
+        assert_eq!(
+            clamp_to_page_coords(100.0, 100.0, (0.0, 0.0, 0.0, 0.0), size, zoom),
             None
         );
     }

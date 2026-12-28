@@ -15,6 +15,14 @@ pub enum Tint {
 }
 
 impl Tint {
+    /// Returns `true` for inverted dark reading tints (`SoftDark` and `OledDark`),
+    /// which switch highlighters to screen-calibrated OKLCH colors and adapt
+    /// drawing cursor ring contrast.
+    #[inline]
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::SoftDark | Self::OledDark)
+    }
+
     /// Apply this reading tint in-place to an opaque BGRA8 pixel buffer.
     ///
     /// Complete 4-byte `[B, G, R, A]` pixels are transformed and kept opaque (`A = 255`).

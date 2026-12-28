@@ -336,15 +336,12 @@ impl Editor {
             let (l, t, w, h) = link.rect;
             x >= l && x <= l + w && y >= t && y <= t + h
         })?;
-        let covered = self.tab.history.edits.iter().any(|edit| match edit {
-            Edit::Ink(s) => s.page == page && s.contains(x, y),
-            Edit::Text {
-                page: p,
-                x: l,
-                y: t,
-                ..
-            } => *p == page && x >= *l && x <= l + 320. && y >= *t && y <= t + 38.,
-        });
+        let covered = self
+            .tab
+            .history
+            .edits
+            .iter()
+            .any(|edit| edit.contains(page, x, y));
         (!covered).then(|| link.target.clone())
     }
 

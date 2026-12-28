@@ -193,6 +193,7 @@ pub struct TextBox {
     style: TextBoxStyle,
     placeholder: &'static str,
     masked: bool,
+    interactive: bool,
     zoom: f32,
     scroll_x: f32,
     is_selecting: bool,
@@ -219,6 +220,7 @@ impl TextBox {
             style,
             placeholder,
             masked,
+            interactive: true,
             zoom: 1.0,
             scroll_x: 0.0,
             is_selecting: false,
@@ -245,6 +247,26 @@ impl TextBox {
             self.masked = masked;
             self.last_layout = None;
             self.scroll_x = 0.0;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// Toggles pointer/focus/IME interactivity for PDF annotation text boxes.
+    /// UI form fields (`TextBoxStyle::Field`) always stay interactive.
+    pub fn set_interactive(&mut self, interactive: bool, cx: &mut Context<Self>) {
+        if self.style == TextBoxStyle::Field {
+            return;
+        }
+        if self.interactive != interactive {
+            self.interactive = interactive;
+            if !interactive {
+                self.is_selecting = false;
+            }
             cx.notify();
         }
     }
@@ -732,7 +754,8 @@ impl Focusable for TextBox {
 
 impl Render for TextBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus_handle.is_focused(window);
+        let interactive = self.interactive;
+        let focused = interactive && self.focus_handle.is_focused(window);
         let m = self.metrics();
 
         let (bg, border_color) = match self.style {
@@ -772,37 +795,41 @@ impl Render for TextBox {
             .overflow_hidden()
             .bg(bg)
             .border(px(m.border_w))
-            .border_color(border_color)
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
-            .block_mouse_except_scroll()
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word_backward))
-            .on_action(cx.listener(Self::delete_word_forward))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::word_left))
-            .on_action(cx.listener(Self::word_right))
-            .on_action(cx.listener(Self::select_word_left))
-            .on_action(cx.listener(Self::select_word_right))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(Self::select_home))
-            .on_action(cx.listener(Self::select_end))
-            .on_action(cx.listener(Self::show_character_palette))
-            .on_action(cx.listener(Self::paste_action))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::copy))
-            .on_any_mouse_down(cx.listener(Self::on_any_mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_pressure(cx.listener(Self::on_mouse_pressure));
+            .border_color(border_color);
+
+        if interactive {
+            container = container
+                .key_context(KEY_CONTEXT)
+                .track_focus(&self.focus_handle)
+                .cursor(CursorStyle::IBeam)
+                .block_mouse_except_scroll()
+                .on_action(cx.listener(Self::backspace))
+                .on_action(cx.listener(Self::delete))
+                .on_action(cx.listener(Self::delete_word_backward))
+                .on_action(cx.listener(Self::delete_word_forward))
+                .on_action(cx.listener(Self::left))
+                .on_action(cx.listener(Self::right))
+                .on_action(cx.listener(Self::select_left))
+                .on_action(cx.listener(Self::select_right))
+                .on_action(cx.listener(Self::word_left))
+                .on_action(cx.listener(Self::word_right))
+                .on_action(cx.listener(Self::select_word_left))
+                .on_action(cx.listener(Self::select_word_right))
+                .on_action(cx.listener(Self::select_all))
+                .on_action(cx.listener(Self::home))
+                .on_action(cx.listener(Self::end))
+                .on_action(cx.listener(Self::select_home))
+                .on_action(cx.listener(Self::select_end))
+                .on_action(cx.listener(Self::show_character_palette))
+                .on_action(cx.listener(Self::paste_action))
+                .on_action(cx.listener(Self::cut))
+                .on_action(cx.listener(Self::copy))
+                .on_any_mouse_down(cx.listener(Self::on_any_mouse_down))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .on_mouse_pressure(cx.listener(Self::on_mouse_pressure));
+        }
 
         if self.style == TextBoxStyle::Field {
             container = container
@@ -1065,29 +1092,36 @@ impl Element for TextCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(
-            &focus_handle,
-            ElementInputHandler::new(bounds, self.input.clone()),
-            cx,
-        );
+        let (focus_handle, interactive) = {
+            let input = self.input.read(cx);
+            (input.focus_handle.clone(), input.interactive)
+        };
+        if interactive {
+            window.handle_input(
+                &focus_handle,
+                ElementInputHandler::new(bounds, self.input.clone()),
+                cx,
+            );
 
-        for quad in prepaint.selection_quads.drain(..) {
-            window.paint_quad(quad);
+            for quad in prepaint.selection_quads.drain(..) {
+                window.paint_quad(quad);
+            }
         }
 
         if let Some(image) = prepaint.image.take() {
             let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
         }
 
-        for quad in prepaint.marked_underlines.drain(..) {
-            window.paint_quad(quad);
-        }
+        if interactive {
+            for quad in prepaint.marked_underlines.drain(..) {
+                window.paint_quad(quad);
+            }
 
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor_quad.take()
-        {
-            window.paint_quad(cursor);
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor_quad.take()
+            {
+                window.paint_quad(cursor);
+            }
         }
 
         let mut old_image: Option<Arc<RenderImage>> = None;
@@ -1126,6 +1160,9 @@ mod tests {
         let _field_fn: fn(&'static str, bool, &mut Context<TextBox>) -> TextBox = TextBox::field;
         let _value_fn: fn(&TextBox) -> &str = TextBox::value;
         let _set_masked_fn: fn(&mut TextBox, bool, &mut Context<TextBox>) = TextBox::set_masked;
+        let _set_interactive_fn: fn(&mut TextBox, bool, &mut Context<TextBox>) =
+            TextBox::set_interactive;
+        let _is_interactive_fn: fn(&TextBox) -> bool = TextBox::is_interactive;
 
         let field_metrics = BoxMetrics::for_style(TextBoxStyle::Field, 2.0);
         assert!(field_metrics.width <= 260.0);

@@ -33,7 +33,7 @@ pub fn chrome(state: State, cx: &mut Context<Editor>) -> Div {
         })
         .child(toolbar::render_toolbar(&state, palette, cx))
         .when(state.panel, |el| {
-            el.child(toolbar::render_pen_popover(&state, palette, cx))
+            el.child(toolbar::render_tool_popover(&state, palette, cx))
         })
         .child(capsules::render_history(&state, palette, cx))
         .child(capsules::render_zoom(&state, palette, cx))
