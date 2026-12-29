@@ -12,6 +12,7 @@
  * encryption, flatten, form-fill, LaTeX, or subset-page rewrites are required.
  */
 
+import { decodePdfText } from '../core/pdf-hex';
 import {
   CharCodes,
   PDFArray,
@@ -915,7 +916,7 @@ function parseVEditorCatalogString(reader: PdfByteObjectReader, catalogDict: PDF
     return { compositeAnnotations: [] };
   }
   try {
-    const parsed = JSON.parse(resolved.decodeText());
+    const parsed = JSON.parse(decodePdfText(resolved));
     const compositeAnnotations: Array<{ pageIndex: number; annotation: Annotation }> = [];
     if (parsed && parsed.compositeAnnotations && typeof parsed.compositeAnnotations === 'object') {
       for (const [pageKey, list] of Object.entries(parsed.compositeAnnotations)) {

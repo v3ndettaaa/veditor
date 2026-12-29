@@ -3,11 +3,12 @@
  * High-performance, offline-first PDF rendering and parsing.
  */
 
+import { decodePdfText } from './pdf-hex';
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { indexPdfForDisplay } from '../io/pdf-incremental';
 import { removeFormulaStreams } from './pdf-formula';
-import { importNativeAnnotations, stripImportedNativeAnnotations } from './native-annotations';
+import { importNativeAnnotations, importAndStripNativeAnnotations } from './native-annotations';
 import { Annotation, PageInfo, PDFBookmarkItem, PDFLinkItem, PenAnnotation, HighlighterAnnotation, StrokePoint, UserBookmarkItem } from './types';
 import { pdfResourceOptions, resolveAssetUrl } from './pdf-assets';
 import { isElectron } from './platform';
@@ -566,6 +567,7 @@ export class PDFEngine {
     metaMap?: ReturnType<typeof extractNativeInkMetaMap>;
     inkNames: ReadonlyMap<string, string>;
     inkPages: number[];
+    inkDelta?: Uint8Array;
   }>();
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
@@ -780,7 +782,6 @@ export class PDFEngine {
         // Formula visuals also require rewriting page content streams.
         return prepare(null);
       }
-      const importedNative = importNativeAnnotations(doc);
       const inkPages: number[] = [];
       let toolMap, metaMap;
       let inkNames = new Map<string, string>();
@@ -789,8 +790,11 @@ export class PDFEngine {
         metaMap = extractNativeInkMetaMap(doc);
         inkNames = inkNamesByReference(doc);
       } catch { /* Malformed tool hints should not block ink import. */ }
+      const { importedNative, nativeStripped } = importAndStripNativeAnnotations(doc);
+      // PDF.js reads every annotation on an ink page. Keep the ink but hide
+      // the already imported note payloads before the second worker opens it.
+      const inkDelta = indexed && nativeStripped && inkNames.size ? indexed.renderDelta() : undefined;
       const inkStripped = stripNativeInkAnnotations(doc, undefined, inkPages);
-      const nativeStripped = stripImportedNativeAnnotations(doc);
       if (indexed) {
         if (inkStripped || nativeStripped) renderDelta = indexed.renderDelta();
       } else {
@@ -803,7 +807,7 @@ export class PDFEngine {
         }
       }
       this.prefetched.set(data, {
-        ...state, importedNative, toolMap, metaMap, inkNames, inkPages
+        ...state, importedNative, toolMap, metaMap, inkNames, inkPages, inkDelta
       });
     };
 
@@ -1221,7 +1225,7 @@ export class PDFEngine {
       const rawObj = pdfDoc.context.lookup(pdfDoc.catalog.get(PDFName.of('VEditorState')));
       const jsonStr =
         rawObj instanceof PDFHexString || rawObj instanceof PDFString
-          ? rawObj.decodeText()
+          ? decodePdfText(rawObj)
           : undefined;
       if (!jsonStr) return { userBookmarks, compositeAnnotations, formValues };
       const parsed = JSON.parse(jsonStr);
@@ -1280,7 +1284,8 @@ export class PDFEngine {
         password,
         reuseLoadedDoc,
         prefetched.inkNames,
-        prefetched.inkPages
+        prefetched.inkPages,
+        prefetched.inkDelta
       );
       return [...inkStrokes, ...prefetched.importedNative, ...prefetched.compositeAnnotations];
     }
@@ -1319,7 +1324,8 @@ export class PDFEngine {
     password?: string,
     reuseLoadedDoc: boolean = false,
     inkNames?: ReadonlyMap<string, string>,
-    inkPages?: readonly number[]
+    inkPages?: readonly number[],
+    inkDelta?: Uint8Array
   ): Promise<Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }>> {
     if (inkPages ? !inkPages.length : !bytesMayContainInkAnnotations(bytes)) return [];
     const results: Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }> = [];
@@ -1335,7 +1341,7 @@ export class PDFEngine {
           ...(password ? { password } : {}),
           ...pdfResourceOptions(),
           verbosity: 0
-        });
+        }, inkDelta);
         loadingTask = source.task;
         doc = source.doc;
       }

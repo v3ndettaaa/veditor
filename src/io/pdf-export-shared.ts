@@ -4,6 +4,7 @@
  * updates (`pdf-incremental.ts`).
  */
 
+import { decodePdfText, encodePdfText } from '../core/pdf-hex';
 import {
   PDFArray,
   PDFDict,
@@ -496,7 +497,7 @@ export function applyVEditorCatalogState(
     compositeAnnotations: mappedComposite,
     ...(formValues ? { formValues } : {})
   });
-  catalog.set(PDFName.of('VEditorState'), PDFHexString.fromText(statePayload));
+  catalog.set(PDFName.of('VEditorState'), encodePdfText(statePayload));
 }
 
 export function parseVEditorStateFromCatalog(
@@ -514,7 +515,7 @@ export function parseVEditorStateFromCatalog(
     const rawObj = context.lookup(catalog.get(PDFName.of('VEditorState')));
     const jsonStr =
       rawObj instanceof PDFHexString || rawObj instanceof PDFString
-        ? rawObj.decodeText()
+        ? decodePdfText(rawObj)
         : undefined;
     if (!jsonStr) return { userBookmarks, compositeAnnotations, formValues };
     const parsed = JSON.parse(jsonStr);

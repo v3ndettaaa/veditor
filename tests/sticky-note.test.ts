@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFHexString, PDFName } from 'pdf-lib';
+import { indexPdfForDisplay } from '../src/io/pdf-incremental';
 import {
   stickyNoteTool,
   DEFAULT_STICKY_COLORS,
@@ -16,7 +17,7 @@ import {
   wrapPlainTextForTextBox,
   selectionManager
 } from '../src/annotations/selection';
-import { syncNativeAnnotations, importNativeAnnotations } from '../src/core/native-annotations';
+import { syncNativeAnnotations, importNativeAnnotations, importAndStripNativeAnnotations } from '../src/core/native-annotations';
 import {
   DEFAULT_TOOLBAR_ORDER,
   HighlighterAnnotation,
@@ -57,6 +58,51 @@ describe('StickyNoteTool & StickyNoteAnnotation', () => {
       ]
     }
   );
+
+  it.each([true, false])('reopens large handwritten notes and prunes identical legacy copies (object streams %s)', async useObjectStreams => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([600, 800]);
+    // The model exceeds JS function argument limits and several 32 KiB
+    // incremental reader windows even though the appearance is a small icon.
+    const note = {
+      ...sampleNote, collapsed: true,
+      strokes: [{ ...sampleNote.strokes[0], points: Array.from({ length: 6000 }, (_, i) =>
+        ({ x: 120 + i % 100, y: 180 + i % 30, pressure: 0.5 })) }]
+    };
+    await syncNativeAnnotations(pdf, { 0: [note] });
+    const list = page.node.Annots()!;
+    const original = list.lookup(0, PDFDict);
+    const model = original.lookup(PDFName.of('VEditorData'), PDFHexString);
+    expect(model.asString().length).toBeGreaterThan(600_000);
+    list.push(pdf.context.register(original.clone()));
+    const bytes = await pdf.save({ useObjectStreams });
+    const indexed = await indexPdfForDisplay(bytes);
+    expect(indexed).not.toBeNull();
+    const { importedNative, nativeStripped } = importAndStripNativeAnnotations(indexed!.doc);
+    expect(nativeStripped).toBe(true);
+    expect(importedNative).toEqual([{ pageIndex: 0, annotation: note }]);
+    expect(indexed!.doc.getPage(0).node.Annots()!.size()).toBe(0);
+
+    const full = await PDFDocument.load(bytes);
+    expect(importNativeAnnotations(full)).toEqual(importedNative);
+    await syncNativeAnnotations(full, { 0: [note] });
+    expect(full.getPage(0).node.Annots()!.size()).toBe(1);
+    await syncNativeAnnotations(full, { 0: [] });
+    expect(full.getPage(0).node.Annots()!.size()).toBe(0);
+  });
+
+  it('leaves a conflicting same-ID payload in the PDF', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([600, 800]);
+    await syncNativeAnnotations(pdf, { 0: [sampleNote] });
+    const list = page.node.Annots()!;
+    const other = list.lookup(0, PDFDict).clone();
+    other.set(PDFName.of('VEditorData'), PDFHexString.fromText(JSON.stringify({ ...sampleNote, strokes: [] })));
+    const ref = pdf.context.register(other);
+    list.push(ref);
+    importAndStripNativeAnnotations(pdf);
+    expect(page.node.Annots()!.asArray()).toEqual([ref]);
+  });
 
   it('includes sticky-note in toolbar defaults and palette', () => {
     expect(DEFAULT_TOOLBAR_ORDER).toContain('sticky-note');

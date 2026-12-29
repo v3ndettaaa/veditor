@@ -1,3 +1,4 @@
+import { decodePdfText, encodePdfText } from './pdf-hex';
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber,
   PDFObject, PDFPage, PDFRef, PDFStream, PDFString, StandardFonts,
@@ -10,7 +11,7 @@ import { computeArrowHeadGeometry } from '../utils/geometry';
 
 type QuadHighlight = HighlighterAnnotation & { quadPoints: Point[][] };
 type NativeAnnotation = TextAnnotation | ShapeAnnotation | QuadHighlight | StampAnnotation | StickyNoteAnnotation;
-type Entry = { pageIndex: number; index: number; raw: PDFObject; dict: PDFDict; annotation: NativeAnnotation };
+type Entry = { pageIndex: number; indices: number[]; raw: PDFObject; dict: PDFDict; annotation: NativeAnnotation };
 type Color = { rgb: number[]; alpha: number };
 const name = PDFName.of;
 const subtypes = new Set(['FreeText', 'Square', 'Circle', 'Line', 'Highlight', 'Polygon', 'PolyLine', 'Stamp']);
@@ -34,7 +35,7 @@ function number(dict: PDFDict, key: string, fallback: number): number {
 function text(value: PDFObject | undefined): string | undefined {
   if (value === undefined) return undefined;
   if (!(value instanceof PDFString || value instanceof PDFHexString)) throw new Error('Invalid PDF string');
-  return value.decodeText();
+  return decodePdfText(value);
 }
 
 function pdfName(value: PDFObject | undefined): string | undefined {
@@ -426,7 +427,7 @@ function directId(dict: PDFDict): string {
 
 function entries(pdfDoc: PDFDocument): Entry[] {
   const result: Entry[] = [];
-  const ids = new Set<string>();
+  const ids = new Map<string, Entry>();
   pdfDoc.getPages().forEach((page, pageIndex) => {
     let annots: PDFObject | undefined;
     try { annots = get(page.node, 'Annots'); } catch { return; }
@@ -441,11 +442,27 @@ function entries(pdfDoc: PDFDocument): Entry[] {
         const fallback = `native-${pageIndex}-${raw instanceof PDFRef ? `${raw.objectNumber}-${raw.generationNumber}` : directId(dict)}`;
         const nm = text(get(dict, 'NM'));
         let id = nm || fallback;
-        if (ids.has(id)) id = `${id}:${fallback}:${index}`;
+        const existing = ids.get(id);
+        if (existing) {
+          // Older saves appended another copy when a large note failed to
+          // decode. Only coalesce identical, editor-owned models on this page.
+          const data = get(dict, 'VEditorData');
+          const prior = get(existing.dict, 'VEditorData');
+          if (existing.pageIndex === pageIndex && number(dict, 'VEditorNative', 0) === 1 &&
+              data instanceof PDFHexString && prior instanceof PDFHexString &&
+              data.asString() === prior.asString() &&
+              ['Subtype', 'Rect', 'F', 'Contents'].every(key =>
+                get(dict, key)?.toString() === get(existing.dict, key)?.toString())) {
+            existing.indices.push(index);
+            continue;
+          }
+          id = `${id}:${fallback}:${index}`;
+        }
         const annotation = parse(dict, page, pageIndex, id);
         if (!validModel(annotation)) continue;
-        ids.add(id);
-        result.push({ pageIndex, index, raw, dict, annotation });
+        const entry = { pageIndex, indices: [index], raw, dict, annotation };
+        ids.set(id, entry);
+        result.push(entry);
       } catch { continue; }
     }
   });
@@ -458,11 +475,23 @@ export function importNativeAnnotations(pdfDoc: PDFDocument): Array<{ pageIndex:
 
 export function stripImportedNativeAnnotations(pdfDoc: PDFDocument, knownIds?: ReadonlySet<string>): boolean {
   const imported = entries(pdfDoc).filter(e => !knownIds || knownIds.has(e.annotation.id));
+  return stripEntries(pdfDoc, imported);
+}
+
+export function importAndStripNativeAnnotations(pdfDoc: PDFDocument) {
+  const imported = entries(pdfDoc);
+  return {
+    importedNative: imported.map(({ pageIndex, annotation }) => ({ pageIndex, annotation })),
+    nativeStripped: stripEntries(pdfDoc, imported)
+  };
+}
+
+function stripEntries(pdfDoc: PDFDocument, imported: Entry[]): boolean {
   let anyChanged = imported.length > 0;
   const byPage = new Map<number, Set<number>>();
   for (const entry of imported) {
     const indices = byPage.get(entry.pageIndex) ?? new Set<number>();
-    indices.add(entry.index);
+    for (const index of entry.indices) indices.add(index);
     byPage.set(entry.pageIndex, indices);
   }
   pdfDoc.getPages().forEach((page, pageIndex) => {
@@ -681,7 +710,7 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
   set('Subtype', name(subtypeFor(ann)));
   set('NM', PDFHexString.fromText(ann.id));
   set('VEditorNative', PDFNumber.of(1));
-  set('VEditorData', PDFHexString.fromText(JSON.stringify(ann)));
+  set('VEditorData', encodePdfText(JSON.stringify(ann)));
   set('CA', PDFNumber.of(ann.opacity));
   set('P', page.ref);
   set('F', PDFNumber.of(4 | (ann.locked ? 128 : 0)));
@@ -714,7 +743,7 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
       geometry.push({ x, y: top }, { x: x + lineW, y: top + ascent + descent });
     });
     ops.push('ET');
-    set('Contents', PDFHexString.fromText(ann.text));
+    set('Contents', encodePdfText(ann.text));
     set('DA', PDFString.of(`/F0 ${n(ann.fontSize)} Tf ${list(fg.rgb)} rg`));
     set('DR', ctx.obj({ Font: { F0: font.ref, ...(usedFallbackFont && fallbackFont ? { F1: fallbackFont.ref } : {}) } }));
     set('Q', PDFNumber.of(['left', 'center', 'right'].indexOf(ann.textAlign)));
@@ -840,7 +869,7 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
         }
       }
     }
-    set('Contents', PDFHexString.fromText(ann.text || ''));
+    set('Contents', encodePdfText(ann.text || ''));
     if (ann.author) set('T', PDFHexString.fromText(ann.author));
     set('DA', PDFString.of(`/F0 ${n(ann.fontSize)} Tf ${list(fg.rgb)} rg`));
     if (font) set('DR', ctx.obj({ Font: { F0: font.ref, ...(usedFallbackFont && fallbackFont ? { F1: fallbackFont.ref } : {}) } }));
@@ -993,7 +1022,7 @@ export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPa
     const originals = imported.filter(e => e.pageIndex === pageIndex &&
       (!knownIds || knownIds.has(e.annotation.id)));
     const byId = new Map(originals.map(e => [e.annotation.id, e]));
-    const originalIndices = new Set(originals.map(e => e.index));
+    const originalIndices = new Set(originals.flatMap(e => e.indices));
     const annots = get(page.node, 'Annots');
     const candidates = (annotationsByPage[pageIndex] ?? []).filter(a => ['text', 'sticky-note', 'rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'freeform-shape', 'stamp'].includes(a.type) || (a.type === 'highlighter' && 'quadPoints' in a));
     if (!originals.length && !candidates.length) continue;

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [11.4.0]
+
+### English
+
+- Fixed a memory spike that could freeze the computer at 28% when opening PDFs with large handwritten sticky notes from the library or file manager.
+- Large handwritten notes reopen as editable notes. Saving a page reuses unchanged notes and removes identical copies left on that page by earlier saves.
+
+### فارسی
+
+- مشکل افزایش شدید مصرف حافظه و هنگ کردن سیستم در ۲۸٪ هنگام باز کردن PDFهای دارای یادداشت‌های دست‌نویس حجیم از کتابخانه یا فایل‌منیجر برطرف شد.
+- یادداشت‌های دست‌نویس حجیم پس از باز کردن فایل قابل ویرایش می‌مانند. هنگام ذخیرهٔ تغییرات صفحه، برنامه یادداشت‌های بدون تغییر را دوباره نمی‌نویسد و نسخه‌های تکراری یکسانِ ذخیره‌های قبلی را از همان صفحه حذف می‌کند.
+
 ## [11.3.0]
 
 ### English

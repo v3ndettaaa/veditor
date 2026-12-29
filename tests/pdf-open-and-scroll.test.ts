@@ -325,7 +325,10 @@ it.each([true, false])('uses an in-memory display delta without rewriting a larg
     Type: 'Annot', Subtype: 'Link', Rect: [12, 15, 20, 25],
     A: { S: 'URI', URI: PDFString.of('https://example.org') }
   }));
-  page.node.set(PDFName.of('Annots'), pdf.context.register(pdf.context.obj([ink, link])));
+  const square = pdf.context.register(pdf.context.obj({
+    Type: 'Annot', Subtype: 'Square', NM: PDFString.of('square-1'), Rect: [30, 40, 90, 60]
+  }));
+  page.node.set(PDFName.of('Annots'), pdf.context.register(pdf.context.obj([ink, link, square])));
   pdf.catalog.set(PDFName.of('VEditorState'), PDFString.of(JSON.stringify({
     userBookmarks: [{ id: 'mark', title: 'First', pageIndex: 0 }]
   })));
@@ -340,7 +343,10 @@ it.each([true, false])('uses an in-memory display delta without rewriting a larg
     const annotations = await engine.extractNativeAnnotations(data, undefined, true);
     expect(load).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
-    expect(annotations).toMatchObject([{ pageIndex: 0, annotation: { id: 'ink-1' } }]);
+    expect(annotations).toMatchObject([
+      { pageIndex: 0, annotation: { id: 'ink-1' } },
+      { pageIndex: 0, annotation: { id: 'square-1' } }
+    ]);
     expect(engine.getLastExtractedUserBookmarks()[0].id).toBe('mark');
     const displayed = await engine['_pdfDoc']!.getPage(1);
     expect((await displayed.getAnnotations()).map(a => a.subtype)).toEqual(['Link']);
