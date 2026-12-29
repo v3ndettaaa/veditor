@@ -7,6 +7,7 @@ mod header;
 mod icons;
 mod modals;
 mod properties;
+mod ruler;
 mod shelf;
 mod sidebar;
 mod theme;
@@ -24,9 +25,10 @@ pub use color_picker::{
 };
 pub use floating::{compute_floating_selection_bar, render_locked_canvas_badge};
 pub use properties::{
-    PROPERTIES_WIDTH_SLIDER_MAX, format_width_number, opacity_to_pct, parse_opacity_pct_input,
-    parse_width_input,
+    PROPERTIES_WIDTH_SLIDER_MAX, compute_properties_inspector_rect, format_width_number,
+    opacity_to_pct, parse_opacity_pct_input, parse_width_input,
 };
+pub use ruler::render_virtual_ruler;
 pub use sidebar::thumbnail_pages;
 #[allow(unused_imports)]
 pub use theme::{
@@ -42,6 +44,8 @@ pub use theme::{
 /// individual chrome panels and modal backdrops occlude input.
 pub fn chrome(
     state: State,
+    guides: crate::app::GuidesSettings,
+    shape_geometry: crate::app::ShapeGeometryPrefs,
     color_picker_surface: SharedColorPickerSurface,
     cx: &mut Context<Editor>,
 ) -> Div {
@@ -81,7 +85,13 @@ pub fn chrome(
                         |el, pop| el.child(pop),
                     )
                     .when(state.panel && !state.read_only, |el| {
-                        el.child(toolbar::render_tool_popover(&state, palette, cx))
+                        el.child(toolbar::render_tool_popover(
+                            &state,
+                            guides,
+                            shape_geometry,
+                            palette,
+                            cx,
+                        ))
                     })
                     .when_some(
                         state.floating_selection.filter(|_| !state.read_only),
@@ -154,7 +164,7 @@ pub fn chrome(
         el.child(modals::render_shortcuts_modal(&state, palette, cx))
     })
     .when(state.settings_open, |el| {
-        el.child(modals::render_settings_modal(&state, palette, cx))
+        el.child(modals::render_settings_modal(&state, guides, palette, cx))
     })
     .when(state.tool_library_open, |el| {
         el.child(modals::render_tool_library_modal(&state, palette, cx))

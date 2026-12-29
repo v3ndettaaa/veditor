@@ -208,6 +208,7 @@ impl Editor {
                 || self.has_active_select_gesture()
                 || self.ink.is_active()
                 || self.shape_drag.is_some()
+                || self.freeform_draw.is_some()
                 || self.selection.as_ref().is_some_and(|s| s.dragging),
         };
         if !can_select_all_via_shortcut(ctx) {
@@ -288,6 +289,7 @@ impl Editor {
             || self.tab.history.is_erasing()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -382,6 +384,7 @@ mod tests {
             color: 0xef4444,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked,
             rotation: 0.0,
         })
@@ -389,6 +392,7 @@ mod tests {
 
     fn make_text(id: u64, page: usize, x: f32, y: f32, locked: bool) -> Edit {
         Edit::Text {
+            card: None,
             id,
             page,
             x,
@@ -441,6 +445,7 @@ mod tests {
             Tool::Line,
             Tool::Arrow,
             Tool::Polygon,
+            Tool::FreeformShape,
         ] {
             ctx.tool = tool;
             assert!(

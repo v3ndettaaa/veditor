@@ -33,6 +33,10 @@ fn shared_fonts() -> &'static Mutex<SharedFonts> {
             .into_iter()
             .collect();
         db.load_font_data(include_bytes!("../../assets/Jakarta.ttf").to_vec());
+        db.load_font_data(include_bytes!("../../assets/Jakarta-700.ttf").to_vec());
+        db.load_font_data(include_bytes!("../../assets/Mono-400.ttf").to_vec());
+        db.load_font_data(include_bytes!("../../assets/Mono-700.ttf").to_vec());
+        db.load_font_data(include_bytes!("../../assets/Vazirmatn-700.ttf").to_vec());
         db.set_sans_serif_family("Plus Jakarta Sans");
         let vazir_family = "Vazirmatn".to_owned();
         let font_system = FontSystem::new_with_locale_and_db("en-US".into(), db);
@@ -1147,4 +1151,167 @@ pub(crate) fn vazirmatn_font_ids() -> Vec<fontdb::ID> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .vazir_font_ids
         .clone()
+}
+
+// Shape paragraphs at page scale so wrapping stays identical on screen and in PDF.
+pub(crate) fn card_raster(
+    card: &crate::document::Card,
+    scale: f32,
+    measure: bool,
+) -> (f32, Vec<u8>) {
+    use crate::document::{Card, CardKind};
+    use cosmic_text::{Align, Style, Weight};
+    let (width, height) = Card::size(Some(card));
+    let mut fonts = shared_fonts().lock().unwrap_or_else(|e| e.into_inner());
+    let size = if card.collapsed() { 18. } else { card.font };
+    let mut buf = Buffer::new_empty(Metrics::new(size, size * 1.35));
+    buf.set_size(Some((width - 16.).max(1.)), None);
+    buf.set_wrap(Wrap::WordOrGlyph);
+    let content = card.display();
+    let spans = build_script_spans(&content, &fonts.vazir_family)
+        .into_iter()
+        .map(|(s, a)| {
+            let a = match card.family {
+                1 => a.family(Family::Name(&fonts.vazir_family)),
+                2 if !s.chars().any(is_arabic_or_persian_char) => {
+                    a.family(Family::Name("JetBrains Mono"))
+                }
+                _ => a,
+            };
+            let a = if card.bold { a.weight(Weight::BOLD) } else { a };
+            (
+                s,
+                if card.italic {
+                    a.style(Style::Italic)
+                } else {
+                    a
+                },
+            )
+        });
+    let align = match card.align {
+        1 => Some(Align::Left),
+        2 => Some(Align::Center),
+        3 => Some(Align::Right),
+        _ => None,
+    };
+    buf.set_rich_text(spans, &Attrs::new(), Shaping::Advanced, align);
+    buf.shape_until_scroll(&mut fonts.font_system, false);
+    let needed = buf
+        .layout_runs()
+        .map(|r| r.line_top + r.line_height)
+        .last()
+        .unwrap_or(size * 1.35)
+        .ceil()
+        + 16.;
+    if measure {
+        return (needed, vec![]);
+    }
+    let w = (width * scale).round() as usize;
+    let h = (height * scale).round() as usize;
+    let mut out = vec![0; w * h * 4];
+    let mut fg = card.color;
+    let mut bg = card.paper;
+    let mut border = card.border;
+    let mut radius = 0.;
+    if let CardKind::Link { style, .. } = card.kind {
+        match style {
+            0 | 1 | 3 => {
+                bg = Some(fg);
+                fg = 0xffffff;
+                radius = match style {
+                    0 => 6.,
+                    3 => height / 2.,
+                    _ => 0.,
+                };
+            }
+            2 => border = true,
+            4 => bg = Some(0xeff6ff),
+            5 => return (needed, out),
+            _ => {}
+        }
+    } else if matches!(card.kind, CardKind::Note { .. }) {
+        radius = 10.;
+    }
+    if bg.is_some() || border {
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x.min(w - 1 - x) as f32 / scale;
+                let dy = y.min(h - 1 - y) as f32 / scale;
+                if dx < radius && dy < radius && (radius - dx).hypot(radius - dy) > radius {
+                    continue;
+                }
+                if let Some(c) = if border && dx.min(dy) < 1.5 {
+                    Some(fg)
+                } else {
+                    bg
+                } {
+                    out[(y * w + x) * 4..][..4].copy_from_slice(&[
+                        c as u8,
+                        (c >> 8) as u8,
+                        (c >> 16) as u8,
+                        255,
+                    ]);
+                }
+            }
+        }
+    }
+    let mut paint = |x: i32, y: i32, a: u8| {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            blend_straight_bgra(
+                &mut out[(y as usize * w + x as usize) * 4..][..4],
+                (fg >> 16) as u8,
+                (fg >> 8) as u8,
+                fg as u8,
+                a,
+            )
+        }
+    };
+    if fonts.swash_cache.image_cache.len() > MAX_SWASH_CACHE_ENTRIES {
+        fonts.swash_cache.image_cache.clear();
+    }
+    let SharedFonts {
+        font_system,
+        swash_cache,
+        ..
+    } = &mut *fonts;
+    let offset = if matches!(
+        card.kind,
+        CardKind::Note {
+            collapsed: false,
+            ..
+        }
+    ) {
+        8.
+    } else {
+        ((height - needed) * 0.5).max(0.) + 8.
+    };
+    for run in buf.layout_runs() {
+        let signature = matches!(&card.kind,CardKind::Note{collapsed:false,author} if !author.trim().is_empty())
+            && run.line_i + 1 == buf.lines.len();
+        let gap = if signature {
+            (height - needed).max(0.)
+        } else {
+            0.
+        };
+        let baseline = (run.line_y + offset + gap) * scale;
+        for glyph in run.glyphs {
+            let p = glyph.physical((8. * scale, baseline), scale);
+            swash_cache.with_pixels(
+                font_system,
+                p.cache_key,
+                Color::rgb(255, 255, 255),
+                |x, y, c| paint(x + p.x, y + p.y, c.a()),
+            );
+            if card.underline {
+                for x in ((8. + glyph.x) * scale).floor() as i32
+                    ..((8. + glyph.x + glyph.w) * scale).ceil() as i32
+                {
+                    for y in 0..scale.ceil() as i32 {
+                        paint(x, (baseline + scale * 2.) as i32 + y, 255)
+                    }
+                }
+            }
+        }
+    }
+    (needed, out)
 }

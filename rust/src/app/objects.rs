@@ -225,6 +225,8 @@ impl SelectGesture {
 pub(super) enum ObjectDrag {
     Move {
         start: Vec2,
+        current: Vec2,
+        bypass_snap: bool,
         offset: (f32, f32),
     },
     Resize {
@@ -232,6 +234,7 @@ pub(super) enum ObjectDrag {
         start: Vec2,
         current: Vec2,
         keep_aspect: bool,
+        bypass_snap: bool,
         engaged: bool,
         transform: BoxTransform,
         single_rotation: f32,
@@ -271,6 +274,10 @@ pub(super) struct ObjectSelection {
     /// Single-item rotation in radians (always `0.0` for multi-selection).
     pub rotation: f32,
     pub drag: Option<ObjectDrag>,
+    /// Cached visible sibling world AABBs on `page` for the active drag.
+    pub(super) sibling_boxes: Option<Arc<[PageRect]>>,
+    /// Active Smart Object Guidelines overlay result for live move/resize.
+    pub(super) smart_guides: Option<Arc<smart_guides::SmartGuidesResult>>,
 }
 
 fn compute_selection_bounds_and_rotation(
@@ -341,6 +348,8 @@ impl ObjectSelection {
             bounds,
             rotation,
             drag: None,
+            sibling_boxes: None,
+            smart_guides: None,
         })
     }
 
@@ -374,6 +383,8 @@ impl ObjectSelection {
             bounds,
             rotation,
             drag: None,
+            sibling_boxes: None,
+            smart_guides: None,
         })
     }
 
@@ -401,7 +412,7 @@ impl ObjectSelection {
             .filter_map(|(i, e)| {
                 let layer = match e {
                     Edit::Text { .. } => 0,
-                    _ if e.is_highlighter() => 2,
+                    _ if e.is_highlighter_layer() => 2,
                     _ => 1,
                 };
                 hit_test_edit_point(e, page, pt, zoom).then_some((layer, i))
@@ -663,6 +674,14 @@ impl ObjectSelection {
     }
 
     #[inline]
+    pub fn active_smart_guides(&self) -> Option<Arc<smart_guides::SmartGuidesResult>> {
+        self.smart_guides
+            .as_ref()
+            .filter(|g| !g.is_empty())
+            .cloned()
+    }
+
+    #[inline]
     pub fn active_move_offset(&self) -> (f32, f32) {
         match self.drag {
             Some(ObjectDrag::Move { offset, .. }) => offset,
@@ -836,10 +855,21 @@ impl ObjectSelection {
         hit_test_resize_handle(Vec2::new(x, y), self.bounds, zoom, rot)
     }
 
+    #[cfg(test)]
     #[inline]
     pub fn begin_drag(&mut self, x: f32, y: f32) {
+        self.begin_drag_with_bypass(x, y, false);
+    }
+
+    #[inline]
+    pub fn begin_drag_with_bypass(&mut self, x: f32, y: f32, bypass_snap: bool) {
+        let start = Vec2::new(x, y);
+        self.sibling_boxes = None;
+        self.smart_guides = None;
         self.drag = Some(ObjectDrag::Move {
-            start: Vec2::new(x, y),
+            start,
+            current: start,
+            bypass_snap,
             offset: (0.0, 0.0),
         });
     }
@@ -861,11 +891,14 @@ impl ObjectSelection {
         } else {
             Vec2::new(x, y)
         };
+        self.sibling_boxes = None;
+        self.smart_guides = None;
         self.drag = Some(ObjectDrag::Resize {
             handle,
             start: local_start,
             current: local_start,
             keep_aspect,
+            bypass_snap: false,
             engaged: false,
             transform: BoxTransform::identity(self.bounds.x, self.bounds.y),
             single_rotation: rot,
@@ -878,6 +911,8 @@ impl ObjectSelection {
             return false;
         }
         let start = Vec2::new(x, y);
+        self.sibling_boxes = None;
+        self.smart_guides = None;
         self.drag = Some(ObjectDrag::Rotate {
             pivot: self.bounds.center(),
             start,
@@ -907,6 +942,8 @@ impl ObjectSelection {
             return false;
         }
         let start = Vec2::new(x, y);
+        self.sibling_boxes = None;
+        self.smart_guides = None;
         self.drag = Some(ObjectDrag::Endpoint {
             handle,
             start,
@@ -949,6 +986,8 @@ impl ObjectSelection {
             return false;
         }
         let start = Vec2::new(x, y);
+        self.sibling_boxes = None;
+        self.smart_guides = None;
         self.drag = Some(ObjectDrag::Vertex {
             index,
             start,
@@ -963,6 +1002,8 @@ impl ObjectSelection {
     #[inline]
     pub fn cancel_drag(&mut self) {
         self.drag = None;
+        self.sibling_boxes = None;
+        self.smart_guides = None;
     }
 
     pub fn preview_item_boxes(&self, edits: &[Edit]) -> Vec<(PageRect, f32)> {
@@ -1121,157 +1162,413 @@ impl ObjectSelection {
         )
     }
 
+    fn ensure_sibling_boxes(&mut self, edits: &[Edit]) -> Arc<[PageRect]> {
+        if let Some(cached) = &self.sibling_boxes {
+            return Arc::clone(cached);
+        }
+        let collected: Arc<[PageRect]> =
+            smart_guides::collect_sibling_boxes(edits, self.page, &self.indices).into();
+        self.sibling_boxes = Some(Arc::clone(&collected));
+        collected
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recompute_move_drag(
+        &mut self,
+        start: Vec2,
+        cur: Vec2,
+        zoom: f32,
+        page_size: (f32, f32),
+        alt_key: bool,
+        edits: &[Edit],
+        guides: GuidesSettings,
+    ) {
+        let (w, h) = page_size;
+        let clamp_b = rotated_world_aabb(self.bounds, self.rotation);
+        let (raw_dx_unclamped, raw_dy_unclamped) = (cur.x - start.x, cur.y - start.y);
+        if raw_dx_unclamped.hypot(raw_dy_unclamped) * zoom < 3.0 {
+            if let Some(ObjectDrag::Move {
+                current,
+                bypass_snap,
+                offset,
+                ..
+            }) = self.drag.as_mut()
+            {
+                *current = cur;
+                *bypass_snap = alt_key;
+                *offset = (0.0, 0.0);
+            }
+            self.smart_guides = None;
+            return;
+        }
+
+        let raw_dx = clamp_delta(raw_dx_unclamped, clamp_b.x, clamp_b.width, w);
+        let raw_dy = clamp_delta(raw_dy_unclamped, clamp_b.y, clamp_b.height, h);
+
+        let (final_offset, next_guides) = if guides.enabled && !alt_key {
+            let siblings = self.ensure_sibling_boxes(edits);
+            let proposed = PageRect {
+                x: clamp_b.x + raw_dx,
+                y: clamp_b.y + raw_dy,
+                width: clamp_b.width,
+                height: clamp_b.height,
+            };
+            let mut smart = smart_guides::compute_smart_move_guides_from_boxes(
+                proposed, &siblings, page_size, zoom, guides, false,
+            );
+            let final_dx = clamp_delta(raw_dx + smart.snap_dx, clamp_b.x, clamp_b.width, w);
+            let final_dy = clamp_delta(raw_dy + smart.snap_dy, clamp_b.y, clamp_b.height, h);
+            let x_clamped = (final_dx - (raw_dx + smart.snap_dx)).abs() > 0.5;
+            let y_clamped = (final_dy - (raw_dy + smart.snap_dy)).abs() > 0.5;
+            if x_clamped {
+                smart
+                    .lines
+                    .retain(|l| l.orientation != smart_guides::SmartGuideOrientation::Vertical);
+                smart
+                    .spacing
+                    .retain(|s| s.orientation != smart_guides::SmartGuideOrientation::Horizontal);
+            }
+            if y_clamped {
+                smart
+                    .lines
+                    .retain(|l| l.orientation != smart_guides::SmartGuideOrientation::Horizontal);
+                smart
+                    .spacing
+                    .retain(|s| s.orientation != smart_guides::SmartGuideOrientation::Vertical);
+            }
+            (
+                (final_dx, final_dy),
+                (!smart.is_empty()).then(|| Arc::new(smart)),
+            )
+        } else {
+            ((raw_dx, raw_dy), None)
+        };
+
+        if let Some(ObjectDrag::Move {
+            current,
+            bypass_snap,
+            offset,
+            ..
+        }) = self.drag.as_mut()
+        {
+            *current = cur;
+            *bypass_snap = alt_key;
+            *offset = final_offset;
+        }
+        self.smart_guides = next_guides;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recompute_resize_drag(
+        &mut self,
+        handle: ResizeHandle,
+        start: Vec2,
+        local_cur: Vec2,
+        single_rotation: f32,
+        engaged: bool,
+        zoom: f32,
+        page_size: (f32, f32),
+        shift_key: bool,
+        alt_key: bool,
+        edits: &[Edit],
+        guides: GuidesSettings,
+    ) {
+        let b = self.bounds;
+        let next_engaged = engaged
+            || (local_cur.x - start.x).hypot(local_cur.y - start.y) * zoom.max(0.25)
+                >= RESIZE_DRAG_THRESHOLD_PX;
+        let (next_transform, next_guides) = if !next_engaged {
+            (BoxTransform::identity(b.x, b.y), None)
+        } else {
+            let raw_t = compute_resize_transform(b, handle, start, local_cur, shift_key);
+            if single_rotation.abs() <= 1e-6 && guides.enabled && !alt_key {
+                let siblings = self.ensure_sibling_boxes(edits);
+                let (snapped_t, smart) = smart_guides::apply_smart_resize_transform(
+                    b, handle, raw_t, shift_key, &siblings, page_size, zoom, guides, false,
+                );
+                (snapped_t, (!smart.is_empty()).then(|| Arc::new(smart)))
+            } else {
+                (raw_t, None)
+            }
+        };
+
+        if let Some(ObjectDrag::Resize {
+            current,
+            keep_aspect,
+            bypass_snap,
+            engaged,
+            transform,
+            ..
+        }) = self.drag.as_mut()
+        {
+            *current = local_cur;
+            *keep_aspect = shift_key;
+            *bypass_snap = alt_key;
+            *engaged = next_engaged;
+            *transform = next_transform;
+        }
+        self.smart_guides = next_guides;
+    }
+
     #[cfg(test)]
     pub fn update(&mut self, x: f32, y: f32, zoom: f32, page_size: (f32, f32)) {
         self.update_drag(x, y, zoom, page_size, false);
     }
 
-    pub fn update_drag(&mut self, x: f32, y: f32, zoom: f32, (w, h): (f32, f32), shift_key: bool) {
+    #[cfg(test)]
+    pub fn update_drag(
+        &mut self,
+        x: f32,
+        y: f32,
+        zoom: f32,
+        page_size: (f32, f32),
+        shift_key: bool,
+    ) {
+        self.update_drag_with_guides(
+            x,
+            y,
+            zoom,
+            page_size,
+            shift_key,
+            false,
+            &[],
+            GuidesSettings {
+                enabled: false,
+                ..GuidesSettings::default()
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_drag_with_guides(
+        &mut self,
+        x: f32,
+        y: f32,
+        zoom: f32,
+        page_size: (f32, f32),
+        shift_key: bool,
+        alt_key: bool,
+        edits: &[Edit],
+        guides: GuidesSettings,
+    ) {
         if !x.is_finite() || !y.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
             return;
         }
         let b = self.bounds;
-        let clamp_b = rotated_world_aabb(b, self.rotation);
-        let Some(drag) = self.drag.as_mut() else {
+        let Some(drag) = self.drag else {
             return;
         };
         match drag {
-            ObjectDrag::Move { start, offset } => {
-                let (dx, dy) = (x - start.x, y - start.y);
-                *offset = if dx.hypot(dy) * zoom < 3. {
-                    (0., 0.)
-                } else {
-                    (
-                        clamp_delta(dx, clamp_b.x, clamp_b.width, w),
-                        clamp_delta(dy, clamp_b.y, clamp_b.height, h),
-                    )
-                };
+            ObjectDrag::Move { start, .. } => {
+                self.recompute_move_drag(
+                    start,
+                    Vec2::new(x, y),
+                    zoom,
+                    page_size,
+                    alt_key,
+                    edits,
+                    guides,
+                );
             }
             ObjectDrag::Resize {
                 handle,
                 start,
-                current,
-                keep_aspect: lock,
                 engaged,
-                transform,
                 single_rotation,
+                ..
             } => {
                 let local_cur = if single_rotation.abs() > 1e-6 {
-                    rotate_point(Vec2::new(x, y), b.center(), -*single_rotation)
+                    rotate_point(Vec2::new(x, y), b.center(), -single_rotation)
                 } else {
                     Vec2::new(x, y)
                 };
-                *current = local_cur;
-                *lock = shift_key;
-                if !*engaged
-                    && (local_cur.x - start.x).hypot(local_cur.y - start.y) * zoom.max(0.25)
-                        >= RESIZE_DRAG_THRESHOLD_PX
+                self.recompute_resize_drag(
+                    handle,
+                    start,
+                    local_cur,
+                    single_rotation,
+                    engaged,
+                    zoom,
+                    page_size,
+                    shift_key,
+                    alt_key,
+                    edits,
+                    guides,
+                );
+            }
+            ObjectDrag::Rotate { .. } => {
+                self.smart_guides = None;
+                if let Some(ObjectDrag::Rotate {
+                    pivot,
+                    start,
+                    current,
+                    snap_15,
+                    engaged,
+                    delta,
+                }) = self.drag.as_mut()
                 {
-                    *engaged = true;
+                    let cur = Vec2::new(x, y);
+                    *current = cur;
+                    *snap_15 = shift_key;
+                    if !*engaged
+                        && (cur.x - start.x).hypot(cur.y - start.y) * zoom.max(0.25)
+                            >= ROTATE_DRAG_THRESHOLD_PX
+                    {
+                        *engaged = true;
+                    }
+                    *delta = if *engaged {
+                        compute_rotation_delta(*pivot, *start, cur, shift_key)
+                    } else {
+                        0.0
+                    };
                 }
-                *transform = if *engaged {
-                    compute_resize_transform(b, *handle, *start, local_cur, shift_key)
-                } else {
-                    BoxTransform::identity(b.x, b.y)
-                };
             }
-            ObjectDrag::Rotate {
-                pivot,
-                start,
-                current,
-                snap_15,
-                engaged,
-                delta,
-            } => {
-                let cur = Vec2::new(x, y);
-                *current = cur;
-                *snap_15 = shift_key;
-                if !*engaged
-                    && (cur.x - start.x).hypot(cur.y - start.y) * zoom.max(0.25)
-                        >= ROTATE_DRAG_THRESHOLD_PX
+            ObjectDrag::Endpoint { .. } | ObjectDrag::Vertex { .. } => {
+                self.smart_guides = None;
+                if let Some(
+                    ObjectDrag::Endpoint {
+                        start,
+                        current,
+                        constrain,
+                        engaged,
+                        ..
+                    }
+                    | ObjectDrag::Vertex {
+                        start,
+                        current,
+                        constrain,
+                        engaged,
+                        ..
+                    },
+                ) = self.drag.as_mut()
                 {
-                    *engaged = true;
-                }
-                *delta = if *engaged {
-                    compute_rotation_delta(*pivot, *start, cur, shift_key)
-                } else {
-                    0.0
-                };
-            }
-            ObjectDrag::Endpoint {
-                start,
-                current,
-                constrain,
-                engaged,
-                ..
-            }
-            | ObjectDrag::Vertex {
-                start,
-                current,
-                constrain,
-                engaged,
-                ..
-            } => {
-                let cur = Vec2::new(x, y);
-                *current = cur;
-                *constrain = shift_key;
-                if !*engaged
-                    && (cur.x - start.x).hypot(cur.y - start.y) * zoom.max(0.25)
-                        >= VERTEX_DRAG_THRESHOLD_PX
-                {
-                    *engaged = true;
+                    let cur = Vec2::new(x, y);
+                    *current = cur;
+                    *constrain = shift_key;
+                    if !*engaged
+                        && (cur.x - start.x).hypot(cur.y - start.y) * zoom.max(0.25)
+                            >= VERTEX_DRAG_THRESHOLD_PX
+                    {
+                        *engaged = true;
+                    }
                 }
             }
         }
     }
 
-    pub fn set_drag_shift_modifier(&mut self, shift_key: bool) -> bool {
-        let b = self.bounds;
-        match self.drag.as_mut() {
-            Some(ObjectDrag::Resize {
+    pub fn set_drag_modifiers_with_guides(
+        &mut self,
+        shift_key: bool,
+        alt_key: bool,
+        zoom: f32,
+        page_size: (f32, f32),
+        edits: &[Edit],
+        guides: GuidesSettings,
+    ) -> bool {
+        let Some(drag) = self.drag else {
+            return false;
+        };
+        match drag {
+            ObjectDrag::Move {
+                start,
+                current,
+                bypass_snap,
+                ..
+            } => {
+                if bypass_snap == alt_key {
+                    return false;
+                }
+                if !zoom.is_finite() || zoom <= 0.0 {
+                    return false;
+                }
+                self.recompute_move_drag(start, current, zoom, page_size, alt_key, edits, guides);
+                true
+            }
+            ObjectDrag::Resize {
                 handle,
                 start,
                 current,
-                keep_aspect: lock,
+                keep_aspect,
+                bypass_snap,
                 engaged,
-                transform,
+                single_rotation,
                 ..
-            }) => {
-                if *lock == shift_key {
+            } => {
+                if keep_aspect == shift_key && bypass_snap == alt_key {
                     return false;
                 }
-                *lock = shift_key;
-                if *engaged {
-                    *transform = compute_resize_transform(b, *handle, *start, *current, shift_key);
-                }
-                true
-            }
-            Some(ObjectDrag::Rotate {
-                pivot,
-                start,
-                current,
-                snap_15,
-                engaged,
-                delta,
-            }) => {
-                if *snap_15 == shift_key {
+                if !zoom.is_finite() || zoom <= 0.0 {
                     return false;
                 }
-                *snap_15 = shift_key;
-                if *engaged {
-                    *delta = compute_rotation_delta(*pivot, *start, *current, shift_key);
-                }
+                self.recompute_resize_drag(
+                    handle,
+                    start,
+                    current,
+                    single_rotation,
+                    engaged,
+                    zoom,
+                    page_size,
+                    shift_key,
+                    alt_key,
+                    edits,
+                    guides,
+                );
                 true
             }
-            Some(ObjectDrag::Endpoint { constrain, .. } | ObjectDrag::Vertex { constrain, .. }) => {
-                if *constrain == shift_key {
-                    return false;
+            ObjectDrag::Rotate { .. } => {
+                self.smart_guides = None;
+                if let Some(ObjectDrag::Rotate {
+                    pivot,
+                    start,
+                    current,
+                    snap_15,
+                    engaged,
+                    delta,
+                }) = self.drag.as_mut()
+                {
+                    if *snap_15 == shift_key {
+                        return false;
+                    }
+                    *snap_15 = shift_key;
+                    if *engaged {
+                        *delta = compute_rotation_delta(*pivot, *start, *current, shift_key);
+                    }
+                    true
+                } else {
+                    false
                 }
-                *constrain = shift_key;
-                true
             }
-            _ => false,
+            ObjectDrag::Endpoint { .. } | ObjectDrag::Vertex { .. } => {
+                self.smart_guides = None;
+                if let Some(
+                    ObjectDrag::Endpoint { constrain, .. } | ObjectDrag::Vertex { constrain, .. },
+                ) = self.drag.as_mut()
+                {
+                    if *constrain == shift_key {
+                        return false;
+                    }
+                    *constrain = shift_key;
+                    true
+                } else {
+                    false
+                }
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_drag_shift_modifier(&mut self, shift_key: bool) -> bool {
+        self.set_drag_modifiers_with_guides(
+            shift_key,
+            false,
+            1.0,
+            (600.0, 800.0),
+            &[],
+            GuidesSettings {
+                enabled: false,
+                ..GuidesSettings::default()
+            },
+        )
     }
 
     #[cfg(test)]
@@ -1291,6 +1588,8 @@ impl ObjectSelection {
             self.rotation = 0.0;
         }
         self.drag = None;
+        self.sibling_boxes = None;
+        self.smart_guides = None;
     }
 }
 
@@ -1461,7 +1760,7 @@ pub(super) fn handle_select_down_mode(
         && let Some(sel) = object.as_mut()
         && sel.hit_body_at_zoom(edits, page, x, y, zoom)
     {
-        sel.begin_drag(x, y);
+        sel.begin_drag_with_bypass(x, y, mods.alt);
         return SelectDownOutcome::HandledObject {
             capture_tablet: true,
         };
@@ -1479,7 +1778,7 @@ pub(super) fn handle_select_down_mode(
             };
         }
         if let Some(mut sel) = ObjectSelection::from_indices(edits, revision, page, [hit_idx]) {
-            sel.begin_drag(x, y);
+            sel.begin_drag_with_bypass(x, y, mods.alt);
             *object = Some(sel);
             return SelectDownOutcome::HandledObject {
                 capture_tablet: true,
@@ -1571,7 +1870,7 @@ pub(super) fn handle_lasso_down_with_rect_lock(
             }
         }
         if sel.hit_body_at_zoom(edits, page, x, y, zoom) {
-            sel.begin_drag(x, y);
+            sel.begin_drag_with_bypass(x, y, mods.alt);
             return SelectDownOutcome::HandledObject {
                 capture_tablet: true,
             };
@@ -1680,6 +1979,8 @@ pub(super) fn finish_object_drag_state(
         *object = Some(sel);
         return false;
     };
+    sel.sibling_boxes = None;
+    sel.smart_guides = None;
     match drag {
         ObjectDrag::Move {
             offset: (dx, dy), ..
@@ -2344,6 +2645,8 @@ pub(super) fn update_selection_width_preview_state(
         indices: summary.editable_indices,
         width: Some(snapped),
         opacity: None,
+        fill_opacity: None,
+        corner_radius: None,
         ink_outlines,
         cached_width_q: Some(width_q),
     });
@@ -2403,6 +2706,8 @@ pub(super) fn update_selection_opacity_preview_state(
         indices: summary.editable_indices,
         width: None,
         opacity: Some(snapped),
+        fill_opacity: None,
+        corner_radius: None,
         ink_outlines: Vec::new(),
         cached_width_q: None,
     });
@@ -2464,6 +2769,17 @@ pub(super) fn commit_selection_style_preview_state(
         if let Some(target_op) = pending.opacity
             && orig.opacity().is_some_and(|o| (o - target_op).abs() > 1e-4)
             && let Some(updated) = next.with_opacity(target_op)
+        {
+            next = updated;
+            changed = true;
+        }
+        if (pending.fill_opacity.is_some() || pending.corner_radius.is_some())
+            && let Some(updated) = super::shape_selection_style::apply_shape_preview_fields_to_edit(
+                orig,
+                &next,
+                pending.fill_opacity,
+                pending.corner_radius,
+            )
         {
             next = updated;
             changed = true;
@@ -3071,6 +3387,7 @@ impl Editor {
             || self.has_menu_or_modal_overlay()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3100,6 +3417,7 @@ impl Editor {
             || self.has_menu_or_modal_overlay_except_color_picker()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3127,6 +3445,7 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             self.state.selection_style_preview = None;
             return false;
@@ -3160,6 +3479,7 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             self.state.selection_style_preview = None;
             return false;
@@ -3189,6 +3509,7 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             self.state.selection_style_preview = None;
             return false;
@@ -3214,8 +3535,12 @@ impl Editor {
             Some(
                 "fp-width-slider"
                     | "fp-opacity-slider"
+                    | "fp-fill-opacity-slider"
+                    | "fp-corner-radius-slider"
                     | "prop-width-slider"
                     | "prop-opacity-slider"
+                    | "prop-fill-opacity-slider"
+                    | "prop-corner-radius-slider"
             )
         ) {
             self.dragging_slider = None;
@@ -3233,6 +3558,7 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3261,6 +3587,7 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3292,6 +3619,7 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3322,6 +3650,7 @@ impl Editor {
             || self.has_menu_or_modal_overlay()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3362,6 +3691,7 @@ impl Editor {
             || self.has_menu_or_modal_overlay()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3395,6 +3725,7 @@ impl Editor {
             || self.has_modal_overlay()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3435,6 +3766,7 @@ impl Editor {
             || self.has_menu_or_modal_overlay()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3459,6 +3791,7 @@ impl Editor {
             || self.has_menu_or_modal_overlay()
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
@@ -3482,13 +3815,16 @@ impl Editor {
         true
     }
 
-    pub(super) fn drag_object(&mut self, pos: Point<Pixels>, shift_key: bool) {
+    pub(super) fn drag_object(&mut self, pos: Point<Pixels>, shift_key: bool, alt_key: bool) {
         let Some((page, is_rotating)) = self
             .object
             .as_ref()
             .filter(|s| s.is_dragging())
             .map(|s| (s.page, s.is_rotating()))
         else {
+            return;
+        };
+        let Some(&page_size) = self.tab.sizes.get(page) else {
             return;
         };
         let (lx, ly) = self.local(pos);
@@ -3503,14 +3839,41 @@ impl Editor {
         if let Some((x, y)) = page_pt
             && let Some(sel) = &mut self.object
         {
-            sel.update_drag(x, y, self.tab.view.zoom, self.tab.sizes[page], shift_key);
+            sel.update_drag_with_guides(
+                x,
+                y,
+                self.tab.view.zoom,
+                page_size,
+                shift_key,
+                alt_key,
+                &self.tab.history.edits,
+                self.guides,
+            );
         }
     }
 
-    pub(super) fn update_resize_modifiers(&mut self, shift_key: bool) -> bool {
-        self.object
-            .as_mut()
-            .is_some_and(|sel| sel.set_drag_shift_modifier(shift_key))
+    pub(super) fn update_drag_modifiers(&mut self, shift_key: bool, alt_key: bool) -> bool {
+        let Some(page) = self
+            .object
+            .as_ref()
+            .filter(|s| s.is_dragging())
+            .map(|s| s.page)
+        else {
+            return false;
+        };
+        let Some(&page_size) = self.tab.sizes.get(page) else {
+            return false;
+        };
+        self.object.as_mut().is_some_and(|sel| {
+            sel.set_drag_modifiers_with_guides(
+                shift_key,
+                alt_key,
+                self.tab.view.zoom,
+                page_size,
+                &self.tab.history.edits,
+                self.guides,
+            )
+        })
     }
 
     pub(super) fn drag_select_gesture(&mut self, pos: Point<Pixels>) {
@@ -3605,6 +3968,7 @@ mod tests {
 
     fn text(id: u64, locked: bool) -> Edit {
         Edit::Text {
+            card: None,
             id,
             page: 0,
             x: 10.,
@@ -3616,6 +3980,7 @@ mod tests {
 
     fn text_at(id: u64, page: usize, x: f32, y: f32, locked: bool) -> Edit {
         Edit::Text {
+            card: None,
             id,
             page,
             x,
@@ -3659,6 +4024,7 @@ mod tests {
             color: 0xef4444,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked,
             rotation: 0.0,
         })
@@ -3888,6 +4254,7 @@ mod tests {
     fn clipped_object_cannot_nudge_further_out_but_can_nudge_back_in() {
         let mut history = History::default();
         history.push(Edit::Text {
+            card: None,
             id: 21,
             page: 0,
             x: -5.0,
@@ -4394,6 +4761,8 @@ mod tests {
             },
             rotation: 0.0,
             drag: None,
+            sibling_boxes: None,
+            smart_guides: None,
         });
         let locked_rev = locked_history.revision;
         assert_eq!(
@@ -5051,6 +5420,7 @@ mod tests {
             color: 0x059669,
             width: 3.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -5064,6 +5434,7 @@ mod tests {
             color: 0xdc2626,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -5080,6 +5451,7 @@ mod tests {
             color: 0x7c3aed,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -5205,6 +5577,7 @@ mod tests {
             color: 0xef4444,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -5507,6 +5880,8 @@ mod tests {
             },
             rotation: 0.0,
             drag: None,
+            sibling_boxes: None,
+            smart_guides: None,
         };
         assert!(!locked_sel.supports_resize(&history.edits));
         assert!(!locked_sel.supports_rotate(&history.edits));
@@ -5829,6 +6204,7 @@ mod tests {
             color: 0x16a34a,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -5841,6 +6217,7 @@ mod tests {
             color: 0x0ea5e9,
             width: 2.5,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -5853,6 +6230,7 @@ mod tests {
             color: 0x7c3aed,
             width: 2.5,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -5868,6 +6246,7 @@ mod tests {
             color: 0xea580c,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -6192,6 +6571,7 @@ mod tests {
             color: 0x111827,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -6209,6 +6589,7 @@ mod tests {
             color: 0x4f46e5,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -6225,6 +6606,7 @@ mod tests {
             color: 0x059669,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -6489,6 +6871,7 @@ mod tests {
             color: 0x4f46e5,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -6501,6 +6884,7 @@ mod tests {
             color: 0xdc2626,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: true, // locked
             rotation: 0.0,
         }));
@@ -6707,6 +7091,7 @@ mod tests {
             color: 0x4f46e5,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: rot,
         }));
@@ -6930,6 +7315,7 @@ mod tests {
             color: 0x2563eb,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -6947,6 +7333,7 @@ mod tests {
             color: 0xd97706,
             width: 3.0,
             opacity: 0.85,
+            style: Default::default(),
             locked: false,
             rotation: 0.35,
         };
@@ -6964,6 +7351,7 @@ mod tests {
             color: 0x059669,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -7270,6 +7658,7 @@ mod tests {
                 color,
                 width: 2.0,
                 opacity: 1.0,
+                style: Default::default(),
                 locked: false,
                 rotation: 0.0,
             })
@@ -8151,12 +8540,14 @@ mod tests {
             color: 0x3b82f6,
             width: 3.0,
             opacity: 0.85,
+            style: Default::default(),
             locked: false,
             rotation: -0.35,
         }));
 
         // 3: Text box (not colorable)
         h.push(Edit::Text {
+            card: None,
             id: 77,
             page: 0,
             x: 10.0,
@@ -8348,12 +8739,14 @@ mod tests {
             color: 0x3b82f6,
             width: 3.0,
             opacity: 0.90,
+            style: Default::default(),
             locked: false,
             rotation: -0.30,
         }));
 
         // 3: Text box (must stay untouched)
         h.push(Edit::Text {
+            card: None,
             id: 88,
             page: 0,
             x: 10.0,
@@ -8640,6 +9033,7 @@ mod tests {
             color: 0xef4444,
             width: 3.0,
             opacity: 0.85,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         };
@@ -9053,6 +9447,7 @@ mod tests {
             color: 0x16a34a,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: std::f32::consts::FRAC_PI_4,
         }));
@@ -9205,5 +9600,216 @@ mod tests {
         ));
         assert_eq!(h.revision, rev_noop);
         assert_eq!(three_mixed.as_ref().unwrap().bounds, three_bounds_before);
+    }
+
+    fn exact_rect_edit(
+        page: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rotation: f32,
+        locked: bool,
+    ) -> Edit {
+        // `ShapeStroke::bounding_box` pads by `width * 0.5 + 2.0`. Inset by 2.0 with
+        // `width = 0.0` so `edit_bounds` matches `(x, y, w, h)` exactly.
+        let pad = 2.0;
+        Edit::Shape(crate::ink::ShapeStroke {
+            page,
+            shape: crate::ink::FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: x + pad,
+                    y: y + pad,
+                    width: (w - pad * 2.0).max(1.0),
+                    height: (h - pad * 2.0).max(1.0),
+                },
+            },
+            color: 0x0000_0000,
+            width: 0.0,
+            opacity: 1.0,
+            style: Default::default(),
+            rotation,
+            locked,
+        })
+    }
+
+    #[test]
+    fn smart_guides_move_snap_alt_bypass_visual_only_and_preview_matches_history() {
+        use super::{GuidesSettings, SmartSnapStrength, edit_bounds};
+        let mut h = History::default();
+        // idx 0: moving box at (50, 100, 80, 40)
+        // idx 1: wider sibling box at (200, 220, 100, 40) so left edge (200) is distinct from center (250)
+        h.push(exact_rect_edit(0, 50.0, 100.0, 80.0, 40.0, 0.0, false));
+        h.push(exact_rect_edit(0, 200.0, 220.0, 100.0, 40.0, 0.0, false));
+        let page_size = (600.0, 800.0);
+        let cfg = GuidesSettings::default();
+
+        let mut sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]).unwrap();
+        sel.begin_drag(90.0, 120.0);
+
+        // 1. Below 3px deadzone -> zero offset, no guides.
+        sel.update_drag_with_guides(92.0, 120.0, 1.0, page_size, false, false, &h.edits, cfg);
+        assert_eq!(sel.active_move_offset(), (0.0, 0.0));
+        assert!(sel.active_smart_guides().is_none());
+
+        // 2. Drag to raw_dx = +147 (x = 197, 3pt shy of sibling left x = 200) -> snaps to +150!
+        sel.update_drag_with_guides(237.0, 120.0, 1.0, page_size, false, false, &h.edits, cfg);
+        assert_eq!(sel.active_move_offset(), (150.0, 0.0));
+        assert!((sel.preview_bounds().x - 200.0).abs() < 1e-4);
+        let g = sel.active_smart_guides().expect("edge guide expected");
+        assert_eq!(g.lines.len(), 1);
+        assert_eq!(g.lines[0].position, 200.0);
+        assert!(sel.sibling_boxes.is_some(), "sibling cache populated once");
+
+        // 3. Mid-drag Alt press immediately bypasses snap and clears guides without pointer move.
+        assert!(sel.set_drag_modifiers_with_guides(false, true, 1.0, page_size, &h.edits, cfg));
+        assert_eq!(sel.active_move_offset(), (147.0, 0.0));
+        assert!(sel.active_smart_guides().is_none());
+
+        // 4. Mid-drag Alt release immediately re-snaps and restores guides.
+        assert!(sel.set_drag_modifiers_with_guides(false, false, 1.0, page_size, &h.edits, cfg));
+        assert_eq!(sel.active_move_offset(), (150.0, 0.0));
+        assert!(sel.active_smart_guides().is_some());
+
+        // 5. Visual-only mode (Off): shows guide within 3px with zero magnetic pull.
+        let off_cfg = GuidesSettings {
+            smart_snap_strength: SmartSnapStrength::Off,
+            ..cfg
+        };
+        sel.update_drag_with_guides(
+            238.0, 120.0, 1.0, page_size, false, false, &h.edits, off_cfg,
+        );
+        assert_eq!(sel.active_move_offset(), (148.0, 0.0));
+        assert!(sel.active_smart_guides().is_some());
+
+        // 6. Re-enable Balanced and commit: final history bounds must match preview_bounds exactly.
+        sel.update_drag_with_guides(237.0, 120.0, 1.0, page_size, false, false, &h.edits, cfg);
+        let preview = sel.preview_bounds();
+        let mut obj = Some(sel);
+        assert!(finish_object_drag_state(&mut obj, &mut h, false));
+        let committed = edit_bounds(&h.edits[0]).unwrap();
+        assert!((committed.x - preview.x).abs() < 1e-4);
+        assert!((committed.y - preview.y).abs() < 1e-4);
+        assert!(
+            obj.as_ref().unwrap().active_smart_guides().is_none(),
+            "guides cleared after commit"
+        );
+        assert!(obj.as_ref().unwrap().sibling_boxes.is_none());
+
+        // Single undo restores exact original position.
+        h.undo();
+        assert!((edit_bounds(&h.edits[0]).unwrap().x - 50.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn smart_guides_rotated_and_group_move_resize_and_cancel_guards() {
+        use super::{GuidesSettings, ResizeHandle};
+        let mut h = History::default();
+        // idx 0 & 1: group members (50..100, 120..170) -> merged x=50..170 (w=120), y=100..140
+        h.push(exact_rect_edit(0, 50.0, 100.0, 50.0, 40.0, 0.0, false));
+        h.push(exact_rect_edit(0, 120.0, 100.0, 50.0, 40.0, 0.0, false));
+        // idx 2: unselected sibling at x=300..360, y=220..260
+        h.push(exact_rect_edit(0, 300.0, 220.0, 60.0, 40.0, 0.0, false));
+        // idx 3: single rotated box (100x20 rotated 90° around (150, 410) -> world x=140..160, y=360..460)
+        h.push(exact_rect_edit(
+            0,
+            100.0,
+            400.0,
+            100.0,
+            20.0,
+            std::f32::consts::FRAC_PI_2,
+            false,
+        ));
+        let page_size = (600.0, 800.0);
+        let cfg = GuidesSettings::default();
+
+        // 1. Group move: self-excludes idx 0 & 1, snaps merged left edge (50 + 247 = 297 -> 300) to idx 2!
+        let mut group = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0, 1]).unwrap();
+        group.begin_drag(100.0, 120.0);
+        group.update_drag_with_guides(347.0, 120.0, 1.0, page_size, false, false, &h.edits, cfg);
+        assert_eq!(group.active_move_offset(), (250.0, 0.0));
+        let group_preview = group.preview_bounds();
+        assert!((group_preview.x - 300.0).abs() < 1e-4);
+        assert!(group.active_smart_guides().is_some());
+
+        // Cancel clears guides and cache without mutating history.
+        let rev_before = h.revision;
+        group.cancel_drag();
+        assert!(group.active_smart_guides().is_none());
+        assert!(group.sibling_boxes.is_none());
+        assert_eq!(h.revision, rev_before);
+
+        // 2. Group resize (E handle): raw right edge 170 + 127 = 297 snaps to sibling left 300.
+        assert!(group.begin_resize(&h.edits, ResizeHandle::E, 170.0, 120.0, false));
+        group.update_drag_with_guides(297.0, 120.0, 1.0, page_size, false, false, &h.edits, cfg);
+        let resize_preview = group.preview_bounds();
+        assert!((resize_preview.x + resize_preview.width - 300.0).abs() < 1e-4);
+        assert!(group.active_smart_guides().is_some());
+        let expected_t = group.active_resize_transform().unwrap();
+        let expected_edits: Vec<Edit> = [0, 1]
+            .iter()
+            .map(|&idx| h.edits[idx].resized(expected_t).unwrap())
+            .collect();
+        let mut group_opt = Some(group);
+        assert!(finish_object_drag_state(&mut group_opt, &mut h, false));
+        match (&h.edits[0], &expected_edits[0]) {
+            (Edit::Shape(actual), Edit::Shape(expected)) => {
+                assert_eq!(
+                    actual, expected,
+                    "group resize preview must match committed edit 0"
+                );
+            }
+            _ => panic!("expected Shape edits"),
+        }
+        match (&h.edits[1], &expected_edits[1]) {
+            (Edit::Shape(actual), Edit::Shape(expected)) => {
+                assert_eq!(
+                    actual, expected,
+                    "group resize preview must match committed edit 1"
+                );
+            }
+            _ => panic!("expected Shape edits"),
+        }
+        h.undo();
+
+        // 3. Single rotated object: move snaps world AABB left (140 + 158 = 298 -> 300) while preserving rotation!
+        let mut rot_sel = ObjectSelection::from_indices(&h.edits, h.revision, 0, [3]).unwrap();
+        rot_sel.begin_drag(150.0, 410.0);
+        rot_sel.update_drag_with_guides(308.0, 410.0, 1.0, page_size, false, false, &h.edits, cfg);
+        assert!((rot_sel.active_move_offset().0 - 160.0).abs() < 1e-3);
+        assert!(rot_sel.active_smart_guides().is_some());
+        rot_sel.cancel_drag();
+
+        // 4. Single rotated object resize: smart resize guides MUST stay disabled (matches main pointer-handler).
+        assert!(rot_sel.begin_resize(&h.edits, ResizeHandle::E, 150.0, 460.0, false));
+        rot_sel.update_drag_with_guides(150.0, 500.0, 1.0, page_size, false, false, &h.edits, cfg);
+        assert!(rot_sel.active_smart_guides().is_none());
+        rot_sel.cancel_drag();
+
+        // 5. Shift aspect-locked resize on unrotated object preserves uniform scale & preview == history.
+        let mut single = ObjectSelection::from_indices(&h.edits, h.revision, 0, [0]).unwrap();
+        // idx 0 is (50, 100, 50, 40) -> 5:4 aspect. Drag SE from (100, 140) near (298, 298) -> raw w=248, h=198.4 -> snaps right edge to 300 (w=250, h=200).
+        assert!(single.begin_resize(&h.edits, ResizeHandle::Se, 100.0, 140.0, true));
+        single.update_drag_with_guides(298.0, 298.0, 1.0, page_size, true, false, &h.edits, cfg);
+        let t = single.active_resize_transform().unwrap();
+        assert!(
+            (t.scale_x - t.scale_y).abs() < 1e-5,
+            "Shift must preserve uniform scale"
+        );
+        let shift_preview = single.preview_bounds();
+        assert!((shift_preview.x + shift_preview.width - 300.0).abs() < 1e-3);
+        assert!((shift_preview.width / shift_preview.height - 50.0 / 40.0).abs() < 1e-4);
+        let expected_single = single.preview_single_edit(&h.edits).unwrap();
+        let mut single_opt = Some(single);
+        assert!(finish_object_drag_state(&mut single_opt, &mut h, false));
+        match (&h.edits[0], &expected_single) {
+            (Edit::Shape(actual), Edit::Shape(expected)) => {
+                assert_eq!(
+                    actual, expected,
+                    "Shift aspect-locked resize preview must match committed history"
+                );
+            }
+            _ => panic!("expected Shape edit"),
+        }
     }
 }

@@ -101,6 +101,8 @@ pub enum Icon {
     Clipboard,
     Pin,
     Rotate,
+    Ruler,
+    Magnet,
     // Pen mode waves (`pen-modes.ts`)
     ModeBasic,
     ModePressure,
@@ -221,6 +223,8 @@ impl Icon {
             Self::Clipboard => include_bytes!("icons/clipboard.svg"),
             Self::Pin => include_bytes!("icons/pin.svg"),
             Self::Rotate => include_bytes!("icons/rotate.svg"),
+            Self::Ruler => include_bytes!("icons/ruler.svg"),
+            Self::Magnet => include_bytes!("icons/magnet.svg"),
             Self::ModeBasic => include_bytes!("icons/mode-basic.svg"),
             Self::ModePressure => include_bytes!("icons/mode-pressure.svg"),
             Self::ModeCalligraphy => include_bytes!("icons/mode-calligraphy.svg"),
@@ -262,6 +266,7 @@ pub fn icon_sized(which: Icon, width_px: f32, height_px: f32, color: Hsla) -> Sv
 
 fn pack_svg_bytes(style: ToolIconStyle, tool: Tool) -> Option<&'static [u8]> {
     match (style, tool) {
+        (_, Tool::StickyNote | Tool::Link) => None,
         (ToolIconStyle::Lucide, Tool::Hand) => Some(include_bytes!("icons/packs/lucide-hand.svg")),
         (ToolIconStyle::Lucide, Tool::Select) => {
             Some(include_bytes!("icons/packs/lucide-select.svg"))
@@ -331,7 +336,15 @@ fn pack_svg_bytes(style: ToolIconStyle, tool: Tool) -> Option<&'static [u8]> {
         (ToolIconStyle::Tabler, Tool::Text) => Some(include_bytes!("icons/packs/tabler-text.svg")),
 
         (ToolIconStyle::Colored | ToolIconStyle::Legacy, _)
-        | (_, Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Polygon) => None,
+        | (
+            _,
+            Tool::Rectangle
+            | Tool::Ellipse
+            | Tool::Line
+            | Tool::Arrow
+            | Tool::Polygon
+            | Tool::FreeformShape,
+        ) => None,
     }
 }
 
@@ -516,6 +529,13 @@ pub fn render_tool_icon(
             .size(px(size_px))
             .text_color(rgb(ink_color.unwrap_or(0xef4444)))
             .into_any_element(),
+        (_, Tool::FreeformShape, _) => svg()
+            .data(include_bytes!("icons/freeform-shape.svg"))
+            .size(px(size_px))
+            .text_color(rgb(ink_color.unwrap_or(0xef4444)))
+            .into_any_element(),
+        (_, Tool::StickyNote, _) => icon(Icon::Notebook, size_px, base_fg).into_any_element(),
+        (_, Tool::Link, _) => icon(Icon::ChevronRight, size_px, base_fg).into_any_element(),
         (_, Tool::Text, _) => icon(Icon::Type, size_px, base_fg).into_any_element(),
     }
 }

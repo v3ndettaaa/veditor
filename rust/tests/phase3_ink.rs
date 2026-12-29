@@ -257,6 +257,7 @@ fn draw_and_hold_end_to_end_with_guides_and_two_step_history() {
         color: 0x000000,
         width: 2.0,
         opacity: 1.0,
+        style: Default::default(),
         locked: false,
         rotation: 0.0,
     };
@@ -913,6 +914,7 @@ fn eraser_all_modes_text_retention_and_history_cap() {
         color: 0xef4444,
         width: 2.0,
         opacity: 1.0,
+        style: Default::default(),
         locked: false,
         rotation: 0.0,
     };
@@ -921,6 +923,7 @@ fn eraser_all_modes_text_retention_and_history_cap() {
     history.push(Edit::Ink(locked_pen));
     history.push(Edit::Shape(shape));
     history.push(Edit::Text {
+        card: None,
         id: 77,
         page: 0,
         x: 20.0,
@@ -964,6 +967,7 @@ fn eraser_all_modes_text_retention_and_history_cap() {
     let mut capped = History::default();
     for i in 0..(MAX_HISTORY_STEPS + 25) {
         capped.push(Edit::Text {
+            card: None,
             id: i as u64,
             page: 0,
             x: 10.0,

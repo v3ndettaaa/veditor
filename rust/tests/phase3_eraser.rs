@@ -460,6 +460,7 @@ fn history_z_order_cancel_readonly_locked_text_and_dirty_state() {
     locked.locked = true;
     h.push(Edit::Ink(locked));
     h.push(Edit::Text {
+        card: None,
         id: 101,
         page: 0,
         x: 20.0,
@@ -480,6 +481,7 @@ fn history_z_order_cancel_readonly_locked_text_and_dirty_state() {
         color: 0xef4444,
         width: 2.0,
         opacity: 1.0,
+        style: Default::default(),
         locked: false,
         rotation: 0.0,
     }));
@@ -571,6 +573,7 @@ fn history_z_order_cancel_readonly_locked_text_and_dirty_state() {
     let mut single = History::default();
     assert!(!single.is_dirty());
     single.push(Edit::Text {
+        card: None,
         id: 1,
         page: 0,
         x: 10.0,

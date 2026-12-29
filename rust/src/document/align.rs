@@ -219,6 +219,7 @@ mod tests {
             color: 0x2563eb,
             width: 0.0,
             opacity: 1.0,
+            style: Default::default(),
             locked,
             rotation: rot,
         })

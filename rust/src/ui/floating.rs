@@ -1,9 +1,12 @@
-//! Reusable native floating selection bar (`Phase 5.1`), mirroring
+//! Reusable native floating selection bar (`Phase 5.1` + `Phase 5.2`), mirroring
 //! `main:src/ui/components/floating-props.ts` for supported selection controls:
 //! - Color bubble (opens reusable Studio Color Picker) + 5 quick swatches for
 //!   selected editable ink, highlighters, and shapes
 //! - Live Stroke Width stepper (`−` / live slider / numeric `px` / `+`) and
-//!   live Opacity slider + `%` readout for editable ink, highlighters, and shapes
+//!   live Opacity slider + `%` readout for editable ink, highlighters, and open shapes
+//! - Closed-shape Fill & Highlight controls (`HL` pill, `Fill` toggle, Fill color bubble
+//!   targeting `SelectionFill`, live independent Fill Opacity slider + `%` readout)
+//! - Corner Radius live slider + `px` readout for `Rectangle` and closed `Polygon`
 //! - Single-shape contextual pill (`90° Rect` / `Free Vertex`, or `Make 90° Rect`)
 //! - Multi-object Align (`>= 2` unlocked) & Equal-Gap Distribute (`>= 3` unlocked)
 //! - Native Properties Inspector toggle, Duplicate (`Ctrl+D`), Lock / Unlock, and Delete (when unlocked)
@@ -13,11 +16,16 @@
 
 use crate::app::{
     Action, ColorPickerAnchor, ColorPickerTarget, Editor, FloatingColorControl,
-    FloatingRectControlKind, FloatingSelectionBar, FloatingStyleControl,
+    FloatingCornerRadiusControl, FloatingRectControlKind, FloatingSelectionBar,
+    FloatingShapeFillControl, FloatingStyleControl, fill_opacity_to_pct, format_corner_radius,
 };
 use crate::document::MultiAlignAction;
+use crate::ink::{SHAPE_MAX_CORNER_RADIUS, color_with_opacity};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, MouseButton, div, px, rgb};
+use gpui::{
+    AnyElement, Bounds, Context, FontWeight, LineCap, MouseButton, PathBuilder, PathStyle, Pixels,
+    StrokeOptions, canvas, div, point, px, rgb,
+};
 
 use super::icons::{Icon, icon};
 use super::properties::{format_width_number, opacity_to_pct};
@@ -52,6 +60,26 @@ const COMPACT_OPACITY_SLIDER_W: f32 = 56.0;
 const OPACITY_READOUT_W: f32 = 36.0;
 const OPACITY_SECTION_W: f32 = COMPACT_OPACITY_SLIDER_W + 4.0 + OPACITY_READOUT_W;
 
+const HL_PILL_W: f32 = 46.0;
+const FILL_PILL_W: f32 = 36.0;
+const COMPACT_FILL_OP_SLIDER_W: f32 = 48.0;
+const FILL_OP_READOUT_W: f32 = 36.0;
+const SHAPE_FILL_SECTION_W: f32 = HL_PILL_W
+    + 4.0
+    + FILL_PILL_W
+    + 4.0
+    + ICON_BTN_SIZE
+    + 4.0
+    + COMPACT_FILL_OP_SLIDER_W
+    + 4.0
+    + FILL_OP_READOUT_W;
+
+const CORNER_LABEL_W: f32 = 38.0;
+const COMPACT_CORNER_SLIDER_W: f32 = 46.0;
+const CORNER_READOUT_W: f32 = 34.0;
+const CORNER_RADIUS_SECTION_W: f32 =
+    CORNER_LABEL_W + 4.0 + COMPACT_CORNER_SLIDER_W + 4.0 + CORNER_READOUT_W;
+
 /// Quick swatches matching `floating-props.ts` (`Black`, `Indigo`, `Emerald`, `Amber`, `Rose`).
 const FP_QUICK_SWATCHES: [u32; 5] = [0x0f172a, 0x6366f1, 0x10b981, 0xf59e0b, 0xf43f5e];
 /// Quick highlighter tints when every editable colorable item in selection is a highlighter.
@@ -80,6 +108,8 @@ enum FloatingSection {
     Color,
     Width,
     Opacity,
+    ShapeFill,
+    CornerRadius,
     Rect,
     Align,
     Distribute,
@@ -198,6 +228,9 @@ fn actions_section_width(locked: bool, can_delete: bool, selected_count: usize) 
 fn collect_sections(
     has_color: bool,
     has_style: bool,
+    show_general_opacity: bool,
+    has_shape_fill: bool,
+    has_corner_radius: bool,
     rect_control: Option<FloatingRectControlKind>,
     show_align: bool,
     show_distribute: bool,
@@ -205,14 +238,22 @@ fn collect_sections(
     locked: bool,
     selected_count: usize,
 ) -> Vec<(FloatingSection, f32)> {
-    let mut sections = Vec::with_capacity(7);
+    let mut sections = Vec::with_capacity(9);
     if !locked {
         if has_color {
             sections.push((FloatingSection::Color, COLOR_SECTION_W));
         }
         if has_style {
             sections.push((FloatingSection::Width, WIDTH_SECTION_W));
-            sections.push((FloatingSection::Opacity, OPACITY_SECTION_W));
+            if show_general_opacity {
+                sections.push((FloatingSection::Opacity, OPACITY_SECTION_W));
+            }
+        }
+        if has_shape_fill {
+            sections.push((FloatingSection::ShapeFill, SHAPE_FILL_SECTION_W));
+        }
+        if has_corner_radius {
+            sections.push((FloatingSection::CornerRadius, CORNER_RADIUS_SECTION_W));
         }
         if let Some(kind) = rect_control {
             let rw = match kind {
@@ -298,6 +339,9 @@ fn measure_packed_rows(
 pub fn compute_floating_selection_width(
     has_color: bool,
     has_style: bool,
+    show_general_opacity: bool,
+    has_shape_fill: bool,
+    has_corner_radius: bool,
     rect_control: Option<FloatingRectControlKind>,
     show_align: bool,
     show_distribute: bool,
@@ -308,6 +352,9 @@ pub fn compute_floating_selection_width(
     let sections = collect_sections(
         has_color,
         has_style,
+        show_general_opacity,
+        has_shape_fill,
+        has_corner_radius,
         rect_control,
         show_align,
         show_distribute,
@@ -333,6 +380,9 @@ pub fn compute_floating_selection_bar(
     vp_h: f32,
     color_control: Option<FloatingColorControl>,
     style_control: Option<FloatingStyleControl>,
+    show_general_opacity: bool,
+    shape_fill_control: Option<FloatingShapeFillControl>,
+    corner_radius_control: Option<FloatingCornerRadiusControl>,
     rect_control: Option<FloatingRectControlKind>,
     show_align: bool,
     show_distribute: bool,
@@ -346,6 +396,9 @@ pub fn compute_floating_selection_bar(
     }
     let eff_color = if locked { None } else { color_control };
     let eff_style = if locked { None } else { style_control };
+    let eff_general_op = !locked && eff_style.is_some() && show_general_opacity;
+    let eff_shape_fill = if locked { None } else { shape_fill_control };
+    let eff_corner = if locked { None } else { corner_radius_control };
     let eff_rect = if locked { None } else { rect_control };
     let eff_align = !locked && show_align;
     let eff_distribute = eff_align && show_distribute;
@@ -359,6 +412,9 @@ pub fn compute_floating_selection_bar(
     let sections = collect_sections(
         eff_color.is_some(),
         eff_style.is_some(),
+        eff_general_op,
+        eff_shape_fill.is_some(),
+        eff_corner.is_some(),
         eff_rect,
         eff_align,
         eff_distribute,
@@ -380,6 +436,9 @@ pub fn compute_floating_selection_bar(
         placed_above: rect.placed_above,
         color_control: eff_color,
         style_control: eff_style,
+        show_general_opacity: eff_general_op,
+        shape_fill_control: eff_shape_fill,
+        corner_radius_control: eff_corner,
         rect_control: eff_rect,
         show_align: eff_align,
         show_distribute: eff_distribute,
@@ -687,6 +746,313 @@ fn render_opacity_section(
         .into_any_element()
 }
 
+fn render_fp_no_fill_slash() -> impl IntoElement {
+    canvas(
+        |_bounds, _window, _cx| (),
+        |bounds: Bounds<Pixels>, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w < 4.0 || h < 4.0 {
+                return;
+            }
+            let pad = 3.0;
+            let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: 1.8,
+                line_cap: LineCap::Round,
+                ..Default::default()
+            }));
+            pb.move_to(point(
+                bounds.origin.x + px(pad),
+                bounds.origin.y + px(h - pad),
+            ));
+            pb.line_to(point(
+                bounds.origin.x + px(w - pad),
+                bounds.origin.y + px(pad),
+            ));
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, rgb(0xef4444));
+            }
+        },
+    )
+    .size_full()
+}
+
+fn render_shape_fill_section(
+    bar: FloatingSelectionBar,
+    sf: FloatingShapeFillControl,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> AnyElement {
+    let next_hl = !sf.highlight_mode;
+    let hl_bg = if sf.highlight_mode {
+        p.primary
+    } else {
+        p.surface_elevated
+    };
+    let hl_fg = if sf.highlight_mode {
+        p.primary_fg
+    } else {
+        p.text_primary
+    };
+    let fill_bg = if sf.has_fill {
+        p.primary
+    } else {
+        p.surface_elevated
+    };
+    let fill_fg = if sf.has_fill {
+        p.primary_fg
+    } else {
+        p.text_primary
+    };
+    let fill_picker_anchor = ColorPickerAnchor {
+        left: bar.left + (bar.width * 0.5 - ICON_BTN_SIZE * 0.5).max(6.0),
+        top: bar.top + 5.0,
+        width: ICON_BTN_SIZE,
+        height: ICON_BTN_SIZE,
+    };
+    let fill_dot = if let Some(rgb_val) = sf.fill_color.filter(|_| sf.has_fill) {
+        div()
+            .size(px(18.0))
+            .rounded_full()
+            .border_2()
+            .border_color(p.ink)
+            .bg(color_with_opacity(rgb_val, sf.fill_opacity.max(0.25)))
+    } else {
+        div()
+            .size(px(18.0))
+            .rounded_full()
+            .border_2()
+            .border_color(p.ink)
+            .bg(p.surface)
+            .overflow_hidden()
+            .child(render_fp_no_fill_slash())
+    };
+    let fill_op_pct = fill_opacity_to_pct(sf.fill_opacity);
+
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(4.0))
+        .child(
+            div()
+                .id("fp-highlight-mode-btn")
+                .w(px(HL_PILL_W))
+                .h(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .border_2()
+                .border_color(p.ink)
+                .bg(hl_bg)
+                .shadow(if sf.highlight_mode {
+                    p.shadow_ctrl_press()
+                } else {
+                    p.shadow_ctrl_sm()
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(3.0))
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if sf.highlight_mode {
+                        p.tile_1
+                    } else {
+                        p.tile_2
+                    })
+                    .shadow(p.shadow_ctrl())
+                })
+                .active(move |s| s.shadow(p.shadow_ctrl_press()))
+                .on_click(cx.listener(move |editor, _ev, window, cx| {
+                    editor.act(Action::SetSelectionHighlightMode(next_hl), window, cx);
+                }))
+                .child(icon(Icon::Highlighter, 11.5, hl_fg))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(hl_fg)
+                        .whitespace_nowrap()
+                        .child("HL"),
+                ),
+        )
+        .child(
+            div()
+                .id("fp-fill-toggle")
+                .w(px(FILL_PILL_W))
+                .h(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .border_2()
+                .border_color(p.ink)
+                .bg(fill_bg)
+                .shadow(if sf.has_fill {
+                    p.shadow_ctrl_press()
+                } else {
+                    p.shadow_ctrl_sm()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if sf.has_fill { p.tile_1 } else { p.tile_2 })
+                        .shadow(p.shadow_ctrl())
+                })
+                .active(move |s| s.shadow(p.shadow_ctrl_press()))
+                .on_click(cx.listener(|editor, _ev, window, cx| {
+                    editor.act(Action::ToggleSelectionFill, window, cx);
+                }))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(fill_fg)
+                        .whitespace_nowrap()
+                        .child("Fill"),
+                ),
+        )
+        .child(
+            div()
+                .id("fp-fill-color-picker-btn")
+                .size(px(ICON_BTN_SIZE))
+                .flex_shrink_0()
+                .rounded(px(7.0))
+                .border_2()
+                .border_color(if sf.picker_open {
+                    p.accent_shadow
+                } else {
+                    p.ink
+                })
+                .bg(p.surface_elevated)
+                .shadow(if sf.picker_open {
+                    p.shadow_ctrl_press()
+                } else {
+                    p.shadow_ctrl_sm()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.tile_2).shadow(p.shadow_ctrl()))
+                .active(move |s| s.shadow(p.shadow_ctrl_press()))
+                .on_click(cx.listener(move |editor, _ev, window, cx| {
+                    editor.act(
+                        Action::OpenColorPicker {
+                            target: ColorPickerTarget::SelectionFill,
+                            anchor: fill_picker_anchor,
+                        },
+                        window,
+                        cx,
+                    );
+                }))
+                .child(fill_dot),
+        )
+        .child(
+            div()
+                .w(px(COMPACT_FILL_OP_SLIDER_W))
+                .flex_shrink_0()
+                .child(neo_slider_with_commit(
+                    "fp-fill-opacity-slider",
+                    fill_op_pct as f32,
+                    0.0,
+                    100.0,
+                    1.0,
+                    true,
+                    |v| Action::PreviewSelectionFillOpacity(v / 100.0),
+                    Some(Action::CommitSelectionStylePreview),
+                    p,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .w(px(FILL_OP_READOUT_W))
+                .h(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(p.ink)
+                .bg(p.surface_recessed)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text_primary)
+                .whitespace_nowrap()
+                .child(format!("{fill_op_pct}%")),
+        )
+        .into_any_element()
+}
+
+fn render_corner_radius_section(
+    cr: FloatingCornerRadiusControl,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> AnyElement {
+    let clamped = cr.corner_radius.round().clamp(0.0, SHAPE_MAX_CORNER_RADIUS);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(4.0))
+        .child(
+            div()
+                .w(px(CORNER_LABEL_W))
+                .flex_shrink_0()
+                .font_family(FONT_MONO)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text_secondary)
+                .whitespace_nowrap()
+                .child("Corner"),
+        )
+        .child(
+            div()
+                .w(px(COMPACT_CORNER_SLIDER_W))
+                .flex_shrink_0()
+                .child(neo_slider_with_commit(
+                    "fp-corner-radius-slider",
+                    clamped,
+                    0.0,
+                    SHAPE_MAX_CORNER_RADIUS,
+                    1.0,
+                    true,
+                    Action::PreviewSelectionCornerRadius,
+                    Some(Action::CommitSelectionStylePreview),
+                    p,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .w(px(CORNER_READOUT_W))
+                .h(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(p.ink)
+                .bg(p.surface_recessed)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text_primary)
+                .whitespace_nowrap()
+                .child(format!("{}px", format_corner_radius(clamped))),
+        )
+        .into_any_element()
+}
+
 fn render_rect_section(
     kind: FloatingRectControlKind,
     p: Palette,
@@ -962,6 +1328,9 @@ pub fn render_floating_selection_bar(
     let sections = collect_sections(
         bar.color_control.is_some(),
         bar.style_control.is_some(),
+        bar.show_general_opacity,
+        bar.shape_fill_control.is_some(),
+        bar.corner_radius_control.is_some(),
         bar.rect_control,
         bar.show_align,
         bar.show_distribute,
@@ -1017,6 +1386,12 @@ pub fn render_floating_selection_bar(
                 FloatingSection::Opacity => bar
                     .style_control
                     .map(|sc| render_opacity_section(sc, p, cx)),
+                FloatingSection::ShapeFill => bar
+                    .shape_fill_control
+                    .map(|sf| render_shape_fill_section(bar, sf, p, cx)),
+                FloatingSection::CornerRadius => bar
+                    .corner_radius_control
+                    .map(|cr| render_corner_radius_section(cr, p, cx)),
                 FloatingSection::Rect => bar
                     .rect_control
                     .map(|kind| render_rect_section(kind, p, cx)),
@@ -1093,7 +1468,10 @@ mod tests {
         FLOATING_BAR_ABOVE_GAP, FLOATING_BAR_BELOW_GAP, FLOATING_BAR_H,
         compute_floating_selection_bar, compute_floating_selection_width,
     };
-    use crate::app::{FloatingColorControl, FloatingRectControlKind, FloatingStyleControl};
+    use crate::app::{
+        FloatingColorControl, FloatingCornerRadiusControl, FloatingRectControlKind,
+        FloatingShapeFillControl, FloatingStyleControl,
+    };
 
     #[test]
     fn floating_selection_bar_clears_handles_flips_near_bottom_and_hides_offscreen() {
@@ -1118,6 +1496,9 @@ mod tests {
             700.0,
             color,
             style,
+            true,
+            None,
+            None,
             Some(FloatingRectControlKind::CornerLock { locked: true }),
             false,
             false,
@@ -1155,6 +1536,9 @@ mod tests {
             700.0,
             color,
             style,
+            true,
+            None,
+            None,
             Some(FloatingRectControlKind::MakeRect),
             false,
             false,
@@ -1170,8 +1554,8 @@ mod tests {
 
         // Narrow viewport wraps cleanly into multiple rows and never clips horizontally or vertically.
         let narrow = compute_floating_selection_bar(
-            10.0, 200.0, 60.0, 40.0, 300.0, 48.0, 460.0, 700.0, color, style, None, true, true,
-            false, true, false, 3,
+            10.0, 200.0, 60.0, 40.0, 300.0, 48.0, 460.0, 700.0, color, style, true, None, None,
+            None, true, true, false, true, false, 3,
         )
         .expect("narrow multi-select");
         assert!(narrow.height > FLOATING_BAR_H);
@@ -1183,22 +1567,22 @@ mod tests {
         // Completely off-screen or zero selection returns None.
         assert!(
             compute_floating_selection_bar(
-                200.0, -120.0, 120.0, 80.0, 300.0, 48.0, 900.0, 700.0, None, None, None, false,
-                false, false, true, false, 1,
+                200.0, -120.0, 120.0, 80.0, 300.0, 48.0, 900.0, 700.0, None, None, false, None,
+                None, None, false, false, false, true, false, 1,
             )
             .is_none()
         );
         assert!(
             compute_floating_selection_bar(
-                950.0, 200.0, 120.0, 80.0, 300.0, 48.0, 900.0, 700.0, None, None, None, false,
-                false, false, true, false, 1,
+                950.0, 200.0, 120.0, 80.0, 300.0, 48.0, 900.0, 700.0, None, None, false, None,
+                None, None, false, false, false, true, false, 1,
             )
             .is_none()
         );
         assert!(
             compute_floating_selection_bar(
-                200.0, 200.0, 120.0, 80.0, 300.0, 48.0, 900.0, 700.0, None, None, None, false,
-                false, false, true, false, 0,
+                200.0, 200.0, 120.0, 80.0, 300.0, 48.0, 900.0, 700.0, None, None, false, None,
+                None, None, false, false, false, true, false, 0,
             )
             .is_none()
         );
@@ -1207,15 +1591,21 @@ mod tests {
     #[test]
     fn floating_selection_bar_composes_sections_without_overlap_and_strips_edit_controls_when_locked()
      {
-        let w_lock_only =
-            compute_floating_selection_width(false, false, None, false, false, true, false, 1);
-        let w_color =
-            compute_floating_selection_width(true, false, None, false, false, true, false, 1);
-        let w_color_style =
-            compute_floating_selection_width(true, true, None, false, false, true, false, 1);
+        let w_lock_only = compute_floating_selection_width(
+            false, false, false, false, false, None, false, false, true, false, 1,
+        );
+        let w_color = compute_floating_selection_width(
+            true, false, false, false, false, None, false, false, true, false, 1,
+        );
+        let w_color_style = compute_floating_selection_width(
+            true, true, true, false, false, None, false, false, true, false, 1,
+        );
         let w_color_style_rect = compute_floating_selection_width(
             true,
             true,
+            true,
+            false,
+            false,
             Some(FloatingRectControlKind::CornerLock { locked: false }),
             false,
             false,
@@ -1226,6 +1616,9 @@ mod tests {
         let w_make_rect = compute_floating_selection_width(
             false,
             false,
+            false,
+            false,
+            false,
             Some(FloatingRectControlKind::MakeRect),
             false,
             false,
@@ -1233,10 +1626,18 @@ mod tests {
             false,
             1,
         );
-        let w_align2 =
-            compute_floating_selection_width(false, false, None, true, false, true, false, 2);
-        let w_align3 =
-            compute_floating_selection_width(false, false, None, true, true, true, false, 3);
+        let w_align2 = compute_floating_selection_width(
+            false, false, false, false, false, None, true, false, true, false, 2,
+        );
+        let w_align3 = compute_floating_selection_width(
+            false, false, false, false, false, None, true, true, true, false, 3,
+        );
+        let w_shape_fill = compute_floating_selection_width(
+            true, true, false, true, false, None, false, false, true, false, 1,
+        );
+        let w_shape_fill_corner = compute_floating_selection_width(
+            true, true, false, true, true, None, false, false, true, false, 1,
+        );
 
         assert!(w_color > w_lock_only);
         assert!(w_color_style > w_color);
@@ -1244,8 +1645,9 @@ mod tests {
         assert!(w_make_rect > w_lock_only);
         assert!(w_align2 > w_lock_only);
         assert!(w_align3 > w_align2);
+        assert!(w_shape_fill_corner > w_shape_fill);
 
-        // Locked selection always strips color/style/rect/align/distribute/delete so only Unlock remains.
+        // Locked selection always strips color/style/fill/corner/rect/align/distribute/delete so only Unlock remains.
         let locked_bar = compute_floating_selection_bar(
             200.0,
             200.0,
@@ -1265,6 +1667,18 @@ mod tests {
                 width_slider_max: 60.0,
                 current_opacity: 0.7,
             }),
+            true,
+            Some(FloatingShapeFillControl {
+                fill_color: Some(0x3b82f6),
+                fallback_stroke_color: 0xef4444,
+                fill_opacity: 0.5,
+                has_fill: true,
+                highlight_mode: false,
+                picker_open: false,
+            }),
+            Some(FloatingCornerRadiusControl {
+                corner_radius: 12.0,
+            }),
             Some(FloatingRectControlKind::MakeRect),
             true,
             true,
@@ -1277,6 +1691,9 @@ mod tests {
         assert!(locked_bar.locked);
         assert!(locked_bar.color_control.is_none());
         assert!(locked_bar.style_control.is_none());
+        assert!(!locked_bar.show_general_opacity);
+        assert!(locked_bar.shape_fill_control.is_none());
+        assert!(locked_bar.corner_radius_control.is_none());
         assert!(locked_bar.rect_control.is_none());
         assert!(!locked_bar.show_align);
         assert!(!locked_bar.show_distribute);
@@ -1284,7 +1701,9 @@ mod tests {
         assert_eq!(locked_bar.selected_count, 3);
         assert_eq!(
             locked_bar.width,
-            compute_floating_selection_width(false, false, None, false, false, false, true, 3)
+            compute_floating_selection_width(
+                false, false, false, false, false, None, false, false, false, true, 3,
+            )
         );
     }
 
@@ -1292,10 +1711,12 @@ mod tests {
     fn floating_duplicate_button_width_and_responsive_wrapping_never_clip() {
         // Unlocked actions include Properties + Duplicate + Lock + Delete; mixed locked
         // selection (`can_delete == false`) omits both Duplicate and Delete.
-        let w_mixed =
-            compute_floating_selection_width(false, false, None, false, false, false, false, 2);
-        let w_unlocked =
-            compute_floating_selection_width(false, false, None, false, false, true, false, 2);
+        let w_mixed = compute_floating_selection_width(
+            false, false, false, false, false, None, false, false, false, false, 2,
+        );
+        let w_unlocked = compute_floating_selection_width(
+            false, false, false, false, false, None, false, false, true, false, 2,
+        );
         assert!(
             ((w_unlocked - w_mixed) - 2.0 * (super::ACTION_GAP + super::ICON_BTN_SIZE)).abs()
                 < 1e-3
@@ -1314,8 +1735,8 @@ mod tests {
 
         // Wide viewport: all sections + Duplicate pack on one crisp row.
         let wide = compute_floating_selection_bar(
-            300.0, 200.0, 140.0, 90.0, 0.0, 48.0, 1100.0, 720.0, color, style, None, true, true,
-            false, true, false, 3,
+            300.0, 200.0, 140.0, 90.0, 0.0, 48.0, 1100.0, 720.0, color, style, true, None, None,
+            None, true, true, false, true, false, 3,
         )
         .expect("wide bar");
         assert!((wide.height - FLOATING_BAR_H).abs() < 1e-3);
@@ -1325,8 +1746,8 @@ mod tests {
         // Medium & ultra-narrow viewports: split Align / Distribute + Actions wrap cleanly inside margins.
         for vp_w in [640.0_f32, 496.0, 380.0, 240.0] {
             let bar = compute_floating_selection_bar(
-                12.0, 180.0, 80.0, 60.0, 304.0, 48.0, vp_w, 600.0, color, style, None, true, true,
-                false, true, false, 3,
+                12.0, 180.0, 80.0, 60.0, 304.0, 48.0, vp_w, 600.0, color, style, true, None, None,
+                None, true, true, false, true, false, 3,
             )
             .expect("responsive bar");
             assert!(
@@ -1345,6 +1766,91 @@ mod tests {
                 bar.width,
                 304.0 + vp_w - 12.0
             );
+        }
+    }
+
+    #[test]
+    fn floating_shape_fill_and_corner_controls_pack_compactly_and_wrap_without_clipping() {
+        let color = Some(FloatingColorControl {
+            current_color: 0xef4444,
+            all_highlighters: false,
+            picker_open: false,
+        });
+        let style = Some(FloatingStyleControl {
+            current_width: 3.0,
+            width_slider_max: 60.0,
+            current_opacity: 1.0,
+        });
+        let shape_fill = Some(FloatingShapeFillControl {
+            fill_color: Some(0x3b82f6),
+            fallback_stroke_color: 0xef4444,
+            fill_opacity: 0.45,
+            has_fill: true,
+            highlight_mode: false,
+            picker_open: false,
+        });
+        let corner = Some(FloatingCornerRadiusControl {
+            corner_radius: 16.0,
+        });
+
+        // Wide viewport fits single rectangle with fill + corner + rect lock cleanly inside bounds.
+        let wide_rect = compute_floating_selection_bar(
+            300.0,
+            200.0,
+            140.0,
+            90.0,
+            0.0,
+            48.0,
+            1280.0,
+            760.0,
+            color,
+            style,
+            false,
+            shape_fill,
+            corner,
+            Some(FloatingRectControlKind::CornerLock { locked: false }),
+            false,
+            false,
+            false,
+            true,
+            false,
+            1,
+        )
+        .expect("wide rect bar");
+        assert!(!wide_rect.show_general_opacity);
+        assert_eq!(wide_rect.shape_fill_control, shape_fill);
+        assert_eq!(wide_rect.corner_radius_control, corner);
+        assert!(wide_rect.left >= 12.0 - 1e-3);
+        assert!(wide_rect.left + wide_rect.width <= 1280.0 - 12.0 + 1e-3);
+
+        // Compact viewports wrap shape fill & corner sections cleanly without horizontal clipping.
+        for vp_w in [720.0_f32, 520.0, 360.0] {
+            let bar = compute_floating_selection_bar(
+                40.0,
+                160.0,
+                120.0,
+                80.0,
+                304.0,
+                48.0,
+                vp_w,
+                640.0,
+                color,
+                style,
+                false,
+                shape_fill,
+                corner,
+                Some(FloatingRectControlKind::CornerLock { locked: true }),
+                false,
+                false,
+                true,
+                true,
+                false,
+                1,
+            )
+            .expect("compact shape bar");
+            assert!(bar.height > FLOATING_BAR_H);
+            assert!(bar.left >= 304.0 + 12.0 - 1e-3);
+            assert!(bar.left + bar.width <= 304.0 + vp_w - 12.0 + 1e-3);
         }
     }
 }

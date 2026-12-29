@@ -43,12 +43,16 @@ use crate::ink::{
 /// Maximum per-document undo steps (matches `HistoryManager._maxStackSize = 150`).
 pub const MAX_HISTORY_STEPS: usize = 150;
 
+mod card;
+pub use card::{Card, CardKind};
+
 /// A committed annotation belonging to one page of a document session.
 #[derive(Debug, Clone)]
 pub enum Edit {
     Ink(Stroke),
     Shape(ShapeStroke),
     Text {
+        card: Option<std::sync::Arc<Card>>,
         id: u64,
         page: usize,
         x: f32,
@@ -101,6 +105,7 @@ impl Edit {
             Self::Ink(s) if s.is_highlighter() => "Highlighter",
             Self::Ink(_) => "Pen stroke",
             Self::Shape(_) => "Snapped shape",
+            Self::Text { card: Some(c), .. } => c.label(),
             Self::Text { .. } => "Text box",
         }
     }
@@ -109,6 +114,7 @@ impl Edit {
         match self {
             Self::Ink(s) => s.color(),
             Self::Shape(s) => s.color,
+            Self::Text { card: Some(c), .. } => c.color,
             Self::Text { .. } => 0x4f46e5,
         }
     }
@@ -187,9 +193,96 @@ impl Edit {
         }
     }
 
+    /// Returns the shape's [`crate::ink::ShapeStyle`] when this is an `Edit::Shape`.
+    #[inline]
+    pub fn shape_style(&self) -> Option<crate::ink::ShapeStyle> {
+        match self {
+            Self::Shape(s) => Some(s.style),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated [`crate::ink::ShapeStyle`].
+    pub fn with_shape_style(&self, style: crate::ink::ShapeStyle) -> Option<Self> {
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_style(style))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated interior fill color
+    /// (`Some(0xRRGGBB)` or `None` for transparent).
+    pub fn with_shape_fill_color(&self, fill_color: Option<u32>) -> Option<Self> {
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_fill_color(fill_color))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated independent fill opacity (`0.0..=1.0`).
+    pub fn with_shape_fill_opacity(&self, fill_opacity: f32) -> Option<Self> {
+        if !fill_opacity.is_finite() {
+            return None;
+        }
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_fill_opacity(fill_opacity))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated corner fillet radius (`>= 0.0`).
+    pub fn with_shape_corner_radius(&self, corner_radius: f32) -> Option<Self> {
+        if !corner_radius.is_finite() {
+            return None;
+        }
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_corner_radius(corner_radius))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated Highlight Mode flag.
+    pub fn with_shape_highlight_mode(&self, highlight_mode: bool) -> Option<Self> {
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_highlight_mode(highlight_mode))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated `outline` visibility flag.
+    pub fn with_shape_outline(&self, outline: bool) -> Option<Self> {
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_outline(outline))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
+    /// Returns a copy of this `Edit::Shape` with an updated [`crate::ink::ShapeStrokeStyle`].
+    pub fn with_shape_stroke_style(
+        &self,
+        stroke_style: crate::ink::ShapeStrokeStyle,
+    ) -> Option<Self> {
+        match self {
+            Self::Shape(s) => Some(Self::Shape(s.with_stroke_style(stroke_style))),
+            Self::Ink(_) | Self::Text { .. } => None,
+        }
+    }
+
     #[inline]
     pub fn is_highlighter(&self) -> bool {
         matches!(self, Self::Ink(s) if s.is_highlighter())
+    }
+
+    /// True when this annotation belongs on the dedicated highlighter layer
+    /// beneath pen strokes & normal shapes (`main:isHighlighterLayerAnnotation`):
+    /// highlighter strokes and closed shapes in Highlight Mode.
+    #[inline]
+    pub fn is_highlighter_layer(&self) -> bool {
+        match self {
+            Self::Ink(s) => s.is_highlighter(),
+            Self::Shape(s) => s.is_highlight_mode(),
+            Self::Text { .. } => false,
+        }
     }
 
     #[inline]
@@ -224,7 +317,12 @@ impl Edit {
         match self {
             Self::Ink(s) => s.contains(x, y),
             Self::Shape(s) => s.contains(x, y),
-            Self::Text { x: l, y: t, .. } => x >= *l && x <= l + 320.0 && y >= *t && y <= t + 38.0,
+            Self::Text {
+                x: l, y: t, card, ..
+            } => {
+                let (w, h) = Card::size(card.as_deref());
+                x >= *l && x <= l + w && y >= *t && y <= t + h
+            }
         }
     }
 }
@@ -264,6 +362,17 @@ enum Command {
         /// Number of items appended at the tail of `edits` when executed.
         added: Vec<Edit>,
     },
+    /// Replaces one or more removed annotations with a single merged annotation
+    /// inserted at `insert_at` (preserving Z-order relative to surrounding
+    /// annotations) as one atomic undo/redo step (Connect Lines).
+    ReplaceAt {
+        /// `(original_index, edit)` sorted strictly ascending by `original_index`.
+        removed: Vec<(usize, Edit)>,
+        /// Target index in `edits` after removing `removed`.
+        insert_at: usize,
+        /// Replacement annotation inserted at `insert_at`.
+        replacement: Edit,
+    },
     /// Replaces one annotation in place at `index`, preserving exact Z-order.
     Update {
         index: usize,
@@ -301,6 +410,7 @@ enum Command {
 
 /// Zero-allocation placeholder used during in-place O(N) compaction/merge passes.
 const DUMMY_EDIT: Edit = Edit::Text {
+    card: None,
     id: 0,
     page: 0,
     x: 0.0,
@@ -317,6 +427,15 @@ impl Command {
             Self::Replace { removed, added } => {
                 remove_at_sorted_indices(edits, removed.iter().map(|&(idx, _)| idx));
                 edits.extend(added.iter().cloned());
+            }
+            Self::ReplaceAt {
+                removed,
+                insert_at,
+                replacement,
+            } => {
+                remove_at_sorted_indices(edits, removed.iter().map(|&(idx, _)| idx));
+                let pos = (*insert_at).min(edits.len());
+                edits.insert(pos, replacement.clone());
             }
             Self::Update { index, after, .. } => {
                 if let Some(slot) = edits.get_mut(*index) {
@@ -358,6 +477,14 @@ impl Command {
             Self::Replace { removed, added } => {
                 let keep = edits.len().saturating_sub(added.len());
                 edits.truncate(keep);
+                reinsert_sorted_cloned(edits, removed);
+            }
+            Self::ReplaceAt {
+                removed, insert_at, ..
+            } => {
+                if *insert_at < edits.len() {
+                    edits.remove(*insert_at);
+                }
                 reinsert_sorted_cloned(edits, removed);
             }
             Self::Update { index, before, .. } => {
@@ -426,6 +553,17 @@ impl Command {
                         .or_else(|| added.first().map(Edit::page))
                         .unwrap_or(0);
                     (format!("Erase ({} items)", removed.len()), page)
+                }
+            }
+            Self::ReplaceAt {
+                removed,
+                replacement,
+                ..
+            } => {
+                if removed.iter().any(|(_, e)| matches!(e, Edit::Ink(_))) {
+                    ("Snap to shape".to_owned(), replacement.page())
+                } else {
+                    ("Connect lines".to_owned(), replacement.page())
                 }
             }
             Self::Update { after, .. } => (format!("Edit {}", after.summary_label()), after.page()),
@@ -504,6 +642,20 @@ impl Command {
                     if let Some(id) = edit.text_id() {
                         out.insert(id);
                     }
+                }
+            }
+            Self::ReplaceAt {
+                removed,
+                replacement,
+                ..
+            } => {
+                for (_, edit) in removed {
+                    if let Some(id) = edit.text_id() {
+                        out.insert(id);
+                    }
+                }
+                if let Some(id) = replacement.text_id() {
+                    out.insert(id);
                 }
             }
             Self::Update { before, after, .. } => {
@@ -883,6 +1035,109 @@ impl History {
         true
     }
 
+    /// Replaces one or more unlocked annotations at `remove_indices` on
+    /// `replacement.page()` with a single `replacement` edit in ONE atomic
+    /// undo/redo step, preserving Z-order relative to surrounding annotations
+    /// (inserting at the topmost removed index's compacted slot) and restoring
+    /// every removed edit to its exact original index on undo.
+    ///
+    /// Strict no-op (returns `false`) when `remove_indices` is empty, has
+    /// duplicates or out-of-bounds entries, targets a locked edit or another
+    /// page, or `replacement` has non-finite geometry.
+    pub fn replace_edits_with_single(
+        &mut self,
+        remove_indices: &[usize],
+        replacement: Edit,
+    ) -> bool {
+        if remove_indices.is_empty() || !replacement.has_finite_geometry() {
+            return false;
+        }
+        let mut sorted = remove_indices.to_vec();
+        sorted.sort_unstable();
+        if !sorted.windows(2).all(|w| w[0] < w[1]) {
+            return false;
+        }
+        let target_page = replacement.page();
+        for &idx in &sorted {
+            let Some(existing) = self.edits.get(idx) else {
+                return false;
+            };
+            if existing.is_locked() || existing.page() != target_page {
+                return false;
+            }
+        }
+        self.commit_live_erase();
+        let insert_at = sorted[sorted.len() - 1] - (sorted.len() - 1);
+        let removed: Vec<(usize, Edit)> = sorted
+            .iter()
+            .map(|&idx| (idx, self.edits[idx].clone()))
+            .collect();
+        let cmd = Command::ReplaceAt {
+            removed,
+            insert_at,
+            replacement,
+        };
+        cmd.execute(&mut self.edits);
+        self.record_command(cmd);
+        true
+    }
+
+    /// Two-step draw-and-hold commit (`INK-05`) that also connects the snapped
+    /// line/arrow with existing unlocked same-page annotations at `remove_indices`:
+    /// - Step 1: adds `raw_stroke`
+    /// - Step 2: atomically replaces `remove_indices` + `raw_stroke` with `merged`
+    ///   at the topmost connected edit's compacted Z-order slot.
+    ///
+    /// Undo #1 reverts to `raw_stroke` + exact original separate lines;
+    /// Undo #2 removes `raw_stroke` completely.
+    pub fn push_hold_connected_shape(
+        &mut self,
+        raw_stroke: Stroke,
+        remove_indices: &[usize],
+        merged: ShapeStroke,
+    ) -> bool {
+        let replacement = Edit::Shape(merged);
+        if remove_indices.is_empty() || !replacement.has_finite_geometry() {
+            return false;
+        }
+        let mut sorted = remove_indices.to_vec();
+        sorted.sort_unstable();
+        if !sorted.windows(2).all(|w| w[0] < w[1]) {
+            return false;
+        }
+        let target_page = replacement.page();
+        for &idx in &sorted {
+            let Some(existing) = self.edits.get(idx) else {
+                return false;
+            };
+            if existing.is_locked() || existing.page() != target_page {
+                return false;
+            }
+        }
+        self.commit_live_erase();
+        let raw_edit = Edit::Ink(raw_stroke);
+        let raw_idx = self.edits.len();
+        let add_cmd = Command::Add(raw_edit.clone());
+        add_cmd.execute(&mut self.edits);
+        self.record_command(add_cmd);
+
+        let insert_at = sorted[sorted.len() - 1] - (sorted.len() - 1);
+        let mut removed: Vec<(usize, Edit)> = sorted
+            .iter()
+            .map(|&idx| (idx, self.edits[idx].clone()))
+            .collect();
+        removed.push((raw_idx, raw_edit));
+
+        let replace_cmd = Command::ReplaceAt {
+            removed,
+            insert_at,
+            replacement,
+        };
+        replace_cmd.execute(&mut self.edits);
+        self.record_command(replace_cmd);
+        true
+    }
+
     /// Two-step draw-and-hold commit (`INK-05`):
     /// - Step 1: adds `raw_stroke`
     /// - Step 2: replaces `raw_stroke` with `shape`
@@ -945,13 +1200,14 @@ impl History {
                     y,
                     locked,
                     rotation,
+                    card,
                     ..
                 } => EraserTarget::Box {
                     bbox: PageRect {
                         x: *x,
                         y: *y,
-                        width: 320.0,
-                        height: 38.0,
+                        width: Card::size(card.as_deref()).0,
+                        height: Card::size(card.as_deref()).1,
                     },
                     locked: *locked,
                     rotation: *rotation,
@@ -1414,6 +1670,7 @@ mod tests {
     fn replacing_an_undone_item_invalidates_redo() {
         let mut h = History::default();
         let item = Edit::Text {
+            card: None,
             id: 0,
             page: 2,
             x: 1.0,
@@ -1477,6 +1734,7 @@ mod tests {
             color: 0x4f46e5,
             width: 3.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         };
@@ -1547,6 +1805,7 @@ mod tests {
 
         // Push & undo a dummy text item so redo_stack is non-empty.
         h.push(Edit::Text {
+            card: None,
             id: 999,
             page: 0,
             x: 500.0,
@@ -1676,10 +1935,12 @@ mod tests {
             color: 0x4f46e5,
             width: 3.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
         h.push(Edit::Text {
+            card: None,
             id: 77,
             page: 0,
             x: 15.0,
@@ -1777,10 +2038,12 @@ mod tests {
             color: 0x111827,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: true,
             rotation: 0.0,
         }));
         h.push(Edit::Text {
+            card: None,
             id: 1,
             page: 0,
             x: 10.0,
@@ -1789,6 +2052,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 2,
             page: 0,
             x: 30.0,
@@ -1798,6 +2062,7 @@ mod tests {
         });
         // Create a redo entry so we verify failed replace_edit does not clear redo_stack.
         h.push(Edit::Text {
+            card: None,
             id: 3,
             page: 0,
             x: 50.0,
@@ -1817,6 +2082,7 @@ mod tests {
         assert!(!h.replace_edit(
             2,
             Edit::Text {
+                card: None,
                 id: 1,
                 page: 0,
                 x: 99.0,
@@ -1834,6 +2100,7 @@ mod tests {
         assert!(!h.replace_edit(
             3,
             Edit::Text {
+                card: None,
                 id: 2,
                 page: 0,
                 x: f32::NAN,
@@ -1855,6 +2122,7 @@ mod tests {
                 color: 0x111827,
                 width: 2.0,
                 opacity: 1.0,
+                style: Default::default(),
                 locked: false,
                 rotation: 0.0,
             })
@@ -1873,6 +2141,7 @@ mod tests {
     fn replace_edit_preserves_text_ids_and_clears_redo_on_success() {
         let mut h = History::default();
         h.push(Edit::Text {
+            card: None,
             id: 10,
             page: 0,
             x: 10.0,
@@ -1881,6 +2150,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 20,
             page: 0,
             x: 30.0,
@@ -1939,6 +2209,7 @@ mod tests {
         let mut h = History::default();
         h.push(Edit::Ink(sample_stroke(10.0, 90.0, 20.0)));
         h.push(Edit::Text {
+            card: None,
             id: 42,
             page: 1,
             x: 25.0,
@@ -1959,6 +2230,7 @@ mod tests {
             color: 0xef4444,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         }));
@@ -2023,10 +2295,12 @@ mod tests {
             color: 0x111827,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: true,
             rotation: 0.0,
         }));
         h.push(Edit::Text {
+            card: None,
             id: 5,
             page: 0,
             x: 10.0,
@@ -2035,6 +2309,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 6,
             page: 0,
             x: 30.0,
@@ -2096,6 +2371,7 @@ mod tests {
         let mut h = History::default();
         h.push(Edit::Ink(sample_stroke(10.0, 50.0, 20.0))); // 0: selected
         h.push(Edit::Text {
+            card: None,
             id: 101,
             page: 0,
             x: 15.0,
@@ -2116,10 +2392,12 @@ mod tests {
             color: 0xef4444,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         })); // 2: selected
         h.push(Edit::Text {
+            card: None,
             id: 202,
             page: 0,
             x: 150.0,
@@ -2175,6 +2453,7 @@ mod tests {
     fn remove_edits_deletes_group_atomically_preserving_z_order_and_reachable_text_ids() {
         let mut h = History::default();
         h.push(Edit::Text {
+            card: None,
             id: 11,
             page: 0,
             x: 10.0,
@@ -2184,6 +2463,7 @@ mod tests {
         }); // 0: delete
         h.push(Edit::Ink(sample_stroke(10.0, 50.0, 40.0))); // 1: keep
         h.push(Edit::Text {
+            card: None,
             id: 22,
             page: 0,
             x: 60.0,
@@ -2200,10 +2480,12 @@ mod tests {
             color: 0x111827,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         })); // 3: keep
         h.push(Edit::Text {
+            card: None,
             id: 33,
             page: 0,
             x: 120.0,
@@ -2250,6 +2532,7 @@ mod tests {
     fn batch_replace_and_remove_reject_invalid_locked_or_duplicate_as_strict_noop() {
         let mut h = History::default();
         h.push(Edit::Text {
+            card: None,
             id: 1,
             page: 0,
             x: 10.0,
@@ -2258,6 +2541,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 2,
             page: 0,
             x: 20.0,
@@ -2266,6 +2550,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 3,
             page: 0,
             x: 30.0,
@@ -2304,6 +2589,7 @@ mod tests {
         assert!(!h.replace_edits(vec![(
             0,
             Edit::Text {
+                card: None,
                 id: 1,
                 page: 0,
                 x: f32::NAN,
@@ -2324,6 +2610,7 @@ mod tests {
     fn push_many_is_one_atomic_undo_redo_step_and_keeps_text_ids_reachable() {
         let mut h = History::default();
         h.push(Edit::Text {
+            card: None,
             id: 1,
             page: 0,
             x: 10.0,
@@ -2334,6 +2621,7 @@ mod tests {
 
         let batch = vec![
             Edit::Text {
+                card: None,
                 id: 2,
                 page: 1,
                 x: 22.0,
@@ -2354,6 +2642,7 @@ mod tests {
                 color: 0xef4444,
                 width: 3.0,
                 opacity: 0.85,
+                style: Default::default(),
                 locked: false,
                 rotation: 0.5,
             }),
@@ -2386,6 +2675,7 @@ mod tests {
         assert!(
             h.push_many(
                 vec![Edit::Text {
+                    card: None,
                     id: 99,
                     page: 0,
                     x: f32::NAN,
@@ -2405,6 +2695,7 @@ mod tests {
         let mut h = History::default();
         for id in 1..=5u64 {
             h.push(Edit::Text {
+                card: None,
                 id,
                 page: 0,
                 x: id as f32 * 10.0,
@@ -2516,6 +2807,7 @@ mod tests {
     fn reorder_edits_guards_locked_invalid_noop_and_preserves_redo_stack_on_reject() {
         let mut h = History::default();
         h.push(Edit::Text {
+            card: None,
             id: 1,
             page: 0,
             x: 10.0,
@@ -2524,6 +2816,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 2,
             page: 0,
             x: 20.0,
@@ -2532,6 +2825,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 3,
             page: 1,
             x: 30.0,
@@ -2540,6 +2834,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 4,
             page: 0,
             x: 40.0,
@@ -2549,6 +2844,7 @@ mod tests {
         });
         // Seed redo stack so we verify rejected no-ops never clear redo.
         h.push(Edit::Text {
+            card: None,
             id: 99,
             page: 0,
             x: 90.0,
@@ -2595,6 +2891,7 @@ mod tests {
     fn set_edits_locked_is_atomic_undoable_preserves_ids_and_rejects_noops() {
         let mut h = History::default();
         h.push(Edit::Text {
+            card: None,
             id: 11,
             page: 0,
             x: 10.0,
@@ -2603,6 +2900,7 @@ mod tests {
             rotation: 0.0,
         });
         h.push(Edit::Text {
+            card: None,
             id: 22,
             page: 0,
             x: 60.0,
@@ -2612,6 +2910,7 @@ mod tests {
         });
         // Seed redo stack to verify rejected no-ops never clobber redo.
         h.push(Edit::Text {
+            card: None,
             id: 99,
             page: 0,
             x: 100.0,
@@ -2668,5 +2967,196 @@ mod tests {
         assert!(!h.edits[0].is_locked());
         assert!(!h.edits[1].is_locked());
         assert!(h.replace_edit(0, h.edits[0].translated(5.0, 0.0)));
+    }
+
+    #[test]
+    fn replace_edits_with_single_and_hold_connect_preserve_order_guards_and_single_undo() {
+        use crate::ink::{FittedShape, ShapeStroke, ShapeStyle, StrokePoint};
+
+        let make_line = |page: usize, x0: f32, x1: f32, locked: bool| {
+            Edit::Shape(ShapeStroke {
+                page,
+                shape: FittedShape::Line {
+                    p0: Vec2::new(x0, 50.0),
+                    p1: Vec2::new(x1, 50.0),
+                },
+                color: 0xef4444,
+                width: 2.0,
+                opacity: 1.0,
+                style: ShapeStyle::default(),
+                locked,
+                rotation: 0.0,
+            })
+        };
+
+        let mut h = History::default();
+        h.push(Edit::Text {
+            card: None,
+            id: 1,
+            page: 0,
+            x: 10.0,
+            y: 10.0,
+            locked: false,
+            rotation: 0.0,
+        });
+        h.push(make_line(0, 20.0, 80.0, false)); // idx 1
+        h.push(make_line(1, 20.0, 80.0, false)); // idx 2 (page 1)
+        h.push(make_line(0, 100.0, 160.0, false)); // idx 3
+        h.push(Edit::Text {
+            card: None,
+            id: 2,
+            page: 0,
+            x: 10.0,
+            y: 200.0,
+            locked: false,
+            rotation: 0.0,
+        }); // idx 4
+
+        let merged = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Polyline {
+                points: vec![
+                    Vec2::new(20.0, 50.0),
+                    Vec2::new(80.0, 50.0),
+                    Vec2::new(100.0, 50.0),
+                    Vec2::new(160.0, 50.0),
+                ],
+            },
+            color: 0xef4444,
+            width: 2.0,
+            opacity: 1.0,
+            style: ShapeStyle::default(),
+            locked: false,
+            rotation: 0.0,
+        });
+
+        // Guards: cross-page, empty, duplicate, out-of-bounds, and locked targets are rejected.
+        let rev0 = h.revision;
+        assert!(!h.replace_edits_with_single(&[], merged.clone()));
+        assert!(!h.replace_edits_with_single(&[1, 1], merged.clone()));
+        assert!(!h.replace_edits_with_single(&[9], merged.clone()));
+        assert!(!h.replace_edits_with_single(&[1, 2], merged.clone())); // idx 2 is page 1
+        h.edits[3].set_locked(true);
+        assert!(!h.replace_edits_with_single(&[1, 3], merged.clone())); // idx 3 locked
+        h.edits[3].set_locked(false);
+        assert_eq!(h.revision, rev0);
+
+        // Atomic replace of [1, 3] places merged at compacted topmost slot (3 - 1 = 2), keeping Text(2) above.
+        assert!(h.replace_edits_with_single(&[1, 3], merged.clone()));
+        assert_eq!(h.edits.len(), 4);
+        assert_eq!(h.edits[0].text_id(), Some(1));
+        assert_eq!(h.edits[1].page(), 1);
+        assert!(
+            matches!(&h.edits[2], Edit::Shape(s) if matches!(s.shape, FittedShape::Polyline { .. }))
+        );
+        assert_eq!(h.edits[3].text_id(), Some(2));
+        assert_eq!(h.timeline().last().unwrap().label, "Connect lines");
+
+        // Single undo restores exact original layout & indices.
+        h.undo();
+        assert_eq!(h.edits.len(), 5);
+        assert_eq!(h.edits[0].text_id(), Some(1));
+        assert!(
+            matches!(&h.edits[1], Edit::Shape(s) if matches!(s.shape, FittedShape::Line { .. }))
+        );
+        assert_eq!(h.edits[2].page(), 1);
+        assert!(
+            matches!(&h.edits[3], Edit::Shape(s) if matches!(s.shape, FittedShape::Line { .. }))
+        );
+        assert_eq!(h.edits[4].text_id(), Some(2));
+
+        // Draw-and-hold two-step connect: undo #1 restores raw ink + separate lines; undo #2 removes raw ink.
+        let raw = Stroke::from_parts(
+            0,
+            crate::ink::StrokeKind::Pen(crate::ink::PenMode::Basic),
+            2.0,
+            0xef4444,
+            1.0,
+            false,
+            crate::input::PressureCurve::Linear,
+            crate::input::PressureStrength::Balanced,
+            crate::ink::SmoothingPreset::None,
+            vec![
+                StrokePoint::new(80.0, 50.0, 0.5),
+                StrokePoint::new(100.0, 50.0, 0.5),
+            ],
+        );
+        let Edit::Shape(merged_shape) = merged else {
+            unreachable!()
+        };
+        assert!(h.push_hold_connected_shape(raw, &[1, 3], merged_shape));
+        assert_eq!(h.edits.len(), 4);
+        assert!(
+            matches!(&h.edits[2], Edit::Shape(s) if matches!(s.shape, FittedShape::Polyline { .. }))
+        );
+
+        h.undo();
+        assert_eq!(h.edits.len(), 6);
+        assert!(
+            matches!(&h.edits[1], Edit::Shape(s) if matches!(s.shape, FittedShape::Line { .. }))
+        );
+        assert!(
+            matches!(&h.edits[3], Edit::Shape(s) if matches!(s.shape, FittedShape::Line { .. }))
+        );
+        assert!(matches!(&h.edits[5], Edit::Ink(_)));
+
+        h.undo();
+        assert_eq!(h.edits.len(), 5);
+        assert!(matches!(&h.edits[4], Edit::Text { id: 2, .. }));
+    }
+
+    #[test]
+    fn history_undo_redo_retains_shape_outline_and_stroke_style() {
+        use crate::ink::{PageRect, ShapeStrokeStyle, ShapeStyle};
+        let mut h = History::default();
+        let initial_style = ShapeStyle::default()
+            .with_fill_color(Some(0x3b82f6))
+            .with_fill_opacity(0.6)
+            .with_outline(false)
+            .with_stroke_style(ShapeStrokeStyle::Dashed);
+        let rect = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 20.0,
+                    y: 20.0,
+                    width: 80.0,
+                    height: 50.0,
+                },
+            },
+            color: 0xef4444,
+            width: 3.0,
+            opacity: 1.0,
+            style: initial_style,
+            locked: false,
+            rotation: 0.0,
+        });
+        h.push(rect);
+        let modified = h.edits[0]
+            .with_shape_outline(true)
+            .unwrap()
+            .with_shape_stroke_style(ShapeStrokeStyle::Dotted)
+            .unwrap();
+        assert!(h.replace_edits(vec![(0, modified)]));
+        assert_eq!(
+            h.edits[0].shape_style(),
+            Some(
+                initial_style
+                    .with_outline(true)
+                    .with_stroke_style(ShapeStrokeStyle::Dotted)
+            )
+        );
+
+        h.undo();
+        assert_eq!(h.edits[0].shape_style(), Some(initial_style));
+        h.redo();
+        assert_eq!(
+            h.edits[0].shape_style(),
+            Some(
+                initial_style
+                    .with_outline(true)
+                    .with_stroke_style(ShapeStrokeStyle::Dotted)
+            )
+        );
     }
 }

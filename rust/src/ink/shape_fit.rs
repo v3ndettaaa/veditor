@@ -13,7 +13,17 @@ use gpui::{
     StrokeOptions, Window, point, px,
 };
 
-use super::geometry::{PageRect, Vec2, point_to_segment_dist_sq, rotate_point};
+use super::color_with_opacity;
+use super::geometry::{OutlineCmd, PageRect, Vec2, point_to_segment_dist_sq, rotate_point};
+use super::highlighter_color::resolve_gpui_highlighter_rgba;
+use super::settings::HighlighterBlendMode;
+
+/// Default corner fillet radius in page points (`main:DEFAULT_SHAPE_TOOL_SETTINGS.shapeCornerRadius`).
+pub const SHAPE_DEFAULT_CORNER_RADIUS: f32 = 0.0;
+/// Maximum UI slider corner fillet radius in page points (`main:properties-panel.ts`).
+pub const SHAPE_MAX_CORNER_RADIUS: f32 = 48.0;
+/// Cubic Bézier control-point constant for a 90° circular arc: `4/3 * (sqrt(2) - 1)`.
+const SHAPE_ARC_KAPPA: f32 = 0.552_284_8;
 
 /// Minimum stroke diagonal in page points to attempt fitting.
 pub const FIT_MIN_SIZE: f32 = 10.0;
@@ -37,11 +47,14 @@ pub struct ReferenceEdge {
     pub b: Vec2,
 }
 
-/// A recognized geometric primitive produced by draw-and-hold (`INK-05`).
+/// A recognized geometric primitive produced by draw-and-hold (`INK-05`)
+/// or geometric drawing tools (including open multi-segment polylines from
+/// Connect Lines).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FittedShape {
     Line { p0: Vec2, p1: Vec2 },
     Arrow { p0: Vec2, p1: Vec2 },
+    Polyline { points: Vec<Vec2> },
     Rectangle { box_rect: PageRect },
     Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
     Polygon { points: Vec<Vec2> },
@@ -75,7 +88,7 @@ impl FittedShape {
                 width: rx * 2.0 + p * 2.0,
                 height: ry * 2.0 + p * 2.0,
             },
-            Self::Polygon { points } => {
+            Self::Polyline { points } | Self::Polygon { points } => {
                 if points.is_empty() {
                     return PageRect::default();
                 }
@@ -106,6 +119,12 @@ impl FittedShape {
                 verts.push(*p0);
                 verts.push(*p1);
                 edges.push(ReferenceEdge { a: *p0, b: *p1 });
+            }
+            Self::Polyline { points } => {
+                verts.extend_from_slice(points);
+                for w in points.windows(2) {
+                    edges.push(ReferenceEdge { a: w[0], b: w[1] });
+                }
             }
             Self::Rectangle { box_rect: b } => {
                 let c = [
@@ -142,12 +161,116 @@ impl FittedShape {
         }
     }
 
+    /// Whether this geometric variant represents a closed shape (not a `Line`,
+    /// `Arrow`, or open `Polyline`).
+    #[inline]
+    pub const fn is_closed_shape(&self) -> bool {
+        !matches!(
+            self,
+            Self::Line { .. } | Self::Arrow { .. } | Self::Polyline { .. }
+        )
+    }
+
+    /// Whether this shape encloses an interior region that can be filled or highlighted.
+    #[inline]
+    pub fn has_interior(&self) -> bool {
+        match self {
+            Self::Line { .. } | Self::Arrow { .. } | Self::Polyline { .. } => false,
+            Self::Rectangle { box_rect } => box_rect.width > 0.0 && box_rect.height > 0.0,
+            Self::Ellipse { rx, ry, .. } => *rx > 0.0 && *ry > 0.0,
+            Self::Polygon { points } => points.len() >= 3,
+        }
+    }
+
+    /// Whether corner rounding applies to this shape (`Rectangle` and closed `Polygon`).
+    #[inline]
+    pub const fn supports_corner_radius(&self) -> bool {
+        matches!(self, Self::Rectangle { .. } | Self::Polygon { .. })
+    }
+
+    /// Tests whether `pt` lies inside the closed interior of this shape (in unrotated
+    /// shape-local coordinates), honoring `corner_radius` on rectangles.
+    pub fn contains_interior(&self, pt: Vec2, corner_radius: f32) -> bool {
+        match self {
+            Self::Line { .. } | Self::Arrow { .. } | Self::Polyline { .. } => false,
+            Self::Rectangle { box_rect: b } => {
+                if !b.contains(pt.x, pt.y) || b.width <= 0.0 || b.height <= 0.0 {
+                    return false;
+                }
+                let r = if corner_radius.is_finite() {
+                    corner_radius
+                        .max(0.0)
+                        .min(b.width * 0.5)
+                        .min(b.height * 0.5)
+                } else {
+                    0.0
+                };
+                if r <= 1e-4 {
+                    return true;
+                }
+                let dx = (b.x + r - pt.x).max(0.0).max(pt.x - (b.x + b.width - r));
+                let dy = (b.y + r - pt.y).max(0.0).max(pt.y - (b.y + b.height - r));
+                dx * dx + dy * dy <= r * r + 1e-4
+            }
+            Self::Ellipse { cx, cy, rx, ry } => {
+                if *rx <= 1e-4 || *ry <= 1e-4 {
+                    return false;
+                }
+                let dx = (pt.x - cx) / rx;
+                let dy = (pt.y - cy) / ry;
+                dx * dx + dy * dy <= 1.0
+            }
+            Self::Polygon { points } if points.len() >= 3 => {
+                let mut inside = false;
+                let mut j = points.len() - 1;
+                for i in 0..points.len() {
+                    let xi = points[i].x;
+                    let yi = points[i].y;
+                    let xj = points[j].x;
+                    let yj = points[j].y;
+                    if (yi > pt.y) != (yj > pt.y)
+                        && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi) + xi
+                    {
+                        inside = !inside;
+                    }
+                    j = i;
+                }
+                inside
+            }
+            Self::Polygon { .. } => false,
+        }
+    }
+
+    /// Builds the closed page-space [`OutlineCmd`] contour for `Rectangle`,
+    /// `Ellipse`, and `Polygon`, applying `corner_radius` to rectangles and
+    /// closed polygons (`points.len() >= 3`). Returns empty for open shapes
+    /// (`Line`, `Arrow`, `Polyline`).
+    pub fn build_closed_outline_cmds(&self, corner_radius: f32) -> Vec<OutlineCmd> {
+        match self {
+            Self::Line { .. } | Self::Arrow { .. } | Self::Polyline { .. } => Vec::new(),
+            Self::Rectangle { box_rect } => build_rounded_rect_outline(*box_rect, corner_radius),
+            Self::Ellipse { cx, cy, rx, ry } => build_ellipse_outline(*cx, *cy, *rx, *ry),
+            Self::Polygon { points } => build_rounded_polygon_outline(points, corner_radius),
+        }
+    }
+
     /// Tests whether `(x, y)` lies within `tolerance` of the shape's boundary.
     pub fn hits_boundary(&self, pt: Vec2, tolerance: f32) -> bool {
         let tol_sq = tolerance * tolerance;
         match self {
             Self::Line { p0, p1 } | Self::Arrow { p0, p1 } => {
                 point_to_segment_dist_sq(pt, *p0, *p1) <= tol_sq
+            }
+            Self::Polyline { points } => {
+                if points.len() >= 2 {
+                    points
+                        .windows(2)
+                        .any(|w| point_to_segment_dist_sq(pt, w[0], w[1]) <= tol_sq)
+                } else if points.len() == 1 {
+                    pt.dist(points[0]) <= tolerance
+                } else {
+                    false
+                }
             }
             Self::Rectangle { box_rect: b } => {
                 let c = [
@@ -179,7 +302,503 @@ impl FittedShape {
     }
 }
 
-/// A committed geometric shape annotation created via draw-and-hold (`INK-05`).
+/// Outline stroke dash pattern for geometric shapes (`main:ShapeAnnotation.strokeStyle`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShapeStrokeStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl ShapeStrokeStyle {
+    pub const ALL: [Self; 3] = [Self::Solid, Self::Dashed, Self::Dotted];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::Dashed => "Dashed",
+            Self::Dotted => "Dotted",
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dashed => "dashed",
+            Self::Dotted => "dotted",
+        }
+    }
+
+    #[inline]
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "solid" => Some(Self::Solid),
+            "dashed" => Some(Self::Dashed),
+            "dotted" => Some(Self::Dotted),
+            _ => None,
+        }
+    }
+
+    /// Returns `[dash_len, gap_len]` in page points matching `main:shapes.ts`,
+    /// `main:engine.ts`, and `main:pdf-flatten.ts`, or `None` for solid strokes.
+    #[inline]
+    pub fn dash_pattern_pt(self, stroke_width_pt: f32) -> Option<[f32; 2]> {
+        let w = if stroke_width_pt.is_finite() {
+            stroke_width_pt.max(1.0)
+        } else {
+            2.0
+        };
+        match self {
+            Self::Solid => None,
+            Self::Dashed => Some([(w * 2.0).max(8.0), (w * 1.55).max(6.0)]),
+            Self::Dotted => Some([0.1, (w * 1.85).max(5.0)]),
+        }
+    }
+
+    /// Returns a screen-space GPUI dash array scaled by `zoom`, preserving crisp
+    /// round dots (`LineCap::Round`) even at low zoom levels.
+    #[inline]
+    pub fn gpui_dash_array(self, stroke_width_pt: f32, zoom: f32) -> Option<[Pixels; 2]> {
+        let [on_pt, off_pt] = self.dash_pattern_pt(stroke_width_pt)?;
+        let eff_zoom = if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            1.0
+        };
+        let on_px = match self {
+            Self::Solid => return None,
+            Self::Dashed => (on_pt * eff_zoom).max(1.0),
+            Self::Dotted => (on_pt * eff_zoom).max(0.1),
+        };
+        let off_px = (off_pt * eff_zoom).max(1.0);
+        Some([px(on_px), px(off_px)])
+    }
+}
+
+/// Independent interior fill, corner rounding, outline visibility, stroke style,
+/// and highlight-mode style for [`ShapeStroke`], aligned with `ShapeAnnotation` in `main`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeStyle {
+    /// Independent interior fill RGB (`0xRRGGBB`), or `None` for transparent.
+    pub fill_color: Option<u32>,
+    /// Independent interior fill opacity in `[0.0, 1.0]`.
+    pub fill_opacity: f32,
+    /// Corner fillet radius in page points (`>= 0.0`) for `Rectangle` and closed `Polygon`.
+    pub corner_radius: f32,
+    /// Borderless translucent highlighter fill composited on the highlighter layer
+    /// (closed shapes only; ignored for `Line`, `Arrow`, and open `Polyline`).
+    pub highlight_mode: bool,
+    /// Whether closed shapes paint their outline stroke (`main:ShapeAnnotation.outline`).
+    /// Ignored by open shapes (`Line`, `Arrow`, `Polyline`), suppressed in `highlight_mode`,
+    /// and automatically kept visible if no interior fill would otherwise render.
+    pub outline: bool,
+    /// Outline stroke dash pattern (`Solid`, `Dashed`, `Dotted`, `main:ShapeAnnotation.strokeStyle`).
+    pub stroke_style: ShapeStrokeStyle,
+}
+
+impl Default for ShapeStyle {
+    fn default() -> Self {
+        Self {
+            fill_color: None,
+            fill_opacity: 1.0,
+            corner_radius: SHAPE_DEFAULT_CORNER_RADIUS,
+            highlight_mode: false,
+            outline: true,
+            stroke_style: ShapeStrokeStyle::Solid,
+        }
+    }
+}
+
+impl ShapeStyle {
+    /// Returns `true` when the interior fill is transparent (`fill_color == None`).
+    #[inline]
+    pub const fn is_transparent_fill(self) -> bool {
+        self.fill_color.is_none()
+    }
+
+    /// Returns `true` when all scalar style fields are finite and non-negative.
+    #[inline]
+    pub fn is_finite(self) -> bool {
+        self.fill_opacity.is_finite()
+            && self.fill_opacity >= 0.0
+            && self.corner_radius.is_finite()
+            && self.corner_radius >= 0.0
+    }
+
+    /// Returns a clamped, sanitized copy with normalized RGB, `[0.0, 1.0]`
+    /// `fill_opacity`, and non-negative `corner_radius`.
+    #[inline]
+    pub fn sanitized(self) -> Self {
+        Self {
+            fill_color: self.fill_color.map(|c| c & 0x00FF_FFFF),
+            fill_opacity: if self.fill_opacity.is_finite() {
+                self.fill_opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            corner_radius: if self.corner_radius.is_finite() {
+                self.corner_radius.max(0.0)
+            } else {
+                SHAPE_DEFAULT_CORNER_RADIUS
+            },
+            highlight_mode: self.highlight_mode,
+            outline: self.outline,
+            stroke_style: self.stroke_style,
+        }
+    }
+
+    #[inline]
+    pub fn with_fill_color(mut self, fill_color: Option<u32>) -> Self {
+        self.fill_color = fill_color.map(|c| c & 0x00FF_FFFF);
+        self
+    }
+
+    #[inline]
+    pub fn with_fill_opacity(mut self, fill_opacity: f32) -> Self {
+        if fill_opacity.is_finite() {
+            self.fill_opacity = fill_opacity.clamp(0.0, 1.0);
+        }
+        self
+    }
+
+    #[inline]
+    pub fn with_corner_radius(mut self, corner_radius: f32) -> Self {
+        if corner_radius.is_finite() {
+            self.corner_radius = corner_radius.max(0.0);
+        }
+        self
+    }
+
+    #[inline]
+    pub const fn with_highlight_mode(mut self, highlight_mode: bool) -> Self {
+        self.highlight_mode = highlight_mode;
+        self
+    }
+
+    #[inline]
+    pub const fn with_outline(mut self, outline: bool) -> Self {
+        self.outline = outline;
+        self
+    }
+
+    #[inline]
+    pub const fn with_stroke_style(mut self, stroke_style: ShapeStrokeStyle) -> Self {
+        self.stroke_style = stroke_style;
+        self
+    }
+
+    /// Proportionally scales `corner_radius` during resize (`main:selection.ts:501`),
+    /// preserving `fill_color`, `fill_opacity`, `highlight_mode`, `outline`, and `stroke_style`.
+    #[inline]
+    pub fn scaled(self, mean_scale: f32) -> Self {
+        let mut next = self;
+        if mean_scale.is_finite() && mean_scale > 0.0 && next.corner_radius.is_finite() {
+            next.corner_radius = (next.corner_radius * mean_scale).max(0.0);
+        }
+        next
+    }
+}
+
+/// Resolved canvas/loupe paint parameters for a [`ShapeStroke`] or live [`FittedShape`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapePaintSpec {
+    /// Interior fill RGBA for GPUI/loupe `source-over` compositing, if filled.
+    pub fill_rgba: Option<Rgba>,
+    /// Outline stroke RGBA, if outlined (`None` for closed shapes in highlight mode
+    /// or borderless filled shapes with `outline == false`).
+    pub stroke_rgba: Option<Rgba>,
+    /// Effective corner fillet radius in page points (`0.0` when unsupported).
+    pub corner_radius: f32,
+    /// Stroke corner join (`LineJoin::Miter` for sharp rect/polygon, `LineJoin::Round` otherwise).
+    pub line_join: LineJoin,
+    /// Stroke dash style (`Solid`, `Dashed`, `Dotted`).
+    pub stroke_style: ShapeStrokeStyle,
+    /// True when the shape belongs on the dedicated highlighter layer beneath pen & normal shapes.
+    pub on_highlighter_layer: bool,
+}
+
+/// Builds a closed page-space [`OutlineCmd`] contour for a rectangle, applying
+/// circular-arc cubic Bézier fillets when `corner_radius > 0` (clamped to half
+/// of the shorter side, matching `main:pdf-flatten.ts:emitRoundedRectPdfPath`).
+pub fn build_rounded_rect_outline(box_rect: PageRect, corner_radius: f32) -> Vec<OutlineCmd> {
+    let x0 = box_rect.x;
+    let y0 = box_rect.y;
+    let x1 = box_rect.x + box_rect.width;
+    let y1 = box_rect.y + box_rect.height;
+    let r = if corner_radius.is_finite() && box_rect.width > 0.0 && box_rect.height > 0.0 {
+        corner_radius
+            .max(0.0)
+            .min(box_rect.width * 0.5)
+            .min(box_rect.height * 0.5)
+    } else {
+        0.0
+    };
+    if r <= 1e-4 {
+        return vec![
+            OutlineCmd::MoveTo(Vec2::new(x0, y0)),
+            OutlineCmd::LineTo(Vec2::new(x1, y0)),
+            OutlineCmd::LineTo(Vec2::new(x1, y1)),
+            OutlineCmd::LineTo(Vec2::new(x0, y1)),
+            OutlineCmd::Close,
+        ];
+    }
+    let k = r * SHAPE_ARC_KAPPA;
+    vec![
+        OutlineCmd::MoveTo(Vec2::new(x0 + r, y0)),
+        OutlineCmd::LineTo(Vec2::new(x1 - r, y0)),
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(x1 - r + k, y0),
+            ctrl_b: Vec2::new(x1, y0 + r - k),
+            to: Vec2::new(x1, y0 + r),
+        },
+        OutlineCmd::LineTo(Vec2::new(x1, y1 - r)),
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(x1, y1 - r + k),
+            ctrl_b: Vec2::new(x1 - r + k, y1),
+            to: Vec2::new(x1 - r, y1),
+        },
+        OutlineCmd::LineTo(Vec2::new(x0 + r, y1)),
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(x0 + r - k, y1),
+            ctrl_b: Vec2::new(x0, y1 - r + k),
+            to: Vec2::new(x0, y1 - r),
+        },
+        OutlineCmd::LineTo(Vec2::new(x0, y0 + r)),
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(x0, y0 + r - k),
+            ctrl_b: Vec2::new(x0 + r - k, y0),
+            to: Vec2::new(x0 + r, y0),
+        },
+        OutlineCmd::Close,
+    ]
+}
+
+fn build_ellipse_outline(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<OutlineCmd> {
+    let top = Vec2::new(cx, cy - ry);
+    let right = Vec2::new(cx + rx, cy);
+    let bottom = Vec2::new(cx, cy + ry);
+    let left = Vec2::new(cx - rx, cy);
+    vec![
+        OutlineCmd::MoveTo(top),
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(cx + rx * SHAPE_ARC_KAPPA, cy - ry),
+            ctrl_b: Vec2::new(cx + rx, cy - ry * SHAPE_ARC_KAPPA),
+            to: right,
+        },
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(cx + rx, cy + ry * SHAPE_ARC_KAPPA),
+            ctrl_b: Vec2::new(cx + rx * SHAPE_ARC_KAPPA, cy + ry),
+            to: bottom,
+        },
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(cx - rx * SHAPE_ARC_KAPPA, cy + ry),
+            ctrl_b: Vec2::new(cx - rx, cy + ry * SHAPE_ARC_KAPPA),
+            to: left,
+        },
+        OutlineCmd::CubicTo {
+            ctrl_a: Vec2::new(cx - rx, cy - ry * SHAPE_ARC_KAPPA),
+            ctrl_b: Vec2::new(cx - rx * SHAPE_ARC_KAPPA, cy - ry),
+            to: top,
+        },
+        OutlineCmd::Close,
+    ]
+}
+
+/// Builds a closed page-space [`OutlineCmd`] contour for a polygon, filleting
+/// each corner with a tangent circular-arc cubic Bézier clamped to half of each
+/// adjacent edge length so adjacent fillets never overlap (`main:traceRoundedPolygon`).
+pub fn build_rounded_polygon_outline(points: &[Vec2], corner_radius: f32) -> Vec<OutlineCmd> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    if points.len() == 1 {
+        return vec![OutlineCmd::MoveTo(points[0])];
+    }
+
+    // Deduplicate consecutive coincident vertices (and duplicated closing vertex).
+    let mut clean: Vec<Vec2> = Vec::with_capacity(points.len());
+    for &p in points {
+        if clean.last().is_none_or(|prev| prev.dist(p) > 1e-4) {
+            clean.push(p);
+        }
+    }
+    while clean.len() > 1 && clean[0].dist(*clean.last().unwrap()) <= 1e-4 {
+        clean.pop();
+    }
+    if clean.len() < 2 {
+        return vec![OutlineCmd::MoveTo(points[0])];
+    }
+
+    let r = if corner_radius.is_finite() {
+        corner_radius.max(0.0)
+    } else {
+        0.0
+    };
+    if clean.len() < 3 || r <= 1e-4 {
+        let mut cmds = Vec::with_capacity(clean.len() + 1);
+        cmds.push(OutlineCmd::MoveTo(clean[0]));
+        for &pt in &clean[1..] {
+            cmds.push(OutlineCmd::LineTo(pt));
+        }
+        cmds.push(OutlineCmd::Close);
+        return cmds;
+    }
+
+    let n = clean.len();
+    let mut cmds = Vec::with_capacity(n * 2 + 2);
+    let mut last_pos: Option<Vec2> = None;
+
+    for i in 0..n {
+        let prev = clean[(i + n - 1) % n];
+        let curr = clean[i];
+        let next = clean[(i + 1) % n];
+        let v1 = prev.sub(curr);
+        let v2 = next.sub(curr);
+        let l1 = v1.len();
+        let l2 = v2.len();
+        if l1 <= 1e-4 || l2 <= 1e-4 {
+            if cmds.is_empty() {
+                cmds.push(OutlineCmd::MoveTo(curr));
+            } else if last_pos.is_none_or(|lp| lp.dist(curr) > 1e-4) {
+                cmds.push(OutlineCmd::LineTo(curr));
+            }
+            last_pos = Some(curr);
+            continue;
+        }
+        let u1 = v1.scale(1.0 / l1);
+        let u2 = v2.scale(1.0 / l2);
+        let theta = u1.dot(u2).clamp(-1.0, 1.0).acos();
+        if theta <= 1e-3 || (PI - theta) <= 1e-3 {
+            if cmds.is_empty() {
+                cmds.push(OutlineCmd::MoveTo(curr));
+            } else if last_pos.is_none_or(|lp| lp.dist(curr) > 1e-4) {
+                cmds.push(OutlineCmd::LineTo(curr));
+            }
+            last_pos = Some(curr);
+            continue;
+        }
+
+        let tan_half = (theta * 0.5).tan();
+        let max_t = (l1 * 0.5).min(l2 * 0.5);
+        let t_dist = (r / tan_half).min(max_t);
+        let r_eff = t_dist * tan_half;
+        if t_dist <= 1e-4 || r_eff <= 1e-4 {
+            if cmds.is_empty() {
+                cmds.push(OutlineCmd::MoveTo(curr));
+            } else if last_pos.is_none_or(|lp| lp.dist(curr) > 1e-4) {
+                cmds.push(OutlineCmd::LineTo(curr));
+            }
+            last_pos = Some(curr);
+            continue;
+        }
+
+        let p_start = curr.add(u1.scale(t_dist));
+        let p_end = curr.add(u2.scale(t_dist));
+        let sweep = PI - theta;
+        let h = r_eff * (4.0 / 3.0) * (sweep * 0.25).tan();
+        let ctrl_a = p_start.sub(u1.scale(h));
+        let ctrl_b = p_end.sub(u2.scale(h));
+
+        if cmds.is_empty() {
+            cmds.push(OutlineCmd::MoveTo(p_start));
+        } else if last_pos.is_none_or(|lp| lp.dist(p_start) > 1e-4) {
+            cmds.push(OutlineCmd::LineTo(p_start));
+        }
+        cmds.push(OutlineCmd::CubicTo {
+            ctrl_a,
+            ctrl_b,
+            to: p_end,
+        });
+        last_pos = Some(p_end);
+    }
+    cmds.push(OutlineCmd::Close);
+    cmds
+}
+
+/// Resolves canvas/loupe paint parameters for a geometric shape with [`ShapeStyle`],
+/// aligned with `main:src/annotations/engine.ts` and `main:src/annotations/tools/shapes.ts`.
+pub fn resolve_shape_paint_spec(
+    shape: &FittedShape,
+    stroke_color: u32,
+    opacity: f32,
+    style: ShapeStyle,
+    dark_paper: bool,
+) -> ShapePaintSpec {
+    let eff_opacity = if opacity.is_finite() {
+        opacity.clamp(0.01, 1.0)
+    } else {
+        1.0
+    };
+    let s = style.sanitized();
+    let on_highlighter_layer = shape.is_closed_shape() && s.highlight_mode;
+    let corner_radius = if shape.supports_corner_radius() {
+        s.corner_radius
+    } else {
+        0.0
+    };
+    let line_join = if shape.supports_corner_radius() && corner_radius <= 1e-4 {
+        LineJoin::Miter
+    } else {
+        LineJoin::Round
+    };
+
+    if on_highlighter_layer {
+        let fill_rgba = shape.has_interior().then(|| {
+            let hl_base = s.fill_color.unwrap_or(stroke_color) & 0x00FF_FFFF;
+            let raw_alpha = (eff_opacity * s.fill_opacity).clamp(0.05, 0.95);
+            resolve_gpui_highlighter_rgba(
+                hl_base,
+                raw_alpha,
+                dark_paper,
+                HighlighterBlendMode::Multiply,
+            )
+        });
+        return ShapePaintSpec {
+            fill_rgba,
+            stroke_rgba: None,
+            corner_radius,
+            line_join,
+            stroke_style: s.stroke_style,
+            on_highlighter_layer: true,
+        };
+    }
+
+    let fill_rgba = if shape.has_interior() {
+        s.fill_color.and_then(|rgb| {
+            let eff_fill_alpha = (eff_opacity * s.fill_opacity).clamp(0.0, 1.0);
+            if s.fill_opacity > 0.0 && eff_fill_alpha > 0.0 {
+                let mut c = gpui::rgb(rgb & 0x00FF_FFFF);
+                c.a = eff_fill_alpha;
+                Some(c)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    // Open shapes (Line, Arrow, Polyline) always paint their outline stroke.
+    // Closed shapes honor `style.outline`, falling back to outlined when no
+    // visible fill would render so accidental invisible shapes are prevented.
+    let show_outline = !shape.is_closed_shape() || s.outline || fill_rgba.is_none();
+
+    ShapePaintSpec {
+        fill_rgba,
+        stroke_rgba: show_outline
+            .then(|| color_with_opacity(stroke_color & 0x00FF_FFFF, eff_opacity)),
+        corner_radius,
+        line_join,
+        stroke_style: s.stroke_style,
+        on_highlighter_layer: false,
+    }
+}
+
+/// A committed geometric shape annotation created via draw-and-hold (`INK-05`)
+/// or direct geometric shape tools.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeStroke {
     pub page: usize,
@@ -187,6 +806,7 @@ pub struct ShapeStroke {
     pub color: u32,
     pub width: f32,
     pub opacity: f32,
+    pub style: ShapeStyle,
     pub locked: bool,
     pub rotation: f32,
 }
@@ -196,6 +816,92 @@ impl ShapeStroke {
         self.shape.bounding_box(self.width * 0.5 + 2.0)
     }
 
+    /// True when this shape renders in Highlight Mode (borderless translucent
+    /// fill composited on the highlighter layer; closed shapes only).
+    #[inline]
+    pub fn is_highlight_mode(&self) -> bool {
+        self.style.highlight_mode && self.shape.is_closed_shape()
+    }
+
+    /// True when this shape paints an outline stroke (`main:shapeHasOutline`),
+    /// with a safety fallback preventing invisible borderless unfilled shapes.
+    #[inline]
+    pub fn has_outline(&self) -> bool {
+        if !self.shape.is_closed_shape() {
+            return true;
+        }
+        if self.is_highlight_mode() {
+            return false;
+        }
+        self.style.outline || !self.has_fill()
+    }
+
+    /// Effective stroke dash style (`Solid`, `Dashed`, `Dotted`).
+    #[inline]
+    pub const fn effective_stroke_style(&self) -> ShapeStrokeStyle {
+        self.style.stroke_style
+    }
+
+    /// True when this shape paints a visible interior fill (either Highlight Mode
+    /// or non-transparent `fill_color` with `fill_opacity > 0`).
+    #[inline]
+    pub fn has_fill(&self) -> bool {
+        if !self.shape.has_interior() {
+            return false;
+        }
+        if self.is_highlight_mode() {
+            return true;
+        }
+        self.style.fill_color.is_some()
+            && self.style.fill_opacity.is_finite()
+            && self.style.fill_opacity > 0.0
+    }
+
+    /// Effective corner fillet radius in page points (`0.0` when unsupported).
+    #[inline]
+    pub fn effective_corner_radius(&self) -> f32 {
+        if self.shape.supports_corner_radius() && self.style.corner_radius.is_finite() {
+            self.style.corner_radius.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Base RGB (`0xRRGGBB`) used to calibrate Highlight Mode paint:
+    /// prefers `style.fill_color` when non-transparent, falling back to stroke `color`.
+    #[inline]
+    pub fn resolved_highlight_base_color(&self) -> u32 {
+        self.style.fill_color.unwrap_or(self.color) & 0x00FF_FFFF
+    }
+
+    /// Raw highlighter density in `[0.05, 0.95]` (`opacity * fill_opacity`).
+    #[inline]
+    pub fn resolved_highlight_alpha(&self) -> f32 {
+        let op = if self.opacity.is_finite() {
+            self.opacity.clamp(0.01, 1.0)
+        } else {
+            1.0
+        };
+        let fill_op = if self.style.fill_opacity.is_finite() {
+            self.style.fill_opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        (op * fill_op).clamp(0.05, 0.95)
+    }
+
+    /// Resolves the GPUI/loupe paint plan for this shape on `dark_paper`.
+    #[inline]
+    pub fn resolve_paint_spec(&self, dark_paper: bool) -> ShapePaintSpec {
+        resolve_shape_paint_spec(
+            &self.shape,
+            self.color,
+            self.opacity,
+            self.style,
+            dark_paper,
+        )
+    }
+
     pub fn contains(&self, x: f32, y: f32) -> bool {
         let bbox = self.bounding_box();
         let pt = if self.rotation.abs() > 1e-6 {
@@ -203,7 +909,19 @@ impl ShapeStroke {
         } else {
             Vec2::new(x, y)
         };
-        self.shape.hits_boundary(pt, (self.width * 0.5).max(3.0))
+        if self.has_fill()
+            && self
+                .shape
+                .contains_interior(pt, self.effective_corner_radius())
+        {
+            return true;
+        }
+        let tol = if self.has_outline() {
+            (self.width * 0.5).max(3.0)
+        } else {
+            3.0
+        };
+        self.shape.hits_boundary(pt, tol)
     }
 
     /// Collects vertices and edges of this shape rotated into page space.
@@ -269,8 +987,68 @@ impl ShapeStroke {
         next
     }
 
-    pub fn paint(&self, origin: Point<Pixels>, zoom: f32, window: &mut Window) {
-        self.paint_style_preview(origin, zoom, self.color, self.width, self.opacity, window);
+    /// Creates a copy of this shape with an updated [`ShapeStyle`], preserving
+    /// geometry, color, width, opacity, lock state, and rotation.
+    pub fn with_style(&self, style: ShapeStyle) -> Self {
+        let mut next = self.clone();
+        next.style = style.sanitized();
+        next
+    }
+
+    /// Creates a copy of this shape with an updated interior fill color
+    /// (`Some(0xRRGGBB)` or `None` for transparent).
+    pub fn with_fill_color(&self, fill_color: Option<u32>) -> Self {
+        let mut next = self.clone();
+        next.style = next.style.with_fill_color(fill_color);
+        next
+    }
+
+    /// Creates a copy of this shape with an updated independent fill opacity (`0.0..=1.0`).
+    pub fn with_fill_opacity(&self, fill_opacity: f32) -> Self {
+        let mut next = self.clone();
+        next.style = next.style.with_fill_opacity(fill_opacity);
+        next
+    }
+
+    /// Creates a copy of this shape with an updated corner fillet radius (`>= 0.0`).
+    pub fn with_corner_radius(&self, corner_radius: f32) -> Self {
+        let mut next = self.clone();
+        next.style = next.style.with_corner_radius(corner_radius);
+        next
+    }
+
+    /// Creates a copy of this shape with an updated Highlight Mode flag.
+    pub fn with_highlight_mode(&self, highlight_mode: bool) -> Self {
+        let mut next = self.clone();
+        next.style = next.style.with_highlight_mode(highlight_mode);
+        next
+    }
+
+    /// Creates a copy of this shape with an updated `outline` visibility flag.
+    pub fn with_outline(&self, outline: bool) -> Self {
+        let mut next = self.clone();
+        next.style = next.style.with_outline(outline);
+        next
+    }
+
+    /// Creates a copy of this shape with an updated [`ShapeStrokeStyle`].
+    pub fn with_stroke_style(&self, stroke_style: ShapeStrokeStyle) -> Self {
+        let mut next = self.clone();
+        next.style = next.style.with_stroke_style(stroke_style);
+        next
+    }
+
+    pub fn paint(&self, origin: Point<Pixels>, zoom: f32, dark_paper: bool, window: &mut Window) {
+        self.paint_full_style_preview(
+            origin,
+            zoom,
+            self.color,
+            self.width,
+            self.opacity,
+            self.style,
+            dark_paper,
+            window,
+        );
     }
 
     /// Paints this shape using `preview_color` without mutating committed state.
@@ -279,20 +1057,24 @@ impl ShapeStroke {
         origin: Point<Pixels>,
         zoom: f32,
         preview_color: u32,
+        dark_paper: bool,
         window: &mut Window,
     ) {
-        self.paint_style_preview(
+        self.paint_full_style_preview(
             origin,
             zoom,
             preview_color,
             self.width,
             self.opacity,
+            self.style,
+            dark_paper,
             window,
         );
     }
 
     /// Paints this shape using live preview `(color, width, opacity)` without
     /// mutating committed state.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint_style_preview(
         &self,
         origin: Point<Pixels>,
@@ -300,6 +1082,33 @@ impl ShapeStroke {
         preview_color: u32,
         preview_width: f32,
         preview_opacity: f32,
+        dark_paper: bool,
+        window: &mut Window,
+    ) {
+        self.paint_full_style_preview(
+            origin,
+            zoom,
+            preview_color,
+            preview_width,
+            preview_opacity,
+            self.style,
+            dark_paper,
+            window,
+        );
+    }
+
+    /// Paints this shape using live preview `(color, width, opacity, style)`
+    /// without mutating committed state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_full_style_preview(
+        &self,
+        origin: Point<Pixels>,
+        zoom: f32,
+        preview_color: u32,
+        preview_width: f32,
+        preview_opacity: f32,
+        preview_style: ShapeStyle,
+        dark_paper: bool,
         window: &mut Window,
     ) {
         let eff_width = if preview_width.is_finite() {
@@ -314,11 +1123,13 @@ impl ShapeStroke {
         };
         let own_center = self.bounding_box().center();
         let own_rot = self.rotation;
-        paint_fitted_shape_transformed(
+        paint_fitted_shape_styled_transformed(
             &self.shape,
             preview_color & 0x00FF_FFFF,
             eff_width,
             eff_opacity,
+            preview_style,
+            dark_paper,
             origin,
             zoom,
             window,
@@ -334,22 +1145,25 @@ impl ShapeStroke {
         zoom: f32,
         pivot: Vec2,
         delta: f32,
+        dark_paper: bool,
         window: &mut Window,
     ) {
         if !pivot.x.is_finite() || !pivot.y.is_finite() || !delta.is_finite() {
             return;
         }
         if delta.abs() <= 1e-6 {
-            self.paint(origin, zoom, window);
+            self.paint(origin, zoom, dark_paper, window);
             return;
         }
         let own_center = self.bounding_box().center();
         let own_rot = self.rotation;
-        paint_fitted_shape_transformed(
+        paint_fitted_shape_styled_transformed(
             &self.shape,
             self.color,
             self.width,
             self.opacity,
+            self.style,
+            dark_paper,
             origin,
             zoom,
             window,
@@ -1026,7 +1840,7 @@ pub fn resolve_hold_adjust_handle(shape: &FittedShape, tip_pt: Vec2) -> HoldAdju
                 was_circle,
             }
         }
-        FittedShape::Polygon { points } => {
+        FittedShape::Polygon { points } | FittedShape::Polyline { points } => {
             let best_idx = points
                 .iter()
                 .enumerate()
@@ -1054,13 +1868,14 @@ pub fn get_fitted_shape_active_tip(shape: &FittedShape, handle: &HoldAdjustHandl
                 *p0
             }
         }
-        (FittedShape::Polygon { points }, HoldAdjustHandle::PolygonVertex { vertex_index, .. }) => {
-            points
-                .get(*vertex_index)
-                .or_else(|| points.last())
-                .copied()
-                .unwrap_or_default()
-        }
+        (
+            FittedShape::Polygon { points } | FittedShape::Polyline { points },
+            HoldAdjustHandle::PolygonVertex { vertex_index, .. },
+        ) => points
+            .get(*vertex_index)
+            .or_else(|| points.last())
+            .copied()
+            .unwrap_or_default(),
         (
             FittedShape::Rectangle { box_rect: b },
             HoldAdjustHandle::PolygonVertex { vertex_index, .. },
@@ -1856,7 +2671,9 @@ pub fn adjust_fitted_shape_with_guides(
             .right_angles
             .extend(collect_interior_right_angles(&points, &active_set, 1.2));
 
-        let next_shape = if *from_rectangle && is_axis_aligned_rect(&points, 0.35) {
+        let next_shape = if matches!(shape, FittedShape::Polyline { .. }) {
+            FittedShape::Polyline { points }
+        } else if *from_rectangle && is_axis_aligned_rect(&points, 0.35) {
             FittedShape::Rectangle {
                 box_rect: points_bbox(&points),
             }
@@ -1988,7 +2805,7 @@ pub fn map_shape_point_for_paint(
     }
 }
 
-/// Paints a [`FittedShape`] into GPUI at `(origin + page_pt * zoom)`.
+/// Paints a [`FittedShape`] into GPUI at `(origin + page_pt * zoom)` with default [`ShapeStyle`].
 pub fn paint_fitted_shape(
     shape: &FittedShape,
     color_rgb: u32,
@@ -1998,11 +2815,40 @@ pub fn paint_fitted_shape(
     zoom: f32,
     window: &mut Window,
 ) {
-    paint_fitted_shape_transformed(
+    paint_fitted_shape_styled_transformed(
         shape,
         color_rgb,
         width_pt,
         opacity,
+        ShapeStyle::default(),
+        false,
+        origin,
+        zoom,
+        window,
+        |p| p,
+    );
+}
+
+/// Paints a [`FittedShape`] into GPUI at `(origin + page_pt * zoom)` with explicit [`ShapeStyle`].
+#[allow(clippy::too_many_arguments)]
+pub fn paint_fitted_shape_styled(
+    shape: &FittedShape,
+    color_rgb: u32,
+    width_pt: f32,
+    opacity: f32,
+    style: ShapeStyle,
+    dark_paper: bool,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+) {
+    paint_fitted_shape_styled_transformed(
+        shape,
+        color_rgb,
+        width_pt,
+        opacity,
+        style,
+        dark_paper,
         origin,
         zoom,
         window,
@@ -2011,13 +2857,60 @@ pub fn paint_fitted_shape(
 }
 
 /// Paints a [`FittedShape`] into GPUI after mapping every page-space vertex and
-/// Bézier control point through `transform_pt`.
+/// Bézier control point through `transform_pt`, using default [`ShapeStyle`].
 #[allow(clippy::too_many_arguments)]
 pub fn paint_fitted_shape_transformed(
     shape: &FittedShape,
     color_rgb: u32,
     width_pt: f32,
     opacity: f32,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &mut Window,
+    transform_pt: impl Fn(Vec2) -> Vec2,
+) {
+    paint_fitted_shape_styled_transformed(
+        shape,
+        color_rgb,
+        width_pt,
+        opacity,
+        ShapeStyle::default(),
+        false,
+        origin,
+        zoom,
+        window,
+        transform_pt,
+    );
+}
+
+fn append_outline_cmds_to_builder(
+    builder: &mut PathBuilder,
+    cmds: &[OutlineCmd],
+    map: &impl Fn(Vec2) -> Point<Pixels>,
+) {
+    for &cmd in cmds {
+        match cmd {
+            OutlineCmd::MoveTo(p) => builder.move_to(map(p)),
+            OutlineCmd::LineTo(p) => builder.line_to(map(p)),
+            OutlineCmd::CubicTo { ctrl_a, ctrl_b, to } => {
+                builder.cubic_bezier_to(map(to), map(ctrl_a), map(ctrl_b));
+            }
+            OutlineCmd::Close => builder.close(),
+        }
+    }
+}
+
+/// Paints a [`FittedShape`] into GPUI with full [`ShapeStyle`] (independent fill,
+/// fill opacity, corner rounding, and Highlight Mode) after mapping every
+/// page-space vertex and Bézier control point through `transform_pt`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_fitted_shape_styled_transformed(
+    shape: &FittedShape,
+    color_rgb: u32,
+    width_pt: f32,
+    opacity: f32,
+    style: ShapeStyle,
+    dark_paper: bool,
     origin: Point<Pixels>,
     zoom: f32,
     window: &mut Window,
@@ -2032,28 +2925,57 @@ pub fn paint_fitted_shape_transformed(
         let q = transform_pt(p);
         point(px(ox + q.x * zoom), px(oy + q.y * zoom))
     };
+    let spec = resolve_shape_paint_spec(shape, color_rgb, opacity, style, dark_paper);
     let stroke_w = (width_pt * zoom).max(0.9);
-    let mut color: Rgba = gpui::rgb(color_rgb & 0x00FF_FFFF);
-    color.a = opacity.clamp(0.01, 1.0);
-
-    let mut builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: stroke_w,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        miter_limit: 4.0,
-    }));
+    let make_stroke_builder = |line_join: LineJoin, stroke_style: ShapeStrokeStyle| {
+        let builder = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: stroke_w,
+            line_cap: LineCap::Round,
+            line_join,
+            miter_limit: 4.0,
+        }));
+        if let Some(dash) = stroke_style.gpui_dash_array(width_pt, zoom) {
+            builder.dash_array(&dash)
+        } else {
+            builder
+        }
+    };
 
     match shape {
         FittedShape::Line { p0, p1 } => {
+            let Some(stroke_rgba) = spec.stroke_rgba else {
+                return;
+            };
+            let mut builder = make_stroke_builder(LineJoin::Round, spec.stroke_style);
             builder.move_to(map(*p0));
             builder.line_to(map(*p1));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, stroke_rgba);
+            }
+        }
+        FittedShape::Polyline { points } => {
+            if points.len() < 2 {
+                return;
+            }
+            let Some(stroke_rgba) = spec.stroke_rgba else {
+                return;
+            };
+            let mut builder = make_stroke_builder(LineJoin::Round, spec.stroke_style);
+            builder.move_to(map(points[0]));
+            for &p in &points[1..] {
+                builder.line_to(map(p));
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, stroke_rgba);
+            }
         }
         FittedShape::Arrow { p0, p1 } => {
-            builder.move_to(map(*p0));
-            builder.line_to(map(*p1));
+            let Some(stroke_rgba) = spec.stroke_rgba else {
+                return;
+            };
             let d = p1.sub(*p0);
             let len = d.len();
-            if len > 1e-3 {
+            let head_wings = (len > 1e-3).then(|| {
                 let head_len = (width_pt * 4.5).clamp(10.0, (len * 0.45).max(10.0));
                 let ang = d.y.atan2(d.x);
                 let wing = 28.0 * PI / 180.0;
@@ -2065,65 +2987,65 @@ pub fn paint_fitted_shape_transformed(
                     p1.x - head_len * (ang + wing).cos(),
                     p1.y - head_len * (ang + wing).sin(),
                 );
-                builder.move_to(map(left));
+                (left, right)
+            });
+
+            if spec.stroke_style == ShapeStrokeStyle::Solid {
+                let mut builder = make_stroke_builder(LineJoin::Round, ShapeStrokeStyle::Solid);
+                builder.move_to(map(*p0));
                 builder.line_to(map(*p1));
-                builder.line_to(map(right));
+                if let Some((left, right)) = head_wings {
+                    builder.move_to(map(left));
+                    builder.line_to(map(*p1));
+                    builder.line_to(map(right));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, stroke_rgba);
+                }
+            } else {
+                // Dashed/dotted shaft with solid arrowhead wings (`main:shapes.ts`, `engine.ts`).
+                let mut shaft = make_stroke_builder(LineJoin::Round, spec.stroke_style);
+                shaft.move_to(map(*p0));
+                shaft.line_to(map(*p1));
+                if let Ok(path) = shaft.build() {
+                    window.paint_path(path, stroke_rgba);
+                }
+                if let Some((left, right)) = head_wings {
+                    let mut head = make_stroke_builder(LineJoin::Round, ShapeStrokeStyle::Solid);
+                    head.move_to(map(left));
+                    head.line_to(map(*p1));
+                    head.line_to(map(right));
+                    if let Ok(path) = head.build() {
+                        window.paint_path(path, stroke_rgba);
+                    }
+                }
             }
         }
-        FittedShape::Rectangle { box_rect: b } => {
-            let p0 = Vec2::new(b.x, b.y);
-            let p1 = Vec2::new(b.x + b.width, b.y);
-            let p2 = Vec2::new(b.x + b.width, b.y + b.height);
-            let p3 = Vec2::new(b.x, b.y + b.height);
-            builder.move_to(map(p0));
-            builder.line_to(map(p1));
-            builder.line_to(map(p2));
-            builder.line_to(map(p3));
-            builder.close();
-        }
-        FittedShape::Ellipse { cx, cy, rx, ry } => {
-            const K: f32 = 0.552_284_8;
-            let top = Vec2::new(*cx, cy - ry);
-            let right = Vec2::new(cx + rx, *cy);
-            let bottom = Vec2::new(*cx, cy + ry);
-            let left = Vec2::new(cx - rx, *cy);
-            builder.move_to(map(top));
-            builder.cubic_bezier_to(
-                map(right),
-                map(Vec2::new(cx + rx * K, cy - ry)),
-                map(Vec2::new(cx + rx, cy - ry * K)),
-            );
-            builder.cubic_bezier_to(
-                map(bottom),
-                map(Vec2::new(cx + rx, cy + ry * K)),
-                map(Vec2::new(cx + rx * K, cy + ry)),
-            );
-            builder.cubic_bezier_to(
-                map(left),
-                map(Vec2::new(cx - rx * K, cy + ry)),
-                map(Vec2::new(cx - rx, cy + ry * K)),
-            );
-            builder.cubic_bezier_to(
-                map(top),
-                map(Vec2::new(cx - rx, cy - ry * K)),
-                map(Vec2::new(cx - rx * K, cy - ry)),
-            );
-            builder.close();
-        }
-        FittedShape::Polygon { points } => {
-            if points.len() < 2 {
+        FittedShape::Rectangle { .. }
+        | FittedShape::Ellipse { .. }
+        | FittedShape::Polygon { .. } => {
+            let cmds = shape.build_closed_outline_cmds(spec.corner_radius);
+            if cmds.is_empty() {
                 return;
             }
-            builder.move_to(map(points[0]));
-            for &pt in &points[1..] {
-                builder.line_to(map(pt));
+            if let Some(fill_rgba) = spec.fill_rgba {
+                let mut fill_builder =
+                    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                        fill_rule: FillRule::NonZero,
+                    }));
+                append_outline_cmds_to_builder(&mut fill_builder, &cmds, &map);
+                if let Ok(path) = fill_builder.build() {
+                    window.paint_path(path, fill_rgba);
+                }
             }
-            builder.close();
+            if let Some(stroke_rgba) = spec.stroke_rgba {
+                let mut stroke_builder = make_stroke_builder(spec.line_join, spec.stroke_style);
+                append_outline_cmds_to_builder(&mut stroke_builder, &cmds, &map);
+                if let Ok(path) = stroke_builder.build() {
+                    window.paint_path(path, stroke_rgba);
+                }
+            }
         }
-    }
-
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
     }
 }
 
@@ -2427,6 +3349,20 @@ mod tests {
                 vec![Vec2::new(90.0, 120.0), Vec2::new(170.0, 120.0)],
             ),
             (
+                FittedShape::Polyline {
+                    points: vec![
+                        Vec2::new(95.0, 130.0),
+                        Vec2::new(155.0, 130.0),
+                        Vec2::new(155.0, 180.0),
+                    ],
+                },
+                vec![
+                    Vec2::new(95.0, 130.0),
+                    Vec2::new(155.0, 130.0),
+                    Vec2::new(155.0, 180.0),
+                ],
+            ),
+            (
                 FittedShape::Rectangle {
                     box_rect: PageRect {
                         x: 110.0,
@@ -2479,6 +3415,7 @@ mod tests {
                 color: 0x2563eb,
                 width: 3.0,
                 opacity: 1.0,
+                style: ShapeStyle::default(),
                 locked: false,
                 rotation: 0.3,
             };
@@ -2523,6 +3460,12 @@ mod tests {
                         .map(|p| Vec2::new(p.x + dx, p.y + dy))
                         .collect(),
                 },
+                FittedShape::Polyline { points } => FittedShape::Polyline {
+                    points: points
+                        .iter()
+                        .map(|p| Vec2::new(p.x + dx, p.y + dy))
+                        .collect(),
+                },
             };
             let committed = ShapeStroke {
                 shape: shifted_shape,
@@ -2551,6 +3494,387 @@ mod tests {
             assert_eq!(raw_edges.len(), rot_edges.len());
             for (rv, v) in raw_verts.iter().zip(rot_verts.iter()) {
                 assert!(v.dist(rotate_point(*rv, c0, orig.rotation)) < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn shape_style_defaults_traits_and_paint_spec_align_with_main() {
+        let def: ShapeStyle = Default::default();
+        assert_eq!(def.fill_color, None);
+        assert_eq!(def.fill_opacity, 1.0);
+        assert_eq!(def.corner_radius, 0.0);
+        assert!(!def.highlight_mode);
+        assert!(def.is_transparent_fill());
+        assert_eq!(def, def.clone());
+        let copied = def;
+        assert_eq!(copied, def);
+
+        let rect = FittedShape::Rectangle {
+            box_rect: PageRect {
+                x: 20.0,
+                y: 20.0,
+                width: 100.0,
+                height: 60.0,
+            },
+        };
+
+        // 1. Default transparent fill: stroke only, sharp miter join.
+        let spec_default = resolve_shape_paint_spec(&rect, 0xef4444, 0.9, def, false);
+        assert!(spec_default.fill_rgba.is_none());
+        let st = spec_default.stroke_rgba.unwrap();
+        assert!((st.a - 0.9).abs() < 1e-4);
+        assert_eq!(spec_default.line_join, LineJoin::Miter);
+        assert!(!spec_default.on_highlighter_layer);
+
+        // 2. Independent fill color + independent fill opacity + corner radius.
+        let filled_style = ShapeStyle {
+            fill_color: Some(0x3b82f6),
+            fill_opacity: 0.4,
+            corner_radius: 12.0,
+            highlight_mode: false,
+            outline: true,
+            stroke_style: ShapeStrokeStyle::Solid,
+        };
+        let spec_filled = resolve_shape_paint_spec(&rect, 0xef4444, 0.8, filled_style, false);
+        let fill = spec_filled.fill_rgba.unwrap();
+        let stroke = spec_filled.stroke_rgba.unwrap();
+        assert!((fill.a - 0.32).abs() < 1e-4); // 0.8 * 0.4
+        assert!((stroke.a - 0.8).abs() < 1e-4);
+        assert!(fill.b > 0.8 && stroke.r > 0.8);
+        assert_eq!(spec_filled.corner_radius, 12.0);
+        assert_eq!(spec_filled.line_join, LineJoin::Round);
+        assert!(!spec_filled.on_highlighter_layer);
+
+        // 3. fill_opacity == 0 suppresses fill while preserving outline stroke.
+        let zero_fill = filled_style.with_fill_opacity(0.0);
+        let spec_zero = resolve_shape_paint_spec(&rect, 0xef4444, 1.0, zero_fill, false);
+        assert!(spec_zero.fill_rgba.is_none());
+        assert!(spec_zero.stroke_rgba.is_some());
+
+        // 4. Highlight mode on closed shape: borderless, highlighter layer, dark/light calibrated,
+        //    falls back to stroke color when fill_color is transparent.
+        let hl_fallback = ShapeStyle {
+            fill_color: None,
+            fill_opacity: 0.35,
+            corner_radius: 8.0,
+            highlight_mode: true,
+            outline: false,
+            stroke_style: ShapeStrokeStyle::Solid,
+        };
+        let spec_hl_light = resolve_shape_paint_spec(&rect, 0xfef08a, 1.0, hl_fallback, false);
+        let spec_hl_dark = resolve_shape_paint_spec(&rect, 0xfef08a, 1.0, hl_fallback, true);
+        assert!(spec_hl_light.on_highlighter_layer);
+        assert!(spec_hl_light.stroke_rgba.is_none());
+        assert!(spec_hl_light.fill_rgba.is_some());
+        assert_ne!(spec_hl_light.fill_rgba, spec_hl_dark.fill_rgba);
+
+        // 5. Line and Arrow ignore fill, corner_radius, and highlight_mode.
+        for open in [
+            FittedShape::Line {
+                p0: Vec2::new(10.0, 10.0),
+                p1: Vec2::new(100.0, 10.0),
+            },
+            FittedShape::Arrow {
+                p0: Vec2::new(10.0, 10.0),
+                p1: Vec2::new(100.0, 40.0),
+            },
+        ] {
+            let hl_filled = ShapeStyle {
+                fill_color: Some(0x22c55e),
+                fill_opacity: 0.5,
+                corner_radius: 16.0,
+                highlight_mode: true,
+                outline: false,
+                stroke_style: ShapeStrokeStyle::Dashed,
+            };
+            let spec_open = resolve_shape_paint_spec(&open, 0xef4444, 1.0, hl_filled, false);
+            assert!(!spec_open.on_highlighter_layer);
+            assert!(spec_open.fill_rgba.is_none());
+            assert!(spec_open.stroke_rgba.is_some());
+            assert_eq!(spec_open.corner_radius, 0.0);
+            assert_eq!(spec_open.stroke_style, ShapeStrokeStyle::Dashed);
+        }
+    }
+
+    #[test]
+    fn rounded_rect_and_closed_polygon_outlines_clamp_fillets_and_preserve_finiteness() {
+        let box_rect = PageRect {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 40.0,
+        };
+        // Sharp rectangle: 0 cubics.
+        let sharp = build_rounded_rect_outline(box_rect, 0.0);
+        assert_eq!(
+            sharp
+                .iter()
+                .filter(|c| matches!(c, OutlineCmd::CubicTo { .. }))
+                .count(),
+            0
+        );
+        assert_eq!(sharp.last(), Some(&OutlineCmd::Close));
+
+        // Oversized corner_radius clamps to half shorter edge (20.0).
+        let rounded = build_rounded_rect_outline(box_rect, 999.0);
+        assert_eq!(
+            rounded
+                .iter()
+                .filter(|c| matches!(c, OutlineCmd::CubicTo { .. }))
+                .count(),
+            4
+        );
+        assert_eq!(rounded[0], OutlineCmd::MoveTo(Vec2::new(30.0, 20.0)));
+        assert_eq!(rounded.last(), Some(&OutlineCmd::Close));
+
+        // Equilateral-ish triangle (acute corners) + duplicated closing vertex.
+        let tri = vec![
+            Vec2::new(100.0, 20.0),
+            Vec2::new(160.0, 120.0),
+            Vec2::new(40.0, 120.0),
+            Vec2::new(100.0, 20.0),
+        ];
+        let tri_sharp = build_rounded_polygon_outline(&tri, 0.0);
+        assert_eq!(
+            tri_sharp
+                .iter()
+                .filter(|c| matches!(c, OutlineCmd::CubicTo { .. }))
+                .count(),
+            0
+        );
+        let tri_round = build_rounded_polygon_outline(&tri, 80.0);
+        assert_eq!(
+            tri_round
+                .iter()
+                .filter(|c| matches!(c, OutlineCmd::CubicTo { .. }))
+                .count(),
+            3
+        );
+        assert_eq!(tri_round.last(), Some(&OutlineCmd::Close));
+        for cmd in &tri_round {
+            match *cmd {
+                OutlineCmd::MoveTo(p) | OutlineCmd::LineTo(p) => {
+                    assert!(p.x.is_finite() && p.y.is_finite());
+                    assert!(p.x >= 40.0 - 1e-3 && p.x <= 160.0 + 1e-3);
+                    assert!(p.y >= 20.0 - 1e-3 && p.y <= 120.0 + 1e-3);
+                }
+                OutlineCmd::CubicTo { ctrl_a, ctrl_b, to } => {
+                    for p in [ctrl_a, ctrl_b, to] {
+                        assert!(p.x.is_finite() && p.y.is_finite());
+                        assert!(p.x >= 40.0 - 1e-3 && p.x <= 160.0 + 1e-3);
+                        assert!(p.y >= 20.0 - 1e-3 && p.y <= 120.0 + 1e-3);
+                    }
+                }
+                OutlineCmd::Close => {}
+            }
+        }
+
+        // Regular pentagon matches exact 5 cubic fillets.
+        let pent: Vec<Vec2> = (0..5)
+            .map(|i| {
+                let a = i as f32 * TAU / 5.0;
+                Vec2::new(100.0 + 50.0 * a.cos(), 100.0 + 50.0 * a.sin())
+            })
+            .collect();
+        let pent_round = build_rounded_polygon_outline(&pent, 10.0);
+        assert_eq!(
+            pent_round
+                .iter()
+                .filter(|c| matches!(c, OutlineCmd::CubicTo { .. }))
+                .count(),
+            5
+        );
+
+        // Filled / rounded rectangle hit-test: center hits, clipped outer corner misses.
+        let rounded_shape = ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle { box_rect },
+            color: 0x1d4ed8,
+            width: 2.0,
+            opacity: 1.0,
+            style: ShapeStyle {
+                fill_color: Some(0x3b82f6),
+                fill_opacity: 0.6,
+                corner_radius: 18.0,
+                highlight_mode: false,
+                outline: true,
+                stroke_style: ShapeStrokeStyle::Solid,
+            },
+            locked: false,
+            rotation: 0.0,
+        };
+        assert!(rounded_shape.contains(60.0, 40.0));
+        // (11, 21) is inside the outer box corner square but outside the 18pt radius fillet.
+        assert!(
+            !rounded_shape
+                .shape
+                .contains_interior(Vec2::new(11.0, 21.0), 18.0)
+        );
+    }
+
+    #[test]
+    fn polyline_is_strictly_open_without_closing_edge_interior_or_highlight_mode() {
+        let poly = FittedShape::Polyline {
+            points: vec![
+                Vec2::new(20.0, 20.0),
+                Vec2::new(120.0, 20.0),
+                Vec2::new(120.0, 120.0),
+            ],
+        };
+        assert!(!poly.is_closed_shape());
+        assert!(!poly.has_interior());
+        assert!(!poly.supports_corner_radius());
+        assert!(!poly.contains_interior(Vec2::new(90.0, 50.0), 0.0));
+        assert!(poly.build_closed_outline_cmds(12.0).is_empty());
+
+        // Hits open segments, misses phantom closing diagonal (20,20)-(120,120) at (70,70).
+        assert!(poly.hits_boundary(Vec2::new(70.0, 20.0), 3.0));
+        assert!(poly.hits_boundary(Vec2::new(120.0, 70.0), 3.0));
+        assert!(!poly.hits_boundary(Vec2::new(70.0, 70.0), 4.0));
+
+        // References contain all 3 vertices and ONLY 2 open edges (no closing edge).
+        let mut verts = Vec::new();
+        let mut edges = Vec::new();
+        poly.collect_references(&mut verts, &mut edges);
+        assert_eq!(verts.len(), 3);
+        assert_eq!(edges.len(), 2);
+        assert_eq!(
+            edges[0],
+            ReferenceEdge {
+                a: Vec2::new(20.0, 20.0),
+                b: Vec2::new(120.0, 20.0),
+            }
+        );
+        assert_eq!(
+            edges[1],
+            ReferenceEdge {
+                a: Vec2::new(120.0, 20.0),
+                b: Vec2::new(120.0, 120.0),
+            }
+        );
+
+        // Paint spec ignores fill, corner radius, outline=false, and highlight_mode,
+        // while preserving stroke_style and round joins.
+        let filled_hl = ShapeStyle {
+            fill_color: Some(0x22c55e),
+            fill_opacity: 0.5,
+            corner_radius: 16.0,
+            highlight_mode: true,
+            outline: false,
+            stroke_style: ShapeStrokeStyle::Dotted,
+        };
+        let spec = resolve_shape_paint_spec(&poly, 0xef4444, 0.9, filled_hl, false);
+        assert!(!spec.on_highlighter_layer);
+        assert!(spec.fill_rgba.is_none());
+        assert!(spec.stroke_rgba.is_some());
+        assert_eq!(spec.corner_radius, 0.0);
+        assert_eq!(spec.line_join, LineJoin::Round);
+        assert_eq!(spec.stroke_style, ShapeStrokeStyle::Dotted);
+    }
+
+    #[test]
+    fn shape_outline_and_stroke_style_match_main_and_prevent_invisible_shapes() {
+        // 1. Default ShapeStyle preserves solid outlined strokes.
+        let def = ShapeStyle::default();
+        assert!(def.outline);
+        assert_eq!(def.stroke_style, ShapeStrokeStyle::Solid);
+        assert_eq!(ShapeStrokeStyle::Solid.dash_pattern_pt(2.0), None);
+        assert_eq!(
+            ShapeStrokeStyle::Dashed.dash_pattern_pt(2.0),
+            Some([8.0, 6.0])
+        );
+        let dashed_6 = ShapeStrokeStyle::Dashed.dash_pattern_pt(6.0).unwrap();
+        assert!((dashed_6[0] - 12.0).abs() < 1e-4);
+        assert!((dashed_6[1] - 9.3).abs() < 1e-4);
+        assert_eq!(
+            ShapeStrokeStyle::Dotted.dash_pattern_pt(2.0),
+            Some([0.1, 5.0])
+        );
+        let dotted_6 = ShapeStrokeStyle::Dotted.dash_pattern_pt(6.0).unwrap();
+        assert!((dotted_6[0] - 0.1).abs() < 1e-4);
+        assert!((dotted_6[1] - 11.1).abs() < 1e-4);
+
+        let rect = FittedShape::Rectangle {
+            box_rect: PageRect {
+                x: 20.0,
+                y: 20.0,
+                width: 100.0,
+                height: 60.0,
+            },
+        };
+
+        // 2. Closed shape with outline=false and visible fill -> borderless fill-only shape.
+        let borderless_fill = ShapeStyle::default()
+            .with_fill_color(Some(0x3b82f6))
+            .with_fill_opacity(0.8)
+            .with_outline(false)
+            .with_stroke_style(ShapeStrokeStyle::Dashed);
+        let spec_bf = resolve_shape_paint_spec(&rect, 0xef4444, 1.0, borderless_fill, false);
+        assert!(spec_bf.fill_rgba.is_some());
+        assert!(spec_bf.stroke_rgba.is_none());
+        assert!(!spec_bf.on_highlighter_layer);
+        let stroke_bf = ShapeStroke {
+            page: 0,
+            shape: rect.clone(),
+            color: 0xef4444,
+            width: 3.0,
+            opacity: 1.0,
+            style: borderless_fill,
+            locked: false,
+            rotation: 0.0,
+        };
+        assert!(!stroke_bf.has_outline());
+        assert!(stroke_bf.has_fill());
+
+        // 3. Safety guard: outline=false with transparent fill (or 0% fill opacity) MUST NOT be invisible.
+        let invisible_attempt_transparent = ShapeStyle::default().with_outline(false);
+        let spec_safe_a =
+            resolve_shape_paint_spec(&rect, 0xef4444, 1.0, invisible_attempt_transparent, false);
+        assert!(spec_safe_a.fill_rgba.is_none());
+        assert!(
+            spec_safe_a.stroke_rgba.is_some(),
+            "transparent closed shape with outline=false must fall back to visible stroke"
+        );
+        let stroke_safe_a = ShapeStroke {
+            page: 0,
+            shape: rect.clone(),
+            color: 0xef4444,
+            width: 3.0,
+            opacity: 1.0,
+            style: invisible_attempt_transparent,
+            locked: false,
+            rotation: 0.0,
+        };
+        assert!(stroke_safe_a.has_outline());
+
+        let invisible_attempt_zero_op = ShapeStyle::default()
+            .with_fill_color(Some(0x3b82f6))
+            .with_fill_opacity(0.0)
+            .with_outline(false);
+        let spec_safe_b =
+            resolve_shape_paint_spec(&rect, 0xef4444, 1.0, invisible_attempt_zero_op, false);
+        assert!(spec_safe_b.fill_rgba.is_none());
+        assert!(spec_safe_b.stroke_rgba.is_some());
+
+        // 4. GPUI PathBuilder accepts both dashed and dotted dash arrays across low/high zoom.
+        for style in [ShapeStrokeStyle::Dashed, ShapeStrokeStyle::Dotted] {
+            for zoom in [0.25_f32, 1.0, 2.5] {
+                let dash = style.gpui_dash_array(2.0, zoom).expect("dash array");
+                let mut pb = PathBuilder::default()
+                    .with_style(PathStyle::Stroke(StrokeOptions {
+                        line_width: (2.0 * zoom).max(0.9),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        miter_limit: 4.0,
+                    }))
+                    .dash_array(&dash);
+                pb.move_to(point(px(10.0), px(10.0)));
+                pb.line_to(point(px(140.0), px(10.0)));
+                assert!(
+                    pb.build().is_ok(),
+                    "GPUI PathBuilder failed for {style:?} at zoom {zoom}"
+                );
             }
         }
     }

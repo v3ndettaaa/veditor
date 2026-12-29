@@ -107,6 +107,17 @@ pub fn build_palette_commands(state: &State) -> Vec<CommandEntry> {
             shortcut: shortcut_for_id("text-select"),
             action: Action::TextSelect,
         });
+        cmds.push(CommandEntry {
+            id: "tool-ruler".into(),
+            title: if state.ruler_open {
+                "Hide Virtual Ruler".into()
+            } else {
+                "Show Virtual Ruler (magnetic edge snapping)".into()
+            },
+            category: "Tools",
+            shortcut: Some("R".into()),
+            action: Action::ToggleRuler,
+        });
     }
     if editable {
         cmds.push(CommandEntry {
@@ -138,12 +149,31 @@ pub fn build_palette_commands(state: &State) -> Vec<CommandEntry> {
             action: Action::Tool(Tool::Eraser),
         });
         cmds.push(CommandEntry {
+            id: "tool-freeform".into(),
+            title: "Freeform Shape Tool (freehand closed outline)".into(),
+            category: "Tools",
+            shortcut: shortcut_for_id("freeform-shape"),
+            action: Action::Tool(Tool::FreeformShape),
+        });
+        cmds.push(CommandEntry {
             id: "tool-text".into(),
             title: "Text Box Tool".into(),
             category: "Tools",
             shortcut: shortcut_for_id("text").or_else(|| Some("T".into())),
             action: Action::Tool(Tool::Text),
         });
+        for (id, title, tool) in [
+            ("tool-sticky-note", "Sticky Note Tool", Tool::StickyNote),
+            ("tool-link", "Link Tool", Tool::Link),
+        ] {
+            cmds.push(CommandEntry {
+                id: id.into(),
+                title: title.into(),
+                category: "Tools",
+                shortcut: None,
+                action: Action::Tool(tool),
+            });
+        }
         for slot in &profile.custom_slots {
             if slot.is_supported() && !profile.is_hidden(&slot.id) {
                 let name = slot.display_name(&profile.custom_slots);
@@ -529,6 +559,13 @@ pub fn build_palette_commands(state: &State) -> Vec<CommandEntry> {
         action: Action::OpenSettingsTab(SettingsTab::Toolbar),
     });
     cmds.push(CommandEntry {
+        id: "open-settings-guides".into(),
+        title: "Guides & Snapping".into(),
+        category: "Settings",
+        shortcut: None,
+        action: Action::OpenSettingsTab(SettingsTab::Guides),
+    });
+    cmds.push(CommandEntry {
         id: "open-settings-shortcuts".into(),
         title: "Customize Keyboard Shortcuts".into(),
         category: "Settings",
@@ -771,6 +808,20 @@ mod tests {
         let select = filter_palette_commands(&sample, "Select");
         assert_eq!(select[0].id, "tool-select");
         assert_eq!(select[0].action, Action::Tool(Tool::Select));
+
+        // Freeform Shape command matches "freeform" cleanly.
+        let mut with_freeform = sample;
+        with_freeform.push(CommandEntry {
+            id: "tool-freeform".into(),
+            title: "Freeform Shape Tool (freehand closed outline)".into(),
+            category: "Tools",
+            shortcut: None,
+            action: Action::Tool(Tool::FreeformShape),
+        });
+        let ff = filter_palette_commands(&with_freeform, "freeform");
+        assert_eq!(ff.len(), 1);
+        assert_eq!(ff[0].id, "tool-freeform");
+        assert_eq!(ff[0].action, Action::Tool(Tool::FreeformShape));
     }
 
     #[test]

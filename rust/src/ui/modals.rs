@@ -2186,6 +2186,12 @@ fn render_shortcuts_reference(state: &State, p: Palette) -> Div {
     tool_rows.push(("Decrease / Increase tool size".into(), "[ / ]".into()));
     tool_rows.push(("Temporary / Toggle Pan".into(), "Space".into()));
     tool_rows.push(("Straight line (Highlighter)".into(), "Shift + Drag".into()));
+    tool_rows.push(("Toggle Virtual Ruler".into(), "R".into()));
+    tool_rows.push((
+        "Ruler micro-rotate (fine / 5°)".into(),
+        "Wheel / Shift+Wheel".into(),
+    ));
+    tool_rows.push(("Bypass Ruler snap (edge / angle)".into(), "Hold Alt".into()));
 
     let history_tab_rows: Vec<(String, String)> = vec![
         (
@@ -2284,7 +2290,12 @@ fn render_shortcuts_reference(state: &State, p: Palette) -> Div {
 }
 
 /// Renders the Neo-Brutalist Settings Modal matching `neo-brutalist-5-settings-palettes.png`.
-pub fn render_settings_modal(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
+pub fn render_settings_modal(
+    state: &State,
+    guides: crate::app::GuidesSettings,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> Div {
     let w = 840.0_f32.min((state.window_width - 32.0).max(520.0));
     let h = 620.0_f32.min((state.window_height - 40.0).max(400.0));
     let x = ((state.window_width - w) * 0.5).max(16.0);
@@ -2296,6 +2307,9 @@ pub fn render_settings_modal(state: &State, p: Palette, cx: &mut Context<Editor>
         SettingsTab::Appearance => render_settings_appearance(state, p, cx).into_any_element(),
         SettingsTab::Toolbar => render_settings_toolbar(state, p, cx).into_any_element(),
         SettingsTab::PenInput => render_settings_pen_input(state, p, cx).into_any_element(),
+        SettingsTab::Guides => {
+            render_settings_guides(guides, state.ui.reduced_motion, p, cx).into_any_element()
+        }
         SettingsTab::Viewer => render_settings_viewer(state, p, cx).into_any_element(),
         SettingsTab::Shortcuts => render_settings_shortcuts(state, p, cx).into_any_element(),
         SettingsTab::About => render_settings_about(p).into_any_element(),
@@ -2370,6 +2384,7 @@ pub fn render_settings_modal(state: &State, p: Palette, cx: &mut Context<Editor>
                     "Canvas & Reading",
                     &[
                         (SettingsTab::PenInput, Icon::PenTool),
+                        (SettingsTab::Guides, Icon::AlignCenter),
                         (SettingsTab::Viewer, Icon::BookOpen),
                         (SettingsTab::Shortcuts, Icon::Keyboard),
                     ],
@@ -5288,4 +5303,168 @@ fn modal_close_btn(
         .active(move |s| s.shadow(p.shadow_ctrl_press()))
         .on_click(on_click)
         .child(icon(Icon::X, 14.0, p.text_primary))
+}
+
+fn render_settings_guides(
+    guides: crate::app::GuidesSettings,
+    reduced: bool,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> Div {
+    use crate::app::{GuidesSettings, SmartSnapStrength};
+    let toggle = |id, title, caption, field: fn(&mut GuidesSettings) -> &mut bool| {
+        let mut snapshot = guides;
+        settings_switch_card(
+            id,
+            title,
+            caption,
+            *field(&mut snapshot),
+            reduced,
+            p,
+            cx.listener(move |editor, _, _, cx| {
+                let value = field(&mut editor.guides);
+                *value = !*value;
+                cx.notify();
+            }),
+        )
+    };
+    let header = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(toggle(
+            "guides-master",
+            "Show Alignment Guides",
+            "Hold Alt while dragging to pause guides.",
+            |g| &mut g.enabled,
+        ))
+        .child(div().flex().child(settings_choice_btn(
+            ("guides-reset", 0),
+            "Reset Defaults",
+            false,
+            p,
+            cx.listener(|editor, _, _, cx| {
+                editor.guides = GuidesSettings::default();
+                editor.shape_geometry.clear_snap_angle_15_overrides();
+                editor.shape_geometry.clear_connect_lines_overrides();
+                cx.notify();
+            }),
+        )));
+    if !guides.enabled {
+        return header;
+    }
+    let strengths = [
+        ("Off", SmartSnapStrength::Off),
+        ("Subtle", SmartSnapStrength::Subtle),
+        ("Balanced", SmartSnapStrength::Balanced),
+        ("Strong", SmartSnapStrength::Strong),
+    ];
+    header
+        .child(settings_section_title("Snap Pull Strength", p))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .children(
+                    strengths
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (label, strength))| {
+                            settings_choice_btn(
+                                ("guide-strength", i),
+                                label,
+                                guides.smart_snap_strength == strength,
+                                p,
+                                cx.listener(move |editor, _, _, cx| {
+                                    editor.guides.smart_snap_strength = strength;
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                ),
+        )
+        .child(settings_section_title("Moving & Arranging Items", p))
+        .child(toggle(
+            "guide-page",
+            "Page Center & Margins",
+            "Align items with the page.",
+            |g| &mut g.smart_page_center,
+        ))
+        .child(toggle(
+            "guide-edges",
+            "Object Edges",
+            "Line up edges with nearby items.",
+            |g| &mut g.smart_object_edges,
+        ))
+        .child(toggle(
+            "guide-centers",
+            "Object Centers",
+            "Align the centers of nearby items.",
+            |g| &mut g.smart_object_centers,
+        ))
+        .child(toggle(
+            "guide-spacing",
+            "Equal Spacing",
+            "Show matching gaps between items.",
+            |g| &mut g.smart_equal_spacing,
+        ))
+        .child(settings_section_title("Drawing Shapes", p))
+        .child(toggle(
+            "guide-axis",
+            "Axis Alignment",
+            "Show horizontal and vertical guides.",
+            |g| &mut g.shape_alignment,
+        ))
+        .child(toggle(
+            "guide-symmetry",
+            "Symmetry",
+            "Show the symmetry axis of a shape.",
+            |g| &mut g.shape_symmetry,
+        ))
+        .child(toggle(
+            "guide-right",
+            "Right Angles",
+            "Mark corners that form a 90° angle.",
+            |g| &mut g.shape_right_angles,
+        ))
+        .child(settings_switch_card(
+            "guide-angle",
+            "Snap to 15°",
+            "Snap lines, arrows and polygon edges by default.",
+            guides.default_snap_angle_15,
+            reduced,
+            p,
+            cx.listener(|editor, _, _, cx| {
+                editor.guides.default_snap_angle_15 = !editor.guides.default_snap_angle_15;
+                editor.shape_geometry.clear_snap_angle_15_overrides();
+                cx.notify();
+            }),
+        ))
+        .child(settings_switch_card(
+            "guide-connect",
+            "Connect Lines",
+            "Join nearby line and arrow endpoints.",
+            guides.default_connect_lines,
+            reduced,
+            p,
+            cx.listener(|editor, _, _, cx| {
+                editor.guides.default_connect_lines = !editor.guides.default_connect_lines;
+                editor.shape_geometry.clear_connect_lines_overrides();
+                cx.notify();
+            }),
+        ))
+        .child(settings_section_title("Virtual Ruler", p))
+        .child(toggle(
+            "guide-ruler-edge",
+            "Snap to Edges",
+            "Draw along either edge of the ruler.",
+            |g| &mut g.ruler_edge_snap,
+        ))
+        .child(toggle(
+            "guide-ruler-angle",
+            "Snap Ruler Rotation",
+            "Pause at common angles as the ruler turns.",
+            |g| &mut g.ruler_angle_snap,
+        ))
 }

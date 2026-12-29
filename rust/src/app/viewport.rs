@@ -218,6 +218,7 @@ impl Editor {
             .enumerate()
             .map(|(index, edit)| {
                 let preview = match edit {
+                    Edit::Text { card: Some(c), .. } => Some(bidi_isolate(&c.body)),
                     Edit::Text { id, .. } => self
                         .tab
                         .readonly_text
@@ -247,7 +248,7 @@ impl Editor {
             .collect()
     }
 
-    fn collect_page_shape_refs(&self, page: usize) -> (Vec<ReferenceEdge>, Vec<Vec2>) {
+    pub(super) fn collect_page_shape_refs(&self, page: usize) -> (Vec<ReferenceEdge>, Vec<Vec2>) {
         let mut edges = Vec::new();
         let mut verts = Vec::new();
         for edit in &self.tab.history.edits {
@@ -260,7 +261,18 @@ impl Editor {
         (edges, verts)
     }
 
+    pub(super) fn draw_modifiers(&self, shift: bool, alt: bool) -> drawing_guides::DrawModifiers {
+        drawing_guides::DrawModifiers {
+            shift,
+            alt,
+            ruler_snapped: self.ruler_snap.is_some(),
+        }
+    }
+
     fn schedule_hold_timer(&mut self, hold_gen: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cards.drawing.is_some() {
+            return;
+        }
         // Storing a single `Task` cancels any previous pending hold timer on drop.
         self.hold_task_gen = hold_gen;
         let delay = cx
@@ -274,17 +286,35 @@ impl Editor {
                 }
                 this.hold_task = None;
                 this.hold_task_gen = 0;
-                if this.tab.read_only || !this.ink.is_active() {
+                if this.tab.read_only || !this.ink.is_active() || this.ruler_snap.is_some() {
                     return;
                 }
                 let Some(page) = this.ink.active_page() else {
                     return;
                 };
-                let (edges, verts) = this.collect_page_shape_refs(page);
+                let mods = this.draw_modifiers(this.shift_held, this.alt_held);
+                let guides_on = drawing_guides::guides_active(this.guides, mods.alt);
+                let (edges, verts) = if guides_on {
+                    this.collect_page_shape_refs(page)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 if this
                     .ink
                     .try_fire_hold(hold_gen, this.tab.view.zoom, &edges, &verts)
                 {
+                    if let Some(hold) = this.ink.live_hold_shape_mut() {
+                        this.hold_snap_target =
+                            drawing_guides::apply_initial_hold_guides_with_geometry(
+                                hold,
+                                this.guides,
+                                this.shape_geometry,
+                                mods,
+                                &verts,
+                                &edges,
+                                this.tab.view.zoom,
+                            );
+                    }
                     cx.notify();
                 }
             });
@@ -309,6 +339,11 @@ impl Editor {
         if self.tablet_owner == Some(id) && matches!(phase, Up | Cancel) {
             if phase == Cancel {
                 self.cancel_object_gesture();
+                self.ruler.cancel_drag();
+                self.release_ruler_edge_capture();
+                self.shape_drag = None;
+                self.freeform_draw = None;
+                self.ink.cancel();
             }
             self.finish();
             cx.notify();
@@ -337,7 +372,10 @@ impl Editor {
         let had_active_gesture = self.pan.is_some()
             || self.moving_object()
             || self.has_active_select_gesture()
+            || self.ruler.is_dragging()
             || self.shape_drag.is_some()
+            || self.polygon_draw.is_some()
+            || self.freeform_draw.is_some()
             || self.ink.is_active()
             || self.eraser_page.is_some()
             || self.selection.as_ref().is_some_and(|s| s.dragging);
@@ -417,14 +455,33 @@ impl Editor {
         if self.state.input_settings.palm_rejection_enabled && input::is_palm_rejected() {
             return;
         }
+        self.shift_held = event.modifiers.shift;
+        self.alt_held = event.modifiers.alt;
         self.flush_properties_inspector_drafts(cx);
         self.focus.focus(w, cx);
         if self.dismiss_overlays(w, cx) {
-            self.cancel();
+            self.cancel_preserving_polygon();
+            self.hover_pos = Some(event.position);
+            self.refresh_polygon_preview();
+            cx.notify();
             return;
         }
-        self.cancel();
+        if !self.tab.read_only && self.state.tool == Tool::Polygon {
+            self.cancel_preserving_polygon();
+        } else {
+            self.cancel();
+        }
         self.hover_pos = Some(event.position);
+
+        let (lx, ly) = self.local(event.position);
+        if self.is_ruler_visible()
+            && let Some(hit) = self.ruler.hit_test(lx, ly)
+        {
+            self.ruler.begin_drag(hit, lx, ly);
+            self.tablet_owner = input::tablet_event_id();
+            cx.notify();
+            return;
+        }
 
         let mut tool = self.state.tool.sanitize_for_read_only(self.tab.read_only);
         // Stylus inverted/barrel eraser auto-latches eraser for this stroke only (`INP-03`).
@@ -433,6 +490,57 @@ impl Editor {
             && input::is_eraser()
         {
             tool = Tool::Eraser;
+        }
+        if tool != Tool::Polygon {
+            self.polygon_draw = None;
+        }
+        if tool == Tool::Polygon
+            && let Some(active_page) = self.polygon_draw.as_ref().map(|p| p.page)
+        {
+            if let Some((page, x, y)) = self.tab.view.hit(lx, ly)
+                && page == active_page
+            {
+                self.stroke_tool = Some(Tool::Polygon);
+                self.tablet_owner = input::tablet_event_id();
+                input::use_tool_cursor();
+                if event.click_count >= 2 {
+                    if let Some(shape) = self
+                        .polygon_draw
+                        .take()
+                        .and_then(drawing_guides::PolygonDrawSession::finish)
+                    {
+                        self.commit(Edit::Shape(shape));
+                    }
+                    cx.notify();
+                    return;
+                }
+                let (edges, verts) = self.collect_page_shape_refs(page);
+                let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                let outcome = self
+                    .polygon_draw
+                    .as_mut()
+                    .unwrap()
+                    .add_vertex_at_with_geometry(
+                        Vec2::new(x, y),
+                        self.guides,
+                        self.shape_geometry,
+                        mods,
+                        &verts,
+                        &edges,
+                        self.tab.view.zoom,
+                    );
+                if outcome == drawing_guides::PolygonClickOutcome::Closed
+                    && let Some(shape) = self
+                        .polygon_draw
+                        .take()
+                        .and_then(drawing_guides::PolygonDrawSession::finish)
+                {
+                    self.commit(Edit::Shape(shape));
+                }
+                cx.notify();
+                return;
+            }
+            self.polygon_draw = None;
         }
         self.stroke_tool = Some(tool);
         if (tool.is_ink_configurable() || tool.is_shape())
@@ -443,15 +551,38 @@ impl Editor {
             input::use_tool_cursor();
         }
 
-        let (lx, ly) = self.local(event.position);
-        let sx = f32::from(event.position.x);
-        let sy = f32::from(event.position.y);
+        let (eff_lx, eff_ly) = if !self.tab.read_only && self.is_ruler_visible() {
+            if let Some((session, rx, ry)) = self.ruler.try_begin_edge_capture(
+                tool,
+                lx,
+                ly,
+                self.tab.view.zoom,
+                &self.state.ink,
+                &self.state.shape,
+                &self.guides,
+                event.modifiers.alt,
+            ) {
+                self.ruler_snap = Some(session);
+                (rx, ry)
+            } else {
+                (lx, ly)
+            }
+        } else {
+            (lx, ly)
+        };
+        let sx = self.left() + eff_lx;
+        let sy = self.viewport_top() + eff_ly;
         let now_ms = input::monotonic_ms();
 
         if !tool.is_selection_tool() || self.state.text_only_selection {
             self.clear_object_selection();
         }
 
+        if let Some(pos) = self.tab.view.hit(eff_lx, eff_ly)
+            && self.card_hit(pos, event.click_count, w, cx)
+        {
+            return;
+        }
         if tool == Tool::Hand {
             if event.click_count == 2 {
                 if self.tab.view.zoom >= 1.99 {
@@ -468,16 +599,39 @@ impl Editor {
                     .map(|t| (event.position, t));
                 self.pan = Some(event.position);
             }
-        } else if let Some((page, x, y)) = self.tab.view.hit(lx, ly) {
+        } else if let Some((page, x, y)) = self.tab.view.hit(eff_lx, eff_ly) {
             match tool {
                 Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Polygon => {
-                    self.shape_drag = Some(ShapeDrag {
-                        style: self.state.shape,
+                    let (edges, verts) = self.collect_page_shape_refs(page);
+                    let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                    self.shape_drag = Some(drawing_guides::ShapeDrag::begin_with_geometry(
                         page,
                         tool,
-                        start: Vec2::new(x, y),
-                        end: Vec2::new(x, y),
-                    });
+                        Vec2::new(x, y),
+                        self.state.shape,
+                        self.guides,
+                        self.shape_geometry,
+                        mods,
+                        &verts,
+                        &edges,
+                        self.tab.view.zoom,
+                    ));
+                }
+                Tool::FreeformShape if !self.tab.read_only => {
+                    let (edges, verts) = self.collect_page_shape_refs(page);
+                    let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                    self.freeform_draw =
+                        Some(drawing_guides::FreeformDrawSession::begin_with_geometry(
+                            page,
+                            Vec2::new(x, y),
+                            self.state.shape,
+                            self.guides,
+                            self.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            self.tab.view.zoom,
+                        ));
                 }
                 Tool::Select => match self.begin_select_down(page, x, y, event.modifiers) {
                     objects::SelectDownOutcome::HandledObject { capture_tablet } => {
@@ -521,11 +675,16 @@ impl Editor {
                         &self.state.ink,
                         input::pressure(),
                         input::tilt(),
-                    ) {
+                    ) && self.ruler_snap.is_none()
+                    {
                         self.schedule_hold_timer(hold_gen, w, cx);
                     }
                 }
                 Tool::Highlighter if !self.tab.read_only => {
+                    let mut hl_settings = self.state.ink.clone();
+                    if self.ruler_snap.is_some() {
+                        hl_settings.highlighter_straight_line = false;
+                    }
                     self.ink.begin_highlighter(
                         page,
                         x,
@@ -534,7 +693,7 @@ impl Editor {
                         sy,
                         self.tab.view.zoom,
                         now_ms,
-                        &self.state.ink,
+                        &hl_settings,
                         input::pressure(),
                         input::tilt(),
                     );
@@ -551,118 +710,102 @@ impl Editor {
                         self.state.ink.eraser_mode,
                     );
                 }
-                Tool::Text if !self.tab.read_only => {
-                    let hits_locked_text = self.tab.history.edits.iter().any(|e| {
-                        matches!(e, Edit::Text { locked: true, .. }) && e.contains(page, x, y)
-                    });
-                    if hits_locked_text {
-                        self.show_toast(
-                            "Text annotation is locked — unlock it in Select mode or Sidebar",
-                            ToastKind::Info,
-                        );
-                    } else {
-                        let (id, entity) = self.spawn_annotation_text_box("", cx);
-                        // Prevent root mouse-down from stealing focus before the first keystroke.
-                        w.prevent_default();
-                        entity.read(cx).focus_handle(cx).focus(w, cx);
-                        let (pw, ph) = self.tab.sizes[page];
-                        self.commit(Edit::Text {
-                            id,
-                            page,
-                            x: x.min((pw - 320.).max(0.)),
-                            y: y.min((ph - 38.).max(0.)),
-                            locked: false,
-                            rotation: 0.0,
-                        });
-                        self.tab.boxes.insert(id, entity);
-                    }
+                Tool::Text | Tool::StickyNote | Tool::Link if !self.tab.read_only => {
+                    self.open_card((page, x, y), None, w, cx);
                 }
-                Tool::Lasso
+                Tool::Link
+                | Tool::StickyNote
+                | Tool::Lasso
                 | Tool::Pen
                 | Tool::Highlighter
                 | Tool::Eraser
+                | Tool::FreeformShape
                 | Tool::Text
                 | Tool::Hand => {}
             }
-        } else if tool.is_selection_tool() && !self.state.text_only_selection {
-            let allow_outer_handle = if tool == Tool::Lasso {
-                !event.modifiers.shift
-                    && !event.modifiers.control
-                    && !event.modifiers.platform
-                    && !event.modifiers.alt
-            } else {
-                !event.modifiers.control && !event.modifiers.platform && !event.modifiers.alt
-            };
-            let grabbed_outer_handle = if !self.tab.read_only
-                && allow_outer_handle
-                && let Some(sel) = self.object.as_mut()
-                && sel.revision == self.tab.history.revision
-            {
-                let (left, top, _, _) = self.tab.view.rect(sel.page);
-                let zoom = self.tab.view.zoom;
-                if zoom.is_finite() && zoom > 0.0 {
-                    let px_pt = (lx - left) / zoom;
-                    let py_pt = (ly - top) / zoom;
-                    if let Some(handle) = sel.hit_selection_handle(
-                        &self.tab.history.edits,
-                        sel.page,
-                        px_pt,
-                        py_pt,
-                        zoom,
-                    ) {
-                        let started = match handle {
-                            crate::document::SelectionHandle::Rotate => sel.begin_rotate(
-                                &self.tab.history.edits,
-                                px_pt,
-                                py_pt,
-                                event.modifiers.shift,
-                            ),
-                            crate::document::SelectionHandle::Resize(rh) => sel.begin_resize(
-                                &self.tab.history.edits,
-                                rh,
-                                px_pt,
-                                py_pt,
-                                event.modifiers.shift,
-                            ),
-                            crate::document::SelectionHandle::Endpoint(ep) => sel.begin_endpoint(
-                                &self.tab.history.edits,
-                                ep,
-                                px_pt,
-                                py_pt,
-                                event.modifiers.shift,
-                            ),
-                            crate::document::SelectionHandle::Vertex(idx) => sel
-                                .begin_vertex_with_rect_lock(
+        } else {
+            self.release_ruler_edge_capture();
+            if tool.is_selection_tool() && !self.state.text_only_selection {
+                let allow_outer_handle = if tool == Tool::Lasso {
+                    !event.modifiers.shift
+                        && !event.modifiers.control
+                        && !event.modifiers.platform
+                        && !event.modifiers.alt
+                } else {
+                    !event.modifiers.control && !event.modifiers.platform && !event.modifiers.alt
+                };
+                let grabbed_outer_handle = if !self.tab.read_only
+                    && allow_outer_handle
+                    && let Some(sel) = self.object.as_mut()
+                    && sel.revision == self.tab.history.revision
+                {
+                    let (left, top, _, _) = self.tab.view.rect(sel.page);
+                    let zoom = self.tab.view.zoom;
+                    if zoom.is_finite() && zoom > 0.0 {
+                        let px_pt = (lx - left) / zoom;
+                        let py_pt = (ly - top) / zoom;
+                        if let Some(handle) = sel.hit_selection_handle(
+                            &self.tab.history.edits,
+                            sel.page,
+                            px_pt,
+                            py_pt,
+                            zoom,
+                        ) {
+                            let started = match handle {
+                                crate::document::SelectionHandle::Rotate => sel.begin_rotate(
                                     &self.tab.history.edits,
-                                    idx,
                                     px_pt,
                                     py_pt,
                                     event.modifiers.shift,
-                                    self.state.rect_corner_lock_mode,
                                 ),
-                        };
-                        if started {
-                            self.selection = None;
-                            self.tablet_owner = input::tablet_event_id();
+                                crate::document::SelectionHandle::Resize(rh) => sel.begin_resize(
+                                    &self.tab.history.edits,
+                                    rh,
+                                    px_pt,
+                                    py_pt,
+                                    event.modifiers.shift,
+                                ),
+                                crate::document::SelectionHandle::Endpoint(ep) => sel
+                                    .begin_endpoint(
+                                        &self.tab.history.edits,
+                                        ep,
+                                        px_pt,
+                                        py_pt,
+                                        event.modifiers.shift,
+                                    ),
+                                crate::document::SelectionHandle::Vertex(idx) => sel
+                                    .begin_vertex_with_rect_lock(
+                                        &self.tab.history.edits,
+                                        idx,
+                                        px_pt,
+                                        py_pt,
+                                        event.modifiers.shift,
+                                        self.state.rect_corner_lock_mode,
+                                    ),
+                            };
+                            if started {
+                                self.selection = None;
+                                self.tablet_owner = input::tablet_event_id();
+                            }
+                            started
+                        } else {
+                            false
                         }
-                        started
                     } else {
                         false
                     }
                 } else {
                     false
+                };
+                if !grabbed_outer_handle
+                    && !(event.modifiers.shift
+                        || event.modifiers.control
+                        || event.modifiers.platform
+                        || event.modifiers.alt)
+                {
+                    self.clear_object_selection();
+                    self.selection = None;
                 }
-            } else {
-                false
-            };
-            if !grabbed_outer_handle
-                && !(event.modifiers.shift
-                    || event.modifiers.control
-                    || event.modifiers.platform
-                    || event.modifiers.alt)
-            {
-                self.clear_object_selection();
-                self.selection = None;
             }
         }
         cx.notify();
@@ -678,6 +821,9 @@ impl Editor {
 
         let has_overlay = self.has_menu_or_modal_overlay();
 
+        self.shift_held = event.modifiers.shift;
+        self.alt_held = event.modifiers.alt;
+
         if !event.dragging() {
             if self.tablet_owner.is_some() {
                 return;
@@ -685,46 +831,104 @@ impl Editor {
             let had_active = self.pan.is_some()
                 || self.moving_object()
                 || self.has_active_select_gesture()
+                || self.ruler.is_dragging()
                 || self.shape_drag.is_some()
+                || self.freeform_draw.is_some()
                 || self.ink.is_active()
                 || self.eraser_page.is_some()
                 || self.selection.as_ref().is_some_and(|s| s.dragging);
             if had_active {
-                self.cancel();
+                self.cancel_preserving_polygon();
             }
+            let mut polygon_hover_updated = false;
+            if !has_overlay
+                && !self.tab.read_only
+                && self.state.tool == Tool::Polygon
+                && let Some(active_page) = self.polygon_draw.as_ref().map(|p| p.page)
+            {
+                let (lx, ly) = self.local(event.position);
+                if let Some((page, x, y)) = self.tab.view.hit(lx, ly)
+                    && page == active_page
+                {
+                    let (edges, verts) = self.collect_page_shape_refs(page);
+                    let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                    if let Some(poly) = self.polygon_draw.as_mut() {
+                        poly.update_cursor_with_geometry(
+                            Vec2::new(x, y),
+                            self.guides,
+                            self.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            self.tab.view.zoom,
+                        );
+                        polygon_hover_updated = true;
+                    }
+                }
+            }
+            let prev_ruler_cursor = if self.is_ruler_visible() && !has_overlay {
+                self.hover_pos
+                    .map(|p| self.local(p))
+                    .and_then(|(x, y)| self.ruler.hover_cursor(x, y))
+            } else {
+                None
+            };
             let next_hover = if has_overlay {
                 None
             } else {
                 Some(event.position)
             };
+            let next_ruler_cursor = if self.is_ruler_visible() && !has_overlay {
+                next_hover
+                    .map(|p| self.local(p))
+                    .and_then(|(x, y)| self.ruler.hover_cursor(x, y))
+            } else {
+                None
+            };
             let show_cursor_preview = !self.tab.read_only
                 && !self.tab.sizes.is_empty()
+                && next_ruler_cursor.is_none()
                 && (self.state.tool.is_ink_configurable()
                     || (self.state.input_settings.stylus_inverted_eraser_enabled
                         && input::is_eraser()));
             if show_cursor_preview && !has_overlay {
                 input::use_tool_cursor();
             }
-            if self.hover_pos != next_hover && (show_cursor_preview || had_active) {
+            if self.hover_pos != next_hover
+                && (show_cursor_preview
+                    || had_active
+                    || polygon_hover_updated
+                    || prev_ruler_cursor != next_ruler_cursor)
+            {
                 self.hover_pos = next_hover;
                 cx.notify();
             } else {
                 self.hover_pos = next_hover;
-                if had_active {
+                if had_active || polygon_hover_updated || prev_ruler_cursor != next_ruler_cursor {
                     cx.notify();
                 }
             }
             return;
         }
 
-        if self.tablet_owner.is_some() && !self.moving_object() && !self.has_active_select_gesture()
+        if self.tablet_owner.is_some()
+            && !self.moving_object()
+            && !self.has_active_select_gesture()
+            && !self.ruler.is_dragging()
         {
             input::use_tool_cursor();
         }
         self.hover_pos = Some(event.position);
 
-        if self.moving_object() {
-            self.drag_object(event.position, event.modifiers.shift);
+        if self.ruler.is_dragging() {
+            let (vw, vh) = self.dimensions(w);
+            let (lx, ly) = self.local(event.position);
+            self.ruler
+                .update_drag(lx, ly, vw, vh, &self.guides, event.modifiers.alt);
+            cx.notify();
+            return;
+        } else if self.moving_object() {
+            self.drag_object(event.position, event.modifiers.shift, event.modifiers.alt);
         } else if self.has_active_select_gesture() {
             self.drag_select_gesture(event.position);
         } else if self.selection.as_ref().is_some_and(|s| s.dragging) {
@@ -742,13 +946,70 @@ impl Editor {
                 (last.y - event.position.y).into(),
             );
             self.pan = Some(event.position);
-        } else if let Some(drag) = self.shape_drag {
+        } else if let Some(active_page) = self.polygon_draw.as_ref().map(|p| p.page) {
+            if self.tab.read_only {
+                self.cancel();
+            } else {
+                let (lx, ly) = self.local(event.position);
+                if let Some((x, y)) = self.clamp_local_to_page(active_page, lx, ly) {
+                    let (edges, verts) = self.collect_page_shape_refs(active_page);
+                    let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                    if let Some(poly) = self.polygon_draw.as_mut() {
+                        poly.update_cursor_with_geometry(
+                            Vec2::new(x, y),
+                            self.guides,
+                            self.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            self.tab.view.zoom,
+                        );
+                    }
+                }
+            }
+        } else if let Some(freeform_page) = self.freeform_draw.as_ref().map(|f| f.page) {
+            if self.tab.read_only {
+                self.cancel();
+            } else {
+                let (lx, ly) = self.local(event.position);
+                if let Some((x, y)) = self.clamp_local_to_page(freeform_page, lx, ly) {
+                    let (edges, verts) = self.collect_page_shape_refs(freeform_page);
+                    let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                    if let Some(freeform) = self.freeform_draw.as_mut() {
+                        freeform.push_point_with_geometry(
+                            Vec2::new(x, y),
+                            self.guides,
+                            self.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            self.tab.view.zoom,
+                        );
+                    }
+                }
+            }
+        } else if let Some(drag_page) = self.shape_drag.as_ref().map(|d| d.page) {
             let (lx, ly) = self.local(event.position);
-            if let Some((x, y)) = self.clamp_local_to_page(drag.page, lx, ly) {
-                self.shape_drag = Some(ShapeDrag {
-                    end: Vec2::new(x, y),
-                    ..drag
-                });
+            let (eff_lx, eff_ly) = if let Some(session) = self.ruler_snap {
+                self.ruler
+                    .project_session_point(session, lx, ly, &self.guides)
+            } else {
+                (lx, ly)
+            };
+            if let Some((x, y)) = self.clamp_local_to_page(drag_page, eff_lx, eff_ly) {
+                let (edges, verts) = self.collect_page_shape_refs(drag_page);
+                let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                if let Some(drag) = self.shape_drag.as_mut() {
+                    drag.update_with_geometry(
+                        Vec2::new(x, y),
+                        self.guides,
+                        self.shape_geometry,
+                        mods,
+                        &verts,
+                        &edges,
+                        self.tab.view.zoom,
+                    );
+                }
             }
         } else if let Some(page) = self.eraser_page {
             if self.tab.read_only {
@@ -775,30 +1036,48 @@ impl Editor {
                 self.cancel();
             } else {
                 let (lx, ly) = self.local(event.position);
-                if let Some((x, y)) = self.clamp_local_to_page(page, lx, ly) {
+                let (eff_lx, eff_ly) = if let Some(session) = self.ruler_snap {
+                    self.ruler
+                        .project_session_point(session, lx, ly, &self.guides)
+                } else {
+                    (lx, ly)
+                };
+                if let Some((x, y)) = self.clamp_local_to_page(page, eff_lx, eff_ly) {
                     let (left, top, _, _) = self.tab.view.rect(page);
                     let zoom = self.tab.view.zoom;
                     let sx = self.left() + left + x * zoom;
                     let sy = self.viewport_top() + top + y * zoom;
                     let now_ms = input::monotonic_ms();
-                    let (edges, verts) = if self.ink.is_hold_snapped() {
-                        self.collect_page_shape_refs(page)
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
-                    if let Some(new_hold_gen) = self.ink.extend_detailed(
+                    if self.ink.is_hold_snapped() {
+                        let (edges, verts) = self.collect_page_shape_refs(page);
+                        let mods = self.draw_modifiers(event.modifiers.shift, event.modifiers.alt);
+                        if let Some(hold) = self.ink.live_hold_shape_mut() {
+                            self.hold_snap_target =
+                                drawing_guides::step_hold_shape_adjust_with_geometry(
+                                    hold,
+                                    Vec2::new(x, y),
+                                    self.guides,
+                                    self.shape_geometry,
+                                    mods,
+                                    &verts,
+                                    &edges,
+                                    zoom,
+                                );
+                        }
+                    } else if let Some(new_hold_gen) = self.ink.extend_detailed(
                         x,
                         y,
                         sx,
                         sy,
                         zoom,
                         now_ms,
-                        event.modifiers.shift,
+                        event.modifiers.shift && self.ruler_snap.is_none(),
                         input::pressure(),
                         input::tilt(),
-                        &edges,
-                        &verts,
-                    ) {
+                        &[],
+                        &[],
+                    ) && self.ruler_snap.is_none()
+                    {
                         self.schedule_hold_timer(new_hold_gen, w, cx);
                     }
                 }
@@ -811,17 +1090,22 @@ impl Editor {
 
     fn finish(&mut self) {
         self.clear_hold_timer();
+        self.hold_snap_target = None;
         self.pan = None;
         self.stroke_tool = None;
+        self.ruler.finish_drag();
+        self.release_ruler_edge_capture();
         if let Some(s) = &mut self.selection {
             s.dragging = false;
         }
         self.finish_select_gesture();
         self.finish_object();
         let drag = self.shape_drag.take();
+        let freeform = self.freeform_draw.take();
         self.tablet_owner = None;
         if self.tab.read_only {
             self.ink.cancel();
+            self.polygon_draw = None;
             self.eraser_page = None;
             self.eraser_last_pt = None;
             self.tab.history.cancel_live_erase();
@@ -833,14 +1117,122 @@ impl Editor {
                 self.prune_unreachable_boxes();
             }
         }
-        if let Some(shape) = drag.and_then(ShapeDrag::stroke) {
-            self.commit(Edit::Shape(shape));
+        if let Some(freeform) = freeform
+            && let Some(action) = drawing_guides::resolve_freeform_commit(
+                freeform,
+                &self.tab.history.edits,
+                self.guides,
+                self.shape_geometry,
+                self.tab.view.zoom,
+            )
+        {
+            match action {
+                drawing_guides::LineCommitAction::AddNew(edit) => self.commit(edit),
+                drawing_guides::LineCommitAction::ReplaceExisting {
+                    remove_indices,
+                    edit,
+                } => {
+                    if !self
+                        .tab
+                        .history
+                        .replace_edits_with_single(&remove_indices, edit.clone())
+                    {
+                        self.commit(edit);
+                    } else {
+                        self.prune_unreachable_boxes();
+                    }
+                }
+            }
+        }
+        if let Some(drag) = drag {
+            if drag.tool == Tool::Polygon && !drag.moved_beyond_click {
+                self.polygon_draw = Some(drawing_guides::PolygonDrawSession::start(
+                    drag.page, drag.start, drag.style,
+                ));
+            } else if let Some(shape) = drag.stroke() {
+                if matches!(drag.tool, Tool::Line | Tool::Arrow)
+                    && drawing_guides::effective_connect_lines_for_tool(
+                        drag.tool,
+                        self.guides,
+                        self.shape_geometry,
+                        drag.last_mods,
+                    )
+                {
+                    match drawing_guides::resolve_line_arrow_commit(
+                        shape,
+                        &self.tab.history.edits,
+                        self.tab.view.zoom,
+                    ) {
+                        drawing_guides::LineCommitAction::AddNew(edit) => self.commit(edit),
+                        drawing_guides::LineCommitAction::ReplaceExisting {
+                            remove_indices,
+                            edit,
+                        } => {
+                            if !self
+                                .tab
+                                .history
+                                .replace_edits_with_single(&remove_indices, edit.clone())
+                            {
+                                self.commit(edit);
+                            } else {
+                                self.prune_unreachable_boxes();
+                            }
+                        }
+                    }
+                } else {
+                    self.commit(Edit::Shape(shape));
+                }
+            }
+        }
+        if let Some(index) = self.cards.drawing.take() {
+            if let Some(stroke) = self.ink.finish() {
+                self.add_note_ink(index, stroke)
+            }
+            return;
         }
         if let Some(finished) = self.ink.finish_detailed() {
             match finished {
                 FinishedInk::Stroke(stroke) => self.commit(Edit::Ink(stroke)),
                 FinishedInk::SnappedShape { raw_stroke, shape } => {
-                    self.tab.history.push_hold_shape(raw_stroke, shape);
+                    let mods = self.draw_modifiers(self.shift_held, self.alt_held);
+                    let snapped_open_tool = match shape.shape {
+                        crate::ink::FittedShape::Line { .. } => Some(Tool::Line),
+                        crate::ink::FittedShape::Arrow { .. } => Some(Tool::Arrow),
+                        _ => None,
+                    };
+                    if let Some(open_tool) = snapped_open_tool
+                        && drawing_guides::effective_connect_lines_for_tool(
+                            open_tool,
+                            self.guides,
+                            self.shape_geometry,
+                            mods,
+                        )
+                    {
+                        match drawing_guides::resolve_line_arrow_commit(
+                            shape.clone(),
+                            &self.tab.history.edits,
+                            self.tab.view.zoom,
+                        ) {
+                            drawing_guides::LineCommitAction::AddNew(Edit::Shape(snapped)) => {
+                                self.tab.history.push_hold_shape(raw_stroke, snapped);
+                            }
+                            drawing_guides::LineCommitAction::ReplaceExisting {
+                                remove_indices,
+                                edit: Edit::Shape(merged),
+                            } => {
+                                if !self.tab.history.push_hold_connected_shape(
+                                    raw_stroke.clone(),
+                                    &remove_indices,
+                                    merged.clone(),
+                                ) {
+                                    self.tab.history.push_hold_shape(raw_stroke, merged);
+                                }
+                            }
+                            _ => self.tab.history.push_hold_shape(raw_stroke, shape),
+                        }
+                    } else {
+                        self.tab.history.push_hold_shape(raw_stroke, shape);
+                    }
                     self.prune_unreachable_boxes();
                 }
             }
@@ -868,7 +1260,7 @@ impl Editor {
             return;
         }
         if self.tablet_owner.is_none() {
-            self.drag_object(event.position, event.modifiers.shift);
+            self.drag_object(event.position, event.modifiers.shift, event.modifiers.alt);
             self.drag_select_gesture(event.position);
         }
         self.drag_selection(event.position);
@@ -889,7 +1281,9 @@ impl Editor {
     fn zoom_by(&mut self, factor: f32, p: Point<Pixels>, cx: &mut Context<Self>) {
         if self.moving_object()
             || self.has_active_select_gesture()
+            || self.ruler.is_dragging()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
             || self.ink.is_active()
             || self.eraser_page.is_some()
             || self.has_menu_or_modal_overlay()
@@ -898,18 +1292,37 @@ impl Editor {
         }
         let (x, y) = self.local(p);
         self.tab.view.zoom_at(self.tab.view.zoom * factor, x, y);
+        self.hover_pos = Some(p);
+        self.refresh_polygon_preview();
         cx.notify();
     }
 
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.moving_object()
             || self.has_active_select_gesture()
+            || self.ruler.is_dragging()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
             || self.ink.is_active()
             || self.eraser_page.is_some()
             || self.has_menu_or_modal_overlay()
         {
             return;
+        }
+        if self.is_ruler_visible()
+            && !event.modifiers.control
+            && !event.modifiers.alt
+            && !event.modifiers.platform
+        {
+            let (lx, ly) = self.local(event.position);
+            if self.ruler.hit_test(lx, ly).is_some()
+                && self
+                    .ruler
+                    .rotate_by_wheel(event.delta, event.modifiers.shift)
+            {
+                cx.notify();
+                return;
+            }
         }
         if event.modifiers.control && !event.modifiers.alt && !event.modifiers.platform {
             if let Some(factor) = wheel_zoom_factor(event.delta) {
@@ -923,6 +1336,8 @@ impl Editor {
             } else {
                 self.tab.view.scroll(-x, -y);
             }
+            self.hover_pos = Some(event.position);
+            self.refresh_polygon_preview();
             cx.notify();
         }
     }
@@ -1026,8 +1441,22 @@ impl Editor {
                         .filter(|(_, indices)| indices.binary_search(&index).is_ok())
                         .map(|(color, _)| color)
                 };
-                // Borrow any live width/opacity slider drag preview directly without
-                // cloning indices or rebuilding outlines on idle repaints.
+                let active_fill_color_preview =
+                    editor.state.color_picker.as_ref().and_then(|picker| {
+                        picker.active_selection_fill_preview(
+                            editor.tab.read_only,
+                            editor.tab.uid,
+                            editor.tab.history.revision,
+                            page,
+                        )
+                    });
+                let preview_fill_color_for = |index: usize| {
+                    active_fill_color_preview
+                        .filter(|(_, indices)| indices.binary_search(&index).is_ok())
+                        .map(|(color, _)| color)
+                };
+                // Borrow any live width/opacity/fill-opacity/corner-radius slider drag preview
+                // directly without cloning indices or rebuilding outlines on idle repaints.
                 let active_style_preview =
                     editor
                         .state
@@ -1043,52 +1472,138 @@ impl Editor {
                     active_style_preview
                         .filter(|preview| preview.indices.binary_search(&index).is_ok())
                 };
+                let shape_effective_style = |index: usize, shape: &crate::ink::ShapeStroke| {
+                    let preview_fill_col = preview_fill_color_for(index);
+                    let style_hit = preview_style_for(index);
+                    let preview_fill_op = style_hit.and_then(|p| p.fill_opacity);
+                    let preview_corner = style_hit.and_then(|p| p.corner_radius);
+                    if preview_fill_col.is_some()
+                        || preview_fill_op.is_some()
+                        || preview_corner.is_some()
+                    {
+                        shape_selection_style::resolve_shape_preview_style(
+                            shape,
+                            preview_fill_col,
+                            preview_fill_op,
+                            preview_corner,
+                        )
+                    } else {
+                        shape.style
+                    }
+                };
                 let moved_origin = point(
                     origin.x + px(active_move.0 * zoom),
                     origin.y + px(active_move.1 * zoom),
                 );
-                // 3. Dedicated Highlighter layer (always beneath pen strokes & shapes) (`INK-06`)
-                for (index, edit) in editor.tab.history.edits.iter().enumerate() {
-                    if let Edit::Ink(stroke) = edit
-                        && stroke.page == page
-                        && stroke.is_highlighter()
-                    {
+                let live_drag_shape = editor
+                    .shape_drag
+                    .as_ref()
+                    .filter(|d| d.page == page)
+                    .and_then(drawing_guides::ShapeDrag::stroke);
+                let paint_shape_entry =
+                    |index: usize, shape: &crate::ink::ShapeStroke, window: &mut Window| {
                         let preview_col = preview_color_for(index);
+                        let preview_fill_col = preview_fill_color_for(index);
                         let style_hit = preview_style_for(index);
-                        if preview_col.is_some() || style_hit.is_some() {
-                            let eff_col = preview_col.unwrap_or_else(|| stroke.color());
-                            let eff_op = style_hit
-                                .and_then(|p| p.opacity)
-                                .unwrap_or_else(|| stroke.opacity());
-                            let eff_outline = style_hit.and_then(|p| p.outline_for(index));
-                            stroke.paint_style_preview(
-                                origin,
-                                zoom,
-                                eff_col,
-                                eff_op,
-                                eff_outline,
-                                dark_paper,
-                                window,
+                        if preview_col.is_some()
+                            || preview_fill_col.is_some()
+                            || style_hit.is_some()
+                        {
+                            let eff_col = preview_col.unwrap_or(shape.color);
+                            let eff_w = style_hit.and_then(|p| p.width).unwrap_or(shape.width);
+                            let eff_op = style_hit.and_then(|p| p.opacity).unwrap_or(shape.opacity);
+                            let eff_style = shape_effective_style(index, shape);
+                            shape.paint_full_style_preview(
+                                origin, zoom, eff_col, eff_w, eff_op, eff_style, dark_paper, window,
                             );
                         } else if is_selected(index) {
-                            if let Some((pivot, delta)) = active_rotate {
-                                stroke.paint_rotated_preview(
+                            if let Some(Edit::Shape(preview_shape)) = active_vertex_preview.as_ref()
+                            {
+                                preview_shape.paint(origin, zoom, dark_paper, window);
+                            } else if let Some((pivot, delta)) = active_rotate {
+                                shape.paint_rotated_preview(
                                     origin, zoom, pivot, delta, dark_paper, window,
                                 );
                             } else if let Some(t) = active_resize {
-                                stroke.paint_transformed(
-                                    origin, zoom, t.dx, t.dy, t.scale_x, t.scale_y, t.origin_x,
-                                    t.origin_y, dark_paper, window,
-                                );
+                                crate::document::transform_shape_stroke(shape, t)
+                                    .paint(origin, zoom, dark_paper, window);
                             } else {
-                                stroke.paint(moved_origin, zoom, dark_paper, window);
+                                shape.paint(moved_origin, zoom, dark_paper, window);
                             }
                         } else {
-                            stroke.paint(origin, zoom, dark_paper, window);
+                            shape.paint(origin, zoom, dark_paper, window);
                         }
+                    };
+                // 3. Dedicated Highlighter layer (always beneath pen strokes & shapes) (`INK-06`)
+                for (index, edit) in editor.tab.history.edits.iter().enumerate() {
+                    match edit {
+                        Edit::Ink(stroke) if stroke.page == page && stroke.is_highlighter() => {
+                            let preview_col = preview_color_for(index);
+                            let style_hit = preview_style_for(index);
+                            if preview_col.is_some() || style_hit.is_some() {
+                                let eff_col = preview_col.unwrap_or_else(|| stroke.color());
+                                let eff_op = style_hit
+                                    .and_then(|p| p.opacity)
+                                    .unwrap_or_else(|| stroke.opacity());
+                                let eff_outline = style_hit.and_then(|p| p.outline_for(index));
+                                stroke.paint_style_preview(
+                                    origin,
+                                    zoom,
+                                    eff_col,
+                                    eff_op,
+                                    eff_outline,
+                                    dark_paper,
+                                    window,
+                                );
+                            } else if is_selected(index) {
+                                if let Some((pivot, delta)) = active_rotate {
+                                    stroke.paint_rotated_preview(
+                                        origin, zoom, pivot, delta, dark_paper, window,
+                                    );
+                                } else if let Some(t) = active_resize {
+                                    stroke.paint_transformed(
+                                        origin, zoom, t.dx, t.dy, t.scale_x, t.scale_y, t.origin_x,
+                                        t.origin_y, dark_paper, window,
+                                    );
+                                } else {
+                                    stroke.paint(moved_origin, zoom, dark_paper, window);
+                                }
+                            } else {
+                                stroke.paint(origin, zoom, dark_paper, window);
+                            }
+                        }
+                        Edit::Shape(shape)
+                            if shape.page == page
+                                && shape.shape.is_closed_shape()
+                                && shape_effective_style(index, shape).highlight_mode =>
+                        {
+                            paint_shape_entry(index, shape, window);
+                        }
+                        _ => {}
                     }
                 }
-                if editor.ink.is_live_highlighter_on(page) {
+                if let Some(shape) = live_drag_shape.as_ref().filter(|s| s.is_highlight_mode()) {
+                    shape.paint(origin, zoom, dark_paper, window);
+                }
+                if let Some(poly) = editor
+                    .polygon_draw
+                    .as_ref()
+                    .filter(|p| p.page == page && p.is_highlight_mode())
+                {
+                    drawing_guides::paint_polygon_session_body(
+                        poly, origin, zoom, dark_paper, window,
+                    );
+                }
+                if let Some(freeform) = editor
+                    .freeform_draw
+                    .as_ref()
+                    .filter(|f| f.page == page && f.is_highlight_mode())
+                {
+                    drawing_guides::paint_freeform_session_body(
+                        freeform, origin, zoom, dark_paper, window,
+                    );
+                }
+                if editor.cards.drawing.is_none() && editor.ink.is_live_highlighter_on(page) {
                     editor
                         .ink
                         .paint_live_highlighter(page, origin, zoom, dark_paper, window);
@@ -1132,46 +1647,76 @@ impl Editor {
                                 stroke.paint(origin, zoom, dark_paper, window);
                             }
                         }
-                        Edit::Shape(shape) if shape.page == page => {
-                            let preview_col = preview_color_for(index);
-                            let style_hit = preview_style_for(index);
-                            if preview_col.is_some() || style_hit.is_some() {
-                                let eff_col = preview_col.unwrap_or(shape.color);
-                                let eff_w = style_hit.and_then(|p| p.width).unwrap_or(shape.width);
-                                let eff_op =
-                                    style_hit.and_then(|p| p.opacity).unwrap_or(shape.opacity);
-                                shape.paint_style_preview(
-                                    origin, zoom, eff_col, eff_w, eff_op, window,
-                                );
-                            } else if is_selected(index) {
-                                if let Some(Edit::Shape(preview_shape)) =
-                                    active_vertex_preview.as_ref()
-                                {
-                                    preview_shape.paint(origin, zoom, window);
-                                } else if let Some((pivot, delta)) = active_rotate {
-                                    shape.paint_rotated_preview(origin, zoom, pivot, delta, window);
-                                } else if let Some(t) = active_resize {
-                                    crate::document::transform_shape_stroke(shape, t)
-                                        .paint(origin, zoom, window);
-                                } else {
-                                    shape.paint(moved_origin, zoom, window);
-                                }
-                            } else {
-                                shape.paint(origin, zoom, window);
-                            }
+                        Edit::Shape(shape)
+                            if shape.page == page
+                                && !(shape.shape.is_closed_shape()
+                                    && shape_effective_style(index, shape).highlight_mode) =>
+                        {
+                            paint_shape_entry(index, shape, window);
                         }
                         _ => {}
                     }
                 }
-                if let Some(shape) = editor
-                    .shape_drag
-                    .filter(|d| d.page == page)
-                    .and_then(ShapeDrag::stroke)
-                {
-                    shape.paint(origin, zoom, window);
+                if let Some(shape) = live_drag_shape.as_ref().filter(|s| !s.is_highlight_mode()) {
+                    shape.paint(origin, zoom, dark_paper, window);
                 }
-                if editor.ink.is_live_pen_on(page) {
-                    editor.ink.paint_live_pen(page, origin, zoom, window);
+                if let Some(drag) = editor.shape_drag.as_ref().filter(|d| d.page == page) {
+                    drawing_guides::paint_shape_drag_overlays(
+                        drag,
+                        editor.guides,
+                        editor.alt_held,
+                        origin,
+                        zoom,
+                        window,
+                    );
+                }
+                if let Some(poly) = editor.polygon_draw.as_ref().filter(|p| p.page == page) {
+                    if !poly.is_highlight_mode() {
+                        drawing_guides::paint_polygon_session_body(
+                            poly, origin, zoom, dark_paper, window,
+                        );
+                    }
+                    drawing_guides::paint_polygon_session_overlays(
+                        poly,
+                        editor.guides,
+                        editor.alt_held,
+                        origin,
+                        zoom,
+                        window,
+                    );
+                }
+                if let Some(freeform) = editor.freeform_draw.as_ref().filter(|f| f.page == page) {
+                    if !freeform.is_highlight_mode() {
+                        drawing_guides::paint_freeform_session_body(
+                            freeform, origin, zoom, dark_paper, window,
+                        );
+                    }
+                    drawing_guides::paint_freeform_session_overlays(
+                        freeform,
+                        editor.guides,
+                        editor.alt_held,
+                        origin,
+                        zoom,
+                        window,
+                    );
+                }
+                if editor.cards.drawing.is_none() && editor.ink.is_live_pen_on(page) {
+                    editor
+                        .ink
+                        .paint_live_pen_filtered(page, origin, zoom, window, |g| {
+                            drawing_guides::filter_shape_guides(g, editor.guides, editor.alt_held)
+                        });
+                    if editor.ink.is_hold_snapped()
+                        && drawing_guides::guides_active(editor.guides, editor.alt_held)
+                        && editor.ruler_snap.is_none()
+                    {
+                        drawing_guides::paint_snap_target(
+                            editor.hold_snap_target,
+                            origin,
+                            zoom,
+                            window,
+                        );
+                    }
                 }
             },
         )
@@ -1207,6 +1752,7 @@ impl Editor {
                 x,
                 y,
                 locked,
+                ref card,
                 ..
             } = *edit
                 && p == page
@@ -1216,7 +1762,54 @@ impl Editor {
                     .filter(|s| s.contains_index(index))
                     .map_or((0., 0.), objects::ObjectSelection::active_move_offset);
                 let (x, y) = (x + dx, y + dy);
-                if self.tab.read_only {
+                if let Some(c) = card {
+                    let (width, height) = crate::document::Card::size(Some(c));
+                    let image = self.cards.image(c);
+                    let owner = cx.entity();
+                    let card = c.clone();
+                    page_el = page_el.child(
+                        div()
+                            .absolute()
+                            .left(px(x * zoom))
+                            .top(px(y * zoom))
+                            .w(px(width * zoom))
+                            .h(px(height * zoom))
+                            .overflow_hidden()
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, w, cx| {
+                                        let _ = w.paint_image(
+                                            bounds,
+                                            bounds,
+                                            Corners::default(),
+                                            image,
+                                            0,
+                                            false,
+                                        );
+                                        if card.collapsed() {
+                                            return;
+                                        }
+                                        for stroke in &card.ink {
+                                            stroke.paint(bounds.origin, zoom, false, w)
+                                        }
+                                        let editor = owner.read(cx);
+                                        if editor.cards.drawing == Some(index) {
+                                            let origin = point(
+                                                bounds.left() - px(x * zoom),
+                                                bounds.top() - px(y * zoom),
+                                            );
+                                            editor.ink.paint_live_pen(page, origin, zoom, w);
+                                            editor.ink.paint_live_highlighter(
+                                                page, origin, zoom, false, w,
+                                            );
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                    );
+                } else if self.tab.read_only {
                     // Never mount interactive TextBox entities in a read-only tab.
                     let content = self
                         .tab
@@ -1276,6 +1869,12 @@ impl Editor {
             }
         }
         if let Some(s) = &selected {
+            if !self.has_menu_or_modal_overlay()
+                && !self.state.show_shelf
+                && let Some(guides) = s.active_smart_guides()
+            {
+                page_el = smart_guides::append_smart_guides_overlay(page_el, guides, zoom);
+            }
             page_el = append_selection_overlay(page_el, s, &self.tab.history.edits, zoom);
         }
         if !self.tab.read_only
@@ -1469,10 +2068,16 @@ impl Editor {
             .color_picker
             .as_ref()
             .is_some_and(|p| matches!(p.target, ColorPickerResolvedTarget::Selection { .. }));
+        let picker_targets_selection_fill =
+            self.state.color_picker.as_ref().is_some_and(|p| {
+                matches!(p.target, ColorPickerResolvedTarget::SelectionFill { .. })
+            });
+        let picker_targets_any_selection =
+            picker_targets_selection || picker_targets_selection_fill;
         if self.tab.read_only
             || self.state.show_shelf
             || self.has_menu_or_modal_overlay_except_color_picker()
-            || (self.state.color_picker.is_some() && !picker_targets_selection)
+            || (self.state.color_picker.is_some() && !picker_targets_any_selection)
             || !self.state.tool.is_selection_tool()
             || self.state.text_only_selection
             || self.tab.sizes.is_empty()
@@ -1500,6 +2105,30 @@ impl Editor {
         });
         let style_summary = (!all_locked)
             .then(|| objects::selection_style_summary(sel, &self.tab.history.edits))
+            .flatten();
+        let active_fill_color_preview = self.state.color_picker.as_ref().and_then(|picker| {
+            picker.active_selection_fill_preview(
+                self.tab.read_only,
+                self.tab.uid,
+                self.tab.history.revision,
+                sel.page,
+            )
+        });
+        let shape_preview = shape_selection_style::ShapeStylePreviewInput {
+            fill_color: active_fill_color_preview,
+            fill_opacity: active_style_preview
+                .and_then(|p| p.fill_opacity.map(|op| (op, p.indices.as_slice()))),
+            corner_radius: active_style_preview
+                .and_then(|p| p.corner_radius.map(|r| (r, p.indices.as_slice()))),
+        };
+        let shape_summary = (!all_locked)
+            .then(|| {
+                shape_selection_style::selection_shape_style_summary_with_preview(
+                    sel,
+                    &self.tab.history.edits,
+                    shape_preview,
+                )
+            })
             .flatten();
         let color_control = style_summary.as_ref().map(|summary| {
             let current_color = if picker_targets_selection {
@@ -1530,6 +2159,19 @@ impl Editor {
                 current_opacity,
             }
         });
+        let show_general_opacity = style_control.is_some()
+            && !shape_summary
+                .as_ref()
+                .is_some_and(|s| s.all_editable_styled_are_closed_shapes);
+        let shape_fill_control = shape_summary
+            .as_ref()
+            .map(|ss| FloatingShapeFillControl::from_summary(ss, picker_targets_selection_fill));
+        let corner_radius_control = shape_summary
+            .as_ref()
+            .filter(|ss| !ss.corner_shape_indices.is_empty())
+            .map(|ss| FloatingCornerRadiusControl {
+                corner_radius: ss.primary_corner_radius,
+            });
 
         let (anchor_world_b, rect_control) =
             if !all_locked && sel.is_single_unlocked_rectangle(&self.tab.history.edits) {
@@ -1571,6 +2213,16 @@ impl Editor {
             return None;
         }
         let zoom = self.tab.view.zoom;
+        // Pack controls into the visible canvas so the inspector cannot cover actions.
+        let available_width = if self.state.properties_inspector.is_some() {
+            let available = ui::compute_properties_inspector_rect(&self.state).left - self.left();
+            if available < 240.0 {
+                return None;
+            }
+            vp_w.min(available)
+        } else {
+            vp_w
+        };
         ui::compute_floating_selection_bar(
             px_vp + anchor_world_b.x * zoom,
             py_vp + anchor_world_b.y * zoom,
@@ -1578,10 +2230,13 @@ impl Editor {
             anchor_world_b.height * zoom,
             self.left(),
             self.viewport_top(),
-            vp_w,
+            available_width,
             vp_h,
             color_control,
             style_control,
+            show_general_opacity,
+            shape_fill_control,
+            corner_radius_control,
             rect_control,
             show_align,
             show_distribute,
@@ -1639,6 +2294,10 @@ impl Editor {
             .color_picker
             .as_ref()
             .is_some_and(|p| matches!(p.target, ColorPickerResolvedTarget::Selection { .. }));
+        let picker_targets_selection_fill =
+            self.state.color_picker.as_ref().is_some_and(|p| {
+                matches!(p.target, ColorPickerResolvedTarget::SelectionFill { .. })
+            });
         let active_style_preview = self.state.selection_style_preview.as_ref().filter(|p| {
             p.tab_uid == self.tab.uid
                 && p.revision == self.tab.history.revision
@@ -1647,6 +2306,36 @@ impl Editor {
         let style_summary = (!all_locked)
             .then(|| objects::selection_style_summary(sel, &self.tab.history.edits))
             .flatten();
+        let active_fill_color_preview = self.state.color_picker.as_ref().and_then(|picker| {
+            picker.active_selection_fill_preview(
+                self.tab.read_only,
+                self.tab.uid,
+                self.tab.history.revision,
+                sel.page,
+            )
+        });
+        let shape_preview = shape_selection_style::ShapeStylePreviewInput {
+            fill_color: active_fill_color_preview,
+            fill_opacity: active_style_preview
+                .and_then(|p| p.fill_opacity.map(|op| (op, p.indices.as_slice()))),
+            corner_radius: active_style_preview
+                .and_then(|p| p.corner_radius.map(|r| (r, p.indices.as_slice()))),
+        };
+        let shape_summary = (!all_locked)
+            .then(|| {
+                shape_selection_style::selection_shape_style_summary_with_preview(
+                    sel,
+                    &self.tab.history.edits,
+                    shape_preview,
+                )
+            })
+            .flatten();
+        let primary_shape_archetype = (!all_locked)
+            .then(|| shape_selection_style::primary_shape_archetype(sel, &self.tab.history.edits))
+            .flatten();
+        let shape_style = shape_summary.as_ref().map(|ss| {
+            PropertiesShapeStyleSnapshot::from_summary(ss, picker_targets_selection_fill)
+        });
 
         let (editable_style_count, all_highlighters, has_shape, style) =
             if let Some(summary) = style_summary {
@@ -1704,7 +2393,16 @@ impl Editor {
                 .color_hex_field
                 .update(cx, |f, cx| f.set_field_dark(dark, cx));
             inspector
+                .fill_hex_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+            inspector
                 .width_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+            inspector
+                .fill_opacity_field
+                .update(cx, |f, cx| f.set_field_dark(dark, cx));
+            inspector
+                .corner_radius_field
                 .update(cx, |f, cx| f.set_field_dark(dark, cx));
             inspector
                 .opacity_field
@@ -1777,6 +2475,89 @@ impl Editor {
                             .update(cx, |f, cx| f.set_value(&target_op, cx));
                     }
                 }
+                if let Some(ss) = shape_style {
+                    inspector
+                        .drafts
+                        .drop_if_stale(PropertiesFieldKind::FillHex, &current_target);
+                    let fill_hex_focused = inspector
+                        .fill_hex_field
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window);
+                    if !fill_hex_focused
+                        && !inspector
+                            .drafts
+                            .has_matching_target(PropertiesFieldKind::FillHex, &current_target)
+                    {
+                        let target_fill_hex = format_fill_hex_input(ss.fill_color);
+                        if inspector.last_synced_fill_hex != target_fill_hex
+                            || inspector.fill_hex_invalid
+                        {
+                            inspector.last_synced_fill_hex = target_fill_hex.clone();
+                            inspector.fill_hex_invalid = false;
+                            inspector
+                                .fill_hex_field
+                                .update(cx, |f, cx| f.set_value(&target_fill_hex, cx));
+                        }
+                    }
+                    inspector
+                        .drafts
+                        .drop_if_stale(PropertiesFieldKind::FillOpacity, &current_target);
+                    let fill_op_focused = inspector
+                        .fill_opacity_field
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window);
+                    if !fill_op_focused
+                        && !inspector
+                            .drafts
+                            .has_matching_target(PropertiesFieldKind::FillOpacity, &current_target)
+                    {
+                        let target_fill_op = fill_opacity_to_pct(ss.fill_opacity).to_string();
+                        if inspector.last_synced_fill_opacity != target_fill_op
+                            || inspector.fill_opacity_invalid
+                        {
+                            inspector.last_synced_fill_opacity = target_fill_op.clone();
+                            inspector.fill_opacity_invalid = false;
+                            inspector
+                                .fill_opacity_field
+                                .update(cx, |f, cx| f.set_value(&target_fill_op, cx));
+                        }
+                    }
+                    if let Some(cr) = ss.corner_radius {
+                        inspector
+                            .drafts
+                            .drop_if_stale(PropertiesFieldKind::CornerRadius, &current_target);
+                        let cr_focused = inspector
+                            .corner_radius_field
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window);
+                        if !cr_focused
+                            && !inspector.drafts.has_matching_target(
+                                PropertiesFieldKind::CornerRadius,
+                                &current_target,
+                            )
+                        {
+                            let target_cr = format_corner_radius(cr);
+                            if inspector.last_synced_corner_radius != target_cr
+                                || inspector.corner_radius_invalid
+                            {
+                                inspector.last_synced_corner_radius = target_cr.clone();
+                                inspector.corner_radius_invalid = false;
+                                inspector
+                                    .corner_radius_field
+                                    .update(cx, |f, cx| f.set_value(&target_cr, cx));
+                            }
+                        }
+                    } else {
+                        inspector.drafts.cancel(PropertiesFieldKind::CornerRadius);
+                    }
+                } else {
+                    inspector.drafts.cancel(PropertiesFieldKind::FillHex);
+                    inspector.drafts.cancel(PropertiesFieldKind::FillOpacity);
+                    inspector.drafts.cancel(PropertiesFieldKind::CornerRadius);
+                }
             } else {
                 inspector.drafts.clear_all();
             }
@@ -1790,6 +2571,8 @@ impl Editor {
             all_highlighters,
             has_shape,
             style,
+            primary_shape_archetype,
+            shape_style,
             rect_control,
             show_align: !all_locked && unlocked_count >= 2,
             show_distribute: !all_locked && unlocked_count >= 3,
@@ -1808,6 +2591,12 @@ impl Editor {
             return None;
         }
         let pos = self.hover_pos?;
+        if self.is_ruler_visible() {
+            let (lx, ly) = self.local(pos);
+            if self.ruler.is_dragging() || self.ruler.hit_test(lx, ly).is_some() {
+                return None;
+            }
+        }
         let eff_tool = if let Some(latched) = self.stroke_tool {
             latched
         } else if self.state.input_settings.stylus_inverted_eraser_enabled && input::is_eraser() {
@@ -3164,6 +3953,7 @@ fn paint_tool_cursor_overlay(
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.cards.begin_frame(cx);
         self.state.is_fullscreen = window.is_fullscreen();
         self.state.dark = self.state.ui.theme_mode.resolve_dark(self.system_dark);
         let dark = self.state.dark;
@@ -3283,6 +4073,13 @@ impl Render for Editor {
             None
         };
 
+        self.state.ruler_open = self.is_ruler_visible();
+        if self.state.ruler_open {
+            self.ruler.ensure_positioned(w, h);
+        } else {
+            self.ruler.cancel_drag();
+            self.release_ruler_edge_capture();
+        }
         let viewport_el = if !self.state.show_shelf {
             // Leave room for the border tiles and thumbnails on very large displays.
             let max_dpr = (32. * 1024. * 1024. / (w * h)).sqrt();
@@ -3292,7 +4089,16 @@ impl Render for Editor {
                 .tab
                 .view
                 .tiles_with_prefetch(dpr, self.render_quality.prefetch);
-            let cursor = match self.state.tool {
+            let ruler_cursor = if self.state.ruler_open && !self.has_menu_or_modal_overlay() {
+                self.ruler.drag_cursor().or_else(|| {
+                    self.hover_pos
+                        .map(|p| self.local(p))
+                        .and_then(|(x, y)| self.ruler.hover_cursor(x, y))
+                })
+            } else {
+                None
+            };
+            let cursor = ruler_cursor.unwrap_or_else(|| match self.state.tool {
                 Tool::Hand if self.pan.is_some() => CursorStyle::ClosedHand,
                 Tool::Hand => CursorStyle::OpenHand,
                 Tool::Select if self.state.text_only_selection => CursorStyle::IBeam,
@@ -3314,7 +4120,7 @@ impl Render for Editor {
                 Tool::Lasso => CursorStyle::Crosshair,
                 Tool::Text => CursorStyle::IBeam,
                 _ => CursorStyle::Crosshair,
-            };
+            });
             let mut viewport = div()
                 .absolute()
                 .left(px(self.left()))
@@ -3338,6 +4144,17 @@ impl Render for Editor {
             }
             if let Some(loupe_el) = self.handle_loupe_overlay(cx) {
                 viewport = viewport.child(loupe_el);
+            }
+            if self.state.ruler_open {
+                viewport = viewport.child(ui::render_virtual_ruler(
+                    &self.ruler,
+                    self.guides,
+                    self.tab.view.zoom,
+                    w,
+                    h,
+                    palette,
+                    cx,
+                ));
             }
             if let Some(overlay) = self.cursor_overlay() {
                 viewport = viewport.child(overlay);
@@ -3384,7 +4201,65 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _w, cx| {
-                if this.update_resize_modifiers(ev.modifiers.shift) {
+                let prev_alt = this.alt_held;
+                this.shift_held = ev.modifiers.shift;
+                this.alt_held = ev.modifiers.alt;
+                let mut changed = this.update_drag_modifiers(ev.modifiers.shift, ev.modifiers.alt);
+                if this
+                    .ruler
+                    .update_drag_modifiers(&this.guides, ev.modifiers.alt)
+                {
+                    changed = true;
+                }
+                if let Some(drag_page) = this.shape_drag.as_ref().map(|d| d.page) {
+                    let (edges, verts) = this.collect_page_shape_refs(drag_page);
+                    let mods = this.draw_modifiers(ev.modifiers.shift, ev.modifiers.alt);
+                    if let Some(drag) = this.shape_drag.as_mut() {
+                        drag.refresh_modifiers_with_geometry(
+                            this.guides,
+                            this.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            this.tab.view.zoom,
+                        );
+                        changed = true;
+                    }
+                }
+                if let Some(poly_page) = this.polygon_draw.as_ref().map(|p| p.page) {
+                    let (edges, verts) = this.collect_page_shape_refs(poly_page);
+                    let mods = this.draw_modifiers(ev.modifiers.shift, ev.modifiers.alt);
+                    if let Some(poly) = this.polygon_draw.as_mut() {
+                        poly.refresh_modifiers_with_geometry(
+                            this.guides,
+                            this.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            this.tab.view.zoom,
+                        );
+                        changed = true;
+                    }
+                }
+                if let Some(freeform_page) = this.freeform_draw.as_ref().map(|f| f.page) {
+                    let (edges, verts) = this.collect_page_shape_refs(freeform_page);
+                    let mods = this.draw_modifiers(ev.modifiers.shift, ev.modifiers.alt);
+                    if let Some(freeform) = this.freeform_draw.as_mut() {
+                        freeform.refresh_modifiers_with_geometry(
+                            this.guides,
+                            this.shape_geometry,
+                            mods,
+                            &verts,
+                            &edges,
+                            this.tab.view.zoom,
+                        );
+                        changed = true;
+                    }
+                }
+                if this.ink.is_hold_snapped() && prev_alt != this.alt_held {
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))
@@ -3457,63 +4332,15 @@ impl Render for Editor {
                 if self.state.color_picker.is_none() {
                     self.color_picker_surface.drop_cached_in_app(cx);
                 }
-                ui::chrome(self.state.clone(), self.color_picker_surface.clone(), cx)
+                ui::chrome(
+                    self.state.clone(),
+                    self.guides,
+                    self.shape_geometry,
+                    self.color_picker_surface.clone(),
+                    cx,
+                )
             })
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ShapeDrag {
-    style: ShapeStyle,
-    page: usize,
-    tool: Tool,
-    start: Vec2,
-    end: Vec2,
-}
-
-impl ShapeDrag {
-    fn stroke(self) -> Option<crate::ink::ShapeStroke> {
-        use crate::ink::{FittedShape, PageRect, ShapeStroke};
-        let (p0, p1) = (self.start, self.end);
-        let width = (p1.x - p0.x).abs();
-        let height = (p1.y - p0.y).abs();
-        if width.hypot(height) < 1. {
-            return None;
-        }
-        let (cx, cy) = ((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
-        let (rx, ry) = (width * 0.5, height * 0.5);
-        let shape = match self.tool {
-            Tool::Line => FittedShape::Line { p0, p1 },
-            Tool::Arrow => FittedShape::Arrow { p0, p1 },
-            _ if width < 1. || height < 1. => return None,
-            Tool::Rectangle => FittedShape::Rectangle {
-                box_rect: PageRect {
-                    x: cx - rx,
-                    y: cy - ry,
-                    width,
-                    height,
-                },
-            },
-            Tool::Ellipse => FittedShape::Ellipse { cx, cy, rx, ry },
-            Tool::Polygon => FittedShape::Polygon {
-                points: (0..self.style.sides)
-                    .map(|i| {
-                        let a = i as f32 * std::f32::consts::TAU / f32::from(self.style.sides);
-                        Vec2::new(cx + rx * a.sin(), cy - ry * a.cos())
-                    })
-                    .collect(),
-            },
-            _ => return None,
-        };
-        Some(ShapeStroke {
-            page: self.page,
-            shape,
-            width: self.style.width,
-            color: self.style.color,
-            opacity: 1.,
-            rotation: 0.,
-            locked: false,
-        })
+            .children(self.card_dialog(cx))
     }
 }
 
@@ -3524,19 +4351,22 @@ mod tests {
 
     #[test]
     fn geometric_tools_use_page_coordinates_and_preserve_drag_direction() {
-        use super::{ShapeDrag, ShapeStyle, Tool, Vec2};
+        use super::super::drawing_guides::ShapeDrag;
+        use super::{ShapeStyle, Tool, Vec2};
         use crate::ink::{FittedShape, PageRect};
-        let drag = ShapeDrag {
-            page: 4,
-            tool: Tool::Rectangle,
-            start: Vec2::new(80., 95.),
-            end: Vec2::new(30., 15.),
-            style: ShapeStyle {
-                color: 0x876543,
-                width: 6.,
-                sides: 7,
-            },
+        let style = ShapeStyle {
+            color: 0x876543,
+            width: 6.,
+            sides: 7,
+            ..Default::default()
         };
+        let drag = ShapeDrag::from_endpoints(
+            4,
+            Tool::Rectangle,
+            Vec2::new(80., 95.),
+            Vec2::new(30., 15.),
+            style,
+        );
         let rect = drag.stroke().unwrap();
         assert_eq!((rect.page, rect.color, rect.width), (4, 0x876543, 6.));
         assert_eq!(
@@ -3550,7 +4380,12 @@ mod tests {
                 }
             }
         );
-        let draw = |tool| ShapeDrag { tool, ..drag }.stroke().unwrap().shape;
+        let draw = |tool| {
+            ShapeDrag::from_endpoints(4, tool, drag.start, drag.end, style)
+                .stroke()
+                .unwrap()
+                .shape
+        };
         let (p0, p1) = (drag.start, drag.end);
         assert_eq!(draw(Tool::Line), FittedShape::Line { p0, p1 });
         assert_eq!(draw(Tool::Arrow), FittedShape::Arrow { p0, p1 });
@@ -3565,12 +4400,9 @@ mod tests {
         );
         assert!(matches!(draw(Tool::Polygon), FittedShape::Polygon{points} if points.len()==7));
         assert!(
-            ShapeDrag {
-                end: drag.start,
-                ..drag
-            }
-            .stroke()
-            .is_none()
+            ShapeDrag::from_endpoints(4, Tool::Rectangle, drag.start, drag.start, style)
+                .stroke()
+                .is_none()
         );
     }
 

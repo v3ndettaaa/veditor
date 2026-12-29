@@ -335,6 +335,7 @@ mod tests {
             can_redo: false,
             dirty: false,
             rect_corner_lock_mode: false,
+            ruler_open: false,
             floating_selection: None,
             selection_style_preview: None,
             properties_inspector: None,

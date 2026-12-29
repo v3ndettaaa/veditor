@@ -159,7 +159,7 @@ pub(super) fn resolve_paste_source(
 }
 
 /// Normalizes plain text from the clipboard for insertion into Veditor's
-/// single-line `TextBox` annotation, preserving full UTF-8 / RTL / Persian /
+/// multiline text annotation, preserving full UTF-8 / RTL / Persian /
 /// Arabic / ZWNJ text while rejecting empty or whitespace-only payloads.
 pub(super) fn normalize_plain_text_for_paste(raw: &str) -> Option<String> {
     let lf = raw.replace("\r\n", "\n").replace('\r', "\n");
@@ -167,20 +167,7 @@ pub(super) fn normalize_plain_text_for_paste(raw: &str) -> Option<String> {
     if trimmed_lines.trim().is_empty() {
         return None;
     }
-    let mut out = String::with_capacity(trimmed_lines.len());
-    let mut prev_break = false;
-    for ch in trimmed_lines.chars() {
-        if ch == '\n' {
-            if !prev_break {
-                out.push(' ');
-                prev_break = true;
-            }
-        } else {
-            out.push(ch);
-            prev_break = false;
-        }
-    }
-    (!out.trim().is_empty()).then_some(out)
+    Some(trimmed_lines.to_owned())
 }
 
 /// Resolves the target `(page, point, from_pointer)` for `Ctrl+V` matching
@@ -426,7 +413,8 @@ impl Editor {
         })?;
         let mut edits = Vec::with_capacity(pairs.len());
         for (edit, text_payload) in pairs {
-            if let (Some(id), Some(content)) = (edit.text_id(), text_payload) {
+            if let (Edit::Text { id, card: None, .. }, Some(content)) = (&edit, text_payload) {
+                let id = *id;
                 let entity = self.create_observed_text_box(&content, cx);
                 text_boxes.push((id, entity));
             }
@@ -459,20 +447,6 @@ impl Editor {
         entity
     }
 
-    /// Creates an independent `TextBox` entity bound to the active tab, initialized
-    /// with `content` BEFORE attaching its revision observer so programmatic setup
-    /// does not trigger a spurious post-commit revision bump.
-    pub(super) fn spawn_annotation_text_box(
-        &mut self,
-        content: &str,
-        cx: &mut Context<Self>,
-    ) -> (u64, Entity<TextBox>) {
-        let id = self.next_id;
-        self.next_id += 1;
-        let entity = self.create_observed_text_box(content, cx);
-        (id, entity)
-    }
-
     pub(super) fn clear_internal_clipboard_preference(&mut self) {
         if let Some(clip) = &mut self.annotation_clipboard {
             clip.clear_internal_preference();
@@ -486,6 +460,17 @@ impl Editor {
     }
 
     fn read_annotation_text(&self, id: u64, cx: &Context<Self>) -> String {
+        if let Some(Edit::Text {
+            card: Some(card), ..
+        }) = self
+            .tab
+            .history
+            .edits
+            .iter()
+            .find(|e| e.text_id() == Some(id))
+        {
+            return card.body.clone();
+        }
         self.tab
             .boxes
             .get(&id)
@@ -509,6 +494,7 @@ impl Editor {
             && !self.has_active_select_gesture()
             && !self.ink.is_active()
             && self.shape_drag.is_none()
+            && self.freeform_draw.is_none()
     }
 
     fn store_annotation_clipboard(
@@ -858,8 +844,22 @@ impl Editor {
             return false;
         };
         let (x, y) = compute_text_paste_anchor(target_point, from_pointer, page_size);
-        let (id, entity) = self.spawn_annotation_text_box(&cleaned, cx);
+        let mut card = crate::document::Card {
+            body: cleaned,
+            width: 320_f32.min(page_size.0),
+            ..Default::default()
+        };
+        card.height = crate::text::engine::card_raster(&card, 1., true).0.max(38.);
+        if card.height > page_size.1.min(2048.) {
+            self.show_toast("Text is too tall for this page", ToastKind::Info);
+            cx.notify();
+            return false;
+        }
+        let y = y.min(page_size.1 - card.height);
+        let id = self.next_id;
+        self.next_id += 1;
         let edit = Edit::Text {
+            card: Some(card.into()),
             id,
             page: target_page,
             x,
@@ -870,7 +870,6 @@ impl Editor {
         let Some(new_range) = self.tab.history.push_many(vec![edit], AddBatchKind::Paste) else {
             return false;
         };
-        self.tab.boxes.insert(id, entity);
         self.switch_to_select_after_paste();
         self.object = ObjectSelection::from_indices(
             &self.tab.history.edits,
@@ -959,6 +958,7 @@ mod tests {
             color: 0xef4444,
             width: 3.0,
             opacity: 0.9,
+            style: Default::default(),
             locked: false,
             rotation,
         })
@@ -966,6 +966,7 @@ mod tests {
 
     fn sample_text(id: u64, page: usize, x: f32, y: f32, rotation: f32) -> Edit {
         Edit::Text {
+            card: None,
             id,
             page,
             x,
@@ -1062,7 +1063,7 @@ mod tests {
         assert_eq!(normalize_plain_text_for_paste("   \r\n\t\n "), None);
         assert_eq!(
             normalize_plain_text_for_paste("\r\nمی‌خواهم\r\nاین متن\n\nرا بچسبانم\n"),
-            Some("می‌خواهم این متن را بچسبانم".to_owned())
+            Some("می‌خواهم\nاین متن\n\nرا بچسبانم".to_owned())
         );
         assert_eq!(
             normalize_plain_text_for_paste("Hello world"),
@@ -1511,6 +1512,7 @@ mod tests {
                 color: 0x2563eb,
                 width: 2.0,
                 opacity: 1.0,
+                style: Default::default(),
                 locked: false,
                 rotation: std::f32::consts::FRAC_PI_2,
             }),
@@ -1623,5 +1625,48 @@ mod tests {
             compute_annotation_paste_delta(&group, Vec2::new(100.0, 100.0), (600.0, f32::INFINITY))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn clipboard_copy_paste_and_duplicate_preserve_shape_style() {
+        use crate::ink::{ShapeStrokeStyle, ShapeStyle};
+        let style = ShapeStyle {
+            fill_color: Some(0xfef08a),
+            fill_opacity: 0.4,
+            corner_radius: 14.0,
+            highlight_mode: true,
+            outline: false,
+            stroke_style: ShapeStrokeStyle::Dotted,
+        };
+        let styled_shape = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 40.0,
+                    y: 50.0,
+                    width: 90.0,
+                    height: 60.0,
+                },
+            },
+            color: 0xef4444,
+            width: 3.0,
+            opacity: 0.9,
+            style,
+            locked: false,
+            rotation: 0.35,
+        });
+        let items = vec![ClipboardAnnotation {
+            edit: styled_shape,
+            text_content: None,
+        }];
+        let cloned = build_cloned_edits(&items, 1, DUPLICATE_OFFSET, DUPLICATE_OFFSET, || 1)
+            .expect("cloning styled shape succeeds");
+        assert_eq!(cloned.len(), 1);
+        let Edit::Shape(ref pasted) = cloned[0].0 else {
+            panic!("expected Edit::Shape");
+        };
+        assert_eq!(pasted.page, 1);
+        assert_eq!(pasted.style, style);
+        assert!((pasted.rotation - 0.35).abs() < 1e-6);
     }
 }

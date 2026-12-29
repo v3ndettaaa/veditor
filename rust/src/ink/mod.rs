@@ -54,10 +54,13 @@ pub use settings::{
 pub use shape_fit::{
     FIT_MIN_POINTS, FIT_MIN_SIZE, FittedShape, HOLD_DELAY_MS, HOLD_MIN_SIZE_PX, HOLD_RADIUS_PX,
     HoldAdjustHandle, HoldAdjustOptions, HoldAdjustResult, ReferenceEdge, RightAngleMarker,
-    ShapeAdjustmentGuides, ShapeGuideLine, ShapeGuideLineKind, ShapeStroke,
-    adjust_fitted_shape_with_guides, evaluate_initial_hold_fit_and_guides, fit_stroke,
-    get_fitted_shape_active_tip, map_shape_point_for_paint, paint_fitted_shape,
-    paint_fitted_shape_transformed, paint_shape_guides, resolve_hold_adjust_handle,
+    SHAPE_DEFAULT_CORNER_RADIUS, SHAPE_MAX_CORNER_RADIUS, ShapeAdjustmentGuides, ShapeGuideLine,
+    ShapeGuideLineKind, ShapePaintSpec, ShapeStroke, ShapeStrokeStyle, ShapeStyle,
+    adjust_fitted_shape_with_guides, build_rounded_polygon_outline, build_rounded_rect_outline,
+    evaluate_initial_hold_fit_and_guides, fit_stroke, get_fitted_shape_active_tip,
+    map_shape_point_for_paint, paint_fitted_shape, paint_fitted_shape_styled,
+    paint_fitted_shape_styled_transformed, paint_fitted_shape_transformed, paint_shape_guides,
+    resolve_hold_adjust_handle, resolve_shape_paint_spec,
 };
 
 /// Nominal pressure stored for uniform fallback strokes (`has_pressure == false`).
@@ -1350,6 +1353,7 @@ impl Ink {
                 color: active.color,
                 width: active.width,
                 opacity: active.opacity,
+                style: ShapeStyle::default(),
                 locked: false,
                 rotation: 0.0,
             };
@@ -1414,6 +1418,11 @@ impl Ink {
     /// Returns the current live hold-shape preview, if snapped.
     pub fn live_hold_shape(&self) -> Option<&HoldShapeState> {
         self.active.as_ref()?.hold_state.as_ref()
+    }
+
+    /// Returns mutable access to the active live hold-shape state, if snapped.
+    pub fn live_hold_shape_mut(&mut self) -> Option<&mut HoldShapeState> {
+        self.active.as_mut()?.hold_state.as_mut()
     }
 
     /// Incrementally updates and prepares GPUI [`gpui::RenderImage`] tiles for
@@ -1511,6 +1520,18 @@ impl Ink {
         zoom: f32,
         window: &mut Window,
     ) {
+        self.paint_live_pen_filtered(page, origin, zoom, window, |g| g.clone());
+    }
+
+    /// Paints the live pen stroke (or draw-and-hold fitted shape + filtered guides) on `page`.
+    pub fn paint_live_pen_filtered(
+        &self,
+        page: usize,
+        origin: Point<Pixels>,
+        zoom: f32,
+        window: &mut Window,
+        filter_guides: impl FnOnce(&ShapeAdjustmentGuides) -> ShapeAdjustmentGuides,
+    ) {
         let Some(active) = self.active.as_ref() else {
             return;
         };
@@ -1527,7 +1548,8 @@ impl Ink {
                 zoom,
                 window,
             );
-            paint_shape_guides(&hold.guides, origin, zoom, window);
+            let filtered = filter_guides(&hold.guides);
+            paint_shape_guides(&filtered, origin, zoom, window);
             return;
         }
         let clip = Some(window.content_mask().bounds);

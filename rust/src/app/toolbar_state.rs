@@ -8,11 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::app::Tool;
+use crate::app::{ShapeStyle, Tool};
 use crate::ink::{
     EraserCursor, EraserMode, HighlighterBlendMode, HighlighterCursor, HighlighterTip, InkSettings,
-    PenCursor, PenMode, PenModePreset, clamp_eraser_width, clamp_highlighter_opacity,
-    clamp_highlighter_width, clamp_pen_opacity, clamp_pen_width,
+    PenCursor, PenMode, PenModePreset, ShapeStrokeStyle, clamp_eraser_width,
+    clamp_highlighter_opacity, clamp_highlighter_width, clamp_pen_opacity, clamp_pen_width,
 };
 
 pub const CUSTOM_SLOT_PREFIX: &str = "slot_";
@@ -67,8 +67,8 @@ pub const LEGACY_CONFIGURABLE_CUSTOM_TOOLS: [&str; 12] = [
     "measure-distance",
 ];
 
-/// Built-in tools supported interactively in the current build (no dead buttons for future tools).
-pub const SUPPORTED_BUILTIN_TOOLS: [&str; 11] = [
+/// Built-in tools visible on the default toolbar (zero dead buttons for future tools).
+pub const SUPPORTED_BUILTIN_TOOLS: [&str; 13] = [
     "hand",
     "select",
     "pen",
@@ -80,10 +80,16 @@ pub const SUPPORTED_BUILTIN_TOOLS: [&str; 11] = [
     "arrow",
     "polygon",
     "text",
+    "sticky-note",
+    "link",
 ];
 
+/// Supported built-in tools hidden from the default toolbar (reachable via Tool Library `+`,
+/// Command Palette, and Toolbar Profiles, matching `main`'s minimal default toolbar).
+pub const DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS: [&str; 1] = ["freeform-shape"];
+
 /// Supported built-in favorites shown in the Tool Library (`+`).
-pub const SUPPORTED_LIBRARY_TOOLS: [Tool; 9] = [
+pub const SUPPORTED_LIBRARY_TOOLS: [Tool; 12] = [
     Tool::Pen,
     Tool::Highlighter,
     Tool::Eraser,
@@ -92,7 +98,10 @@ pub const SUPPORTED_LIBRARY_TOOLS: [Tool; 9] = [
     Tool::Line,
     Tool::Arrow,
     Tool::Polygon,
+    Tool::FreeformShape,
     Tool::Text,
+    Tool::StickyNote,
+    Tool::Link,
 ];
 
 /// Supported tools that allow unlimited independent custom preset slots in the current build.
@@ -116,7 +125,10 @@ pub fn tool_to_id(tool: Tool) -> &'static str {
         Tool::Line => "line",
         Tool::Arrow => "arrow",
         Tool::Polygon => "polygon",
+        Tool::FreeformShape => "freeform-shape",
         Tool::Text => "text",
+        Tool::StickyNote => "sticky-note",
+        Tool::Link => "link",
     }
 }
 
@@ -133,7 +145,10 @@ pub fn id_to_supported_tool(id: &str) -> Option<Tool> {
         "line" => Some(Tool::Line),
         "arrow" => Some(Tool::Arrow),
         "polygon" => Some(Tool::Polygon),
+        "freeform-shape" => Some(Tool::FreeformShape),
         "text" => Some(Tool::Text),
+        "sticky-note" => Some(Tool::StickyNote),
+        "link" => Some(Tool::Link),
         _ => None,
     }
 }
@@ -151,7 +166,10 @@ pub fn tool_short_label(tool: Tool) -> &'static str {
         Tool::Line => "Line",
         Tool::Arrow => "Arrow",
         Tool::Polygon => "Polygon",
+        Tool::FreeformShape => "Freeform Shape",
         Tool::Text => "Text",
+        Tool::StickyNote => "Sticky Note",
+        Tool::Link => "Link",
     }
 }
 
@@ -170,7 +188,10 @@ pub fn tool_description(tool: Tool) -> &'static str {
         Tool::Line => "Draw a line",
         Tool::Arrow => "Draw a arrow",
         Tool::Polygon => "Draw a polygon",
+        Tool::FreeformShape => "Freehand closed outline shape",
         Tool::Text => "Editable typed text box",
+        Tool::StickyNote => "Expandable note",
+        Tool::Link => "Link to a page or URL",
     }
 }
 
@@ -199,7 +220,7 @@ pub fn is_item_read_only_allowed(id: &str) -> bool {
 }
 
 pub fn is_supported_builtin(id: &str) -> bool {
-    SUPPORTED_BUILTIN_TOOLS.contains(&id)
+    SUPPORTED_BUILTIN_TOOLS.contains(&id) || DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS.contains(&id)
 }
 
 pub fn is_supported_configurable(tool: Tool) -> bool {
@@ -1221,6 +1242,82 @@ impl EraserSlotPreset {
     }
 }
 
+/// Parses validated legacy v1 shape custom-slot JSON settings (`shapeColor`,
+/// `shapeFillColor`, `shapeFillOpacity`, `shapeWidth`, `shapeOutline`,
+/// `shapeHighlightMode`, `shapeStyle`, `shapeCornerRadius`) into a sanitized
+/// [`ShapeStyle`] scoped to `tool`.
+pub fn parse_shape_style_from_slot_settings(
+    tool: Tool,
+    entries: &[(String, JsonValue)],
+) -> ShapeStyle {
+    let mut style = ShapeStyle::default();
+    let mut explicit_outline: Option<bool> = None;
+    let mut explicit_highlight: Option<bool> = None;
+    let mut explicit_fill_opacity: Option<f32> = None;
+
+    for (k, v) in entries {
+        match k.as_str() {
+            "shapeColor" => {
+                if let Some(rgb) = v.as_str().and_then(parse_css_color_rgb) {
+                    style.set_color(rgb);
+                }
+            }
+            "shapeWidth" => {
+                if let Some(n) = v.as_f64() {
+                    style.set_width(n as f32);
+                }
+            }
+            "shapeFillColor" => {
+                if let Some(s) = v.as_str() {
+                    if s.eq_ignore_ascii_case("transparent") {
+                        style.paint.fill_color = None;
+                    } else if let Some(rgb) = parse_css_color_rgb(s) {
+                        style.paint.fill_color = Some(rgb);
+                    }
+                }
+            }
+            "shapeFillOpacity" => {
+                if let Some(n) = v.as_f64() {
+                    explicit_fill_opacity = Some((n as f32).clamp(0.0, 1.0));
+                }
+            }
+            "shapeCornerRadius" => {
+                if let Some(n) = v.as_f64() {
+                    style.set_corner_radius(n as f32);
+                }
+            }
+            "shapeStyle" => {
+                if let Some(st) = v.as_str().and_then(ShapeStrokeStyle::parse_str) {
+                    style.set_stroke_style(st);
+                }
+            }
+            "shapeOutline" => {
+                if let Some(b) = v.as_bool() {
+                    explicit_outline = Some(b);
+                }
+            }
+            "shapeHighlightMode" => {
+                if let Some(b) = v.as_bool() {
+                    explicit_highlight = Some(b);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(op) = explicit_fill_opacity {
+        style.paint.fill_opacity = op;
+    }
+    if explicit_highlight == Some(true) {
+        style.set_highlight_mode(true);
+    } else if let Some(outline) = explicit_outline {
+        style.paint.highlight_mode = false;
+        style.paint.outline = outline;
+    }
+
+    style.sanitized_for_tool(tool)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlotPreset {
     Pen(PenSlotPreset),
@@ -1292,16 +1389,20 @@ impl CustomToolbarSlot {
             SlotPreset::Pen(p) => Some(p.color),
             SlotPreset::Highlighter(h) => Some(h.color),
             SlotPreset::Eraser(_) => None,
-            SlotPreset::Preserved { settings, .. } => settings
-                .iter()
-                .find(|(k, _)| {
-                    matches!(
-                        k.as_str(),
-                        "shapeColor" | "textColor" | "noteColor" | "linkColor"
-                    )
-                })
-                .and_then(|(_, v)| v.as_str())
-                .and_then(parse_css_color_rgb),
+            SlotPreset::Preserved { settings, .. } => {
+                if let Some(tool) = id_to_supported_tool(&self.tool_id).filter(|t| t.is_shape()) {
+                    let style = parse_shape_style_from_slot_settings(tool, settings);
+                    if !style.paint.outline || style.paint.highlight_mode {
+                        return style.paint.fill_color.or(Some(style.color));
+                    }
+                    return Some(style.color);
+                }
+                settings
+                    .iter()
+                    .find(|(k, _)| matches!(k.as_str(), "textColor" | "noteColor" | "linkColor"))
+                    .and_then(|(_, v)| v.as_str())
+                    .and_then(parse_css_color_rgb)
+            }
         }
     }
 
@@ -1717,15 +1818,24 @@ pub struct ToolbarProfile {
 }
 
 impl ToolbarProfile {
-    /// Default Phase 1–4 profile exposing currently supported tools cleanly with zero dead buttons.
+    /// Default profile exposing core built-in tools cleanly with zero dead buttons.
+    /// Library-only tools such as `"freeform-shape"` stay hidden until added from Tool Library.
     pub fn default_profile() -> Self {
         let mut order: Vec<String> = SUPPORTED_BUILTIN_TOOLS
             .iter()
             .map(|&s| s.to_owned())
             .collect();
         let mut hidden = Vec::new();
+        for &extra_id in &DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS {
+            if !SUPPORTED_BUILTIN_TOOLS.contains(&extra_id) {
+                order.push(extra_id.to_owned());
+                hidden.push(extra_id.to_owned());
+            }
+        }
         for &legacy_id in &LEGACY_DEFAULT_TOOLBAR_ORDER {
-            if !SUPPORTED_BUILTIN_TOOLS.contains(&legacy_id) {
+            if !SUPPORTED_BUILTIN_TOOLS.contains(&legacy_id)
+                && !DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS.contains(&legacy_id)
+            {
                 order.push(legacy_id.to_owned());
                 hidden.push(legacy_id.to_owned());
             }
@@ -2084,7 +2194,7 @@ impl ToolbarProfile {
 
         // Verify every tool ID in `tools` is a known built-in or defined custom slot
         for id in &mapped_order {
-            if !is_legacy_builtin(id) && !seen_slot_ids.contains(id) {
+            if !is_legacy_builtin(id) && !is_supported_builtin(id) && !seen_slot_ids.contains(id) {
                 return Err(format!("Unknown tool ID '{id}' in toolbar profile."));
             }
         }
@@ -2116,14 +2226,17 @@ impl ToolbarProfile {
         let validated_groups =
             normalize_toolbar_groups(&mapped_order, parsed_raw_groups.as_deref(), true)?;
 
-        // Build complete normalized order (visible order first, then remaining legacy defaults hidden)
+        // Build complete normalized order (visible order first, then remaining defaults hidden)
         let mut full_order = mapped_order;
         let mut hidden = Vec::new();
-        for &legacy_id in &LEGACY_DEFAULT_TOOLBAR_ORDER {
-            if !mapped_set.contains(legacy_id) {
-                full_order.push(legacy_id.to_owned());
-                if !is_pinned_tool(legacy_id) {
-                    hidden.push(legacy_id.to_owned());
+        for &builtin_id in LEGACY_DEFAULT_TOOLBAR_ORDER
+            .iter()
+            .chain(DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS.iter())
+        {
+            if !mapped_set.contains(builtin_id) {
+                full_order.push(builtin_id.to_owned());
+                if !is_pinned_tool(builtin_id) {
+                    hidden.push(builtin_id.to_owned());
                 }
             }
         }
@@ -2527,10 +2640,12 @@ impl ToolbarProfileManager {
         let name = self.active.name.clone();
         let order: Vec<String> = LEGACY_DEFAULT_TOOLBAR_ORDER
             .iter()
+            .chain(DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS.iter())
             .map(|&s| s.to_owned())
             .collect();
         let hidden: Vec<String> = LEGACY_DEFAULT_TOOLBAR_ORDER
             .iter()
+            .chain(DEFAULT_HIDDEN_SUPPORTED_BUILTIN_TOOLS.iter())
             .filter(|&&id| !is_pinned_tool(id))
             .map(|&s| s.to_owned())
             .collect();
@@ -2941,5 +3056,170 @@ mod tests {
                 .flatten()
                 .any(|id| id == "lasso" || id == "text-select")
         );
+    }
+
+    #[test]
+    fn freeform_shape_is_hidden_by_default_reachable_from_library_and_roundtrips_in_profiles() {
+        let mut mgr = ToolbarProfileManager::default();
+        // Minimal disruption: default toolbar stays unchanged and hides freeform-shape initially.
+        assert!(mgr.active().is_hidden("freeform-shape"));
+        assert!(
+            !mgr.active()
+                .visible_supported_flat_ids()
+                .contains(&"freeform-shape".to_owned())
+        );
+        assert!(SUPPORTED_LIBRARY_TOOLS.contains(&Tool::FreeformShape));
+        assert_eq!(
+            id_to_supported_tool("freeform-shape"),
+            Some(Tool::FreeformShape)
+        );
+        assert_eq!(tool_to_id(Tool::FreeformShape), "freeform-shape");
+        assert_eq!(tool_short_label(Tool::FreeformShape), "Freeform Shape");
+        assert!(is_supported_builtin("freeform-shape"));
+
+        // Adding via Tool Library appends freeform-shape onto the toolbar.
+        assert!(mgr.append_tool("freeform-shape"));
+        assert!(!mgr.active().is_hidden("freeform-shape"));
+        assert!(
+            mgr.active()
+                .visible_supported_flat_ids()
+                .contains(&"freeform-shape".to_owned())
+        );
+
+        // Exporting and importing preserves freeform-shape losslessly.
+        let json = mgr.export_active_json();
+        let reparsed = ToolbarProfile::import_json(&json).unwrap();
+        assert!(!reparsed.is_hidden("freeform-shape"));
+        assert!(
+            reparsed
+                .visible_supported_flat_ids()
+                .contains(&"freeform-shape".to_owned())
+        );
+
+        // Hiding and undoing hide both work cleanly.
+        assert!(mgr.hide_tool("freeform-shape"));
+        assert!(mgr.active().is_hidden("freeform-shape"));
+        assert_eq!(mgr.undo_last_hide().as_deref(), Some("freeform-shape"));
+        assert!(!mgr.active().is_hidden("freeform-shape"));
+
+        // Minimal reset keeps freeform-shape in order/hidden so it remains addable again.
+        mgr.reset_active_profile_minimal();
+        assert!(mgr.active().is_hidden("freeform-shape"));
+        assert!(mgr.append_tool("freeform-shape"));
+        assert!(!mgr.active().is_hidden("freeform-shape"));
+
+        // Importing a profile that omits freeform-shape still allows adding it afterward.
+        let minimal = r#"{"version":1,"name":"No Freeform","tools":["hand","select","pen"]}"#;
+        mgr.import_profile_json(minimal).unwrap();
+        assert!(mgr.active().is_hidden("freeform-shape"));
+        assert!(mgr.append_tool("freeform-shape"));
+        assert!(!mgr.active().is_hidden("freeform-shape"));
+    }
+
+    #[test]
+    fn shape_custom_slot_import_validates_and_parses_outline_and_stroke_styles() {
+        let profile_json = r##"{
+          "version": 1,
+          "name": "Shape Styles",
+          "tools": ["hand", "select", "slot_rect_borderless", "slot_arrow_dotted", "slot_rect_invisible"],
+          "customSlots": [
+            {
+              "id": "slot_rect_borderless",
+              "tool": "rectangle",
+              "label": "Fill Only",
+              "settings": {
+                "shapeColor": "#ef4444",
+                "shapeFillColor": "#3b82f6",
+                "shapeFillOpacity": 0.6,
+                "shapeWidth": 4,
+                "shapeOutline": false,
+                "shapeHighlightMode": false,
+                "shapeStyle": "dashed",
+                "shapeCornerRadius": 8
+              }
+            },
+            {
+              "id": "slot_arrow_dotted",
+              "tool": "arrow",
+              "label": "Dotted Arrow",
+              "settings": {
+                "shapeColor": "#10b981",
+                "shapeWidth": 3,
+                "shapeStyle": "dotted"
+              }
+            },
+            {
+              "id": "slot_rect_invisible",
+              "tool": "rectangle",
+              "label": "Safe Fallback",
+              "settings": {
+                "shapeColor": "#111827",
+                "shapeFillColor": "transparent",
+                "shapeOutline": false,
+                "shapeStyle": "solid"
+              }
+            }
+          ]
+        }"##;
+
+        let parsed = ToolbarProfile::import_json(profile_json).unwrap();
+        let SlotPreset::Preserved {
+            settings: rect_settings,
+            ..
+        } = &parsed.slot("slot_rect_borderless").unwrap().preset
+        else {
+            panic!("expected preserved rectangle slot");
+        };
+        let rect_style = parse_shape_style_from_slot_settings(Tool::Rectangle, rect_settings);
+        assert_eq!(
+            parsed.slot("slot_rect_borderless").unwrap().primary_color(),
+            Some(0x3b82f6)
+        );
+        assert_eq!(rect_style.color, 0xef4444);
+        assert_eq!(rect_style.paint.fill_color, Some(0x3b82f6));
+        assert!((rect_style.paint.fill_opacity - 0.6).abs() < 1e-4);
+        assert!(!rect_style.paint.outline);
+        assert!(!rect_style.paint.highlight_mode);
+        assert_eq!(rect_style.paint.stroke_style, ShapeStrokeStyle::Dashed);
+        assert!((rect_style.paint.corner_radius - 8.0).abs() < 1e-4);
+
+        let SlotPreset::Preserved {
+            settings: arrow_settings,
+            ..
+        } = &parsed.slot("slot_arrow_dotted").unwrap().preset
+        else {
+            panic!("expected preserved arrow slot");
+        };
+        let arrow_style = parse_shape_style_from_slot_settings(Tool::Arrow, arrow_settings);
+        assert_eq!(arrow_style.color, 0x10b981);
+        assert!((arrow_style.width - 3.0).abs() < 1e-4);
+        assert!(arrow_style.paint.outline);
+        assert_eq!(arrow_style.paint.stroke_style, ShapeStrokeStyle::Dotted);
+
+        // Safety guard: imported transparent + shapeOutline:false falls back to outlined!
+        let SlotPreset::Preserved {
+            settings: inv_settings,
+            ..
+        } = &parsed.slot("slot_rect_invisible").unwrap().preset
+        else {
+            panic!("expected preserved fallback slot");
+        };
+        let safe_style = parse_shape_style_from_slot_settings(Tool::Rectangle, inv_settings);
+        assert!(
+            safe_style.paint.outline,
+            "imported transparent shape with shapeOutline=false must restore outline=true"
+        );
+
+        // Invalid stroke styles, non-boolean shapeOutline, and shapeOutline on line/arrow are rejected.
+        for bad in [
+            r#"{"version":1,"name":"Bad1","tools":["slot_1"],"customSlots":[{"id":"slot_1","tool":"rectangle","settings":{"shapeStyle":"wavy"}}]}"#,
+            r#"{"version":1,"name":"Bad2","tools":["slot_1"],"customSlots":[{"id":"slot_1","tool":"rectangle","settings":{"shapeOutline":"no"}}]}"#,
+            r#"{"version":1,"name":"Bad3","tools":["slot_1"],"customSlots":[{"id":"slot_1","tool":"line","settings":{"shapeOutline":false}}]}"#,
+        ] {
+            assert!(
+                ToolbarProfile::import_json(bad).is_err(),
+                "expected invalid shape slot to be rejected: {bad}"
+            );
+        }
     }
 }

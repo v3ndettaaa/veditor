@@ -1,14 +1,17 @@
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use crate::app::{
     Action, ColorPickerAnchor, ColorPickerTarget, CustomToolbarSlot, Editor, GroupMoveAction,
-    ProfileFormMode, State, Tool, ToolbarDock, ToolbarGroupMenu, clamp_toolbar_float_pos,
-    id_to_supported_tool, is_item_read_only_allowed, is_selection_id,
+    GuidesSettings, ProfileFormMode, ShapeGeometryPrefs, ShapeStyle, State, Tool, ToolbarDock,
+    ToolbarGroupMenu, clamp_toolbar_float_pos, id_to_supported_tool, is_item_read_only_allowed,
+    is_selection_id,
 };
 use crate::ink::{
-    EraserCursor, EraserMode, HighlighterBlendMode, HighlighterCursor, HighlighterTip, InkSettings,
-    PenCursor, PenMode, SmoothingPreset, StrokePoint, build_gpui_path, build_highlighter_outline,
-    build_pen_outline, color_with_opacity, resolve_gpui_highlighter_rgba,
+    EraserCursor, EraserMode, FittedShape, HighlighterBlendMode, HighlighterCursor, HighlighterTip,
+    InkSettings, PageRect, PenCursor, PenMode, SHAPE_MAX_CORNER_RADIUS, ShapeStrokeStyle,
+    SmoothingPreset, StrokePoint, Vec2, build_gpui_path, build_highlighter_outline,
+    build_pen_outline, color_with_opacity, paint_fitted_shape_styled,
+    resolve_gpui_highlighter_rgba,
 };
 use crate::input::{PressureCurve, PressureStrength, SpacebarBehavior};
 use gpui::prelude::*;
@@ -36,6 +39,14 @@ pub(super) const HL_COLOR_SWATCHES: [u32; 6] =
     [0xfef08a, 0x86efac, 0xf472b6, 0x7dd3fc, 0xfdba74, 0xd8b4fe];
 
 pub(super) const ERASER_WIDTH_PRESETS: [f32; 3] = [10.0, 24.0, 48.0];
+
+pub(super) const SHAPE_WIDTH_PRESETS: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 14.0];
+pub(super) const SHAPE_OPACITY_PRESETS: [f32; 4] = [0.25, 0.50, 0.75, 1.0];
+pub(super) const SHAPE_CORNER_RADIUS_PRESETS: [f32; 5] = [0.0, 4.0, 8.0, 16.0, 24.0];
+pub(super) const SHAPE_POLYGON_SIDES_PRESETS: [u8; 5] = [3, 4, 5, 6, 8];
+pub(super) const SHAPE_COLOR_SWATCHES: [u32; 7] = [
+    0xef4444, 0x3b82f6, 0x10b981, 0x000000, 0xffffff, 0xf59e0b, 0x8b5cf6,
+];
 
 const STACK_CHEVRON_W: f32 = 18.0;
 const PROFILES_POPOVER_W: f32 = 282.0;
@@ -134,8 +145,8 @@ fn horizontal_toolbar_geom(state: &State, groups: &[Vec<String>]) -> HorizontalT
         + gap
         + divider_w
         + gap;
-    // Fixed right chrome: gap + div + gap + add(+)
-    let right_fixed = gap + divider_w + gap + btn;
+    // Fixed right chrome: gap + div + gap + ruler + gap + add(+)
+    let right_fixed = gap + divider_w + gap + btn + gap + btn;
 
     let mut fav_natural_w = 0.0_f32;
     let mut rel_centers = Vec::with_capacity(groups.len());
@@ -461,6 +472,52 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
         })
         .child(favorites_inner);
 
+    let ruler_btn = super::widgets::lift(
+        div()
+            .id("toolbar-ruler-btn")
+            .size(px(m.tool_btn))
+            .flex_shrink_0()
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(if state.ruler_open {
+                p.ink
+            } else {
+                gpui::transparent_black()
+            })
+            .bg(if state.ruler_open {
+                p.primary
+            } else {
+                gpui::transparent_black()
+            })
+            .when(state.ruler_open, |el| el.shadow(p.shadow_ctrl_sm()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(!state.ruler_open, |el| {
+                el.hover(move |s| {
+                    s.bg(p.surface_elevated)
+                        .border_color(p.ink)
+                        .shadow(p.shadow_ctrl_sm())
+                })
+            })
+            .active(move |s| s.shadow(p.shadow_ctrl_press()))
+            .on_click(cx.listener(|editor, _ev, window, cx| {
+                editor.act(Action::ToggleRuler, window, cx);
+            }))
+            .child(icon(
+                Icon::Ruler,
+                m.tool_icon,
+                if state.ruler_open {
+                    p.primary_fg
+                } else {
+                    p.text_primary
+                },
+            )),
+        gpui::SharedString::from("lift-toolbar-ruler"),
+        p,
+    );
+
     let add_tool_btn = div()
         .id("toolbar-add-tool-btn")
         .size(px(m.tool_btn))
@@ -526,6 +583,7 @@ pub fn render_toolbar(state: &State, p: Palette, cx: &mut Context<Editor>) -> Di
                 .child(favorites_scroll)
         })
         .child(toolbar_divider(vertical, p))
+        .child(ruler_btn)
         .child(add_tool_btn);
 
     if edge_bar {
@@ -2098,6 +2156,20 @@ fn popover_anchor_notch(notch_x: f32, pointing_up: bool, p: Palette) -> impl Int
 const PEN_POPOVER_EST_HEIGHT: f32 = 885.0;
 const HL_POPOVER_EST_HEIGHT: f32 = 775.0;
 const ERASER_POPOVER_EST_HEIGHT: f32 = 415.0;
+const SHAPE_SEGMENT_POPOVER_EST_HEIGHT: f32 = 520.0;
+const SHAPE_ELLIPSE_POPOVER_EST_HEIGHT: f32 = 830.0;
+const SHAPE_RECT_POPOVER_EST_HEIGHT: f32 = 920.0;
+const SHAPE_POLYGON_POPOVER_EST_HEIGHT: f32 = 1035.0;
+
+fn shape_popover_est_height(tool: Tool) -> f32 {
+    match tool {
+        Tool::Line | Tool::Arrow => SHAPE_SEGMENT_POPOVER_EST_HEIGHT,
+        Tool::Ellipse => SHAPE_ELLIPSE_POPOVER_EST_HEIGHT,
+        Tool::Rectangle | Tool::FreeformShape => SHAPE_RECT_POPOVER_EST_HEIGHT,
+        Tool::Polygon => SHAPE_POLYGON_POPOVER_EST_HEIGHT,
+        _ => SHAPE_RECT_POPOVER_EST_HEIGHT,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ScrollbarThumbMetrics {
@@ -2166,7 +2238,13 @@ fn active_popover_title(state: &State, default_name: &str, fallback_key: &str) -
 /// Renders the Neo-Brutalist 320px popover anchored cleanly to the active toolbar button
 /// with crisp vector anchor notch, matching `G03`/`G04` (~526px above the fold) at `1366×850`
 /// and scrolling safely at `800×600`.
-pub fn render_tool_popover(state: &State, p: Palette, cx: &mut Context<Editor>) -> Div {
+pub fn render_tool_popover(
+    state: &State,
+    guides: GuidesSettings,
+    shape_geometry: ShapeGeometryPrefs,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> Div {
     let m = state.ui.metrics();
     let sidebar_w = if state.sidebar { SIDEBAR_W } else { 0.0 };
     let header_h = header_top_offset(state);
@@ -2288,7 +2366,15 @@ pub fn render_tool_popover(state: &State, p: Palette, cx: &mut Context<Editor>) 
             render_highlighter_popover_card(state, max_card_h, popover_anchor, p, cx)
         }
         Tool::Eraser => render_eraser_popover_card(state, max_card_h, p, cx),
-        t if t.is_shape() => render_shape_panel(state, max_card_h, popover_anchor, p, cx),
+        t if t.is_shape() => render_shape_panel(
+            state,
+            guides,
+            shape_geometry,
+            max_card_h,
+            popover_anchor,
+            p,
+            cx,
+        ),
         _ => render_pen_popover_card(state, max_card_h, popover_anchor, p, cx),
     };
 
@@ -2733,79 +2819,1042 @@ fn popover_card(
 
 fn render_shape_panel(
     state: &State,
+    guides: GuidesSettings,
+    shape_geometry: ShapeGeometryPrefs,
     max_h: f32,
     popover_anchor: ColorPickerAnchor,
     p: Palette,
     cx: &mut Context<Editor>,
 ) -> Div {
-    let style = state.shape;
-    let width = format!("{}px", format_width(style.width));
-    let mut body = div()
-        .child(section_row("Stroke Size", width.clone(), FONT_MONO, p))
-        .child(neo_slider(
-            "shape-width",
-            style.width,
-            0.5,
-            24.,
-            0.5,
-            Action::ShapeWidth,
-            p,
-            cx,
-        ))
+    let tool = state.tool;
+    let style = state.shape.sanitized_for_tool(tool);
+    let num_font = state.ui.number_font.family();
+    let dark_paper = state.tint.is_dark();
+    let reduced = state.ui.reduced_motion;
+    let has_closed = tool.shape_has_closed_area();
+    let has_corners = tool.shape_supports_corner_radius();
+    let width_label = format!("{}px", format_width(style.width));
+    let stroke_op_pct = (style.opacity * 100.0).round() as u32;
+    let fill_op_pct = (style.paint.fill_opacity * 100.0).round() as u32;
+    let corner_rad = style.paint.corner_radius.round() as u32;
+    let outline_on = !has_closed || style.effective_outline();
+    let header_badge = if has_closed && style.paint.highlight_mode {
+        format!("HL · {fill_op_pct}%")
+    } else if has_closed && !outline_on {
+        format!("Fill · {fill_op_pct}%")
+    } else if stroke_op_pct < 100 {
+        format!("{width_label} · {stroke_op_pct}%")
+    } else {
+        width_label.clone()
+    };
+
+    let preview_bg = if has_closed && style.paint.highlight_mode && dark_paper {
+        rgb(0x18191e).into()
+    } else if !p.dark
+        && ((outline_on
+            && (style.color & 0x00FF_FFFF) == 0xffffff
+            && style.paint.fill_color.is_none()
+            && !(has_closed && style.paint.highlight_mode))
+            || (!outline_on && style.paint.fill_color == Some(0xffffff)))
+    {
+        p.surface_recessed
+    } else {
+        p.surface_elevated
+    };
+
+    let mut body = div().child(
+        div()
+            .h(px(64.0))
+            .w_full()
+            .flex_shrink_0()
+            .rounded(px(11.0))
+            .border_2()
+            .border_color(p.ink)
+            .bg(preview_bg)
+            .overflow_hidden()
+            .relative()
+            .child(dot_grid_layer(p.dot, 14.0, 1.1))
+            .child(render_live_shape_preview(
+                tool,
+                style,
+                shape_geometry,
+                dark_paper,
+            )),
+    );
+
+    if tool == Tool::Rectangle {
+        body = body
+            .child(
+                div()
+                    .p(px(3.0))
+                    .rounded(px(11.0))
+                    .border_2()
+                    .border_color(p.ink)
+                    .bg(p.surface_recessed)
+                    .flex()
+                    .flex_row()
+                    .gap(px(5.0))
+                    .child(mode_pill_btn(
+                        ("shape-rect-mode", 0),
+                        "Rectangle",
+                        !shape_geometry.rectangle_square_mode,
+                        p,
+                        cx.listener(|editor, _ev, window, cx| {
+                            editor.act(Action::SetRectangleSquareMode(false), window, cx);
+                        }),
+                    ))
+                    .child(mode_pill_btn(
+                        ("shape-rect-mode", 1),
+                        "Square",
+                        shape_geometry.rectangle_square_mode,
+                        p,
+                        cx.listener(|editor, _ev, window, cx| {
+                            editor.act(Action::SetRectangleSquareMode(true), window, cx);
+                        }),
+                    )),
+            )
+            .child(subtle_section_divider(p));
+    } else if tool == Tool::Ellipse {
+        body = body
+            .child(
+                div()
+                    .p(px(3.0))
+                    .rounded(px(11.0))
+                    .border_2()
+                    .border_color(p.ink)
+                    .bg(p.surface_recessed)
+                    .flex()
+                    .flex_row()
+                    .gap(px(5.0))
+                    .child(mode_pill_btn(
+                        ("shape-ellipse-mode", 0),
+                        "Ellipse",
+                        !shape_geometry.ellipse_circle_mode,
+                        p,
+                        cx.listener(|editor, _ev, window, cx| {
+                            editor.act(Action::SetEllipseCircleMode(false), window, cx);
+                        }),
+                    ))
+                    .child(mode_pill_btn(
+                        ("shape-ellipse-mode", 1),
+                        "Circle",
+                        shape_geometry.ellipse_circle_mode,
+                        p,
+                        cx.listener(|editor, _ev, window, cx| {
+                            editor.act(Action::SetEllipseCircleMode(true), window, cx);
+                        }),
+                    )),
+            )
+            .child(subtle_section_divider(p));
+    }
+
+    body = body
+        .child(
+            div()
+                .p(px(3.0))
+                .rounded(px(12.0))
+                .border_2()
+                .border_color(p.ink)
+                .bg(p.surface_recessed)
+                .flex()
+                .flex_row()
+                .gap(px(5.0))
+                .children(
+                    ShapeStrokeStyle::ALL
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, st)| {
+                            shape_stroke_style_tile(
+                                ("shape-stroke-style", ix),
+                                st,
+                                style.paint.stroke_style == st,
+                                p,
+                                cx.listener(move |editor, _ev, window, cx| {
+                                    editor.act(Action::ShapeStrokeStyle(st), window, cx);
+                                }),
+                            )
+                        }),
+                ),
+        )
         .child(subtle_section_divider(p))
         .child(
             div()
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(section_label("Stroke Color", p))
-                .child(render_color_hex_trigger(
-                    "shape-color-hex-btn",
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.0))
+                        .child(section_label("Stroke Width", p))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .children(SHAPE_WIDTH_PRESETS.into_iter().enumerate().map(
+                                    |(ix, preset)| {
+                                        size_dot_btn(
+                                            ("shape-width-preset", ix),
+                                            (style.width - preset).abs() < 0.35,
+                                            (preset * 1.1).clamp(3.0, 12.0),
+                                            p,
+                                            cx.listener(move |editor, _ev, window, cx| {
+                                                editor.act(Action::ShapeWidth(preset), window, cx);
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .child(mono_badge(width_label, num_font, p)),
+                        ),
+                )
+                .child(neo_slider(
+                    "shape-width",
+                    style.width,
+                    0.5,
+                    40.0,
+                    0.5,
+                    Action::ShapeWidth,
+                    p,
+                    cx,
+                )),
+        )
+        .child(subtle_section_divider(p))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.0))
+                        .child(section_label("Stroke Opacity", p))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(3.5))
+                                .children(SHAPE_OPACITY_PRESETS.into_iter().enumerate().map(
+                                    |(ix, op)| {
+                                        let active = (style.opacity - op).abs() < 0.03;
+                                        let pct = (op * 100.0).round() as u32;
+                                        compact_preset_pill(
+                                            ("shape-op-preset", ix),
+                                            format!("{pct}%"),
+                                            active,
+                                            num_font,
+                                            p,
+                                            cx.listener(move |editor, _ev, window, cx| {
+                                                editor.act(Action::ShapeOpacity(op), window, cx);
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .child(cyan_pill_badge(format!("{stroke_op_pct}%"), num_font, p)),
+                        ),
+                )
+                .child(neo_slider(
+                    "shape-opacity-slider",
+                    style.opacity,
+                    0.05,
+                    1.0,
+                    0.05,
+                    Action::ShapeOpacity,
+                    p,
+                    cx,
+                )),
+        )
+        .child(subtle_section_divider(p))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("Stroke Color", p))
+                        .child(render_color_hex_trigger(
+                            "shape-color-hex-btn",
+                            style.color,
+                            ColorPickerTarget::Shape,
+                            popover_anchor,
+                            p,
+                            cx,
+                        )),
+                )
+                .child(render_palette_swatch_strip(
+                    "shape-color",
+                    &SHAPE_COLOR_SWATCHES,
+                    &state.custom_palette,
                     style.color,
+                    Action::ShapeColor,
                     ColorPickerTarget::Shape,
                     popover_anchor,
                     p,
                     cx,
                 )),
-        )
-        .child(render_palette_swatch_strip(
-            "shape-color",
-            &PEN_COLOR_SWATCHES,
-            &state.custom_palette,
-            style.color,
-            Action::ShapeColor,
-            ColorPickerTarget::Shape,
-            popover_anchor,
-            p,
-            cx,
-        ));
-    if state.tool == Tool::Polygon {
-        body = body
-            .child(subtle_section_divider(p))
-            .child(section_row("Sides", style.sides.to_string(), FONT_MONO, p))
-            .child(neo_slider(
-                "polygon-sides",
-                f32::from(style.sides),
-                3.,
-                12.,
-                1.,
-                Action::PolygonSides,
+        );
+
+    if has_corners {
+        body = body.child(subtle_section_divider(p)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.0))
+                        .child(section_label("Corner Radius", p))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(3.5))
+                                .children(SHAPE_CORNER_RADIUS_PRESETS.into_iter().enumerate().map(
+                                    |(ix, rad)| {
+                                        let active = (style.paint.corner_radius - rad).abs() < 0.5;
+                                        compact_preset_pill(
+                                            ("shape-rad-preset", ix),
+                                            format!("{}", rad as u32),
+                                            active,
+                                            num_font,
+                                            p,
+                                            cx.listener(move |editor, _ev, window, cx| {
+                                                editor.act(
+                                                    Action::ShapeCornerRadius(rad),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .child(mono_badge(format!("{corner_rad}px"), num_font, p)),
+                        ),
+                )
+                .child(neo_slider(
+                    "shape-corner-radius-slider",
+                    style.paint.corner_radius,
+                    0.0,
+                    SHAPE_MAX_CORNER_RADIUS,
+                    1.0,
+                    Action::ShapeCornerRadius,
+                    p,
+                    cx,
+                )),
+        );
+    }
+
+    if tool == Tool::Polygon {
+        body = body.child(subtle_section_divider(p)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(4.0))
+                        .child(section_label("Sides", p))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(3.5))
+                                .children(SHAPE_POLYGON_SIDES_PRESETS.into_iter().enumerate().map(
+                                    |(ix, n)| {
+                                        compact_preset_pill(
+                                            ("shape-sides-preset", ix),
+                                            n.to_string(),
+                                            style.sides == n,
+                                            num_font,
+                                            p,
+                                            cx.listener(move |editor, _ev, window, cx| {
+                                                editor.act(
+                                                    Action::PolygonSides(f32::from(n)),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .child(mono_badge(style.sides.to_string(), num_font, p)),
+                        ),
+                )
+                .child(neo_slider(
+                    "polygon-sides",
+                    f32::from(style.sides),
+                    3.0,
+                    12.0,
+                    1.0,
+                    Action::PolygonSides,
+                    p,
+                    cx,
+                )),
+        );
+    }
+
+    if has_closed {
+        let fill_trigger = match style.paint.fill_color {
+            Some(fill_rgb) => render_color_hex_trigger(
+                "shape-fill-hex-btn",
+                fill_rgb,
+                ColorPickerTarget::ShapeFill,
+                popover_anchor,
                 p,
                 cx,
+            )
+            .into_any_element(),
+            None => render_transparent_fill_trigger(popover_anchor, p, cx).into_any_element(),
+        };
+
+        body = body
+            .child(subtle_section_divider(p))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(section_label("Fill Color", p))
+                            .child(fill_trigger),
+                    )
+                    .child(render_shape_fill_swatch_strip(
+                        &state.custom_palette,
+                        style.paint.fill_color,
+                        popover_anchor,
+                        p,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(4.0))
+                            .child(section_label("Fill Opacity", p))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(3.5))
+                                    .children(SHAPE_OPACITY_PRESETS.into_iter().enumerate().map(
+                                        |(ix, op)| {
+                                            let active =
+                                                (style.paint.fill_opacity - op).abs() < 0.03;
+                                            let pct = (op * 100.0).round() as u32;
+                                            compact_preset_pill(
+                                                ("shape-fill-op-preset", ix),
+                                                format!("{pct}%"),
+                                                active,
+                                                num_font,
+                                                p,
+                                                cx.listener(move |editor, _ev, window, cx| {
+                                                    editor.act(
+                                                        Action::ShapeFillOpacity(op),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                        },
+                                    ))
+                                    .child(cyan_pill_badge(format!("{fill_op_pct}%"), num_font, p)),
+                            ),
+                    )
+                    .child(neo_slider(
+                        "shape-fill-opacity-slider",
+                        style.paint.fill_opacity,
+                        0.0,
+                        1.0,
+                        0.05,
+                        Action::ShapeFillOpacity,
+                        p,
+                        cx,
+                    )),
+            )
+            .child(subtle_section_divider(p))
+            .child(switch_row(
+                "shape-toggle-outline",
+                "Outline",
+                outline_on,
+                reduced,
+                p,
+                cx.listener(|editor, _ev, window, cx| {
+                    editor.act(Action::ToggleShapeOutline, window, cx);
+                }),
+            ))
+            .child(switch_row(
+                "shape-toggle-highlight-mode",
+                "Highlight Mode",
+                style.paint.highlight_mode,
+                reduced,
+                p,
+                cx.listener(|editor, _ev, window, cx| {
+                    editor.act(Action::ToggleShapeHighlightMode, window, cx);
+                }),
             ));
     }
+
+    if ShapeGeometryPrefs::is_segment_tool(tool) {
+        let snap_15_on = shape_geometry.effective_snap_angle_15(tool, guides);
+        let connect_on = shape_geometry.effective_connect_lines(tool, guides);
+        if !has_closed {
+            body = body.child(subtle_section_divider(p));
+        }
+        body = body
+            .child(switch_row(
+                "shape-toggle-snap-angle-15",
+                "Snap to 15° Angles",
+                snap_15_on,
+                reduced,
+                p,
+                cx.listener(|editor, _ev, window, cx| {
+                    editor.act(Action::ToggleShapeSnapAngle15, window, cx);
+                }),
+            ))
+            .child(switch_row(
+                "shape-toggle-connect-lines",
+                "Connect Endpoints",
+                connect_on,
+                reduced,
+                p,
+                cx.listener(|editor, _ev, window, cx| {
+                    editor.act(Action::ToggleShapeConnectLines, window, cx);
+                }),
+            ));
+    }
+
     popover_card(
         "shape-panel",
-        crate::app::tool_short_label(state.tool).into(),
-        width,
+        crate::app::tool_short_label(tool).into(),
+        header_badge,
         max_h,
-        300.,
+        shape_popover_est_height(tool),
         body,
         state,
         p,
         cx,
     )
+}
+
+fn shape_stroke_style_tile(
+    id: (&'static str, usize),
+    stroke_style: ShapeStrokeStyle,
+    active: bool,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let fg = if active { p.primary_fg } else { p.text_primary };
+    let line_preview = canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w < 8.0 || h < 4.0 {
+                return;
+            }
+            let y = f32::from(bounds.origin.y) + h * 0.5;
+            let x0 = f32::from(bounds.origin.x) + 2.0;
+            let x1 = f32::from(bounds.origin.x) + w - 2.0;
+            let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: 2.4,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                miter_limit: 4.0,
+            }));
+            pb = match stroke_style {
+                ShapeStrokeStyle::Solid => pb,
+                ShapeStrokeStyle::Dashed => pb.dash_array(&[px(5.5), px(4.0)]),
+                ShapeStrokeStyle::Dotted => pb.dash_array(&[px(0.1), px(5.0)]),
+            };
+            pb.move_to(point(px(x0), px(y)));
+            pb.line_to(point(px(x1), px(y)));
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, fg);
+            }
+        },
+    )
+    .w(px(30.0))
+    .h(px(12.0));
+
+    let inner = div()
+        .size_full()
+        .rounded(px(7.0))
+        .when(active, |el| el.border(px(1.5)).border_color(p.surface))
+        .px(px(3.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .child(line_preview)
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(fg)
+                .whitespace_nowrap()
+                .child(stroke_style.label()),
+        );
+
+    div()
+        .id(id)
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(48.0))
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(p.ink)
+        .bg(if active {
+            p.primary
+        } else {
+            p.surface_elevated
+        })
+        .shadow(if active {
+            p.shadow_ctrl_sm()
+        } else {
+            p.shadow_ctrl_press()
+        })
+        .cursor_pointer()
+        .hover(move |s| {
+            s.bg(if active { p.primary } else { p.surface_hover })
+                .shadow(p.shadow_ctrl_sm())
+        })
+        .active(move |s| s.shadow(p.shadow_ctrl_press()))
+        .on_click(on_click)
+        .child(inner)
+}
+
+fn compact_preset_pill(
+    id: (&'static str, usize),
+    label: String,
+    active: bool,
+    num_font: &'static str,
+    p: Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(21.0))
+        .px(px(5.5))
+        .rounded(px(6.5))
+        .border_2()
+        .border_color(p.ink)
+        .bg(if active {
+            p.primary
+        } else {
+            p.surface_elevated
+        })
+        .text_color(if active { p.primary_fg } else { p.text_primary })
+        .font_family(num_font)
+        .text_size(px(10.0))
+        .font_weight(FontWeight::BOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(if active { p.primary } else { p.surface_hover }))
+        .on_click(on_click)
+        .child(label)
+}
+
+fn transparent_slash_canvas(line_w: f32) -> impl IntoElement {
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, (), window, _cx| {
+            let x0 = f32::from(bounds.left()) + 2.0;
+            let y0 = f32::from(bounds.top()) + 2.0;
+            let x1 = f32::from(bounds.right()) - 2.0;
+            let y1 = f32::from(bounds.bottom()) - 2.0;
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: line_w,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                miter_limit: 4.0,
+            }));
+            pb.move_to(point(px(x0), px(y1)));
+            pb.line_to(point(px(x1), px(y0)));
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, rgb(0xef4444));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+fn render_transparent_fill_trigger(
+    anchor: ColorPickerAnchor,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> impl IntoElement {
+    div()
+        .id("shape-fill-hex-btn")
+        .h(px(23.0))
+        .px(px(7.0))
+        .rounded(px(7.0))
+        .border_2()
+        .border_color(p.ink)
+        .bg(p.surface_elevated)
+        .shadow(p.shadow_ctrl_press())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(p.tile_2).shadow(p.shadow_ctrl_sm()))
+        .active(move |s| s.shadow(p.shadow_ctrl_press()))
+        .on_click(cx.listener(move |editor, _ev, window, cx| {
+            editor.act(
+                Action::OpenColorPicker {
+                    target: ColorPickerTarget::ShapeFill,
+                    anchor,
+                },
+                window,
+                cx,
+            );
+        }))
+        .child(
+            div()
+                .size(px(11.0))
+                .rounded_full()
+                .border_1()
+                .border_color(p.ink)
+                .bg(rgb(0xffffff))
+                .relative()
+                .overflow_hidden()
+                .child(transparent_slash_canvas(1.5)),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(p.text_secondary)
+                .child("None"),
+        )
+}
+
+fn render_shape_fill_swatch_strip(
+    custom_palette: &[u32],
+    active_fill: Option<u32>,
+    picker_anchor: ColorPickerAnchor,
+    p: Palette,
+    cx: &mut Context<Editor>,
+) -> Div {
+    let active_norm = active_fill.map(|c| c & 0x00FF_FFFF);
+    let transparent_active = active_norm.is_none();
+
+    let mut row = div()
+        .pb(px(2.0))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0))
+        .child(
+            div()
+                .id("shape-fill-transparent")
+                .size(px(29.0))
+                .rounded_full()
+                .border(px(if transparent_active { 2.5 } else { 0.0 }))
+                .border_color(if transparent_active {
+                    p.accent_shadow
+                } else {
+                    gpui::transparent_black()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(cx.listener(|editor, _ev, window, cx| {
+                    editor.act(Action::ShapeFillColor(None), window, cx);
+                }))
+                .child(
+                    div()
+                        .size(px(if transparent_active { 20.0 } else { 23.0 }))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(p.ink)
+                        .bg(rgb(0xffffff))
+                        .relative()
+                        .overflow_hidden()
+                        .when(!transparent_active, |el| el.shadow(p.shadow_ctrl_sm()))
+                        .child(transparent_slash_canvas(2.0)),
+                ),
+        );
+
+    for (ix, &swatch) in SHAPE_COLOR_SWATCHES.iter().enumerate() {
+        let is_active = active_norm == Some(swatch);
+        row = row.child(
+            div()
+                .id(("shape-fill-swatch", ix))
+                .size(px(29.0))
+                .rounded_full()
+                .border(px(if is_active { 2.5 } else { 0.0 }))
+                .border_color(if is_active {
+                    p.accent_shadow
+                } else {
+                    gpui::transparent_black()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |editor, _ev, window, cx| {
+                    editor.act(Action::ShapeFillColor(Some(swatch)), window, cx);
+                }))
+                .child(
+                    div()
+                        .size(px(if is_active { 20.0 } else { 23.0 }))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(p.ink)
+                        .bg(rgb(swatch))
+                        .when(!is_active, |el| el.shadow(p.shadow_ctrl_sm())),
+                ),
+        );
+    }
+
+    let mut custom_ix = 0usize;
+    for &swatch in custom_palette {
+        let col = swatch & 0x00FF_FFFF;
+        if SHAPE_COLOR_SWATCHES.contains(&col) {
+            continue;
+        }
+        let is_active = active_norm == Some(col);
+        let elem_id = ("shape-fill-swatch", 1000 + custom_ix);
+        custom_ix += 1;
+        row = row.child(
+            div()
+                .id(elem_id)
+                .size(px(29.0))
+                .rounded(px(8.0))
+                .border(px(if is_active { 2.5 } else { 0.0 }))
+                .border_color(if is_active {
+                    p.accent_shadow
+                } else {
+                    gpui::transparent_black()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, _ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        editor.act(Action::ShapeFillColor(Some(col)), window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |editor, _ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        editor.act(Action::RemoveCustomPaletteColor(col), window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .size(px(if is_active { 20.0 } else { 23.0 }))
+                        .rounded(px(6.0))
+                        .border_2()
+                        .border_color(p.ink)
+                        .bg(rgb(col))
+                        .when(!is_active, |el| el.shadow(p.shadow_ctrl_sm())),
+                ),
+        );
+    }
+
+    let is_custom_active = active_norm
+        .is_some_and(|c| !SHAPE_COLOR_SWATCHES.contains(&c) && !custom_palette.contains(&c));
+    row.child(
+        div()
+            .id(("shape-fill-swatch", 2000usize))
+            .size(px(29.0))
+            .rounded_full()
+            .border(px(if is_custom_active { 2.5 } else { 0.0 }))
+            .border_color(if is_custom_active {
+                p.accent_shadow
+            } else {
+                gpui::transparent_black()
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(move |editor, _ev, window, cx| {
+                editor.act(
+                    Action::OpenColorPicker {
+                        target: ColorPickerTarget::ShapeFill,
+                        anchor: picker_anchor,
+                    },
+                    window,
+                    cx,
+                );
+            }))
+            .child(
+                div()
+                    .size(px(if is_custom_active { 21.0 } else { 24.0 }))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(p.ink)
+                    .bg(p.surface_elevated)
+                    .shadow(p.shadow_ctrl_sm())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(p.tile_1))
+                    .child(icon(Icon::Swatches, 12.0, p.text_primary)),
+            ),
+    )
+}
+
+fn render_live_shape_preview(
+    tool: Tool,
+    style: ShapeStyle,
+    geometry: ShapeGeometryPrefs,
+    dark_paper: bool,
+) -> impl IntoElement {
+    let preview_width = (1.2 + style.width * 0.22).clamp(1.5, 6.5);
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w < 24.0 || h < 14.0 {
+                return;
+            }
+            let shape = match tool {
+                Tool::Rectangle => {
+                    let box_rect = if geometry.rectangle_square_mode {
+                        let side = (h * 0.66).min(w * 0.52);
+                        PageRect {
+                            x: (w - side) * 0.5,
+                            y: (h - side) * 0.5,
+                            width: side,
+                            height: side,
+                        }
+                    } else {
+                        PageRect {
+                            x: w * 0.24,
+                            y: h * 0.19,
+                            width: w * 0.52,
+                            height: h * 0.62,
+                        }
+                    };
+                    FittedShape::Rectangle { box_rect }
+                }
+                Tool::Ellipse => {
+                    let (rx, ry) = if geometry.ellipse_circle_mode {
+                        let r = (h * 0.33).min(w * 0.25);
+                        (r, r)
+                    } else {
+                        (w * 0.25, h * 0.32)
+                    };
+                    FittedShape::Ellipse {
+                        cx: w * 0.5,
+                        cy: h * 0.5,
+                        rx,
+                        ry,
+                    }
+                }
+                Tool::Line => FittedShape::Line {
+                    p0: Vec2::new(w * 0.16, h * 0.70),
+                    p1: Vec2::new(w * 0.84, h * 0.30),
+                },
+                Tool::Arrow => FittedShape::Arrow {
+                    p0: Vec2::new(w * 0.16, h * 0.70),
+                    p1: Vec2::new(w * 0.84, h * 0.30),
+                },
+                Tool::Polygon => {
+                    let sides = style.sides.clamp(3, 12);
+                    let cx = w * 0.5;
+                    let cy = h * 0.52;
+                    let rx = (w * 0.19).min(h * 0.42);
+                    let ry = h * 0.36;
+                    let points = (0..sides)
+                        .map(|i| {
+                            let a = i as f32 * TAU / f32::from(sides);
+                            Vec2::new(cx + rx * a.sin(), cy - ry * a.cos())
+                        })
+                        .collect();
+                    FittedShape::Polygon { points }
+                }
+                Tool::FreeformShape => {
+                    let points = vec![
+                        Vec2::new(w * 0.23, h * 0.34),
+                        Vec2::new(w * 0.38, h * 0.17),
+                        Vec2::new(w * 0.62, h * 0.22),
+                        Vec2::new(w * 0.78, h * 0.40),
+                        Vec2::new(w * 0.72, h * 0.72),
+                        Vec2::new(w * 0.49, h * 0.82),
+                        Vec2::new(w * 0.26, h * 0.68),
+                    ];
+                    FittedShape::Polygon { points }
+                }
+                _ => return,
+            };
+            let mut preview_paint = style.sanitized_paint_for_shape(&shape);
+            preview_paint.corner_radius = preview_paint.corner_radius.min(h * 0.28);
+            paint_fitted_shape_styled(
+                &shape,
+                style.color,
+                preview_width,
+                style.opacity,
+                preview_paint,
+                dark_paper,
+                bounds.origin,
+                1.0,
+                window,
+            );
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 fn render_pen_popover_card(
@@ -3701,16 +4750,6 @@ fn section_label(label: &'static str, p: Palette) -> Div {
         .child(label)
 }
 
-fn section_row(label: &'static str, badge: String, font: &'static str, p: Palette) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(section_label(label, p))
-        .child(mono_badge(badge, font, p))
-}
-
 fn mono_badge(text: String, font: &'static str, p: Palette) -> Div {
     div()
         .h(px(23.0))
@@ -4153,5 +5192,31 @@ mod tests {
             h_800,
             ERASER_POPOVER_EST_HEIGHT
         ));
+    }
+
+    #[test]
+    fn shape_popover_heights_reflect_per_type_controls_and_scroll_cues() {
+        use super::shape_popover_est_height;
+        use crate::app::Tool;
+
+        let seg_h = shape_popover_est_height(Tool::Line);
+        assert_eq!(seg_h, shape_popover_est_height(Tool::Arrow));
+        let ell_h = shape_popover_est_height(Tool::Ellipse);
+        let rect_h = shape_popover_est_height(Tool::Rectangle);
+        let freeform_h = shape_popover_est_height(Tool::FreeformShape);
+        let poly_h = shape_popover_est_height(Tool::Polygon);
+
+        // Segment < Ellipse (adds fill/opacity/highlight) < Rectangle == FreeformShape (+corner) < Polygon (+sides).
+        assert!(seg_h < ell_h);
+        assert!(ell_h < rect_h);
+        assert_eq!(rect_h, freeform_h);
+        assert!(rect_h < poly_h);
+
+        let handle = ScrollHandle::new();
+        let h_1366 = 526.0;
+        assert!(!popover_needs_scroll_cue(&handle, h_1366, seg_h));
+        assert!(popover_needs_scroll_cue(&handle, h_1366, ell_h));
+        assert!(popover_needs_scroll_cue(&handle, h_1366, rect_h));
+        assert!(popover_needs_scroll_cue(&handle, h_1366, poly_h));
     }
 }

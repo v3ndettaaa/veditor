@@ -431,17 +431,28 @@ impl Editor {
     }
 
     pub(super) fn link_at(&self, page: usize, x: f32, y: f32) -> Option<Target> {
-        let link = self.links.get(&page)?.iter().find(|link| {
-            let (l, t, w, h) = link.rect;
-            x >= l && x <= l + w && y >= t && y <= t + h
-        })?;
-        let covered = self
+        if let Some(edit) = self
             .tab
             .history
             .edits
             .iter()
-            .any(|edit| edit.contains(page, x, y));
-        (!covered).then(|| link.target.clone())
+            .rev()
+            .find(|e| e.contains(page, x, y))
+        {
+            return match edit {
+                Edit::Text { card: Some(c), .. }
+                    if let crate::document::CardKind::Link { target, .. } = &c.kind =>
+                {
+                    Some(target.clone())
+                }
+                _ => None,
+            };
+        }
+        let link = self.links.get(&page)?.iter().find(|link| {
+            let (l, t, w, h) = link.rect;
+            x >= l && x <= l + w && y >= t && y <= t + h
+        })?;
+        Some(link.target.clone())
     }
 
     pub(super) fn navigate(&mut self, target: Target, _w: &mut Window, cx: &mut Context<Self>) {

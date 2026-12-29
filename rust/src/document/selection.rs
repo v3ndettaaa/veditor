@@ -291,14 +291,15 @@ pub fn compute_vertex_handle_metrics(
 }
 
 /// Returns true if `shape` uses contour/vertex selection instead of a generic
-/// outer bounding box (lines, arrows, rectangles, and polygons with >= 2 points).
+/// outer bounding box (lines, arrows, open polylines, rectangles, and polygons
+/// with >= 2 points).
 #[inline]
 pub fn is_vertex_selection_shape(shape: &FittedShape) -> bool {
     match shape {
         FittedShape::Line { .. } | FittedShape::Arrow { .. } | FittedShape::Rectangle { .. } => {
             true
         }
-        FittedShape::Polygon { points } => points.len() >= 2,
+        FittedShape::Polyline { points } | FittedShape::Polygon { points } => points.len() >= 2,
         FittedShape::Ellipse { .. } => false,
     }
 }
@@ -316,7 +317,10 @@ pub fn shape_contour_is_closed(shape: &FittedShape) -> bool {
     match shape {
         FittedShape::Rectangle { .. } => true,
         FittedShape::Polygon { points } => points.len() >= 3,
-        FittedShape::Line { .. } | FittedShape::Arrow { .. } | FittedShape::Ellipse { .. } => false,
+        FittedShape::Line { .. }
+        | FittedShape::Arrow { .. }
+        | FittedShape::Polyline { .. }
+        | FittedShape::Ellipse { .. } => false,
     }
 }
 
@@ -394,7 +398,7 @@ pub(crate) fn shape_vertices_raw(shape: &ShapeStroke) -> Option<Vec<Vec2>> {
                     .collect(),
             )
         }
-        FittedShape::Polygon { points } if points.len() >= 2 => {
+        FittedShape::Polyline { points } | FittedShape::Polygon { points } if points.len() >= 2 => {
             if !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
                 return None;
             }
@@ -586,6 +590,14 @@ fn hit_test_shape_geometry(sh: &ShapeStroke, pt: Vec2, zoom: f32) -> bool {
                 return false;
             };
             point_to_segment_dist_sq(pt, p0, p1) <= pad_sq
+        }
+        FittedShape::Polyline { .. } => {
+            let Some(verts) = shape_vertices_raw(sh) else {
+                return false;
+            };
+            verts
+                .windows(2)
+                .any(|w| point_to_segment_dist_sq(pt, w[0], w[1]) <= pad_sq)
         }
         FittedShape::Rectangle { box_rect } => {
             let local = if sh.rotation.is_finite() && sh.rotation.abs() > 1e-6 {
@@ -834,11 +846,11 @@ pub fn edit_bounds(edit: &Edit) -> Option<PageRect> {
     let rect = match edit {
         Edit::Ink(s) => s.bounding_box(),
         Edit::Shape(s) => s.bounding_box(),
-        Edit::Text { x, y, .. } => PageRect {
+        Edit::Text { x, y, card, .. } => PageRect {
             x: *x,
             y: *y,
-            width: TEXT_BOX_WIDTH,
-            height: TEXT_BOX_HEIGHT,
+            width: super::Card::size(card.as_deref()).0,
+            height: super::Card::size(card.as_deref()).1,
         },
     };
     (rect.x.is_finite()
@@ -1064,6 +1076,25 @@ fn edit_intersects_polygon(edit: &Edit, sel_box: PageRect, poly: &[Vec2]) -> boo
                     || is_point_in_polygon(*p1, poly)
                     || segment_near_loop(*p0, *p1, poly, pad)
             }
+            FittedShape::Polyline { points } => {
+                let pad = shape.width * 0.5;
+                if points.is_empty() {
+                    return false;
+                }
+                if points.len() == 1 {
+                    return is_point_in_polygon(points[0], poly)
+                        || point_near_loop(points[0], poly, pad);
+                }
+                if points.iter().any(|&p| is_point_in_polygon(p, poly)) {
+                    return true;
+                }
+                for w in points.windows(2) {
+                    if segment_near_loop(w[0], w[1], poly, pad) {
+                        return true;
+                    }
+                }
+                false
+            }
             FittedShape::Polygon { points } => {
                 let pad = shape.width * 0.5;
                 if points.is_empty() {
@@ -1250,6 +1281,7 @@ mod tests {
             color: 0xef4444,
             width,
             opacity: 1.0,
+            style: Default::default(),
             locked,
             rotation,
         })
@@ -1325,6 +1357,7 @@ mod tests {
     #[test]
     fn lasso_handles_box_shapes_text_polygon_locked_pages_and_rotation() {
         let text_edit = Edit::Text {
+            card: None,
             id: 1,
             page: 0,
             x: 10.0,
@@ -1415,6 +1448,7 @@ mod tests {
             make_ink(0, &[(20.0, 40.0), (40.0, 40.0)], 2.0, true, 0.0),
             make_ink(1, &[(20.0, 20.0), (40.0, 20.0)], 2.0, false, 0.0),
             Edit::Text {
+                card: None,
                 id: 9,
                 page: 0,
                 x: 60.0,
@@ -1879,5 +1913,89 @@ mod tests {
         );
         let expected_e = rotate_point(Vec2::new(140.0, 80.0), Vec2::new(90.0, 80.0), FRAC_PI_2);
         assert!(e_pt.dist(expected_e) < 1e-4);
+    }
+
+    #[test]
+    fn polyline_uses_open_vertex_selection_hits_only_open_segments_and_supports_rotate() {
+        let poly = make_shape(
+            0,
+            FittedShape::Polyline {
+                points: vec![
+                    Vec2::new(20.0, 20.0),
+                    Vec2::new(120.0, 20.0),
+                    Vec2::new(120.0, 120.0),
+                ],
+            },
+            3.0,
+            false,
+            0.0,
+        );
+
+        assert!(is_vertex_selection_edit(&poly));
+        assert!(edit_endpoints(&poly).is_none());
+        let Edit::Shape(ref sh) = poly else {
+            unreachable!()
+        };
+        assert!(!shape_contour_is_closed(&sh.shape));
+        let verts = edit_vertices(&poly).expect("polyline exposes all vertices");
+        assert_eq!(verts.len(), 3);
+
+        // Every vertex handle and the rotate handle are hit-testable.
+        for (i, &v) in verts.iter().enumerate() {
+            assert_eq!(
+                hit_test_single_edit_handle(v, &poly, 1.0),
+                Some(SelectionHandle::Vertex(i))
+            );
+            assert_eq!(
+                resolve_dragged_handle_target_point(
+                    Some(&poly),
+                    SelectionHandle::Vertex(i),
+                    Vec2::default(),
+                ),
+                v
+            );
+        }
+        let rot_pt = rotate_handle_position(sh.bounding_box(), 1.0, 0.0);
+        assert_eq!(
+            hit_test_single_edit_handle(rot_pt, &poly, 1.0),
+            Some(SelectionHandle::Rotate)
+        );
+
+        // Body hit-testing hits open legs, rejects interior & phantom closing diagonal (20,20)-(120,120).
+        assert!(hit_test_single_edit_body(Vec2::new(70.0, 20.0), &poly, 1.0));
+        assert!(hit_test_single_edit_body(
+            Vec2::new(120.0, 70.0),
+            &poly,
+            1.0
+        ));
+        assert!(!hit_test_single_edit_body(
+            Vec2::new(70.0, 70.0),
+            &poly,
+            1.0
+        ));
+        assert!(!hit_test_single_edit_body(
+            Vec2::new(95.0, 45.0),
+            &poly,
+            1.0
+        ));
+
+        // Freehand lasso around phantom closing diagonal (center (60,60)) must NOT select open polyline.
+        let edits = vec![poly];
+        let lasso_on_closing_diag = [
+            Vec2::new(45.0, 45.0),
+            Vec2::new(75.0, 45.0),
+            Vec2::new(75.0, 75.0),
+            Vec2::new(45.0, 75.0),
+        ];
+        assert!(find_edits_in_polygon(&edits, 0, &lasso_on_closing_diag).is_empty());
+
+        // Lasso crossing an actual open leg DOES select the polyline.
+        let lasso_on_leg = [
+            Vec2::new(60.0, 10.0),
+            Vec2::new(80.0, 10.0),
+            Vec2::new(80.0, 30.0),
+            Vec2::new(60.0, 30.0),
+        ];
+        assert_eq!(find_edits_in_polygon(&edits, 0, &lasso_on_leg), vec![0]);
     }
 }

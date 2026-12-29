@@ -593,6 +593,21 @@ pub fn move_shape_vertex(
                 ..*shape
             })
         }
+        FittedShape::Polyline { points } => {
+            if points.len() < 2 || vertex_index >= points.len() {
+                return None;
+            }
+            let mut verts = shape_vertices_raw(shape)?;
+            if verts[vertex_index].dist(target) < 1e-6 {
+                return Some(shape.clone());
+            }
+            verts[vertex_index] = target;
+            Some(ShapeStroke {
+                shape: FittedShape::Polyline { points: verts },
+                rotation: 0.0,
+                ..*shape
+            })
+        }
         FittedShape::Polygon { points } => {
             if points.len() < 2 || vertex_index >= points.len() {
                 return None;
@@ -627,6 +642,7 @@ pub fn convert_quad_polygon_to_rectangle(shape: &ShapeStroke) -> Option<ShapeStr
         || !shape.width.is_finite()
         || shape.width < 0.0
         || !shape.opacity.is_finite()
+        || !shape.style.is_finite()
     {
         return None;
     }
@@ -680,7 +696,9 @@ pub fn compute_vertex_resize_transform(
             Vec2::new(b.x + b.width, b.y + b.height),
             Vec2::new(b.x, b.y + b.height),
         ],
-        FittedShape::Polygon { points } if points.len() >= 2 => points.clone(),
+        FittedShape::Polyline { points } | FittedShape::Polygon { points } if points.len() >= 2 => {
+            points.clone()
+        }
         _ => return None,
     };
     if vertex_index >= local_verts.len()
@@ -851,15 +869,18 @@ pub fn apply_vertex_drag(
     apply_vertex_drag_with_rect_lock(edit, vertex_index, target, constrain, false)
 }
 
-/// Applies `t` to a [`ShapeStroke`], scaling geometry and stroke width by `t.mean_scale()`.
+/// Applies `t` to a [`ShapeStroke`], scaling geometry, stroke width, and
+/// `style.corner_radius` by `t.mean_scale()` while preserving fill and highlight style.
 pub fn transform_shape_stroke(shape: &ShapeStroke, t: BoxTransform) -> ShapeStroke {
     if !t.is_finite() || t.is_identity() {
         return shape.clone();
     }
-    let width = (shape.width * t.mean_scale()).max(RESIZE_MIN_STROKE_WIDTH);
+    let mean_scale = t.mean_scale();
+    let width = (shape.width * mean_scale).max(RESIZE_MIN_STROKE_WIDTH);
     ShapeStroke {
         shape: transform_fitted_shape(&shape.shape, t),
         width,
+        style: shape.style.scaled(mean_scale),
         ..*shape
     }
 }
@@ -1018,7 +1039,9 @@ impl Edit {
                 y,
                 locked,
                 rotation,
+                card,
             } => Self::Text {
+                card: card.clone(),
                 id: *id,
                 page: *page,
                 x: *x + dx,
@@ -1055,8 +1078,10 @@ impl Edit {
                 y,
                 locked,
                 rotation,
+                card,
                 ..
             } => Self::Text {
+                card,
                 id: new_text_id.unwrap_or(id),
                 page,
                 x,
@@ -1090,6 +1115,7 @@ impl Edit {
                     && s.width >= 0.0
                     && s.opacity.is_finite()
                     && s.rotation.is_finite()
+                    && s.style.is_finite()
                     && fitted_shape_is_finite(&s.shape)
             }
             Self::Text { x, y, rotation, .. } => {
@@ -1146,6 +1172,9 @@ fn transform_fitted_shape(shape: &FittedShape, t: BoxTransform) -> FittedShape {
                 ry: (*ry * t.scale_y.abs()).max(0.25),
             }
         }
+        FittedShape::Polyline { points } => FittedShape::Polyline {
+            points: points.iter().map(|&p| t.map_point(p)).collect(),
+        },
         FittedShape::Polygon { points } => FittedShape::Polygon {
             points: points.iter().map(|&p| t.map_point(p)).collect(),
         },
@@ -1195,6 +1224,12 @@ fn translate_fitted_shape(shape: &FittedShape, dx: f32, dy: f32) -> FittedShape 
             rx: *rx,
             ry: *ry,
         },
+        FittedShape::Polyline { points } => FittedShape::Polyline {
+            points: points
+                .iter()
+                .map(|p| Vec2::new(p.x + dx, p.y + dy))
+                .collect(),
+        },
         FittedShape::Polygon { points } => FittedShape::Polygon {
             points: points
                 .iter()
@@ -1224,6 +1259,9 @@ fn fitted_shape_is_finite(shape: &FittedShape) -> bool {
                 && ry.is_finite()
                 && *rx >= 0.0
                 && *ry >= 0.0
+        }
+        FittedShape::Polyline { points } => {
+            points.len() >= 2 && points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
         }
         FittedShape::Polygon { points } => {
             points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
@@ -1395,6 +1433,7 @@ mod tests {
                 color: 0xdc2626,
                 width: 2.5,
                 opacity: 0.75,
+                style: Default::default(),
                 locked: false,
                 rotation: 0.2,
             })
@@ -1489,6 +1528,7 @@ mod tests {
     #[test]
     fn translated_text_shifts_anchor_and_preserves_metadata() {
         let text = Edit::Text {
+            card: None,
             id: 42,
             page: 4,
             x: 100.0,
@@ -1505,6 +1545,7 @@ mod tests {
                 y,
                 locked,
                 rotation,
+                ..
             } => {
                 assert_eq!(id, 42);
                 assert_eq!(page, 4);
@@ -1520,6 +1561,7 @@ mod tests {
     #[test]
     fn translated_ignores_non_finite_and_zero_deltas() {
         let text = Edit::Text {
+            card: None,
             id: 7,
             page: 0,
             x: 12.0,
@@ -1894,6 +1936,7 @@ mod tests {
                 color: 0x16a34a,
                 width: 2.0,
                 opacity: 0.9,
+                style: Default::default(),
                 locked: false,
                 rotation: 0.1,
             })
@@ -1984,6 +2027,7 @@ mod tests {
 
         // Edit::Text is fixed-size and explicitly guarded off.
         let text = Edit::Text {
+            card: None,
             id: 9,
             page: 0,
             x: 10.0,
@@ -2211,6 +2255,7 @@ mod tests {
                 color: 0xdc2626,
                 width: 3.0,
                 opacity: 0.8,
+                style: Default::default(),
                 locked: false,
                 rotation: 0.25,
             });
@@ -2229,6 +2274,7 @@ mod tests {
 
         // 4. Fixed-size Edit::Text explicitly disables rotation.
         let text = Edit::Text {
+            card: None,
             id: 7,
             page: 0,
             x: 20.0,
@@ -2255,6 +2301,7 @@ mod tests {
             color: 0x111827,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         };
@@ -2284,6 +2331,7 @@ mod tests {
             color: 0xdc2626,
             width: 3.0,
             opacity: 0.9,
+            style: Default::default(),
             locked: false,
             rotation: FRAC_PI_2,
         };
@@ -2309,6 +2357,7 @@ mod tests {
             color: 0x2563eb,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -2358,6 +2407,7 @@ mod tests {
             color: 0x4f46e5,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -2393,6 +2443,7 @@ mod tests {
             color: 0x4f46e5,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.4,
         };
@@ -2447,6 +2498,7 @@ mod tests {
             color: 0x059669,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -2492,6 +2544,7 @@ mod tests {
             color: 0,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -2515,6 +2568,7 @@ mod tests {
             color: 0x4f46e5,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: rot,
         });
@@ -2593,6 +2647,7 @@ mod tests {
             color: 0x059669,
             width: 2.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -2622,6 +2677,7 @@ mod tests {
             color: 0x059669,
             width: 3.5,
             opacity: 0.72,
+            style: Default::default(),
             locked: false,
             rotation: 0.42,
         };
@@ -2717,5 +2773,208 @@ mod tests {
         let mut nan_rot = quad.clone();
         nan_rot.rotation = f32::INFINITY;
         assert!(convert_quad_polygon_to_rectangle(&nan_rot).is_none());
+    }
+
+    #[test]
+    fn shape_style_is_preserved_across_all_transformations_and_scales_corner_radius_on_resize() {
+        use crate::ink::{ShapeStrokeStyle, ShapeStyle};
+        let style = ShapeStyle {
+            fill_color: Some(0x10b981),
+            fill_opacity: 0.45,
+            corner_radius: 10.0,
+            highlight_mode: true,
+            outline: false,
+            stroke_style: ShapeStrokeStyle::Dashed,
+        };
+        let orig = ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 40.0,
+                    y: 60.0,
+                    width: 100.0,
+                    height: 80.0,
+                },
+            },
+            color: 0xef4444,
+            width: 3.0,
+            opacity: 0.85,
+            style,
+            locked: false,
+            rotation: 0.25,
+        };
+        let edit = Edit::Shape(orig.clone());
+
+        // 1. Translate preserves full ShapeStyle.
+        let Edit::Shape(translated) = edit.translated(25.0, -15.0) else {
+            panic!("expected shape");
+        };
+        assert_eq!(translated.style, style);
+
+        // 2. Rotate preserves full ShapeStyle.
+        let Edit::Shape(rotated) = edit
+            .rotated_around(Vec2::new(200.0, 200.0), 0.5)
+            .expect("shape supports rotate")
+        else {
+            panic!("expected shape");
+        };
+        assert_eq!(rotated.style, style);
+
+        // 3. Resize scales corner_radius by mean_scale while preserving fill & highlight_mode.
+        let resize_t = BoxTransform {
+            dx: 0.0,
+            dy: 0.0,
+            scale_x: 2.0,
+            scale_y: 2.0,
+            origin_x: 40.0,
+            origin_y: 60.0,
+        };
+        let Edit::Shape(resized) = edit.resized(resize_t).expect("shape supports resize") else {
+            panic!("expected shape");
+        };
+        assert_eq!(resized.style.fill_color, style.fill_color);
+        assert_eq!(resized.style.fill_opacity, style.fill_opacity);
+        assert_eq!(resized.style.highlight_mode, style.highlight_mode);
+        assert_eq!(resized.style.outline, style.outline);
+        assert_eq!(resized.style.stroke_style, style.stroke_style);
+        assert!((resized.style.corner_radius - 20.0).abs() < 1e-4);
+
+        // 4. Vertex drag keeping rectangular preserves ShapeStyle.
+        let rect_moved = move_shape_vertex(&orig, 2, Vec2::new(160.0, 150.0), true).unwrap();
+        assert_eq!(rect_moved.style, style);
+
+        // 5. Free vertex drag converting Rectangle -> 4-vertex Polygon preserves ShapeStyle.
+        let quad = move_shape_vertex(&orig, 2, Vec2::new(170.0, 165.0), false).unwrap();
+        assert!(matches!(quad.shape, FittedShape::Polygon { ref points } if points.len() == 4));
+        assert_eq!(quad.style, style);
+
+        // 6. Converting 4-vertex Polygon back to Rectangle preserves ShapeStyle.
+        let back_rect = convert_quad_polygon_to_rectangle(&quad).unwrap();
+        assert_eq!(back_rect.style, style);
+
+        // 7. Page clone for clipboard/duplicate preserves ShapeStyle.
+        let Edit::Shape(cloned) = edit.cloned_for_page_and_offset(2, 12.0, 12.0, None) else {
+            panic!("expected shape");
+        };
+        assert_eq!(cloned.page, 2);
+        assert_eq!(cloned.style, style);
+
+        // 8. Edit style mutators preserve geometry and update individual fields.
+        let updated = edit
+            .with_shape_fill_color(None)
+            .unwrap()
+            .with_shape_fill_opacity(0.6)
+            .unwrap()
+            .with_shape_corner_radius(6.0)
+            .unwrap()
+            .with_shape_highlight_mode(false)
+            .unwrap()
+            .with_shape_outline(true)
+            .unwrap()
+            .with_shape_stroke_style(ShapeStrokeStyle::Dotted)
+            .unwrap();
+        assert_eq!(
+            updated.shape_style(),
+            Some(ShapeStyle {
+                fill_color: None,
+                fill_opacity: 0.6,
+                corner_radius: 6.0,
+                highlight_mode: false,
+                outline: true,
+                stroke_style: ShapeStrokeStyle::Dotted,
+            })
+        );
+
+        // 9. Non-finite style rejected.
+        let mut bad = quad.clone();
+        bad.style.corner_radius = f32::NAN;
+        assert!(convert_quad_polygon_to_rectangle(&bad).is_none());
+        assert!(!Edit::Shape(bad).has_finite_geometry());
+    }
+
+    #[test]
+    fn polyline_transforms_vertex_drag_shift_resize_rotate_and_rejects_quad_rect_convert() {
+        use crate::ink::ShapeStyle;
+
+        let orig = ShapeStroke {
+            page: 1,
+            shape: FittedShape::Polyline {
+                points: vec![
+                    Vec2::new(20.0, 40.0),
+                    Vec2::new(100.0, 40.0),
+                    Vec2::new(100.0, 120.0),
+                    Vec2::new(180.0, 120.0),
+                ],
+            },
+            color: 0x0ea5e9,
+            width: 3.0,
+            opacity: 0.85,
+            style: ShapeStyle::default(),
+            locked: false,
+            rotation: 0.0,
+        };
+        let edit = Edit::Shape(orig.clone());
+
+        // 1. 4-vertex open Polyline must NEVER offer quad->rectangle conversion.
+        assert!(convert_quad_polygon_to_rectangle(&orig).is_none());
+
+        // 2. Free vertex drag moves only that vertex and keeps FittedShape::Polyline (not Polygon!).
+        let moved_v1 = move_shape_vertex(&orig, 1, Vec2::new(115.0, 25.0), false).unwrap();
+        assert_eq!(moved_v1.color, orig.color);
+        assert_eq!(moved_v1.width, orig.width);
+        assert_eq!(moved_v1.opacity, orig.opacity);
+        assert_eq!(moved_v1.page, orig.page);
+        assert_eq!(
+            moved_v1.shape,
+            FittedShape::Polyline {
+                points: vec![
+                    Vec2::new(20.0, 40.0),
+                    Vec2::new(115.0, 25.0),
+                    Vec2::new(100.0, 120.0),
+                    Vec2::new(180.0, 120.0),
+                ],
+            }
+        );
+
+        // 3. Shift-constrained vertex drag uniformly scales the open Polyline.
+        let shift_scaled = apply_vertex_drag(&edit, 3, Vec2::new(260.0, 160.0), true).unwrap();
+        let Edit::Shape(scaled_sh) = shift_scaled else {
+            panic!("expected shape");
+        };
+        assert!(
+            matches!(scaled_sh.shape, FittedShape::Polyline { ref points } if points.len() == 4)
+        );
+        assert!(scaled_sh.width > orig.width);
+
+        // 4. Translate & Rotate & Resize preserve Polyline variant and style.
+        let Edit::Shape(tr) = edit.translated(10.0, -5.0) else {
+            panic!("expected shape");
+        };
+        assert_eq!(
+            tr.shape,
+            FittedShape::Polyline {
+                points: vec![
+                    Vec2::new(30.0, 35.0),
+                    Vec2::new(110.0, 35.0),
+                    Vec2::new(110.0, 115.0),
+                    Vec2::new(190.0, 115.0),
+                ],
+            }
+        );
+        let Edit::Shape(rot) = edit
+            .rotated_around(orig.bounding_box().center(), std::f32::consts::FRAC_PI_2)
+            .unwrap()
+        else {
+            panic!("expected shape");
+        };
+        assert!(matches!(rot.shape, FittedShape::Polyline { .. }));
+        assert!((rot.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+
+        // Vertex drag on rotated Polyline bakes world coords and resets rotation to 0.
+        let baked = move_shape_vertex(&rot, 0, Vec2::new(50.0, 50.0), false).unwrap();
+        assert_eq!(baked.rotation, 0.0);
+        assert!(
+            matches!(baked.shape, FittedShape::Polyline { ref points } if points[0] == Vec2::new(50.0, 50.0))
+        );
     }
 }

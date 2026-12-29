@@ -719,7 +719,7 @@ fn clamp_display_y(raw_y: f64, page_h: f32) -> f32 {
 }
 
 /// Validate and return a safe external URI (`http`, `https`, or `mailto` only).
-fn sanitize_external_uri(raw_bytes: &[u8]) -> Option<String> {
+pub(crate) fn sanitize_external_uri(raw_bytes: &[u8]) -> Option<String> {
     if raw_bytes.is_empty() || raw_bytes.len() > MAX_URI_LEN {
         return None;
     }

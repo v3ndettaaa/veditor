@@ -5,7 +5,7 @@
 //! culled annotations (including live resize/vertex/endpoint previews), avoiding
 //! full-page copies, PDF re-renders, and hot-loop buffer allocations.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
 
 use gpui::prelude::*;
@@ -23,7 +23,7 @@ use crate::document::{
 };
 use crate::ink::raster::stamp_prim_coverage;
 use crate::ink::{
-    FittedShape, PageRect, RenderPrim, ShapeStroke, Stroke, Vec2, color_with_opacity, rotate_point,
+    FittedShape, OutlineCmd, PageRect, RenderPrim, ShapeStroke, Stroke, Vec2, rotate_point,
 };
 use crate::ui;
 use crate::viewer::Tile;
@@ -31,8 +31,6 @@ use crate::viewer::Tile;
 /// Maximum device-pixel scale used for the loupe lens buffer (`92 * 2 = 184 px`,
 /// `<= 135 KB` RGBA) so HiDPI displays stay razor-sharp while remaining tiny.
 const MAX_LOUPE_SCALE_FACTOR: f32 = 2.0;
-/// Number of polyline segments used to rasterize an ellipse stroke inside the loupe.
-const ELLIPSE_SEGMENTS: usize = 48;
 
 /// Reusable scratch buffers and last uploaded GPU image for the circular loupe.
 ///
@@ -363,26 +361,41 @@ fn composite_loupe_bgra_with_scratch(
 
     // Layer 3: dedicated Highlighter layer (beneath pen strokes & shapes).
     for (index, edit) in input.edits.iter().enumerate() {
-        if let Edit::Ink(stroke) = edit
-            && stroke.page == input.page
-            && stroke.is_highlighter()
-        {
-            let resize_t = if is_selected(index) {
-                input.active_resize
-            } else {
-                None
-            };
-            composite_stroke_in_loupe(
-                &mut pixels,
-                coverage,
-                dim,
-                cull_box,
-                shift,
-                mag_px_per_pt,
-                stroke,
-                resize_t,
-                input.dark_paper,
-            );
+        match edit {
+            Edit::Ink(stroke) if stroke.page == input.page && stroke.is_highlighter() => {
+                let resize_t = if is_selected(index) {
+                    input.active_resize
+                } else {
+                    None
+                };
+                composite_stroke_in_loupe(
+                    &mut pixels,
+                    coverage,
+                    dim,
+                    cull_box,
+                    shift,
+                    mag_px_per_pt,
+                    stroke,
+                    resize_t,
+                    input.dark_paper,
+                );
+            }
+            Edit::Shape(shape) if shape.page == input.page && shape.is_highlight_mode() => {
+                composite_selected_shape_in_loupe(
+                    &mut pixels,
+                    coverage,
+                    dim,
+                    cull_box,
+                    shift,
+                    mag_px_per_pt,
+                    shape,
+                    is_selected(index),
+                    input.active_vertex_preview,
+                    input.active_resize,
+                    input.dark_paper,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -407,51 +420,20 @@ fn composite_loupe_bgra_with_scratch(
                     input.dark_paper,
                 );
             }
-            Edit::Shape(shape) if shape.page == input.page => {
-                if is_selected(index) {
-                    if let Some(Edit::Shape(preview_shape)) = input.active_vertex_preview {
-                        composite_shape_in_loupe(
-                            &mut pixels,
-                            coverage,
-                            dim,
-                            cull_box,
-                            shift,
-                            mag_px_per_pt,
-                            preview_shape,
-                        );
-                    } else if let Some(t) = input.active_resize {
-                        let resized = transform_shape_stroke(shape, t);
-                        composite_shape_in_loupe(
-                            &mut pixels,
-                            coverage,
-                            dim,
-                            cull_box,
-                            shift,
-                            mag_px_per_pt,
-                            &resized,
-                        );
-                    } else {
-                        composite_shape_in_loupe(
-                            &mut pixels,
-                            coverage,
-                            dim,
-                            cull_box,
-                            shift,
-                            mag_px_per_pt,
-                            shape,
-                        );
-                    }
-                } else {
-                    composite_shape_in_loupe(
-                        &mut pixels,
-                        coverage,
-                        dim,
-                        cull_box,
-                        shift,
-                        mag_px_per_pt,
-                        shape,
-                    );
-                }
+            Edit::Shape(shape) if shape.page == input.page && !shape.is_highlight_mode() => {
+                composite_selected_shape_in_loupe(
+                    &mut pixels,
+                    coverage,
+                    dim,
+                    cull_box,
+                    shift,
+                    mag_px_per_pt,
+                    shape,
+                    is_selected(index),
+                    input.active_vertex_preview,
+                    input.active_resize,
+                    input.dark_paper,
+                );
             }
             _ => {}
         }
@@ -639,6 +621,179 @@ fn composite_stroke_in_loupe(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn composite_selected_shape_in_loupe(
+    pixels: &mut [u8],
+    coverage: &mut [u8],
+    dim: u32,
+    cull_box: PageRect,
+    shift: Vec2,
+    mag_px_per_pt: f32,
+    shape: &ShapeStroke,
+    selected: bool,
+    active_vertex_preview: Option<&Edit>,
+    active_resize: Option<BoxTransform>,
+    dark_paper: bool,
+) {
+    if selected {
+        if let Some(Edit::Shape(preview_shape)) = active_vertex_preview {
+            composite_shape_in_loupe(
+                pixels,
+                coverage,
+                dim,
+                cull_box,
+                shift,
+                mag_px_per_pt,
+                preview_shape,
+                dark_paper,
+            );
+            return;
+        }
+        if let Some(t) = active_resize {
+            let resized = transform_shape_stroke(shape, t);
+            composite_shape_in_loupe(
+                pixels,
+                coverage,
+                dim,
+                cull_box,
+                shift,
+                mag_px_per_pt,
+                &resized,
+                dark_paper,
+            );
+            return;
+        }
+    }
+    composite_shape_in_loupe(
+        pixels,
+        coverage,
+        dim,
+        cull_box,
+        shift,
+        mag_px_per_pt,
+        shape,
+        dark_paper,
+    );
+}
+
+fn flatten_outline_cmds(cmds: &[OutlineCmd], map_world: impl Fn(Vec2) -> Vec2) -> Vec<Vec2> {
+    const CUBIC_STEPS: usize = 12;
+    let mut pts = Vec::with_capacity(cmds.len() * 4);
+    let mut cur = Vec2::default();
+    for &cmd in cmds {
+        match cmd {
+            OutlineCmd::MoveTo(p) => {
+                cur = p;
+                pts.push(map_world(p));
+            }
+            OutlineCmd::LineTo(p) => {
+                cur = p;
+                pts.push(map_world(p));
+            }
+            OutlineCmd::CubicTo { ctrl_a, ctrl_b, to } => {
+                let p0 = cur;
+                for s in 1..=CUBIC_STEPS {
+                    let t = s as f32 / CUBIC_STEPS as f32;
+                    let it = 1.0 - t;
+                    let it2 = it * it;
+                    let t2 = t * t;
+                    let x = it2 * it * p0.x
+                        + 3.0 * it2 * t * ctrl_a.x
+                        + 3.0 * it * t2 * ctrl_b.x
+                        + t2 * t * to.x;
+                    let y = it2 * it * p0.y
+                        + 3.0 * it2 * t * ctrl_a.y
+                        + 3.0 * it * t2 * ctrl_b.y
+                        + t2 * t * to.y;
+                    pts.push(map_world(Vec2::new(x, y)));
+                }
+                cur = to;
+            }
+            OutlineCmd::Close => {}
+        }
+    }
+    pts
+}
+
+fn rasterize_polygon_fill_coverage(
+    coverage: &mut [u8],
+    dim: u32,
+    poly_world: &[Vec2],
+    shift: Vec2,
+    mag_px_per_pt: f32,
+) -> bool {
+    if poly_world.len() < 3 || dim == 0 {
+        return false;
+    }
+    let dim_f = dim as f32;
+    let dim_usize = dim as usize;
+    let mut pts = Vec::with_capacity(poly_world.len());
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for &p in poly_world {
+        let sx = (p.x + shift.x) * mag_px_per_pt;
+        let sy = (p.y + shift.y) * mag_px_per_pt;
+        min_y = min_y.min(sy);
+        max_y = max_y.max(sy);
+        pts.push(Vec2::new(sx, sy));
+    }
+    let y0 = (min_y.floor() as i32).clamp(0, dim as i32);
+    let y1 = (max_y.ceil() as i32).clamp(0, dim as i32);
+    if y0 >= y1 {
+        return false;
+    }
+
+    let n = pts.len();
+    let mut hits: Vec<(f32, i32)> = Vec::with_capacity(n);
+    let mut touched = false;
+    for ly in y0..y1 {
+        let row_off = (ly as usize) * dim_usize;
+        for sub in 0..4 {
+            let sy = ly as f32 + (sub as f32 + 0.5) * 0.25;
+            hits.clear();
+            for i in 0..n {
+                let a = pts[i];
+                let b = pts[(i + 1) % n];
+                if a.y <= sy && b.y > sy {
+                    let t = (sy - a.y) / (b.y - a.y);
+                    hits.push((a.x + (b.x - a.x) * t, 1));
+                } else if b.y <= sy && a.y > sy {
+                    let t = (sy - b.y) / (a.y - b.y);
+                    hits.push((b.x + (a.x - b.x) * t, -1));
+                }
+            }
+            if hits.len() < 2 {
+                continue;
+            }
+            hits.sort_by(|u, v| u.0.total_cmp(&v.0));
+            let mut winding = 0i32;
+            for w in hits.windows(2) {
+                winding += w[0].1;
+                if winding == 0 {
+                    continue;
+                }
+                let x_left = w[0].0.clamp(0.0, dim_f);
+                let x_right = w[1].0.clamp(0.0, dim_f);
+                if x_right <= x_left {
+                    continue;
+                }
+                let px_start = (x_left.floor() as usize).min(dim_usize);
+                let px_end = (x_right.ceil() as usize).min(dim_usize);
+                for lx in px_start..px_end {
+                    let ov = (x_right.min((lx + 1) as f32) - x_left.max(lx as f32)).clamp(0.0, 1.0);
+                    let add = (ov * 63.75).round() as u8;
+                    if add > 0 {
+                        let cell = &mut coverage[row_off + lx];
+                        *cell = cell.saturating_add(add);
+                        touched = true;
+                    }
+                }
+            }
+        }
+    }
+    touched
+}
+
+#[allow(clippy::too_many_arguments)]
 fn composite_shape_in_loupe(
     pixels: &mut [u8],
     coverage: &mut [u8],
@@ -647,14 +802,14 @@ fn composite_shape_in_loupe(
     shift: Vec2,
     mag_px_per_pt: f32,
     shape: &ShapeStroke,
+    dark_paper: bool,
 ) {
     let bbox = shape.bounding_box();
     if !rotated_world_aabb(bbox, shape.rotation).intersects(cull_box) {
         return;
     }
 
-    coverage.fill(0);
-    let mut touched = false;
+    let spec = shape.resolve_paint_spec(dark_paper);
     let dim_i32 = dim as i32;
     let rot = if shape.rotation.is_finite() {
         shape.rotation
@@ -672,9 +827,7 @@ fn composite_shape_in_loupe(
     };
     let radius = (shape.width * 0.5).max(0.45 / mag_px_per_pt.max(0.25));
 
-    let mut stamp_seg = |a: Vec2, b: Vec2| {
-        let wa = map_world(a);
-        let wb = map_world(b);
+    let stamp_world_seg = |coverage: &mut [u8], touched: &mut bool, wa: Vec2, wb: Vec2| {
         let prim = RenderPrim::Capsule {
             x0: wa.x,
             y0: wa.y,
@@ -688,16 +841,105 @@ fn composite_shape_in_loupe(
         }
         let shifted = shift_prim(prim, shift);
         if stamp_prim_coverage(coverage, dim_i32, dim_i32, 0, 0, shifted, mag_px_per_pt) {
-            touched = true;
+            *touched = true;
         }
     };
 
+    let stamp_dashed_chain =
+        |coverage: &mut [u8], touched: &mut bool, pts: &[Vec2], closed: bool| {
+            let Some([dash_on, dash_off]) = spec.stroke_style.dash_pattern_pt(shape.width) else {
+                for w in pts.windows(2) {
+                    stamp_world_seg(coverage, touched, w[0], w[1]);
+                }
+                if closed && pts.len() >= 3 {
+                    stamp_world_seg(coverage, touched, pts[pts.len() - 1], pts[0]);
+                }
+                return;
+            };
+            let period = dash_on + dash_off;
+            if period <= 1e-4 {
+                return;
+            }
+            let seg_count = if closed && pts.len() >= 3 {
+                pts.len()
+            } else {
+                pts.len().saturating_sub(1)
+            };
+            let mut phase = 0.0_f32;
+            for i in 0..seg_count {
+                let a = pts[i];
+                let b = pts[(i + 1) % pts.len()];
+                let seg_len = a.dist(b);
+                if seg_len <= 1e-4 {
+                    continue;
+                }
+                let mut cursor = 0.0_f32;
+                while cursor < seg_len {
+                    let in_dash = phase < dash_on;
+                    let rem = if in_dash {
+                        dash_on - phase
+                    } else {
+                        period - phase
+                    };
+                    let step = rem.min(seg_len - cursor).max(1e-4);
+                    if in_dash {
+                        let t0 = (cursor / seg_len).clamp(0.0, 1.0);
+                        let t1 = ((cursor + step) / seg_len).clamp(0.0, 1.0);
+                        stamp_world_seg(coverage, touched, a.lerp(b, t0), a.lerp(b, t1));
+                    }
+                    cursor += step;
+                    phase += step;
+                    if phase >= period - 1e-5 {
+                        phase = 0.0;
+                    }
+                }
+            }
+        };
+
     match &shape.shape {
         FittedShape::Line { p0, p1 } => {
-            stamp_seg(*p0, *p1);
+            let Some(stroke_rgba) = spec.stroke_rgba else {
+                return;
+            };
+            coverage.fill(0);
+            let mut touched = false;
+            stamp_dashed_chain(
+                coverage,
+                &mut touched,
+                &[map_world(*p0), map_world(*p1)],
+                false,
+            );
+            if touched {
+                blend_coverage_onto_pixels(pixels, coverage, pack_gpui_bgra(stroke_rgba));
+            }
+        }
+        FittedShape::Polyline { points } => {
+            if points.len() < 2 {
+                return;
+            }
+            let Some(stroke_rgba) = spec.stroke_rgba else {
+                return;
+            };
+            coverage.fill(0);
+            let mut touched = false;
+            let world_pts: Vec<Vec2> = points.iter().map(|&p| map_world(p)).collect();
+            stamp_dashed_chain(coverage, &mut touched, &world_pts, false);
+            if touched {
+                blend_coverage_onto_pixels(pixels, coverage, pack_gpui_bgra(stroke_rgba));
+            }
         }
         FittedShape::Arrow { p0, p1 } => {
-            stamp_seg(*p0, *p1);
+            let Some(stroke_rgba) = spec.stroke_rgba else {
+                return;
+            };
+            coverage.fill(0);
+            let mut touched = false;
+            stamp_dashed_chain(
+                coverage,
+                &mut touched,
+                &[map_world(*p0), map_world(*p1)],
+                false,
+            );
             let d = p1.sub(*p0);
             let len = d.len();
             if len > 1e-3 {
@@ -712,44 +954,38 @@ fn composite_shape_in_loupe(
                     p1.x - head_len * (ang + wing).cos(),
                     p1.y - head_len * (ang + wing).sin(),
                 );
-                stamp_seg(left, *p1);
-                stamp_seg(*p1, right);
+                stamp_world_seg(coverage, &mut touched, map_world(left), map_world(*p1));
+                stamp_world_seg(coverage, &mut touched, map_world(*p1), map_world(right));
+            }
+            if touched {
+                blend_coverage_onto_pixels(pixels, coverage, pack_gpui_bgra(stroke_rgba));
             }
         }
-        FittedShape::Rectangle { box_rect: b } => {
-            let c = [
-                Vec2::new(b.x, b.y),
-                Vec2::new(b.x + b.width, b.y),
-                Vec2::new(b.x + b.width, b.y + b.height),
-                Vec2::new(b.x, b.y + b.height),
-            ];
-            for i in 0..4 {
-                stamp_seg(c[i], c[(i + 1) % 4]);
+        FittedShape::Rectangle { .. }
+        | FittedShape::Ellipse { .. }
+        | FittedShape::Polygon { .. } => {
+            let cmds = shape.shape.build_closed_outline_cmds(spec.corner_radius);
+            if cmds.is_empty() {
+                return;
+            }
+            let poly = flatten_outline_cmds(&cmds, map_world);
+            if let Some(fill_rgba) = spec.fill_rgba {
+                coverage.fill(0);
+                if rasterize_polygon_fill_coverage(coverage, dim, &poly, shift, mag_px_per_pt) {
+                    blend_coverage_onto_pixels(pixels, coverage, pack_gpui_bgra(fill_rgba));
+                }
+            }
+            if let Some(stroke_rgba) = spec.stroke_rgba
+                && poly.len() >= 2
+            {
+                coverage.fill(0);
+                let mut touched = false;
+                stamp_dashed_chain(coverage, &mut touched, &poly, true);
+                if touched {
+                    blend_coverage_onto_pixels(pixels, coverage, pack_gpui_bgra(stroke_rgba));
+                }
             }
         }
-        FittedShape::Polygon { points } if points.len() >= 2 => {
-            for w in points.windows(2) {
-                stamp_seg(w[0], w[1]);
-            }
-            if points.len() >= 3 {
-                stamp_seg(points[points.len() - 1], points[0]);
-            }
-        }
-        FittedShape::Ellipse { cx, cy, rx, ry } => {
-            let mut prev = Vec2::new(cx + rx, *cy);
-            for step in 1..=ELLIPSE_SEGMENTS {
-                let ang = step as f32 * TAU / ELLIPSE_SEGMENTS as f32;
-                let next = Vec2::new(cx + rx * ang.cos(), cy + ry * ang.sin());
-                stamp_seg(prev, next);
-                prev = next;
-            }
-        }
-        FittedShape::Polygon { .. } => {}
-    }
-
-    if touched {
-        let col = pack_gpui_bgra(color_with_opacity(shape.color, shape.opacity));
-        blend_coverage_onto_pixels(pixels, coverage, col);
     }
 }
 
@@ -1152,6 +1388,14 @@ fn compute_preview_signature(
                 h = fnv1a_mix(h, cy.to_bits() as u64);
                 h = fnv1a_mix(h, rx.to_bits() as u64);
                 h = fnv1a_mix(h, ry.to_bits() as u64);
+            }
+            FittedShape::Polyline { points } => {
+                h = fnv1a_mix(h, 3);
+                h = fnv1a_mix(h, points.len() as u64);
+                for p in points {
+                    h = fnv1a_mix(h, p.x.to_bits() as u64);
+                    h = fnv1a_mix(h, p.y.to_bits() as u64);
+                }
             }
             FittedShape::Polygon { points } => {
                 h = fnv1a_mix(h, points.len() as u64);
@@ -1580,6 +1824,7 @@ mod tests {
             color: 0x10b981, // green
             width: 3.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -1697,6 +1942,7 @@ mod tests {
             color: 0x2563eb,
             width: 3.0,
             opacity: 1.0,
+            style: Default::default(),
             locked: false,
             rotation: 0.0,
         });
@@ -1818,6 +2064,362 @@ mod tests {
         assert!(
             pixels[right_stroke + 2] > 220 && pixels[right_stroke] < 90,
             "expected live resized red stroke past original x=100 endpoint"
+        );
+    }
+
+    #[test]
+    fn loupe_renders_filled_rounded_shape_and_layers_highlight_shape_beneath_pen() {
+        use crate::ink::ShapeStyle;
+        let tile = Tile {
+            page: 0,
+            scale: 1024,
+            x: 0,
+            y: 0,
+            w: 200,
+            h: 200,
+        };
+        let white_tile = make_tile_image(200, 200, |_, _| [255, 255, 255, 255]);
+
+        // 1. Filled rounded rectangle centered at (100, 100):
+        //    green fill (#22c55e), red outline (#ef4444), 16pt corner radius.
+        let rounded_rect = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 80.0,
+                    y: 80.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+            },
+            color: 0xef4444,
+            width: 2.0,
+            opacity: 1.0,
+            style: ShapeStyle {
+                fill_color: Some(0x22c55e),
+                fill_opacity: 1.0,
+                corner_radius: 16.0,
+                highlight_mode: false,
+                ..ShapeStyle::default()
+            },
+            locked: false,
+            rotation: 0.0,
+        });
+        let edits = vec![rounded_rect];
+        let sel = ObjectSelection::from_indices(&edits, 1, 0, [0]).unwrap();
+        let target = Vec2::new(100.0, 100.0);
+        let placement = compute_handle_loupe_placement(target, 200.0, 200.0, 1.0);
+        let tiles = vec![(tile, white_tile.clone())];
+        let input = LoupeCompositeInput {
+            page: 0,
+            page_size: (200.0, 200.0),
+            target_pt: target,
+            placement,
+            zoom: 1.0,
+            scale_factor: 1.0,
+            paper_color: [255, 255, 255, 255],
+            dark_paper: false,
+            tiles: &tiles,
+            highlights: &[],
+            edits: &edits,
+            selected: &sel,
+            active_vertex_preview: None,
+            active_resize: None,
+            text_images: &[],
+        };
+        let (dim, pixels) = composite_loupe_bgra(&input).unwrap();
+        let center_idx = ((dim / 2) as usize * dim as usize + (dim / 2) as usize) * 4;
+        // Center is green fill (#22c55e -> G > 170, R < 80).
+        assert!(
+            pixels[center_idx + 1] > 170 && pixels[center_idx + 2] < 80,
+            "expected green fill at center, got BGRA {:?}",
+            &pixels[center_idx..center_idx + 4]
+        );
+        // Outer top-left corner of the 40x40 box (-19pt, -19pt from center -> -47px at 2.5x)
+        // is clipped outside the 16pt fillet; sample at (-17pt, -17pt) = (-42px, -42px) still inside circle:
+        // Actually circle radius is dim/2 = 46px; (-15pt, -15pt) = (-37.5px, -37.5px) has dist 53 > 46,
+        // so test a smaller 24x24 rounded box? Wait: at (-18pt, -10pt) vs (-18pt, -18pt):
+        // Better: shift target to (82, 82) right over the rounded top-left corner!
+        let corner_target = Vec2::new(82.0, 82.0);
+        let corner_input = LoupeCompositeInput {
+            target_pt: corner_target,
+            placement: compute_handle_loupe_placement(corner_target, 200.0, 200.0, 1.0),
+            ..input
+        };
+        let (cdim, cpixels) = composite_loupe_bgra(&corner_input).unwrap();
+        let corner_px = ((cdim / 2) as usize * cdim as usize + (cdim / 2) as usize) * 4;
+        // (82, 82) is 2pt inside the sharp corner (80, 80) but outside the 16pt circular fillet -> white!
+        assert!(
+            cpixels[corner_px] > 240
+                && cpixels[corner_px + 1] > 240
+                && cpixels[corner_px + 2] > 240,
+            "expected rounded corner exterior to stay paper white, got BGRA {:?}",
+            &cpixels[corner_px..corner_px + 4]
+        );
+
+        // 2. Highlight-mode shape placed AFTER a dark blue pen stroke in `edits` STILL
+        //    composites on Layer 3 beneath the pen stroke AND loses hit-test priority to the pen!
+        let blue_pen = Stroke::from_parts(
+            0,
+            StrokeKind::Pen(PenMode::Basic),
+            6.0,
+            0x0000ff,
+            1.0,
+            false,
+            PressureCurve::Linear,
+            PressureStrength::Balanced,
+            SmoothingPreset::None,
+            vec![
+                StrokePoint::new(70.0, 100.0, 0.5),
+                StrokePoint::new(130.0, 100.0, 0.5),
+            ],
+        );
+        let yellow_hl_shape = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 80.0,
+                    y: 80.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+            },
+            color: 0xff0000, // border color must be suppressed in highlight mode
+            width: 6.0,
+            opacity: 1.0,
+            style: ShapeStyle {
+                fill_color: Some(0xfef08a),
+                fill_opacity: 0.45,
+                corner_radius: 0.0,
+                highlight_mode: true,
+                ..ShapeStyle::default()
+            },
+            locked: false,
+            rotation: 0.0,
+        });
+        // Pen is index 0, highlight shape is index 1 (later in document order!).
+        let layered_edits = vec![Edit::Ink(blue_pen), yellow_hl_shape];
+        assert!(layered_edits[1].is_highlighter_layer());
+        // Hit-test at crossing (100, 100) must pick pen (layer 1, idx 0) over highlight shape (layer 2, idx 1)!
+        assert_eq!(
+            ObjectSelection::hit_index(&layered_edits, 0, 100.0, 100.0),
+            Some(0)
+        );
+        let sel_hl = ObjectSelection::from_indices(&layered_edits, 1, 0, [1]).unwrap();
+        let hl_input = LoupeCompositeInput {
+            page: 0,
+            page_size: (200.0, 200.0),
+            target_pt: target,
+            placement,
+            zoom: 1.0,
+            scale_factor: 1.0,
+            paper_color: [255, 255, 255, 255],
+            dark_paper: false,
+            tiles: &tiles,
+            highlights: &[],
+            edits: &layered_edits,
+            selected: &sel_hl,
+            active_vertex_preview: None,
+            active_resize: None,
+            text_images: &[],
+        };
+        let (hdim, hpixels) = composite_loupe_bgra(&hl_input).unwrap();
+        // At exact crossing (100, 100): blue pen sits ON TOP of yellow highlight -> pure blue (B > 230, R < 30)!
+        let cross = ((hdim / 2) as usize * hdim as usize + (hdim / 2) as usize) * 4;
+        assert!(
+            hpixels[cross] > 230 && hpixels[cross + 2] < 30,
+            "expected blue pen on top of highlight shape, got BGRA {:?}",
+            &hpixels[cross..cross + 4]
+        );
+        // Above the pen at y=88 (-12pt = -30px from center): translucent yellow highlight (R > 200, G > 190, B < 190).
+        let hl_only = ((hdim / 2 - 30) as usize * hdim as usize + (hdim / 2) as usize) * 4;
+        assert!(
+            hpixels[hl_only + 2] > 200
+                && hpixels[hl_only + 1] > 190
+                && hpixels[hl_only] < hpixels[hl_only + 2] - 25,
+            "expected yellow highlight tint in interior, got BGRA {:?}",
+            &hpixels[hl_only..hl_only + 4]
+        );
+    }
+
+    #[test]
+    fn loupe_composites_open_polyline_segments_without_phantom_closing_edge_or_fill() {
+        use crate::ink::ShapeStyle;
+
+        // L-shaped open polyline: (85, 85) -> (115, 85) -> (115, 115).
+        // Center of phantom closing diagonal is (100, 100); open top leg midpoint is (100, 85).
+        let polyline = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Polyline {
+                points: vec![
+                    Vec2::new(85.0, 85.0),
+                    Vec2::new(115.0, 85.0),
+                    Vec2::new(115.0, 115.0),
+                ],
+            },
+            color: 0xef4444,
+            width: 3.0,
+            opacity: 1.0,
+            style: ShapeStyle {
+                fill_color: Some(0x22c55e),
+                fill_opacity: 0.6,
+                corner_radius: 10.0,
+                highlight_mode: false,
+                ..ShapeStyle::default()
+            },
+            locked: false,
+            rotation: 0.0,
+        });
+        let edits = vec![polyline];
+        let sel = ObjectSelection::from_indices(&edits, 1, 0, [0]).unwrap();
+        let target = Vec2::new(100.0, 100.0);
+        let placement = compute_handle_loupe_placement(target, 200.0, 200.0, 1.0);
+        let input = LoupeCompositeInput {
+            page: 0,
+            page_size: (200.0, 200.0),
+            target_pt: target,
+            placement,
+            zoom: 1.0,
+            scale_factor: 1.0,
+            paper_color: [255, 255, 255, 255],
+            dark_paper: false,
+            tiles: &[],
+            highlights: &[],
+            edits: &edits,
+            selected: &sel,
+            active_vertex_preview: None,
+            active_resize: None,
+            text_images: &[],
+        };
+        let (dim, pixels) = composite_loupe_bgra(&input).unwrap();
+        let half = (dim / 2) as usize;
+        let dim_u = dim as usize;
+
+        // 1. Center (100, 100) lies directly on the phantom closing diagonal (85,85)-(115,115): MUST stay white!
+        let diag_idx = (half * dim_u + half) * 4;
+        assert!(
+            pixels[diag_idx] > 245 && pixels[diag_idx + 1] > 245 && pixels[diag_idx + 2] > 245,
+            "phantom closing diagonal must stay white, got BGRA {:?}",
+            &pixels[diag_idx..diag_idx + 4]
+        );
+
+        // 2. Open top leg midpoint (100, 85) -> dy = -15pt * 2.5 = -37.5px: MUST be solid red!
+        let top_y = (half as isize - 38) as usize;
+        let top_idx = (top_y * dim_u + half) * 4;
+        assert!(
+            pixels[top_idx + 2] > 200 && pixels[top_idx + 1] < 90 && pixels[top_idx] < 90,
+            "open top leg must render red, got BGRA {:?}",
+            &pixels[top_idx..top_idx + 4]
+        );
+    }
+
+    #[test]
+    fn loupe_renders_dashed_line_gaps_and_borderless_filled_shapes() {
+        use crate::ink::{ShapeStrokeStyle, ShapeStyle};
+
+        // 1. Dashed horizontal line across (80, 100) -> (120, 100), width=2 => dash=8pt, gap=6pt.
+        //    At x=84 (4pt in): inside dash 1 -> red. At x=91 (11pt in): inside gap 1 (8..14pt) -> white!
+        let dashed_line = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Line {
+                p0: Vec2::new(80.0, 100.0),
+                p1: Vec2::new(120.0, 100.0),
+            },
+            color: 0xef4444,
+            width: 2.0,
+            opacity: 1.0,
+            style: ShapeStyle::default().with_stroke_style(ShapeStrokeStyle::Dashed),
+            locked: false,
+            rotation: 0.0,
+        });
+        let edits = vec![dashed_line];
+        let sel = ObjectSelection::from_indices(&edits, 1, 0, [0]).unwrap();
+        let target = Vec2::new(91.0, 100.0);
+        let input = LoupeCompositeInput {
+            page: 0,
+            page_size: (200.0, 200.0),
+            target_pt: target,
+            placement: compute_handle_loupe_placement(target, 200.0, 200.0, 1.0),
+            zoom: 1.0,
+            scale_factor: 1.0,
+            paper_color: [255, 255, 255, 255],
+            dark_paper: false,
+            tiles: &[],
+            highlights: &[],
+            edits: &edits,
+            selected: &sel,
+            active_vertex_preview: None,
+            active_resize: None,
+            text_images: &[],
+        };
+        let (dim, pixels) = composite_loupe_bgra(&input).unwrap();
+        let half = (dim / 2) as usize;
+        let dim_u = dim as usize;
+        // Center (91, 100) is inside the gap between dash 1 (80..88) and dash 2 (94..102) -> paper white!
+        let gap_idx = (half * dim_u + half) * 4;
+        assert!(
+            pixels[gap_idx] > 240 && pixels[gap_idx + 1] > 240 && pixels[gap_idx + 2] > 240,
+            "expected white gap in dashed line, got BGRA {:?}",
+            &pixels[gap_idx..gap_idx + 4]
+        );
+        // 7pt left of center = x=84 (-17.5px) -> inside dash 1 -> red!
+        let dash_x = (half as isize - 18) as usize;
+        let dash_idx = (half * dim_u + dash_x) * 4;
+        assert!(
+            pixels[dash_idx + 2] > 200 && pixels[dash_idx + 1] < 90 && pixels[dash_idx] < 90,
+            "expected red dash pixel, got BGRA {:?}",
+            &pixels[dash_idx..dash_idx + 4]
+        );
+
+        // 2. Borderless filled rectangle (outline=false): red border color suppressed, green interior present!
+        let borderless_rect = Edit::Shape(ShapeStroke {
+            page: 0,
+            shape: FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: 80.0,
+                    y: 80.0,
+                    width: 40.0,
+                    height: 40.0,
+                },
+            },
+            color: 0xff0000,
+            width: 8.0,
+            opacity: 1.0,
+            style: ShapeStyle::default()
+                .with_fill_color(Some(0x22c55e))
+                .with_fill_opacity(1.0)
+                .with_outline(false),
+            locked: false,
+            rotation: 0.0,
+        });
+        let edits2 = vec![borderless_rect];
+        let sel2 = ObjectSelection::from_indices(&edits2, 1, 0, [0]).unwrap();
+        let edge_target = Vec2::new(80.0, 100.0);
+        let input2 = LoupeCompositeInput {
+            target_pt: edge_target,
+            placement: compute_handle_loupe_placement(edge_target, 200.0, 200.0, 1.0),
+            edits: &edits2,
+            selected: &sel2,
+            ..input
+        };
+        let (dim2, pixels2) = composite_loupe_bgra(&input2).unwrap();
+        let half2 = (dim2 / 2) as usize;
+        let dim2_u = dim2 as usize;
+        // 2pt outside left edge (x=78 -> -5px): must stay pure white (no 8pt red outline bleed!).
+        let outside_idx = (half2 * dim2_u + half2 - 5) * 4;
+        assert!(
+            pixels2[outside_idx] > 240
+                && pixels2[outside_idx + 1] > 240
+                && pixels2[outside_idx + 2] > 240,
+            "borderless shape must not paint red outline outside edge, got BGRA {:?}",
+            &pixels2[outside_idx..outside_idx + 4]
+        );
+        // 4pt inside left edge (x=84 -> +10px): pure green fill!
+        let inside_idx = (half2 * dim2_u + half2 + 10) * 4;
+        assert!(
+            pixels2[inside_idx + 1] > 170 && pixels2[inside_idx + 2] < 80,
+            "expected green fill inside borderless rect, got BGRA {:?}",
+            &pixels2[inside_idx..inside_idx + 4]
         );
     }
 }

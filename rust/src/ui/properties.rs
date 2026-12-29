@@ -1,35 +1,40 @@
-//! Native GPUI Properties Inspector (`Phase 5.1`), mirroring
+//! Native GPUI Properties Inspector (`Phase 5.1` + `Phase 5.2`), mirroring
 //! `main:src/ui/components/properties-panel.ts` for supported annotation controls:
-//! - Live style preview stage (Pen / Highlighter / Shape wave with color, width, opacity)
+//! - Live style preview stage (Pen / Highlighter wave or geometric Shape with live
+//!   fill, fill opacity, corner radius, highlight mode, stroke color, width, opacity)
 //! - Stroke Color / Color trigger reusing the native Studio Color Picker + 6 quick swatches
+//! - Closed-shape Fill Color (No Fill transparent swatch + editable HEX + Studio Color
+//!   Picker `SelectionFill` + 5 quick fill swatches) & independent Fill Opacity (`0..=100%`)
 //! - Live Stroke Width slider + editable numeric `px` input (1 undo step per gesture)
+//! - Corner Radius slider + editable numeric `px` input (`0..=48px`, `Rectangle`/`Polygon`)
 //! - Live Opacity slider + editable numeric `%` input (1 undo step per gesture)
+//! - Highlight Mode switch for closed shapes (`Rectangle`/`Ellipse`/`Polygon`)
 //! - Single-shape geometry controls (`90° Rect`/`Free Vertex`, `Make 90° Rect`)
 //! - Multi-select Alignment (`>= 2` unlocked) & Distribution (`>= 3` unlocked)
 //! - Lock / Unlock and Delete (honestly hidden/guarded for locked items; zero dead controls)
 //!
-//! Deferred out-of-scope features (Shape Fill / Corner Radius / Highlight Mode in Phase 5.2,
-//! Rich Text / Sticky Notes / Links in Phase 5.3) are intentionally omitted rather than rendered
-//! as dead controls.
+//! Text, sticky note and link formatting lives in the annotation editor in app/cards.rs.
 
 use std::f32::consts::PI;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, canvas, div, px, rgb, rgba,
+    AnyElement, Bounds, Context, FontWeight, LineCap, MouseButton, PathBuilder, PathStyle, Pixels,
+    StrokeOptions, canvas, div, point, px, rgb, rgba,
 };
 
 use crate::app::{
     Action, ColorPickerAnchor, ColorPickerTarget, Editor, FloatingRectControlKind,
-    PropertiesInspectorState, PropertiesInspectorView, PropertiesStyleSnapshot,
-    SelectionPreviewKind, State, ToolbarDock,
+    PropertiesInspectorState, PropertiesInspectorView, PropertiesShapeStyleSnapshot,
+    PropertiesStyleSnapshot, SelectionPreviewKind, ShapePreviewArchetype, State, ToolbarDock,
+    fill_opacity_to_pct,
 };
 use crate::document::MultiAlignAction;
 use crate::ink::{
-    PenMode, StrokePoint, build_gpui_path, build_highlighter_outline, build_pen_outline,
-    color_with_opacity, resolve_gpui_highlighter_rgba,
+    FittedShape, PageRect, PenMode, SHAPE_MAX_CORNER_RADIUS, ShapeStyle as InkShapeStyle,
+    StrokePoint, Vec2, build_gpui_path, build_highlighter_outline, build_pen_outline,
+    color_with_opacity, paint_fitted_shape_styled, resolve_gpui_highlighter_rgba,
 };
-use crate::input::{PressureCurve, PressureStrength};
 
 use super::capsules::capsule_offsets;
 use super::icons::{Icon, icon};
@@ -44,6 +49,8 @@ const INSPECTOR_HEADER_GAP: f32 = 12.0;
 
 /// Quick swatches matching `properties-panel.ts`.
 const PROP_QUICK_SWATCHES: [u32; 6] = [0x000000, 0xef4444, 0x3b82f6, 0x10b981, 0xf59e0b, 0x8b5cf6];
+/// Quick fill swatches matching `properties-panel.ts` (`data-prop-quick-fill`).
+const PROP_QUICK_FILL_SWATCHES: [u32; 5] = [0xef4444, 0x3b82f6, 0x10b981, 0xfef08a, 0xf59e0b];
 /// Highlighter quick swatches when every editable styled selection item is a highlighter.
 const PROP_HL_QUICK_SWATCHES: [u32; 6] =
     [0xfef08a, 0x86efac, 0x7dd3fc, 0xf472b6, 0xfdba74, 0xc4b5fd];
@@ -197,8 +204,85 @@ fn sample_preview_wave(w: f32, h: f32, amplitude: f32) -> Vec<StrokePoint> {
         .collect()
 }
 
+fn build_preview_fitted_shape(archetype: ShapePreviewArchetype, w: f32, h: f32) -> FittedShape {
+    match archetype {
+        ShapePreviewArchetype::Rectangle => {
+            let rw = (w * 0.56).clamp(36.0, 124.0);
+            let rh = (h * 0.62).max(18.0);
+            FittedShape::Rectangle {
+                box_rect: PageRect {
+                    x: (w - rw) * 0.5,
+                    y: (h - rh) * 0.5,
+                    width: rw,
+                    height: rh,
+                },
+            }
+        }
+        ShapePreviewArchetype::Ellipse => FittedShape::Ellipse {
+            cx: w * 0.5,
+            cy: h * 0.5,
+            rx: (w * 0.28).clamp(18.0, 64.0),
+            ry: (h * 0.31).max(10.0),
+        },
+        ShapePreviewArchetype::Polygon => {
+            let cx = w * 0.5;
+            let cy = h * 0.52;
+            let rx = (w * 0.24).clamp(16.0, 52.0);
+            let ry = (h * 0.34).max(11.0);
+            let pts = (0..5)
+                .map(|i| {
+                    let a = -PI * 0.5 + (i as f32) * (2.0 * PI / 5.0);
+                    Vec2::new(cx + rx * a.cos(), cy + ry * a.sin())
+                })
+                .collect();
+            FittedShape::Polygon { points: pts }
+        }
+        ShapePreviewArchetype::Line => FittedShape::Line {
+            p0: Vec2::new(w * 0.16, h * 0.68),
+            p1: Vec2::new(w * 0.84, h * 0.32),
+        },
+        ShapePreviewArchetype::Arrow => FittedShape::Arrow {
+            p0: Vec2::new(w * 0.16, h * 0.66),
+            p1: Vec2::new(w * 0.82, h * 0.34),
+        },
+    }
+}
+
+fn render_no_fill_slash_overlay(size_px: f32) -> impl IntoElement {
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w < 4.0 || h < 4.0 {
+                return;
+            }
+            let pad = (size_px * 0.16).max(2.0);
+            let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: 2.0,
+                line_cap: LineCap::Round,
+                ..Default::default()
+            }));
+            pb.move_to(point(
+                bounds.origin.x + px(pad),
+                bounds.origin.y + px(h - pad),
+            ));
+            pb.line_to(point(
+                bounds.origin.x + px(w - pad),
+                bounds.origin.y + px(pad),
+            ));
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, rgb(0xef4444));
+            }
+        },
+    )
+    .size_full()
+}
+
 fn render_style_preview_stage(
     style: PropertiesStyleSnapshot,
+    primary_shape_archetype: Option<ShapePreviewArchetype>,
+    shape_style: Option<PropertiesShapeStyleSnapshot>,
     dark_paper: bool,
     p: Palette,
 ) -> impl IntoElement {
@@ -270,32 +354,37 @@ fn render_style_preview_stage(
                     }
                 }
                 SelectionPreviewKind::Shape => {
-                    let preview_w = ((18.0 * (1.0 + style.width / 10.0).ln())
+                    let archetype =
+                        primary_shape_archetype.unwrap_or(ShapePreviewArchetype::Rectangle);
+                    let fitted = build_preview_fitted_shape(archetype, w, h);
+                    let preview_w = ((10.0 * (1.0 + style.width / 10.0).ln())
                         / (1.0_f32 + 5.0).ln())
-                    .clamp(1.6, 18.0);
-                    let pts = sample_preview_wave(w, h, h * 0.20);
-                    if needs_halo {
-                        let halo = build_pen_outline(
-                            &pts,
-                            PenMode::Basic,
-                            preview_w + 2.5,
-                            PressureCurve::Linear,
-                            PressureStrength::Balanced,
-                        );
-                        if let Some(path) = build_gpui_path(&halo, bounds.origin, 1.0) {
-                            window.paint_path(path, p.ink);
+                    .clamp(1.5, 8.5);
+                    let live_shape_style = if let Some(ss) = shape_style {
+                        InkShapeStyle {
+                            fill_color: if ss.has_fill { ss.fill_color } else { None },
+                            fill_opacity: if ss.has_fill { ss.fill_opacity } else { 0.0 },
+                            corner_radius: ss
+                                .corner_radius
+                                .map_or(0.0, |r| (r * 0.42).clamp(0.0, 14.0)),
+                            highlight_mode: ss.highlight_mode,
+                            outline: ss.outline,
+                            stroke_style: ss.stroke_style,
                         }
-                    }
-                    let cmds = build_pen_outline(
-                        &pts,
-                        PenMode::Basic,
+                    } else {
+                        InkShapeStyle::default()
+                    };
+                    paint_fitted_shape_styled(
+                        &fitted,
+                        color_rgb,
                         preview_w,
-                        PressureCurve::Linear,
-                        PressureStrength::Balanced,
+                        style.opacity,
+                        live_shape_style,
+                        dark_paper,
+                        bounds.origin,
+                        1.0,
+                        window,
                     );
-                    if let Some(path) = build_gpui_path(&cmds, bounds.origin, 1.0) {
-                        window.paint_path(path, color_with_opacity(color_rgb, style.opacity));
-                    }
                 }
             }
         },
@@ -307,7 +396,7 @@ fn render_style_preview_stage(
     div()
         .relative()
         .w_full()
-        .h(px(56.0))
+        .h(px(50.0))
         .rounded(px(9.0))
         .border_2()
         .border_color(p.ink)
@@ -327,6 +416,21 @@ fn section_label(label: &'static str, p: Palette) -> impl IntoElement {
         .font_weight(FontWeight::BOLD)
         .text_color(p.text_secondary)
         .child(label)
+}
+
+fn mixed_tag(p: Palette) -> impl IntoElement {
+    div()
+        .px(px(4.5))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(p.ink)
+        .bg(p.surface_recessed)
+        .font_family(FONT_MONO)
+        .text_size(px(8.5))
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.text_muted)
+        .child("MIXED")
 }
 
 fn align_meta(action: MultiAlignAction) -> (&'static str, Icon) {
@@ -449,10 +553,10 @@ pub fn render(
         .min_h(px(0.0))
         .overflow_y_scroll()
         .track_scroll(&state.properties_scroll)
-        .p(px(12.0))
+        .p(px(11.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(9.0));
 
     if view.all_locked {
         let unlock_label = if view.selected_count > 1 {
@@ -536,7 +640,13 @@ pub fn render(
             };
 
             // 1. Live Style Preview Stage
-            body = body.child(render_style_preview_stage(style, dark_paper, p));
+            body = body.child(render_style_preview_stage(
+                style,
+                view.primary_shape_archetype,
+                view.shape_style,
+                dark_paper,
+                p,
+            ));
 
             // 2. Color section (direct editable HEX + Studio Color Picker trigger + 6 quick swatches)
             let hex_input_wrap = div()
@@ -641,7 +751,7 @@ pub fn render(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(7.0))
+                    .gap(px(6.0))
                     .child(
                         div()
                             .w_full()
@@ -656,6 +766,239 @@ pub fn render(
                     .child(color_trigger)
                     .child(swatch_row),
             );
+
+            // 2b. Closed-shape Fill Color & Independent Fill Opacity (`Phase 5.2`)
+            if let Some(ss) = view.shape_style {
+                let fill_picker_anchor = ColorPickerAnchor {
+                    left: rect.left + 12.0,
+                    top: rect.top + 220.0,
+                    width: (rect.width - 24.0).max(120.0),
+                    height: 30.0,
+                };
+                let fill_hex_wrap = div()
+                    .w(px(88.0))
+                    .rounded(px(8.0))
+                    .when(inspector.fill_hex_invalid, |el| {
+                        el.border_2().border_color(rgb(0xef4444))
+                    })
+                    .child(inspector.fill_hex_field.clone());
+
+                let no_fill_active = !ss.has_fill;
+                let fill_preview_chip = if let Some(rgb_val) = ss.fill_color.filter(|_| ss.has_fill)
+                {
+                    div()
+                        .size(px(18.0))
+                        .rounded(px(5.0))
+                        .border_2()
+                        .border_color(p.ink)
+                        .bg(color_with_opacity(rgb_val, ss.fill_opacity.max(0.25)))
+                } else {
+                    div()
+                        .size(px(18.0))
+                        .rounded(px(5.0))
+                        .border_2()
+                        .border_color(p.ink)
+                        .bg(p.surface)
+                        .overflow_hidden()
+                        .child(render_no_fill_slash_overlay(18.0))
+                };
+
+                let fill_picker_trigger = div()
+                    .id("prop-fill-picker-btn")
+                    .w_full()
+                    .h(px(30.0))
+                    .px(px(9.0))
+                    .rounded(px(8.0))
+                    .border_2()
+                    .border_color(if ss.fill_picker_open {
+                        p.accent_shadow
+                    } else {
+                        p.ink
+                    })
+                    .bg(p.surface_elevated)
+                    .shadow(if ss.fill_picker_open {
+                        p.shadow_ctrl_press()
+                    } else {
+                        p.shadow_ctrl_sm()
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.tile_2).shadow(p.shadow_ctrl()))
+                    .active(move |s| s.shadow(p.shadow_ctrl_press()))
+                    .on_click(cx.listener(move |editor, _ev, window, cx| {
+                        editor.act(
+                            Action::OpenColorPicker {
+                                target: ColorPickerTarget::SelectionFill,
+                                anchor: fill_picker_anchor,
+                            },
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(fill_preview_chip)
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(p.text_primary)
+                                    .child("Fill Picker"),
+                            ),
+                    )
+                    .child(icon(Icon::Swatches, 13.5, p.text_secondary));
+
+                let mut fill_swatch_row = div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("prop-no-fill-btn")
+                            .size(px(26.0))
+                            .rounded(px(7.0))
+                            .border(px(if no_fill_active { 2.5 } else { 2.0 }))
+                            .border_color(if no_fill_active {
+                                p.accent_shadow
+                            } else {
+                                p.ink
+                            })
+                            .bg(p.surface)
+                            .shadow(if no_fill_active {
+                                p.shadow_ctrl_press()
+                            } else {
+                                p.shadow_ctrl_sm()
+                            })
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|editor, _ev, window, cx| {
+                                editor.act(Action::ApplySelectionFillColor(None), window, cx);
+                            }))
+                            .child(render_no_fill_slash_overlay(26.0)),
+                    );
+
+                for (ix, &swatch) in PROP_QUICK_FILL_SWATCHES.iter().enumerate() {
+                    let active = ss.has_fill && ss.fill_color == Some(swatch);
+                    fill_swatch_row = fill_swatch_row.child(
+                        div()
+                            .id(("prop-quick-fill-swatch", ix))
+                            .size(px(26.0))
+                            .rounded(px(7.0))
+                            .border(px(if active { 2.5 } else { 2.0 }))
+                            .border_color(if active { p.accent_shadow } else { p.ink })
+                            .bg(rgb(swatch))
+                            .shadow(if active {
+                                p.shadow_ctrl_press()
+                            } else {
+                                p.shadow_ctrl_sm()
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |editor, _ev, window, cx| {
+                                editor.act(
+                                    Action::ApplySelectionFillColor(Some(swatch)),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    );
+                }
+
+                let fill_op_pct = fill_opacity_to_pct(ss.fill_opacity) as f32;
+                let fill_op_input_wrap = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .rounded(px(8.0))
+                            .when(inspector.fill_opacity_invalid, |el| {
+                                el.border_2().border_color(rgb(0xef4444))
+                            })
+                            .child(inspector.fill_opacity_field.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text_muted)
+                            .child("%"),
+                    );
+
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(section_label("Fill Color", p))
+                                        .when(ss.mixed_fill_color, |el| el.child(mixed_tag(p))),
+                                )
+                                .child(fill_hex_wrap),
+                        )
+                        .child(fill_picker_trigger)
+                        .child(fill_swatch_row)
+                        .child(
+                            div()
+                                .pt(px(2.0))
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(section_label("Fill Opacity", p))
+                                        .when(ss.mixed_fill_opacity, |el| el.child(mixed_tag(p))),
+                                )
+                                .child(fill_op_input_wrap),
+                        )
+                        .child(neo_slider_with_commit(
+                            "prop-fill-opacity-slider",
+                            fill_op_pct,
+                            0.0,
+                            100.0,
+                            1.0,
+                            false,
+                            |v| Action::PreviewSelectionFillOpacity(v / 100.0),
+                            Some(Action::CommitSelectionStylePreview),
+                            p,
+                            cx,
+                        )),
+                );
+            }
 
             // 3. Stroke Width slider + editable numeric input
             let width_input_wrap = div()
@@ -710,6 +1053,72 @@ pub fn render(
                         cx,
                     )),
             );
+
+            // 3b. Corner Radius slider + editable numeric input (`Rectangle` / closed `Polygon`)
+            if let Some(ss) = view.shape_style
+                && let Some(cr) = ss.corner_radius
+            {
+                let cr_input_wrap = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .rounded(px(8.0))
+                            .when(inspector.corner_radius_invalid, |el| {
+                                el.border_2().border_color(rgb(0xef4444))
+                            })
+                            .child(inspector.corner_radius_field.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(p.text_muted)
+                            .child("px"),
+                    );
+
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(section_label("Corner Radius", p))
+                                        .when(ss.mixed_corner_radius, |el| el.child(mixed_tag(p))),
+                                )
+                                .child(cr_input_wrap),
+                        )
+                        .child(neo_slider_with_commit(
+                            "prop-corner-radius-slider",
+                            cr.clamp(0.0, SHAPE_MAX_CORNER_RADIUS),
+                            0.0,
+                            SHAPE_MAX_CORNER_RADIUS,
+                            1.0,
+                            false,
+                            Action::PreviewSelectionCornerRadius,
+                            Some(Action::CommitSelectionStylePreview),
+                            p,
+                            cx,
+                        )),
+                );
+            }
 
             // 4. Opacity slider + editable numeric input
             let op_pct = (style.opacity * 100.0).round().clamp(5.0, 100.0);
@@ -766,7 +1175,121 @@ pub fn render(
                     )),
             );
 
+            // 4b. Highlight Mode switch (closed shapes only)
+            if let Some(ss) = view.shape_style {
+                let next_hl = !ss.highlight_mode;
+                let hl_bg = if ss.highlight_mode {
+                    p.primary
+                } else {
+                    p.surface_elevated
+                };
+                let hl_fg = if ss.highlight_mode {
+                    p.primary_fg
+                } else {
+                    p.text_primary
+                };
+                body = body.child(
+                    div()
+                        .id("prop-highlight-switch")
+                        .w_full()
+                        .h(px(32.0))
+                        .px(px(9.0))
+                        .rounded(px(8.0))
+                        .border_2()
+                        .border_color(p.ink)
+                        .bg(hl_bg)
+                        .shadow(if ss.highlight_mode {
+                            p.shadow_ctrl_press()
+                        } else {
+                            p.shadow_ctrl_sm()
+                        })
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(if ss.highlight_mode {
+                                p.tile_1
+                            } else {
+                                p.tile_2
+                            })
+                            .shadow(p.shadow_ctrl())
+                        })
+                        .active(move |s| s.shadow(p.shadow_ctrl_press()))
+                        .on_click(cx.listener(move |editor, _ev, window, cx| {
+                            editor.act(Action::SetSelectionHighlightMode(next_hl), window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icon(Icon::Highlighter, 14.0, hl_fg))
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(hl_fg)
+                                        .child("Highlight Mode"),
+                                )
+                                .when(ss.mixed_highlight_mode, |el| el.child(mixed_tag(p))),
+                        )
+                        .child(
+                            div()
+                                .w(px(32.0))
+                                .h(px(17.0))
+                                .px(px(2.0))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(p.ink)
+                                .bg(if ss.highlight_mode {
+                                    p.tile_1
+                                } else {
+                                    p.surface_recessed
+                                })
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .when(ss.highlight_mode, |el| el.justify_end())
+                                .when(!ss.highlight_mode, |el| el.justify_start())
+                                .child(
+                                    div()
+                                        .size(px(10.0))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(p.ink)
+                                        .bg(p.surface),
+                                ),
+                        ),
+                );
+            }
+
+            let mut scope_parts: Vec<String> = Vec::new();
             if view.editable_style_count < view.selected_count {
+                scope_parts.push(format!(
+                    "Style {}/{}",
+                    view.editable_style_count, view.selected_count
+                ));
+            }
+            if let Some(ss) = view.shape_style {
+                if ss.closed_shape_count < view.selected_count {
+                    scope_parts.push(format!(
+                        "Fill {}/{}",
+                        ss.closed_shape_count, view.selected_count
+                    ));
+                }
+                if ss.corner_shape_count > 0 && ss.corner_shape_count < view.selected_count {
+                    scope_parts.push(format!(
+                        "Corner {}/{}",
+                        ss.corner_shape_count, view.selected_count
+                    ));
+                }
+            }
+            if !scope_parts.is_empty() {
                 body = body.child(
                     div()
                         .px(px(8.0))
@@ -776,12 +1299,9 @@ pub fn render(
                         .border_color(p.ink)
                         .bg(p.surface_recessed)
                         .font_family(FONT_MONO)
-                        .text_size(px(10.0))
+                        .text_size(px(9.5))
                         .text_color(p.text_secondary)
-                        .child(format!(
-                            "Style applies to {} of {} selected items",
-                            view.editable_style_count, view.selected_count
-                        )),
+                        .child(format!("Applies to: {}", scope_parts.join(" · "))),
                 );
             }
         } else {
@@ -1161,6 +1681,7 @@ mod tests {
             can_redo: false,
             dirty: false,
             rect_corner_lock_mode: false,
+            ruler_open: false,
             floating_selection: None,
             selection_style_preview: None,
             properties_inspector: None,

@@ -183,11 +183,16 @@ pub fn evaluate_eraser_batch(
                     }
                 }
                 EraserTarget::Shape(s) => {
-                    let shape_hit_radius = radius + s.width * 0.5;
-                    if local_samples
-                        .iter()
-                        .any(|&lp| s.shape.hits_boundary(lp, shape_hit_radius))
-                    {
+                    let shape_hit_radius = if s.has_outline() {
+                        radius + s.width * 0.5
+                    } else {
+                        radius
+                    };
+                    if local_samples.iter().any(|&lp| {
+                        s.shape.hits_boundary(lp, shape_hit_radius)
+                            || (s.has_fill()
+                                && s.shape.contains_interior(lp, s.effective_corner_radius()))
+                    }) {
                         out.remove_indices.push(idx);
                     }
                 }
@@ -215,11 +220,16 @@ pub fn evaluate_eraser_batch(
                     }
                 }
                 EraserTarget::Shape(s) => {
-                    let shape_hit_radius = radius + s.width * 0.5;
-                    if local_samples
-                        .iter()
-                        .any(|&lp| s.shape.hits_boundary(lp, shape_hit_radius))
-                    {
+                    let shape_hit_radius = if s.has_outline() {
+                        radius + s.width * 0.5
+                    } else {
+                        radius
+                    };
+                    if local_samples.iter().any(|&lp| {
+                        s.shape.hits_boundary(lp, shape_hit_radius)
+                            || (s.has_fill()
+                                && s.shape.contains_interior(lp, s.effective_corner_radius()))
+                    }) {
                         out.remove_indices.push(idx);
                     }
                 }

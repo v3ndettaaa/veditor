@@ -1,4 +1,4 @@
-mod engine;
+pub(crate) mod engine;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -277,6 +277,13 @@ impl TextBox {
 
     pub(crate) fn revision(&self) -> u64 {
         self.state.revision()
+    }
+    pub(crate) fn selection(&self) -> Range<usize> {
+        self.state.selected_range()
+    }
+    pub(crate) fn place_cursor(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.state.move_to(offset);
+        cx.notify();
     }
     pub fn value(&self) -> &str {
         self.state.content()

@@ -1,15 +1,32 @@
+mod cards;
 mod clipboard;
 mod commands;
+mod drawing_guides;
 mod files;
 pub use files::{FileCommand, FileDialog};
+mod guides;
 pub(crate) mod library;
+pub use guides::{GuidesSettings, ShapeGeometryPrefs, SmartSnapStrength};
 mod loupe;
 mod objects;
 mod panels;
 mod reading;
 mod renderer;
+mod ruler;
+pub use ruler::{
+    RULER_TICK_PADDING_PX, RulerDragMode, RulerEdge, RulerHitPart, RulerProjection,
+    RulerSnapSession, RulerTick, RulerTickKind, RulerUnit, VirtualRuler, compute_ruler_ticks,
+    format_ruler_distance, is_on_angle_detent,
+};
 mod selection_actions;
+mod shape_selection_style;
+pub use shape_selection_style::{
+    FloatingCornerRadiusControl, FloatingShapeFillControl, PropertiesShapeStyleSnapshot,
+    ShapePreviewArchetype, fill_opacity_to_pct, format_corner_radius, format_fill_hex_input,
+    parse_corner_radius_input, parse_fill_hex_input, parse_fill_opacity_pct_input,
+};
 mod shortcuts;
+mod smart_guides;
 mod tabs;
 mod toolbar_state;
 mod viewport;
@@ -123,15 +140,34 @@ pub enum Tool {
     Line,
     Arrow,
     Polygon,
+    FreeformShape,
     Text,
+    StickyNote,
+    Link,
 }
 
 impl Tool {
     pub const fn is_shape(self) -> bool {
         matches!(
             self,
-            Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow | Tool::Polygon
+            Tool::Rectangle
+                | Tool::Ellipse
+                | Tool::Line
+                | Tool::Arrow
+                | Tool::Polygon
+                | Tool::FreeformShape
         )
+    }
+
+    pub const fn shape_has_closed_area(self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle | Self::Ellipse | Self::Polygon | Self::FreeformShape
+        )
+    }
+
+    pub const fn shape_supports_corner_radius(self) -> bool {
+        matches!(self, Self::Rectangle | Self::Polygon | Self::FreeformShape)
     }
 
     pub const fn is_selection_tool(self) -> bool {
@@ -224,18 +260,263 @@ pub(super) const fn should_text_box_be_interactive(
     !locked && should_text_boxes_be_interactive(read_only, tool, has_overlay)
 }
 
-#[derive(Clone, Copy, Debug)]
+pub const SHAPE_MIN_WIDTH: f32 = 0.5;
+pub const SHAPE_MAX_WIDTH: f32 = 40.0;
+pub const SHAPE_MIN_OPACITY: f32 = 0.05;
+pub const SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY: f32 = 0.35;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeStyle {
     pub color: u32,
     pub width: f32,
+    pub opacity: f32,
     pub sides: u8,
+    pub paint: crate::ink::ShapeStyle,
 }
 impl Default for ShapeStyle {
     fn default() -> Self {
         Self {
             color: 0xef4444,
             width: 2.,
+            opacity: 1.0,
             sides: 5,
+            paint: crate::ink::ShapeStyle::default(),
+        }
+    }
+}
+
+impl ShapeStyle {
+    pub fn set_color(&mut self, color: u32) {
+        self.color = color & 0x00FF_FFFF;
+    }
+
+    pub fn set_width(&mut self, width: f32) {
+        if width.is_finite() {
+            self.width = width.clamp(SHAPE_MIN_WIDTH, SHAPE_MAX_WIDTH);
+        }
+    }
+
+    pub fn set_opacity(&mut self, opacity: f32) {
+        if opacity.is_finite() {
+            self.opacity = opacity.clamp(SHAPE_MIN_OPACITY, 1.0);
+        }
+    }
+
+    pub fn set_sides(&mut self, sides: f32) {
+        if sides.is_finite() {
+            self.sides = sides.round().clamp(3.0, 12.0) as u8;
+        }
+    }
+
+    pub fn set_fill_color(&mut self, fill_color: Option<u32>) {
+        match fill_color {
+            None => {
+                self.paint.fill_color = None;
+                // Prevent accidental invisible closed shapes: clearing fill restores outline
+                // whenever not in Highlight Mode (which falls back to stroke color).
+                if !self.paint.outline && !self.paint.highlight_mode {
+                    self.paint.outline = true;
+                }
+            }
+            Some(rgb) => {
+                self.paint.fill_color = Some(rgb & 0x00FF_FFFF);
+                if !self.paint.fill_opacity.is_finite() || self.paint.fill_opacity <= 0.0 {
+                    self.paint.fill_opacity = if self.paint.highlight_mode {
+                        SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY
+                    } else {
+                        1.0
+                    };
+                }
+            }
+        }
+    }
+
+    pub fn set_fill_opacity(&mut self, fill_opacity: f32) {
+        if fill_opacity.is_finite() {
+            self.paint.fill_opacity = fill_opacity.clamp(0.0, 1.0);
+            if self.paint.fill_opacity <= 0.0 && !self.paint.outline && !self.paint.highlight_mode {
+                self.paint.outline = true;
+            }
+        }
+    }
+
+    pub fn set_corner_radius(&mut self, radius: f32) {
+        if radius.is_finite() {
+            self.paint.corner_radius = radius.clamp(0.0, crate::ink::SHAPE_MAX_CORNER_RADIUS);
+        }
+    }
+
+    #[inline]
+    pub const fn effective_outline(&self) -> bool {
+        !self.paint.highlight_mode && self.paint.outline
+    }
+
+    pub fn set_outline(&mut self, outline: bool) {
+        if outline {
+            self.paint.outline = true;
+            self.paint.highlight_mode = false;
+        } else {
+            self.paint.outline = false;
+            // Turning outline off on a closed shape must always leave a visible fill
+            // so the user cannot accidentally draw invisible shapes.
+            if self.paint.fill_color.is_none() {
+                self.paint.fill_color = Some(self.color & 0x00FF_FFFF);
+            }
+            if !self.paint.fill_opacity.is_finite() || self.paint.fill_opacity <= 0.0 {
+                self.paint.fill_opacity = if self.paint.highlight_mode {
+                    SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY
+                } else {
+                    1.0
+                };
+            }
+        }
+    }
+
+    pub fn toggle_outline(&mut self) {
+        self.set_outline(!self.effective_outline());
+    }
+
+    pub fn set_stroke_style(&mut self, stroke_style: crate::ink::ShapeStrokeStyle) {
+        self.paint.stroke_style = stroke_style;
+    }
+
+    pub fn set_highlight_mode(&mut self, on: bool) {
+        if on {
+            self.paint.highlight_mode = true;
+            self.paint.outline = false;
+            if self.paint.fill_color.is_none() {
+                self.paint.fill_color = Some(self.color & 0x00FF_FFFF);
+            }
+            let cur_op = if self.paint.fill_opacity.is_finite() {
+                self.paint.fill_opacity
+            } else {
+                1.0
+            };
+            if cur_op >= 0.85 || cur_op <= 0.05 {
+                self.paint.fill_opacity = SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY;
+            }
+        } else {
+            self.paint.highlight_mode = false;
+            self.paint.outline = true;
+        }
+    }
+
+    pub fn toggle_highlight_mode(&mut self) {
+        self.set_highlight_mode(!self.paint.highlight_mode);
+    }
+
+    /// Returns a sanitized [`crate::ink::ShapeStyle`] scoped to the capabilities of `shape`
+    /// so open segments (`Line`, `Arrow`, `Polyline`) retain `stroke_style` while never
+    /// receiving fill/corner/highlight/borderless settings, and `Ellipse` never receives
+    /// a non-zero corner radius.
+    pub fn sanitized_paint_for_shape(
+        &self,
+        shape: &crate::ink::FittedShape,
+    ) -> crate::ink::ShapeStyle {
+        if !shape.is_closed_shape() {
+            return crate::ink::ShapeStyle::default().with_stroke_style(self.paint.stroke_style);
+        }
+        let mut p = self.paint.sanitized();
+        if p.highlight_mode {
+            p.outline = false;
+        } else if !p.outline && (p.fill_color.is_none() || p.fill_opacity <= 0.0) {
+            p.outline = true;
+        }
+        if !shape.supports_corner_radius() {
+            p.corner_radius = crate::ink::SHAPE_DEFAULT_CORNER_RADIUS;
+        } else {
+            p.corner_radius = p
+                .corner_radius
+                .clamp(0.0, crate::ink::SHAPE_MAX_CORNER_RADIUS);
+        }
+        p
+    }
+
+    /// Returns a sanitized copy scoped to `tool` capabilities.
+    pub fn sanitized_for_tool(&self, tool: Tool) -> Self {
+        let mut out = *self;
+        out.color &= 0x00FF_FFFF;
+        out.width = if out.width.is_finite() {
+            out.width.clamp(SHAPE_MIN_WIDTH, SHAPE_MAX_WIDTH)
+        } else {
+            2.0
+        };
+        out.opacity = if out.opacity.is_finite() {
+            out.opacity.clamp(SHAPE_MIN_OPACITY, 1.0)
+        } else {
+            1.0
+        };
+        out.sides = out.sides.clamp(3, 12);
+        out.paint = out.paint.sanitized();
+        match tool {
+            Tool::Line | Tool::Arrow => {
+                out.paint =
+                    crate::ink::ShapeStyle::default().with_stroke_style(out.paint.stroke_style);
+            }
+            Tool::Ellipse => {
+                out.paint.corner_radius = crate::ink::SHAPE_DEFAULT_CORNER_RADIUS;
+                if out.paint.highlight_mode {
+                    out.paint.outline = false;
+                } else if !out.paint.outline
+                    && (out.paint.fill_color.is_none() || out.paint.fill_opacity <= 0.0)
+                {
+                    out.paint.outline = true;
+                }
+            }
+            Tool::Rectangle | Tool::Polygon | Tool::FreeformShape => {
+                out.paint.corner_radius = out
+                    .paint
+                    .corner_radius
+                    .clamp(0.0, crate::ink::SHAPE_MAX_CORNER_RADIUS);
+                if out.paint.highlight_mode {
+                    out.paint.outline = false;
+                } else if !out.paint.outline
+                    && (out.paint.fill_color.is_none() || out.paint.fill_opacity <= 0.0)
+                {
+                    out.paint.outline = true;
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+/// Independent default style presets for each geometric shape tool (`Rectangle`, `Ellipse`,
+/// `Line`, `Arrow`, `Polygon`, `FreeformShape`), matching per-tool shape persistence in `main:toolbar.ts`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShapeToolPresets {
+    pub rectangle: ShapeStyle,
+    pub ellipse: ShapeStyle,
+    pub line: ShapeStyle,
+    pub arrow: ShapeStyle,
+    pub polygon: ShapeStyle,
+    pub freeform_shape: ShapeStyle,
+}
+
+impl ShapeToolPresets {
+    pub fn for_tool(&self, tool: Tool) -> ShapeStyle {
+        match tool {
+            Tool::Rectangle => self.rectangle,
+            Tool::Ellipse => self.ellipse,
+            Tool::Line => self.line,
+            Tool::Arrow => self.arrow,
+            Tool::Polygon => self.polygon,
+            Tool::FreeformShape => self.freeform_shape,
+            _ => self.rectangle,
+        }
+    }
+
+    pub fn set_for_tool(&mut self, tool: Tool, style: ShapeStyle) {
+        let clean = style.sanitized_for_tool(tool);
+        match tool {
+            Tool::Rectangle => self.rectangle = clean,
+            Tool::Ellipse => self.ellipse = clean,
+            Tool::Line => self.line = clean,
+            Tool::Arrow => self.arrow = clean,
+            Tool::Polygon => self.polygon = clean,
+            Tool::FreeformShape => self.freeform_shape = clean,
+            _ => {}
         }
     }
 }
@@ -307,16 +588,18 @@ pub enum SettingsTab {
     Appearance,
     Toolbar,
     PenInput,
+    Guides,
     Viewer,
     Shortcuts,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Toolbar,
         Self::PenInput,
+        Self::Guides,
         Self::Viewer,
         Self::Shortcuts,
         Self::About,
@@ -327,6 +610,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::Toolbar => "Toolbar",
             Self::PenInput => "Pen & Input",
+            Self::Guides => "Guides & Snapping",
             Self::Viewer => "Viewer & Reading",
             Self::Shortcuts => "Shortcuts",
             Self::About => "About",
@@ -338,6 +622,7 @@ impl SettingsTab {
             Self::Appearance => "Neo-Brutalist palettes, system light/dark, typography & rhythm.",
             Self::Toolbar => "Profiles, tool library, custom presets, stacking, docking & icons.",
             Self::PenInput => "Ink smoothing, pressure response, palm rejection & spacebar pan.",
+            Self::Guides => "Guides for arranging items, drawing shapes and using the ruler.",
             Self::Viewer => "Page layout, reading tints, render quality & focus controls.",
             Self::Shortcuts => "Rebind toolbar slot, history & tab keys with non-Latin fallback.",
             Self::About => "Native offline PDF reader and ink annotation workspace.",
@@ -401,7 +686,7 @@ impl ToolLibraryCategory {
             Self::All => true,
             Self::Freeform => matches!(tool, Tool::Pen | Tool::Highlighter | Tool::Eraser),
             Self::Shapes => tool.is_shape(),
-            Self::Insert => matches!(tool, Tool::Text),
+            Self::Insert => matches!(tool, Tool::Text | Tool::StickyNote | Tool::Link),
         }
     }
 }
@@ -589,6 +874,8 @@ pub struct SelectionStylePreview {
     pub indices: Vec<usize>,
     pub width: Option<f32>,
     pub opacity: Option<f32>,
+    pub fill_opacity: Option<f32>,
+    pub corner_radius: Option<f32>,
     /// Cached outline overrides for `Edit::Ink` indices when `width` is previewed,
     /// sorted ascending by index for O(log k) binary search during painting.
     pub ink_outlines: Vec<(usize, Arc<[crate::ink::OutlineCmd]>)>,
@@ -640,6 +927,12 @@ pub struct FloatingSelectionBar {
     pub color_control: Option<FloatingColorControl>,
     /// Optional live stroke width & opacity controls for selected editable ink/highlighters/shapes.
     pub style_control: Option<FloatingStyleControl>,
+    /// Whether the general opacity slider should be shown (hidden when every styled item is a closed shape).
+    pub show_general_opacity: bool,
+    /// Optional closed-shape fill color, independent fill opacity, and highlight mode controls (`Phase 5.2`).
+    pub shape_fill_control: Option<FloatingShapeFillControl>,
+    /// Optional corner radius control for `Rectangle` and closed `Polygon` (`Phase 5.2`).
+    pub corner_radius_control: Option<FloatingCornerRadiusControl>,
     /// Optional single-shape contextual control (`90° Rect`/`Free Vertex` or `Make 90° Rect`).
     pub rect_control: Option<FloatingRectControlKind>,
     /// Show the 6 multi-object alignment buttons (`>= 2` unlocked).
@@ -660,7 +953,10 @@ pub struct FloatingSelectionBar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PropertiesFieldKind {
     ColorHex,
+    FillHex,
     Width,
+    FillOpacity,
+    CornerRadius,
     Opacity,
 }
 
@@ -687,7 +983,10 @@ pub struct PropertiesPendingDraft {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PropertiesDraftSet {
     pub color_hex: Option<PropertiesPendingDraft>,
+    pub fill_hex: Option<PropertiesPendingDraft>,
     pub width: Option<PropertiesPendingDraft>,
+    pub fill_opacity: Option<PropertiesPendingDraft>,
+    pub corner_radius: Option<PropertiesPendingDraft>,
     pub opacity: Option<PropertiesPendingDraft>,
     pub next_gen: u64,
 }
@@ -696,7 +995,10 @@ impl PropertiesDraftSet {
     pub(super) fn slot(&self, kind: PropertiesFieldKind) -> &Option<PropertiesPendingDraft> {
         match kind {
             PropertiesFieldKind::ColorHex => &self.color_hex,
+            PropertiesFieldKind::FillHex => &self.fill_hex,
             PropertiesFieldKind::Width => &self.width,
+            PropertiesFieldKind::FillOpacity => &self.fill_opacity,
+            PropertiesFieldKind::CornerRadius => &self.corner_radius,
             PropertiesFieldKind::Opacity => &self.opacity,
         }
     }
@@ -707,7 +1009,10 @@ impl PropertiesDraftSet {
     ) -> &mut Option<PropertiesPendingDraft> {
         match kind {
             PropertiesFieldKind::ColorHex => &mut self.color_hex,
+            PropertiesFieldKind::FillHex => &mut self.fill_hex,
             PropertiesFieldKind::Width => &mut self.width,
+            PropertiesFieldKind::FillOpacity => &mut self.fill_opacity,
+            PropertiesFieldKind::CornerRadius => &mut self.corner_radius,
             PropertiesFieldKind::Opacity => &mut self.opacity,
         }
     }
@@ -735,7 +1040,10 @@ impl PropertiesDraftSet {
 
     pub(super) fn clear_all(&mut self) {
         self.color_hex = None;
+        self.fill_hex = None;
         self.width = None;
+        self.fill_opacity = None;
+        self.corner_radius = None;
         self.opacity = None;
     }
 
@@ -764,7 +1072,14 @@ impl PropertiesDraftSet {
     }
 
     pub(super) fn advance_matching_revision(&mut self, tab_uid: u64, old_rev: u64, new_rev: u64) {
-        for slot in [&mut self.color_hex, &mut self.width, &mut self.opacity] {
+        for slot in [
+            &mut self.color_hex,
+            &mut self.fill_hex,
+            &mut self.width,
+            &mut self.fill_opacity,
+            &mut self.corner_radius,
+            &mut self.opacity,
+        ] {
             if let Some(draft) = slot.as_mut()
                 && draft.target.tab_uid == tab_uid
                 && draft.target.revision == old_rev
@@ -864,6 +1179,22 @@ fn commit_properties_draft_state(
             }
             None => PropertiesDraftCommitOutcome::RevertedInvalid,
         },
+        PropertiesFieldKind::FillHex => {
+            match shape_selection_style::parse_fill_hex_input(&draft.raw) {
+                Some(fill_color) => {
+                    let changed = shape_selection_style::apply_fill_color_to_selection_state(
+                        object,
+                        select_gesture,
+                        history,
+                        read_only,
+                        Some(&draft.target.indices),
+                        fill_color,
+                    );
+                    PropertiesDraftCommitOutcome::Committed { changed }
+                }
+                None => PropertiesDraftCommitOutcome::RevertedInvalid,
+            }
+        }
         PropertiesFieldKind::Width => match ui::parse_width_input(&draft.raw) {
             Some(width) => {
                 let changed = objects::apply_width_to_selection_state(
@@ -878,6 +1209,38 @@ fn commit_properties_draft_state(
             }
             None => PropertiesDraftCommitOutcome::RevertedInvalid,
         },
+        PropertiesFieldKind::FillOpacity => {
+            match shape_selection_style::parse_fill_opacity_pct_input(&draft.raw) {
+                Some(pct) => {
+                    let changed = shape_selection_style::apply_fill_opacity_to_selection_state(
+                        object,
+                        select_gesture,
+                        history,
+                        read_only,
+                        Some(&draft.target.indices),
+                        pct as f32 / 100.0,
+                    );
+                    PropertiesDraftCommitOutcome::Committed { changed }
+                }
+                None => PropertiesDraftCommitOutcome::RevertedInvalid,
+            }
+        }
+        PropertiesFieldKind::CornerRadius => {
+            match shape_selection_style::parse_corner_radius_input(&draft.raw) {
+                Some(radius) => {
+                    let changed = shape_selection_style::apply_corner_radius_to_selection_state(
+                        object,
+                        select_gesture,
+                        history,
+                        read_only,
+                        Some(&draft.target.indices),
+                        radius,
+                    );
+                    PropertiesDraftCommitOutcome::Committed { changed }
+                }
+                None => PropertiesDraftCommitOutcome::RevertedInvalid,
+            }
+        }
         PropertiesFieldKind::Opacity => match ui::parse_opacity_pct_input(&draft.raw) {
             Some(pct) => {
                 let changed = objects::apply_opacity_to_selection_state(
@@ -936,13 +1299,22 @@ pub fn is_paste_keystroke(key: &str, key_char: Option<&str>, mods: Modifiers) ->
 #[derive(Clone)]
 pub struct PropertiesInspectorState {
     pub color_hex_field: Entity<TextBox>,
+    pub fill_hex_field: Entity<TextBox>,
     pub width_field: Entity<TextBox>,
+    pub fill_opacity_field: Entity<TextBox>,
+    pub corner_radius_field: Entity<TextBox>,
     pub opacity_field: Entity<TextBox>,
     pub color_hex_invalid: bool,
+    pub fill_hex_invalid: bool,
     pub width_invalid: bool,
+    pub fill_opacity_invalid: bool,
+    pub corner_radius_invalid: bool,
     pub opacity_invalid: bool,
     pub last_synced_color_hex: String,
+    pub last_synced_fill_hex: String,
     pub last_synced_width: String,
+    pub last_synced_fill_opacity: String,
+    pub last_synced_corner_radius: String,
     pub last_synced_opacity: String,
     pub drafts: PropertiesDraftSet,
     pub anim_gen: u64,
@@ -952,7 +1324,10 @@ impl PropertiesInspectorState {
     pub(super) fn field(&self, kind: PropertiesFieldKind) -> &Entity<TextBox> {
         match kind {
             PropertiesFieldKind::ColorHex => &self.color_hex_field,
+            PropertiesFieldKind::FillHex => &self.fill_hex_field,
             PropertiesFieldKind::Width => &self.width_field,
+            PropertiesFieldKind::FillOpacity => &self.fill_opacity_field,
+            PropertiesFieldKind::CornerRadius => &self.corner_radius_field,
             PropertiesFieldKind::Opacity => &self.opacity_field,
         }
     }
@@ -979,6 +1354,8 @@ pub struct PropertiesInspectorView {
     pub all_highlighters: bool,
     pub has_shape: bool,
     pub style: Option<PropertiesStyleSnapshot>,
+    pub primary_shape_archetype: Option<ShapePreviewArchetype>,
+    pub shape_style: Option<PropertiesShapeStyleSnapshot>,
     pub rect_control: Option<FloatingRectControlKind>,
     pub show_align: bool,
     pub show_distribute: bool,
@@ -998,9 +1375,11 @@ pub struct ColorPickerAnchor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColorPickerTarget {
     Selection,
+    SelectionFill,
     Pen { slot_id: Option<String> },
     Highlighter { slot_id: Option<String> },
     Shape,
+    ShapeFill,
     SlotDraftPen,
     SlotDraftHighlighter,
 }
@@ -1014,6 +1393,12 @@ pub enum ColorPickerResolvedTarget {
         page: usize,
         indices: Vec<usize>,
     },
+    SelectionFill {
+        tab_uid: u64,
+        revision: u64,
+        page: usize,
+        indices: Vec<usize>,
+    },
     Pen {
         slot_id: Option<String>,
     },
@@ -1021,6 +1406,10 @@ pub enum ColorPickerResolvedTarget {
         slot_id: Option<String>,
     },
     Shape,
+    ShapeFill {
+        initial_fill: Option<u32>,
+        initial_fill_opacity_milli: u16,
+    },
     SlotDraftPen,
     SlotDraftHighlighter,
 }
@@ -1039,7 +1428,31 @@ pub struct ColorPickerState {
     pub hex_field: Entity<TextBox>,
     pub hex_invalid: bool,
     pub last_synced_hex: String,
+    pub preview_active: bool,
     pub anim_gen: u64,
+}
+
+impl ColorPickerState {
+    /// Returns `(preview_rgb, target_indices)` when this picker targets
+    /// `SelectionFill`, has received user input, and matches the active tab,
+    /// history revision, and page.
+    pub(super) fn active_selection_fill_preview(
+        &self,
+        read_only: bool,
+        tab_uid: u64,
+        revision: u64,
+        page: usize,
+    ) -> Option<(u32, &[usize])> {
+        shape_selection_style::active_selection_fill_preview(
+            &self.target,
+            self.current_color,
+            self.preview_active,
+            read_only,
+            tab_uid,
+            revision,
+            page,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1361,9 +1774,20 @@ pub enum Action {
     TextSelect,
     Panel,
     OpenToolPanel(Tool),
-    // Pen configuration (INK-01..INK-05)
+    // Shape configuration (NEW drawings)
     ShapeColor(u32),
     ShapeWidth(f32),
+    ShapeOpacity(f32),
+    ShapeFillColor(Option<u32>),
+    ShapeFillOpacity(f32),
+    ShapeCornerRadius(f32),
+    ShapeStrokeStyle(crate::ink::ShapeStrokeStyle),
+    ToggleShapeOutline,
+    ToggleShapeHighlightMode,
+    SetRectangleSquareMode(bool),
+    SetEllipseCircleMode(bool),
+    ToggleShapeSnapAngle15,
+    ToggleShapeConnectLines,
     PolygonSides(f32),
     Color(u32),
     Width(f32),
@@ -1432,6 +1856,14 @@ pub enum Action {
     },
     // Reusable Studio Color Picker & shared custom palette (`Phase 5.1`)
     ApplySelectionColor(u32),
+    // Drawn-shape style editing (`Phase 5.2`)
+    ApplySelectionFillColor(Option<u32>),
+    ToggleSelectionFill,
+    PreviewSelectionFillOpacity(f32),
+    ApplySelectionFillOpacity(f32),
+    PreviewSelectionCornerRadius(f32),
+    ApplySelectionCornerRadius(f32),
+    SetSelectionHighlightMode(bool),
     // Native Properties Inspector & live selection width/opacity controls (`Phase 5.1`)
     OpenPropertiesInspector,
     ClosePropertiesInspector,
@@ -1462,6 +1894,13 @@ pub enum Action {
     ApplyColorPicker,
     CancelColorPicker,
     DismissColorPickerOutside,
+    // Virtual Drafting Ruler (`Phase 5.2`)
+    ToggleRuler,
+    CloseRuler,
+    RulerCycleUnit,
+    RulerRotate90,
+    RulerToggle0And90,
+    RulerToggleAngleSnap,
     Undo,
     Redo,
     ZoomIn,
@@ -1575,6 +2014,8 @@ pub struct State {
     pub dirty: bool,
     /// Independent rectangle corner-drag mode (`false` = Free Vertex, `true` = 90° Rect).
     pub rect_corner_lock_mode: bool,
+    /// True when the Virtual Drafting Ruler overlay is currently visible.
+    pub ruler_open: bool,
     /// Floating contextual selection bar shown over the active selection in Select mode.
     pub floating_selection: Option<FloatingSelectionBar>,
     /// Live stroke width / opacity drag preview (borrowed at paint time without mutating History).
@@ -1814,6 +2255,7 @@ pub(super) fn resolve_key_shortcut_with_bindings(
         "m" => Action::Tool(Tool::Highlighter),
         "e" => Action::Tool(Tool::Eraser),
         "t" => Action::Tool(Tool::Text),
+        "r" => Action::ToggleRuler,
         "f" => Action::ToggleFocusMode,
         "[" => Action::AdjustToolSize(-1.0),
         "]" => Action::AdjustToolSize(1.0),
@@ -1827,6 +2269,7 @@ pub(super) fn resolve_key_shortcut_with_bindings(
 }
 
 pub struct Editor {
+    cards: cards::Session,
     pub(crate) dragging_slider: Option<&'static str>,
     pub(crate) state: State,
     focus: FocusHandle,
@@ -1861,7 +2304,17 @@ pub struct Editor {
     color_picker_surface: ui::SharedColorPickerSurface,
     annotation_clipboard: Option<clipboard::AnnotationClipboard>,
     next_clipboard_token: u64,
-    shape_drag: Option<viewport::ShapeDrag>,
+    pub(crate) guides: GuidesSettings,
+    pub(crate) shape_geometry: ShapeGeometryPrefs,
+    pub(crate) ruler: ruler::VirtualRuler,
+    ruler_snap: Option<ruler::RulerSnapSession>,
+    shape_presets: ShapeToolPresets,
+    shape_drag: Option<drawing_guides::ShapeDrag>,
+    polygon_draw: Option<drawing_guides::PolygonDrawSession>,
+    freeform_draw: Option<drawing_guides::FreeformDrawSession>,
+    hold_snap_target: Option<drawing_guides::SnapTarget>,
+    shift_held: bool,
+    alt_held: bool,
     stroke_tool: Option<Tool>,
     tablet_owner: Option<i64>,
     eraser_page: Option<usize>,
@@ -1881,6 +2334,7 @@ pub struct Editor {
     properties_color_hex_blur: Option<Subscription>,
     properties_width_blur: Option<Subscription>,
     properties_opacity_blur: Option<Subscription>,
+    properties_shape_subscriptions: Vec<Subscription>,
     toast_gen: u64,
     toast: Option<ToastState>,
     confirm_dialog: Option<ConfirmDialogState>,
@@ -1944,11 +2398,16 @@ impl Editor {
             if !w.is_window_active() {
                 this.flush_properties_inspector_drafts(cx);
                 input::clear_contact();
-                this.cancel();
+                this.cancel_preserving_polygon();
                 this.hover_pos = None;
+                this.shift_held = false;
+                this.alt_held = false;
                 this.note_clipboard_window_deactivated();
                 if this.space_hold_active {
                     this.release_space_hold();
+                }
+                if this.polygon_draw.is_some() {
+                    this.refresh_polygon_preview();
                 }
                 cx.notify();
             }
@@ -1958,12 +2417,14 @@ impl Editor {
             if this.hold_task.is_some()
                 || this.moving_object()
                 || this.has_active_select_gesture()
+                || this.ruler.is_dragging()
                 || this.shape_drag.is_some()
+                || this.freeform_draw.is_some()
                 || this.ink.is_active()
                 || this.eraser_page.is_some()
                 || this.pan.is_some()
             {
-                this.cancel();
+                this.cancel_preserving_polygon();
                 cx.notify();
             }
         })
@@ -1981,7 +2442,16 @@ impl Editor {
                     .color_hex_field
                     .update(cx, |f, cx| f.set_field_dark(d, cx));
                 inspector
+                    .fill_hex_field
+                    .update(cx, |f, cx| f.set_field_dark(d, cx));
+                inspector
                     .width_field
+                    .update(cx, |f, cx| f.set_field_dark(d, cx));
+                inspector
+                    .fill_opacity_field
+                    .update(cx, |f, cx| f.set_field_dark(d, cx));
+                inspector
+                    .corner_radius_field
                     .update(cx, |f, cx| f.set_field_dark(d, cx));
                 inspector
                     .opacity_field
@@ -2110,6 +2580,7 @@ impl Editor {
                 can_redo: false,
                 dirty: false,
                 rect_corner_lock_mode: false,
+                ruler_open: false,
                 floating_selection: None,
                 selection_style_preview: None,
                 properties_inspector: None,
@@ -2137,6 +2608,7 @@ impl Editor {
             text_pages: HashMap::new(),
             selection: None,
             link_press: None,
+            cards: Default::default(),
             next_id: 0,
             next_tab_uid: 1,
             generated_docs: vec![],
@@ -2151,7 +2623,17 @@ impl Editor {
             color_picker_surface: ui::SharedColorPickerSurface::default(),
             annotation_clipboard: None,
             next_clipboard_token: 0,
+            guides: GuidesSettings::default(),
+            shape_geometry: ShapeGeometryPrefs::default(),
+            ruler: ruler::VirtualRuler::default(),
+            ruler_snap: None,
+            shape_presets: ShapeToolPresets::default(),
             shape_drag: None,
+            polygon_draw: None,
+            freeform_draw: None,
+            hold_snap_target: None,
+            shift_held: false,
+            alt_held: false,
             stroke_tool: None,
             tablet_owner: None,
             eraser_page: None,
@@ -2171,6 +2653,7 @@ impl Editor {
             properties_color_hex_blur: None,
             properties_width_blur: None,
             properties_opacity_blur: None,
+            properties_shape_subscriptions: Vec::new(),
             toast_gen: 0,
             toast: None,
             confirm_dialog: None,
@@ -2508,7 +2991,8 @@ impl Editor {
     }
 
     pub(super) fn has_modal_overlay(&self) -> bool {
-        self.password.is_some()
+        self.cards.draft.is_some()
+            || self.password.is_some()
             || self.state.file_dialog.is_some()
             || self.confirm_dialog.is_some()
             || self.state.palette_open
@@ -2560,7 +3044,8 @@ impl Editor {
         }
         let init = picker.initial_color & 0x00FF_FFFF;
         match picker.target {
-            ColorPickerResolvedTarget::Selection { .. } => {
+            ColorPickerResolvedTarget::Selection { .. }
+            | ColorPickerResolvedTarget::SelectionFill { .. } => {
                 // Live preview never mutates committed history; clearing state reverts immediately.
             }
             ColorPickerResolvedTarget::Pen { ref slot_id } => {
@@ -2574,7 +3059,17 @@ impl Editor {
                 }
             }
             ColorPickerResolvedTarget::Shape => {
-                self.state.shape.color = init;
+                self.state.shape.set_color(init);
+                self.sync_active_shape_preset();
+            }
+            ColorPickerResolvedTarget::ShapeFill {
+                initial_fill,
+                initial_fill_opacity_milli,
+            } => {
+                self.state.shape.paint.fill_color = initial_fill;
+                self.state.shape.paint.fill_opacity =
+                    (f32::from(initial_fill_opacity_milli) / 1000.0).clamp(0.0, 1.0);
+                self.sync_active_shape_preset();
             }
             ColorPickerResolvedTarget::SlotDraftPen => {
                 if let Some(draft) = &mut self.state.slot_editor
@@ -2623,7 +3118,8 @@ impl Editor {
     fn apply_color_picker_live_preview(&mut self, target: &ColorPickerResolvedTarget, color: u32) {
         let rgb = color & 0x00FF_FFFF;
         match target {
-            ColorPickerResolvedTarget::Selection { .. } => {
+            ColorPickerResolvedTarget::Selection { .. }
+            | ColorPickerResolvedTarget::SelectionFill { .. } => {
                 // Rendered live in viewport.rs without mutating History until Apply.
             }
             ColorPickerResolvedTarget::Pen { slot_id } => {
@@ -2640,7 +3136,16 @@ impl Editor {
             }
             ColorPickerResolvedTarget::Shape => {
                 if !self.tab.read_only {
-                    self.state.shape.color = rgb;
+                    self.state.shape.set_color(rgb);
+                    self.sync_active_shape_preset();
+                }
+            }
+            ColorPickerResolvedTarget::ShapeFill { .. } => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape() || self.state.tool.shape_has_closed_area())
+                {
+                    self.state.shape.set_fill_color(Some(rgb));
+                    self.sync_active_shape_preset();
                 }
             }
             ColorPickerResolvedTarget::SlotDraftPen => {
@@ -2716,6 +3221,41 @@ impl Editor {
                     summary.primary_color,
                 )
             }
+            ColorPickerTarget::SelectionFill => {
+                if self.state.show_shelf
+                    || self.tab.sizes.is_empty()
+                    || !self.state.tool.is_selection_tool()
+                    || self.state.text_only_selection
+                {
+                    return;
+                }
+                let Some(sel) = self.object.as_ref().filter(|s| {
+                    s.revision == self.tab.history.revision
+                        && !s.is_dragging()
+                        && !s.indices.is_empty()
+                }) else {
+                    return;
+                };
+                let Some(summary) = shape_selection_style::selection_shape_style_summary(
+                    sel,
+                    &self.tab.history.edits,
+                ) else {
+                    return;
+                };
+                let initial_fill = summary
+                    .primary_fill_color
+                    .unwrap_or(summary.primary_stroke_color);
+                (
+                    ColorPickerResolvedTarget::SelectionFill {
+                        tab_uid: self.tab.uid,
+                        revision: self.tab.history.revision,
+                        page: sel.page,
+                        indices: summary.closed_shape_indices,
+                    },
+                    "Fill Color",
+                    initial_fill,
+                )
+            }
             ColorPickerTarget::Pen { slot_id } => {
                 let effective_slot = slot_id.or_else(|| self.state.active_slot_id.clone());
                 let col = self.state.ink.pen_color & 0x00FF_FFFF;
@@ -2740,9 +3280,26 @@ impl Editor {
             }
             ColorPickerTarget::Shape => (
                 ColorPickerResolvedTarget::Shape,
-                "Shape Color",
+                "Shape Stroke Color",
                 self.state.shape.color & 0x00FF_FFFF,
             ),
+            ColorPickerTarget::ShapeFill => {
+                if self.state.tool.is_shape() && !self.state.tool.shape_has_closed_area() {
+                    return;
+                }
+                let initial_fill = self.state.shape.paint.fill_color.map(|c| c & 0x00FF_FFFF);
+                let initial_fill_opacity_milli =
+                    (self.state.shape.paint.fill_opacity.clamp(0.0, 1.0) * 1000.0).round() as u16;
+                let seed_color = initial_fill.unwrap_or(self.state.shape.color) & 0x00FF_FFFF;
+                (
+                    ColorPickerResolvedTarget::ShapeFill {
+                        initial_fill,
+                        initial_fill_opacity_milli,
+                    },
+                    "Shape Fill Color",
+                    seed_color,
+                )
+            }
             ColorPickerTarget::SlotDraftPen => {
                 let Some(SlotPreset::Pen(p)) = self.state.slot_editor.as_ref().map(|d| &d.preset)
                 else {
@@ -2797,6 +3354,7 @@ impl Editor {
             hex_field,
             hex_invalid: false,
             last_synced_hex: hex_str,
+            preview_active: false,
             anim_gen,
         });
         // Keep focus on editor so Enter/Escape/Ctrl+V work immediately while hex input remains clickable.
@@ -2819,6 +3377,7 @@ impl Editor {
                 Some(parsed) => {
                     picker.hex_invalid = false;
                     picker.current_color = parsed;
+                    picker.preview_active = true;
                     let (nh, ns, nv) = ui::u32_to_hsv(parsed);
                     if ns > 0.001 {
                         picker.hue = nh;
@@ -2846,6 +3405,7 @@ impl Editor {
                 let next_hex = ui::format_hex_upper(next_rgb);
                 picker.current_color = next_rgb;
                 picker.hex_invalid = false;
+                picker.preview_active = true;
                 picker.last_synced_hex = next_hex.clone();
                 (
                     picker.target.clone(),
@@ -2861,7 +3421,12 @@ impl Editor {
         self.apply_color_picker_live_preview(&target, next_rgb);
     }
 
-    fn set_color_picker_from_rgb(&mut self, color: u32, cx: &mut Context<Self>) {
+    fn set_color_picker_from_rgb(
+        &mut self,
+        color: u32,
+        activate_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         let rgb = color & 0x00FF_FFFF;
         let Some((target, next_hex, field)) = self.state.color_picker.as_mut().map(|picker| {
             let (nh, ns, nv) = ui::u32_to_hsv(rgb);
@@ -2872,6 +3437,7 @@ impl Editor {
             picker.val = nv;
             picker.current_color = rgb;
             picker.hex_invalid = false;
+            picker.preview_active = activate_preview;
             let next_hex = ui::format_hex_upper(rgb);
             picker.last_synced_hex = next_hex.clone();
             (picker.target.clone(), next_hex, picker.hex_field.clone())
@@ -2912,6 +3478,19 @@ impl Editor {
                     self.apply_color_to_selection(chosen, Some(&indices), cx);
                 }
             }
+            ColorPickerResolvedTarget::SelectionFill {
+                tab_uid,
+                revision,
+                indices,
+                ..
+            } => {
+                if !self.tab.read_only
+                    && self.tab.uid == tab_uid
+                    && self.tab.history.revision == revision
+                {
+                    self.apply_fill_color_to_selection(Some(chosen), Some(&indices), cx);
+                }
+            }
             ColorPickerResolvedTarget::Pen { slot_id } => {
                 if !self.tab.read_only {
                     self.commit_preset_color(Tool::Pen, slot_id.as_deref(), chosen);
@@ -2924,7 +3503,16 @@ impl Editor {
             }
             ColorPickerResolvedTarget::Shape => {
                 if !self.tab.read_only {
-                    self.state.shape.color = chosen;
+                    self.state.shape.set_color(chosen);
+                    self.sync_active_shape_preset();
+                }
+            }
+            ColorPickerResolvedTarget::ShapeFill { .. } => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape() || self.state.tool.shape_has_closed_area())
+                {
+                    self.state.shape.set_fill_color(Some(chosen));
+                    self.sync_active_shape_preset();
                 }
             }
             ColorPickerResolvedTarget::SlotDraftPen => {
@@ -2971,6 +3559,7 @@ impl Editor {
         self.properties_color_hex_blur = None;
         self.properties_width_blur = None;
         self.properties_opacity_blur = None;
+        self.properties_shape_subscriptions.clear();
     }
 
     pub(super) fn close_properties_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -2978,12 +3567,13 @@ impl Editor {
             return;
         }
         self.cancel_selection_style_preview();
-        if self
-            .state
-            .color_picker
-            .as_ref()
-            .is_some_and(|p| matches!(p.target, ColorPickerResolvedTarget::Selection { .. }))
-        {
+        if self.state.color_picker.as_ref().is_some_and(|p| {
+            matches!(
+                p.target,
+                ColorPickerResolvedTarget::Selection { .. }
+                    | ColorPickerResolvedTarget::SelectionFill { .. }
+            )
+        }) {
             self.revert_and_clear_color_picker();
             self.color_picker_surface.drop_cached_in_app(cx);
         }
@@ -3039,21 +3629,39 @@ impl Editor {
             .object
             .as_ref()
             .and_then(|sel| objects::selection_style_summary(sel, &self.tab.history.edits));
+        let shape_summary = self.object.as_ref().and_then(|sel| {
+            shape_selection_style::selection_shape_style_summary(sel, &self.tab.history.edits)
+        });
         let init_hex = summary
             .as_ref()
             .map(|s| ui::format_hex_upper(s.primary_color))
             .unwrap_or_else(|| "#4F46E5".to_owned());
+        let init_fill_hex = shape_summary
+            .as_ref()
+            .map(|s| format_fill_hex_input(s.primary_fill_color))
+            .unwrap_or_default();
         let init_w = summary
             .as_ref()
             .map(|s| ui::format_width_number(s.primary_width))
             .unwrap_or_else(|| "3".to_owned());
+        let init_fill_op = shape_summary
+            .as_ref()
+            .map(|s| fill_opacity_to_pct(s.primary_fill_opacity).to_string())
+            .unwrap_or_else(|| "0".to_owned());
+        let init_corner = shape_summary
+            .as_ref()
+            .map(|s| format_corner_radius(s.primary_corner_radius))
+            .unwrap_or_else(|| "0".to_owned());
         let init_op = summary
             .as_ref()
             .map(|s| ui::opacity_to_pct(s.primary_opacity).to_string())
             .unwrap_or_else(|| "100".to_owned());
         let dark = self.state.dark;
         let init_hex_clone = init_hex.clone();
+        let init_fill_hex_clone = init_fill_hex.clone();
         let init_w_clone = init_w.clone();
+        let init_fill_op_clone = init_fill_op.clone();
+        let init_corner_clone = init_corner.clone();
         let init_op_clone = init_op.clone();
 
         let color_hex_field = cx.new(|cx| {
@@ -3062,10 +3670,28 @@ impl Editor {
             tb.set_value(&init_hex_clone, cx);
             tb
         });
+        let fill_hex_field = cx.new(|cx| {
+            let mut tb = TextBox::compact_field("None", cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_fill_hex_clone, cx);
+            tb
+        });
         let width_field = cx.new(|cx| {
             let mut tb = TextBox::compact_field("px", cx);
             tb.set_field_dark(dark, cx);
             tb.set_value(&init_w_clone, cx);
+            tb
+        });
+        let fill_opacity_field = cx.new(|cx| {
+            let mut tb = TextBox::compact_field("%", cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_fill_op_clone, cx);
+            tb
+        });
+        let corner_radius_field = cx.new(|cx| {
+            let mut tb = TextBox::compact_field("px", cx);
+            tb.set_field_dark(dark, cx);
+            tb.set_value(&init_corner_clone, cx);
             tb
         });
         let opacity_field = cx.new(|cx| {
@@ -3081,14 +3707,26 @@ impl Editor {
         let hex_obs = cx.observe(&color_hex_field, |this, field, cx| {
             this.on_properties_field_changed(PropertiesFieldKind::ColorHex, &field, cx);
         });
+        let fill_hex_obs = cx.observe(&fill_hex_field, |this, field, cx| {
+            this.on_properties_field_changed(PropertiesFieldKind::FillHex, &field, cx);
+        });
         let w_obs = cx.observe(&width_field, |this, field, cx| {
             this.on_properties_field_changed(PropertiesFieldKind::Width, &field, cx);
+        });
+        let fill_op_obs = cx.observe(&fill_opacity_field, |this, field, cx| {
+            this.on_properties_field_changed(PropertiesFieldKind::FillOpacity, &field, cx);
+        });
+        let corner_obs = cx.observe(&corner_radius_field, |this, field, cx| {
+            this.on_properties_field_changed(PropertiesFieldKind::CornerRadius, &field, cx);
         });
         let op_obs = cx.observe(&opacity_field, |this, field, cx| {
             this.on_properties_field_changed(PropertiesFieldKind::Opacity, &field, cx);
         });
         let hex_focus = color_hex_field.read(cx).focus_handle(cx);
+        let fill_hex_focus = fill_hex_field.read(cx).focus_handle(cx);
         let w_focus = width_field.read(cx).focus_handle(cx);
+        let fill_op_focus = fill_opacity_field.read(cx).focus_handle(cx);
+        let corner_focus = corner_radius_field.read(cx).focus_handle(cx);
         let op_focus = opacity_field.read(cx).focus_handle(cx);
         let hex_blur = cx.on_blur(&hex_focus, w, move |this, _w, cx| {
             if this.commit_properties_field(PropertiesFieldKind::ColorHex, Some(anim_gen), true, cx)
@@ -3097,9 +3735,38 @@ impl Editor {
                 cx.notify();
             }
         });
+        let fill_hex_blur = cx.on_blur(&fill_hex_focus, w, move |this, _w, cx| {
+            if this.commit_properties_field(PropertiesFieldKind::FillHex, Some(anim_gen), true, cx)
+                != PropertiesDraftCommitOutcome::NoOp
+            {
+                cx.notify();
+            }
+        });
         let w_blur = cx.on_blur(&w_focus, w, move |this, _w, cx| {
             if this.commit_properties_field(PropertiesFieldKind::Width, Some(anim_gen), true, cx)
                 != PropertiesDraftCommitOutcome::NoOp
+            {
+                cx.notify();
+            }
+        });
+        let fill_op_blur = cx.on_blur(&fill_op_focus, w, move |this, _w, cx| {
+            if this.commit_properties_field(
+                PropertiesFieldKind::FillOpacity,
+                Some(anim_gen),
+                true,
+                cx,
+            ) != PropertiesDraftCommitOutcome::NoOp
+            {
+                cx.notify();
+            }
+        });
+        let corner_blur = cx.on_blur(&corner_focus, w, move |this, _w, cx| {
+            if this.commit_properties_field(
+                PropertiesFieldKind::CornerRadius,
+                Some(anim_gen),
+                true,
+                cx,
+            ) != PropertiesDraftCommitOutcome::NoOp
             {
                 cx.notify();
             }
@@ -3118,15 +3785,32 @@ impl Editor {
         self.properties_color_hex_blur = Some(hex_blur);
         self.properties_width_blur = Some(w_blur);
         self.properties_opacity_blur = Some(op_blur);
+        self.properties_shape_subscriptions = vec![
+            fill_hex_obs,
+            fill_op_obs,
+            corner_obs,
+            fill_hex_blur,
+            fill_op_blur,
+            corner_blur,
+        ];
         self.state.properties_inspector = Some(PropertiesInspectorState {
             color_hex_field,
+            fill_hex_field,
             width_field,
+            fill_opacity_field,
+            corner_radius_field,
             opacity_field,
             color_hex_invalid: false,
+            fill_hex_invalid: false,
             width_invalid: false,
+            fill_opacity_invalid: false,
+            corner_radius_invalid: false,
             opacity_invalid: false,
             last_synced_color_hex: init_hex,
+            last_synced_fill_hex: init_fill_hex,
             last_synced_width: init_w,
+            last_synced_fill_opacity: init_fill_op,
+            last_synced_corner_radius: init_corner,
             last_synced_opacity: init_op,
             drafts: PropertiesDraftSet::default(),
             anim_gen,
@@ -3148,7 +3832,10 @@ impl Editor {
         };
         let last_synced = match kind {
             PropertiesFieldKind::ColorHex => &mut inspector.last_synced_color_hex,
+            PropertiesFieldKind::FillHex => &mut inspector.last_synced_fill_hex,
             PropertiesFieldKind::Width => &mut inspector.last_synced_width,
+            PropertiesFieldKind::FillOpacity => &mut inspector.last_synced_fill_opacity,
+            PropertiesFieldKind::CornerRadius => &mut inspector.last_synced_corner_radius,
             PropertiesFieldKind::Opacity => &mut inspector.last_synced_opacity,
         };
         if raw == *last_synced {
@@ -3159,8 +3846,17 @@ impl Editor {
             PropertiesFieldKind::ColorHex => {
                 inspector.color_hex_invalid = ui::normalize_hex_color(&raw).is_none();
             }
+            PropertiesFieldKind::FillHex => {
+                inspector.fill_hex_invalid = parse_fill_hex_input(&raw).is_none();
+            }
             PropertiesFieldKind::Width => {
                 inspector.width_invalid = ui::parse_width_input(&raw).is_none();
+            }
+            PropertiesFieldKind::FillOpacity => {
+                inspector.fill_opacity_invalid = parse_fill_opacity_pct_input(&raw).is_none();
+            }
+            PropertiesFieldKind::CornerRadius => {
+                inspector.corner_radius_invalid = parse_corner_radius_input(&raw).is_none();
             }
             PropertiesFieldKind::Opacity => {
                 inspector.opacity_invalid = ui::parse_opacity_pct_input(&raw).is_none();
@@ -3185,13 +3881,17 @@ impl Editor {
             || self.state.text_only_selection
             || self.ink.is_active()
             || self.shape_drag.is_some()
+            || self.freeform_draw.is_some()
         {
             return false;
         }
         let mut any_changed = false;
         for kind in [
             PropertiesFieldKind::ColorHex,
+            PropertiesFieldKind::FillHex,
             PropertiesFieldKind::Width,
+            PropertiesFieldKind::FillOpacity,
+            PropertiesFieldKind::CornerRadius,
             PropertiesFieldKind::Opacity,
         ] {
             let old_rev = self.tab.history.revision;
@@ -3229,7 +3929,8 @@ impl Editor {
             || !self.state.tool.is_selection_tool()
             || self.state.text_only_selection
             || self.ink.is_active()
-            || self.shape_drag.is_some();
+            || self.shape_drag.is_some()
+            || self.freeform_draw.is_some();
         let has_active_style_preview = self.state.selection_style_preview.is_some();
         let tab_uid = self.tab.uid;
         let read_only = self.tab.read_only;
@@ -3278,15 +3979,30 @@ impl Editor {
             .object
             .as_ref()
             .and_then(|sel| objects::selection_style_summary(sel, &self.tab.history.edits));
+        let shape_summary = self.object.as_ref().and_then(|sel| {
+            shape_selection_style::selection_shape_style_summary(sel, &self.tab.history.edits)
+        });
         let current = match kind {
             PropertiesFieldKind::ColorHex => summary
                 .as_ref()
                 .map(|s| ui::format_hex_upper(s.primary_color))
                 .unwrap_or_else(|| "#4F46E5".to_owned()),
+            PropertiesFieldKind::FillHex => shape_summary
+                .as_ref()
+                .map(|s| format_fill_hex_input(s.primary_fill_color))
+                .unwrap_or_default(),
             PropertiesFieldKind::Width => summary
                 .as_ref()
                 .map(|s| ui::format_width_number(s.primary_width))
                 .unwrap_or_else(|| "3".to_owned()),
+            PropertiesFieldKind::FillOpacity => shape_summary
+                .as_ref()
+                .map(|s| fill_opacity_to_pct(s.primary_fill_opacity).to_string())
+                .unwrap_or_else(|| "0".to_owned()),
+            PropertiesFieldKind::CornerRadius => shape_summary
+                .as_ref()
+                .map(|s| format_corner_radius(s.primary_corner_radius))
+                .unwrap_or_else(|| "0".to_owned()),
             PropertiesFieldKind::Opacity => summary
                 .as_ref()
                 .map(|s| ui::opacity_to_pct(s.primary_opacity).to_string())
@@ -3300,10 +4016,25 @@ impl Editor {
                     p.last_synced_color_hex = current.clone();
                     p.color_hex_field.clone()
                 }
+                PropertiesFieldKind::FillHex => {
+                    p.fill_hex_invalid = false;
+                    p.last_synced_fill_hex = current.clone();
+                    p.fill_hex_field.clone()
+                }
                 PropertiesFieldKind::Width => {
                     p.width_invalid = false;
                     p.last_synced_width = current.clone();
                     p.width_field.clone()
+                }
+                PropertiesFieldKind::FillOpacity => {
+                    p.fill_opacity_invalid = false;
+                    p.last_synced_fill_opacity = current.clone();
+                    p.fill_opacity_field.clone()
+                }
+                PropertiesFieldKind::CornerRadius => {
+                    p.corner_radius_invalid = false;
+                    p.last_synced_corner_radius = current.clone();
+                    p.corner_radius_field.clone()
                 }
                 PropertiesFieldKind::Opacity => {
                     p.opacity_invalid = false;
@@ -3317,7 +4048,23 @@ impl Editor {
         field.update(cx, |f, cx| f.set_value(&current, cx));
     }
 
-    fn cancel(&mut self) {
+    pub(super) fn is_ruler_visible(&self) -> bool {
+        self.ruler.open && !self.state.show_shelf && !self.tab.sizes.is_empty()
+    }
+
+    pub(super) fn release_ruler_edge_capture(&mut self) {
+        self.ruler_snap = None;
+        self.ruler.clear_active_trace();
+    }
+
+    pub(super) fn close_ruler(&mut self) {
+        self.ruler.open = false;
+        self.ruler.cancel_drag();
+        self.release_ruler_edge_capture();
+        self.state.ruler_open = false;
+    }
+
+    fn cancel_inner(&mut self, clear_polygon: bool) {
         self.clear_hold_timer();
         self.revert_and_clear_color_picker();
         self.cancel_selection_style_preview();
@@ -3325,7 +4072,14 @@ impl Editor {
         self.pan = None;
         self.link_press = None;
         self.cancel_object_gesture();
+        self.ruler.cancel_drag();
+        self.release_ruler_edge_capture();
         self.shape_drag = None;
+        if clear_polygon {
+            self.polygon_draw = None;
+        }
+        self.freeform_draw = None;
+        self.hold_snap_target = None;
         self.stroke_tool = None;
         self.tablet_owner = None;
         self.eraser_page = None;
@@ -3335,6 +4089,67 @@ impl Editor {
             sel.dragging = false;
         }
         self.ink.cancel();
+        self.cards.drawing = None;
+    }
+
+    fn cancel(&mut self) {
+        self.cancel_inner(true);
+    }
+
+    pub(super) fn cancel_preserving_polygon(&mut self) {
+        self.cancel_inner(false);
+    }
+
+    pub(super) fn refresh_polygon_preview(&mut self) {
+        if self.tab.read_only
+            || self.state.show_shelf
+            || self.state.tool != Tool::Polygon
+            || self.state.active_slot_id.is_some()
+        {
+            self.polygon_draw = None;
+            return;
+        }
+        let Some(poly_page) = self.polygon_draw.as_ref().map(|p| p.page) else {
+            return;
+        };
+        if poly_page >= self.tab.sizes.len() {
+            self.polygon_draw = None;
+            return;
+        }
+        let (edges, verts) = self.collect_page_shape_refs(poly_page);
+        let mods = self.draw_modifiers(self.shift_held, self.alt_held);
+        let zoom = self.tab.view.zoom;
+        let hovered_pt = self
+            .hover_pos
+            .and_then(|pos| {
+                let (lx, ly) = self.local(pos);
+                self.tab.view.hit(lx, ly)
+            })
+            .filter(|(p, _, _)| *p == poly_page)
+            .map(|(_, x, y)| Vec2::new(x, y));
+        if let Some(poly) = self.polygon_draw.as_mut() {
+            poly.style = self.state.shape.sanitized_for_tool(Tool::Polygon);
+            if let Some(pt) = hovered_pt {
+                poly.update_cursor_with_geometry(
+                    pt,
+                    self.guides,
+                    self.shape_geometry,
+                    mods,
+                    &verts,
+                    &edges,
+                    zoom,
+                );
+            } else {
+                poly.refresh_modifiers_with_geometry(
+                    self.guides,
+                    self.shape_geometry,
+                    mods,
+                    &verts,
+                    &edges,
+                    zoom,
+                );
+            }
+        }
     }
 
     fn release_space_hold(&mut self) {
@@ -3345,6 +4160,9 @@ impl Editor {
             {
                 let restored = prev.sanitize_for_read_only(self.tab.read_only);
                 self.state.tool = restored;
+                if restored.is_shape() {
+                    self.state.shape = self.shape_presets.for_tool(restored);
+                }
                 self.state.text_only_selection = restored == Tool::Select
                     && prev == Tool::Select
                     && self.prev_non_hand_text_only;
@@ -3762,6 +4580,9 @@ impl Editor {
         }
         self.space_hold_active = false;
         self.state.tool = tool;
+        if tool.is_shape() {
+            self.state.shape = self.shape_presets.for_tool(tool);
+        }
         self.state.text_only_selection = next_text_only;
         self.state.panel_scroll = ScrollHandle::new();
 
@@ -3818,6 +4639,24 @@ impl Editor {
                 .update_slot_from_ink(&slot_id, &self.state.ink);
         } else {
             self.tab.builtin_ink = self.state.ink.clone();
+        }
+    }
+
+    fn sync_active_shape_preset(&mut self) {
+        if self.state.tool.is_shape() {
+            self.state.shape = self.state.shape.sanitized_for_tool(self.state.tool);
+            self.shape_presets
+                .set_for_tool(self.state.tool, self.state.shape);
+            if let Some(poly) = &mut self.polygon_draw
+                && self.state.tool == Tool::Polygon
+            {
+                poly.style = self.state.shape;
+            }
+            if let Some(freeform) = &mut self.freeform_draw
+                && self.state.tool == Tool::FreeformShape
+            {
+                freeform.style = self.state.shape;
+            }
         }
     }
 
@@ -4076,7 +4915,7 @@ impl Editor {
                 return;
             }
             Action::ColorPickerSelectSwatch { color, commit } => {
-                self.set_color_picker_from_rgb(color, cx);
+                self.set_color_picker_from_rgb(color, true, cx);
                 if commit {
                     self.apply_color_picker(window, cx);
                 }
@@ -4085,7 +4924,7 @@ impl Editor {
             }
             Action::ColorPickerRevert => {
                 if let Some(init) = self.state.color_picker.as_ref().map(|p| p.initial_color) {
-                    self.set_color_picker_from_rgb(init, cx);
+                    self.set_color_picker_from_rgb(init, false, cx);
                 }
                 cx.notify();
                 return;
@@ -4194,6 +5033,72 @@ impl Editor {
                 cx.notify();
                 return;
             }
+            Action::ApplySelectionFillColor(fill_color) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.apply_fill_color_to_selection(fill_color, None, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::ToggleSelectionFill => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.toggle_fill_on_selection(cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::PreviewSelectionFillOpacity(fill_opacity) => {
+                self.flush_properties_inspector_drafts(cx);
+                if !self.focus.is_focused(window) && !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                self.preview_selection_fill_opacity(fill_opacity, cx);
+                return;
+            }
+            Action::ApplySelectionFillOpacity(fill_opacity) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.apply_fill_opacity_to_selection(fill_opacity, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::PreviewSelectionCornerRadius(corner_radius) => {
+                self.flush_properties_inspector_drafts(cx);
+                if !self.focus.is_focused(window) && !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                self.preview_selection_corner_radius(corner_radius, cx);
+                return;
+            }
+            Action::ApplySelectionCornerRadius(corner_radius) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.apply_corner_radius_to_selection(corner_radius, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Action::SetSelectionHighlightMode(enabled) => {
+                self.flush_properties_inspector_drafts(cx);
+                self.revert_and_clear_color_picker();
+                self.set_highlight_mode_on_selection(enabled, cx);
+                if !self.has_modal_overlay() {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return;
+            }
             Action::DismissTabOverlays => {
                 self.flush_properties_inspector_drafts(cx);
                 self.state.tab_menu = None;
@@ -4205,7 +5110,7 @@ impl Editor {
                 self.state.profile_form_field = None;
                 self.state.profile_form_error = None;
                 self.state.open_group_menu = None;
-                self.cancel();
+                self.cancel_preserving_polygon();
                 self.color_picker_surface.drop_cached_in_app(cx);
                 if !self.has_modal_overlay() {
                     self.focus.focus(window, cx);
@@ -4226,7 +5131,7 @@ impl Editor {
                 self.state.profile_form_field = None;
                 self.state.profile_form_error = None;
                 self.state.open_group_menu = None;
-                self.cancel();
+                self.cancel_preserving_polygon();
                 self.color_picker_surface.drop_cached_in_app(cx);
                 if !self.has_modal_overlay() {
                     self.focus.focus(window, cx);
@@ -4241,7 +5146,17 @@ impl Editor {
             return;
         }
         self.flush_properties_inspector_drafts(cx);
-        self.cancel();
+        let preserves_polygon = action_preserves_polygon_draw(
+            &action,
+            self.state.tool,
+            self.state.active_slot_id.as_deref(),
+        );
+        let refreshes_polygon = preserves_polygon && action_refreshes_polygon_preview(&action);
+        if preserves_polygon {
+            self.cancel_preserving_polygon();
+        } else {
+            self.cancel();
+        }
         let keeps_settings = matches!(
             action,
             Action::OpenSettingsTab(_)
@@ -4335,6 +5250,17 @@ impl Editor {
                 | Action::SelectToolbarSlotFromBar(_)
                 | Action::ShapeColor(_)
                 | Action::ShapeWidth(_)
+                | Action::ShapeOpacity(_)
+                | Action::ShapeFillColor(_)
+                | Action::ShapeFillOpacity(_)
+                | Action::ShapeCornerRadius(_)
+                | Action::ShapeStrokeStyle(_)
+                | Action::ToggleShapeOutline
+                | Action::ToggleShapeHighlightMode
+                | Action::SetRectangleSquareMode(_)
+                | Action::SetEllipseCircleMode(_)
+                | Action::ToggleShapeSnapAngle15
+                | Action::ToggleShapeConnectLines
                 | Action::PolygonSides(_)
                 | Action::Color(_)
                 | Action::Width(_)
@@ -4565,7 +5491,14 @@ impl Editor {
             | Action::CancelSelectionStylePreview
             | Action::ApplySelectionWidth(_)
             | Action::StepSelectionWidth(_)
-            | Action::ApplySelectionOpacity(_) => unreachable!(),
+            | Action::ApplySelectionOpacity(_)
+            | Action::ApplySelectionFillColor(_)
+            | Action::ToggleSelectionFill
+            | Action::PreviewSelectionFillOpacity(_)
+            | Action::ApplySelectionFillOpacity(_)
+            | Action::PreviewSelectionCornerRadius(_)
+            | Action::ApplySelectionCornerRadius(_)
+            | Action::SetSelectionHighlightMode(_) => unreachable!(),
             Action::ViewMenu => {
                 self.state.view_menu = !self.state.view_menu;
                 if self.state.view_menu {
@@ -5064,9 +5997,99 @@ impl Editor {
                     }
                 }
             }
-            Action::ShapeColor(c) => self.state.shape.color = c & 0xffffff,
-            Action::ShapeWidth(w) => self.state.shape.width = w.clamp(0.5, 24.),
-            Action::PolygonSides(n) => self.state.shape.sides = n.round().clamp(3., 12.) as u8,
+            Action::ShapeColor(c) => {
+                if !self.tab.read_only {
+                    self.state.shape.set_color(c);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ShapeWidth(w) => {
+                if !self.tab.read_only {
+                    self.state.shape.set_width(w);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ShapeOpacity(op) => {
+                if !self.tab.read_only {
+                    self.state.shape.set_opacity(op);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ShapeFillColor(fill) => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape() || self.state.tool.shape_has_closed_area())
+                {
+                    self.state.shape.set_fill_color(fill);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ShapeFillOpacity(op) => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape() || self.state.tool.shape_has_closed_area())
+                {
+                    self.state.shape.set_fill_opacity(op);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ShapeCornerRadius(r) => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape()
+                        || self.state.tool.shape_supports_corner_radius())
+                {
+                    self.state.shape.set_corner_radius(r);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ShapeStrokeStyle(stroke_style) => {
+                if !self.tab.read_only {
+                    self.state.shape.set_stroke_style(stroke_style);
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ToggleShapeOutline => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape() || self.state.tool.shape_has_closed_area())
+                {
+                    self.state.shape.toggle_outline();
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::ToggleShapeHighlightMode => {
+                if !self.tab.read_only
+                    && (!self.state.tool.is_shape() || self.state.tool.shape_has_closed_area())
+                {
+                    self.state.shape.toggle_highlight_mode();
+                    self.sync_active_shape_preset();
+                }
+            }
+            Action::SetRectangleSquareMode(square) => {
+                if !self.tab.read_only && self.state.tool == Tool::Rectangle {
+                    self.shape_geometry.set_rectangle_square_mode(square);
+                }
+            }
+            Action::SetEllipseCircleMode(circle) => {
+                if !self.tab.read_only && self.state.tool == Tool::Ellipse {
+                    self.shape_geometry.set_ellipse_circle_mode(circle);
+                }
+            }
+            Action::ToggleShapeSnapAngle15 => {
+                if !self.tab.read_only && ShapeGeometryPrefs::is_segment_tool(self.state.tool) {
+                    self.shape_geometry
+                        .toggle_snap_angle_15(self.state.tool, &mut self.guides);
+                }
+            }
+            Action::ToggleShapeConnectLines => {
+                if !self.tab.read_only && ShapeGeometryPrefs::is_segment_tool(self.state.tool) {
+                    self.shape_geometry
+                        .toggle_connect_lines(self.state.tool, &mut self.guides);
+                }
+            }
+            Action::PolygonSides(n) => {
+                if !self.tab.read_only {
+                    self.state.shape.set_sides(n);
+                    self.sync_active_shape_preset();
+                }
+            }
             Action::Color(c) => {
                 if !self.tab.read_only {
                     self.state.ink.pen_color = c & 0x00FF_FFFF;
@@ -5214,8 +6237,15 @@ impl Editor {
                 if !self.tab.read_only {
                     match self.state.tool {
                         tool if tool.is_shape() => {
-                            self.state.shape.width =
-                                (self.state.shape.width + delta * 0.5).clamp(0.5, 24.)
+                            let step = if self.state.shape.width >= 8.0 {
+                                1.0
+                            } else {
+                                0.5
+                            };
+                            self.state
+                                .shape
+                                .set_width(self.state.shape.width + delta * step);
+                            self.sync_active_shape_preset();
                         }
                         Tool::Pen => {
                             let step = if self.state.ink.pen_width >= 8.0 {
@@ -5377,11 +6407,57 @@ impl Editor {
             }
             Action::Fit => self.tab.view.fit(),
             Action::Page(page) => self.tab.view.jump(page),
+            Action::ToggleRuler => {
+                if !self.state.show_shelf && !self.tab.sizes.is_empty() {
+                    if self.ruler.open {
+                        self.close_ruler();
+                    } else {
+                        self.ruler.open = true;
+                        let (w, h) = self.dimensions(window);
+                        self.ruler.ensure_positioned(w, h);
+                        self.state.ruler_open = true;
+                    }
+                }
+            }
+            Action::CloseRuler => {
+                self.close_ruler();
+            }
+            Action::RulerCycleUnit => {
+                self.ruler.cycle_unit();
+            }
+            Action::RulerRotate90 => {
+                self.ruler.rotate_plus_90();
+            }
+            Action::RulerToggle0And90 => {
+                self.ruler.toggle_0_90();
+            }
+            Action::RulerToggleAngleSnap => {
+                self.guides.toggle_ruler_angle_snap();
+            }
+        }
+        if self.polygon_draw.is_some() {
+            let invalid_state = self.tab.read_only
+                || self.state.show_shelf
+                || self.state.tool != Tool::Polygon
+                || self.state.active_slot_id.is_some()
+                || self
+                    .polygon_draw
+                    .as_ref()
+                    .is_some_and(|p| p.page >= self.tab.sizes.len());
+            if invalid_state {
+                self.polygon_draw = None;
+            } else if refreshes_polygon {
+                self.refresh_polygon_preview();
+            }
         }
         cx.notify();
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cards.draft.is_some() {
+            self.card_key(event, w, cx);
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
@@ -5608,23 +6684,28 @@ impl Editor {
             }
             return;
         }
-        if let Some((hex_focused, w_focused, op_focused)) =
-            self.state.properties_inspector.as_ref().map(|p| {
-                (
-                    p.color_hex_field.read(cx).focus_handle(cx).is_focused(w),
-                    p.width_field.read(cx).focus_handle(cx).is_focused(w),
-                    p.opacity_field.read(cx).focus_handle(cx).is_focused(w),
-                )
-            })
-            && (hex_focused || w_focused || op_focused)
-        {
-            let kind = if hex_focused {
-                PropertiesFieldKind::ColorHex
-            } else if w_focused {
-                PropertiesFieldKind::Width
+        if let Some(kind) = self.state.properties_inspector.as_ref().and_then(|p| {
+            if p.color_hex_field.read(cx).focus_handle(cx).is_focused(w) {
+                Some(PropertiesFieldKind::ColorHex)
+            } else if p.fill_hex_field.read(cx).focus_handle(cx).is_focused(w) {
+                Some(PropertiesFieldKind::FillHex)
+            } else if p.width_field.read(cx).focus_handle(cx).is_focused(w) {
+                Some(PropertiesFieldKind::Width)
+            } else if p.fill_opacity_field.read(cx).focus_handle(cx).is_focused(w) {
+                Some(PropertiesFieldKind::FillOpacity)
+            } else if p
+                .corner_radius_field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+            {
+                Some(PropertiesFieldKind::CornerRadius)
+            } else if p.opacity_field.read(cx).focus_handle(cx).is_focused(w) {
+                Some(PropertiesFieldKind::Opacity)
             } else {
-                PropertiesFieldKind::Opacity
-            };
+                None
+            }
+        }) {
             if plain && !mods.shift && key == "escape" {
                 self.cancel_properties_field_edit(kind, cx);
                 self.focus.focus(w, cx);
@@ -5671,6 +6752,13 @@ impl Editor {
             && self.select_gesture.is_none()
         {
             self.close_properties_inspector(w, cx);
+            cx.notify();
+            return;
+        }
+        if plain && !mods.shift && key == "escape" && self.ruler.is_dragging() {
+            self.ruler.cancel_drag();
+            self.tablet_owner = None;
+            self.focus.focus(w, cx);
             cx.notify();
             return;
         }
@@ -5738,6 +6826,21 @@ impl Editor {
                 cx.notify();
                 return;
             }
+            if self.polygon_draw.is_some() || self.freeform_draw.is_some() {
+                self.polygon_draw = None;
+                self.freeform_draw = None;
+                self.stroke_tool = None;
+                self.tablet_owner = None;
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
+            if self.ruler.open {
+                self.close_ruler();
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
             self.reset_panel();
             self.selection = None;
             self.clear_object_selection();
@@ -5745,6 +6848,28 @@ impl Editor {
             self.cancel();
             self.toast = None;
             self.state.panel = false;
+            self.focus.focus(w, cx);
+            cx.notify();
+            return;
+        }
+        if plain
+            && !mods.shift
+            && key == "enter"
+            && !event.is_held
+            && self.focus.is_focused(w)
+            && !self.state.show_shelf
+            && self.polygon_draw.is_some()
+        {
+            if !self.tab.read_only
+                && let Some(shape) = self
+                    .polygon_draw
+                    .take()
+                    .and_then(drawing_guides::PolygonDrawSession::finish)
+            {
+                self.commit(Edit::Shape(shape));
+            } else {
+                self.polygon_draw = None;
+            }
             self.focus.focus(w, cx);
             cx.notify();
             return;
@@ -5857,6 +6982,9 @@ impl Editor {
                         }
                     }
                     self.state.tool = outcome.tool;
+                    if outcome.tool.is_shape() {
+                        self.state.shape = self.shape_presets.for_tool(outcome.tool);
+                    }
                     self.state.text_only_selection = outcome.text_only_selection;
                     cx.notify();
                 }
@@ -5889,6 +7017,120 @@ impl Editor {
         self.tab.history.push(edit);
         self.prune_unreachable_boxes();
     }
+}
+
+/// Returns `true` when `action` is a harmless view, ruler, style, geometry,
+/// or same-tool popover update that should preserve an active
+/// [`drawing_guides::PolygonDrawSession`] rather than clearing it.
+fn action_preserves_polygon_draw(
+    action: &Action,
+    current_tool: Tool,
+    active_slot_id: Option<&str>,
+) -> bool {
+    let on_polygon = current_tool == Tool::Polygon && active_slot_id.is_none();
+    match action {
+        Action::Panel => on_polygon,
+        Action::Tool(tool)
+        | Action::OpenToolPanel(tool)
+        | Action::SelectToolbarToolFromBar(tool) => on_polygon && *tool == Tool::Polygon,
+        Action::AdjustToolSize(_)
+        | Action::ShapeColor(_)
+        | Action::ShapeWidth(_)
+        | Action::ShapeOpacity(_)
+        | Action::ShapeFillColor(_)
+        | Action::ShapeFillOpacity(_)
+        | Action::ShapeCornerRadius(_)
+        | Action::ShapeStrokeStyle(_)
+        | Action::ToggleShapeOutline
+        | Action::ToggleShapeHighlightMode
+        | Action::SetRectangleSquareMode(_)
+        | Action::SetEllipseCircleMode(_)
+        | Action::ToggleShapeSnapAngle15
+        | Action::ToggleShapeConnectLines
+        | Action::PolygonSides(_)
+        | Action::ToggleRuler
+        | Action::CloseRuler
+        | Action::RulerCycleUnit
+        | Action::RulerRotate90
+        | Action::RulerToggle0And90
+        | Action::RulerToggleAngleSnap
+        | Action::ZoomIn
+        | Action::ZoomOut
+        | Action::ZoomPercent(_)
+        | Action::Fit
+        | Action::FitPage
+        | Action::FitHeight
+        | Action::ResetView
+        | Action::ViewMenu
+        | Action::Mode(_)
+        | Action::Tint(_)
+        | Action::Quality(_)
+        | Action::Flush
+        | Action::Theme
+        | Action::ThemeMode(_)
+        | Action::Palette(_)
+        | Action::CustomAccent(_)
+        | Action::Density(_)
+        | Action::NumberFont(_)
+        | Action::ToolIconStyle(_)
+        | Action::TogglePageShadows
+        | Action::ToggleReducedMotion
+        | Action::ToolbarDock(_)
+        | Action::ToggleToolbarEdgeBar
+        | Action::SetToolbarFloat(_, _)
+        | Action::SetToolbarPopoverTrigger(_)
+        | Action::ToggleFullscreenMenu
+        | Action::ToggleFullscreen
+        | Action::ToggleFocusMode
+        | Action::ToggleAutoHideHeader
+        | Action::ToggleGroupMenu(_)
+        | Action::Sidebar
+        | Action::Outline
+        | Action::SidebarTab(_)
+        | Action::ToggleOutlineBranch(_)
+        | Action::AnnotationFilter(_)
+        | Action::Bookmark(_)
+        | Action::StepPage(_)
+        | Action::Page(_)
+        | Action::Back => on_polygon,
+        _ => false,
+    }
+}
+
+/// Returns `true` when a polygon-preserving action may change live polygon
+/// styling, zoom, viewport transform, or snapping guides and should refresh
+/// the in-progress [`drawing_guides::PolygonDrawSession`] preview.
+fn action_refreshes_polygon_preview(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::ZoomIn
+            | Action::ZoomOut
+            | Action::ZoomPercent(_)
+            | Action::Fit
+            | Action::FitPage
+            | Action::FitHeight
+            | Action::ResetView
+            | Action::Mode(_)
+            | Action::StepPage(_)
+            | Action::Page(_)
+            | Action::Back
+            | Action::ToggleShapeSnapAngle15
+            | Action::ToggleShapeConnectLines
+            | Action::ToggleRuler
+            | Action::CloseRuler
+            | Action::RulerToggleAngleSnap
+            | Action::AdjustToolSize(_)
+            | Action::ShapeColor(_)
+            | Action::ShapeWidth(_)
+            | Action::ShapeOpacity(_)
+            | Action::ShapeFillColor(_)
+            | Action::ShapeFillOpacity(_)
+            | Action::ShapeCornerRadius(_)
+            | Action::ShapeStrokeStyle(_)
+            | Action::ToggleShapeOutline
+            | Action::ToggleShapeHighlightMode
+            | Action::PolygonSides(_)
+    )
 }
 
 /// Pure preset-routing commit for Studio Color Picker Pen/Highlighter targets.
@@ -7456,5 +8698,388 @@ mod tests {
         assert!(!is_paste_keystroke("v", Some("v"), plain));
         assert!(!is_paste_keystroke("ر", Some("ر"), plain));
         assert!(!is_paste_keystroke("c", Some("c"), ctrl));
+    }
+
+    #[test]
+    fn shape_style_defaults_independent_opacities_highlight_mode_and_per_type_presets() {
+        use super::{
+            ColorPickerResolvedTarget, ColorPickerTarget, SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY,
+            SHAPE_MAX_WIDTH, SHAPE_MIN_OPACITY, SHAPE_MIN_WIDTH, ShapeStyle, ShapeToolPresets,
+            Tool,
+        };
+        use crate::ink::{
+            FittedShape, PageRect, SHAPE_DEFAULT_CORNER_RADIUS, SHAPE_MAX_CORNER_RADIUS, Vec2,
+        };
+
+        // 1. Default preserves legacy color/width/sides and initializes opacity=1.0 + default ink::ShapeStyle.
+        let mut s = ShapeStyle::default();
+        assert_eq!(s.color, 0xef4444);
+        assert!((s.width - 2.0).abs() < 1e-4);
+        assert!((s.opacity - 1.0).abs() < 1e-4);
+        assert_eq!(s.sides, 5);
+        assert_eq!(s.paint, crate::ink::ShapeStyle::default());
+
+        // 2. Clamping and independent stroke opacity vs fill opacity.
+        s.set_width(99.0);
+        assert!((s.width - SHAPE_MAX_WIDTH).abs() < 1e-4);
+        s.set_width(0.0);
+        assert!((s.width - SHAPE_MIN_WIDTH).abs() < 1e-4);
+        s.set_width(f32::NAN);
+        assert!((s.width - SHAPE_MIN_WIDTH).abs() < 1e-4);
+
+        s.set_opacity(0.6);
+        s.set_fill_color(Some(0xff_3b82f6));
+        s.set_fill_opacity(0.25);
+        assert!((s.opacity - 0.6).abs() < 1e-4);
+        assert_eq!(s.paint.fill_color, Some(0x3b82f6));
+        assert!((s.paint.fill_opacity - 0.25).abs() < 1e-4);
+
+        s.set_opacity(0.0);
+        assert!((s.opacity - SHAPE_MIN_OPACITY).abs() < 1e-4);
+        s.set_corner_radius(100.0);
+        assert!((s.paint.corner_radius - SHAPE_MAX_CORNER_RADIUS).abs() < 1e-4);
+        s.set_corner_radius(-5.0);
+        assert!((s.paint.corner_radius - 0.0).abs() < 1e-4);
+
+        // 3. Picking a non-transparent fill color when fill_opacity == 0 restores visible opacity.
+        s.set_fill_opacity(0.0);
+        s.set_fill_color(Some(0x10b981));
+        assert!((s.paint.fill_opacity - 1.0).abs() < 1e-4);
+
+        // 4. Transparent fill + Highlight Mode ON inherits stroke color & sets 0.35 translucent density.
+        let mut hl = ShapeStyle::default();
+        hl.set_color(0xf59e0b);
+        hl.set_fill_color(None);
+        hl.toggle_highlight_mode();
+        assert!(hl.paint.highlight_mode);
+        assert_eq!(hl.paint.fill_color, Some(0xf59e0b));
+        assert!((hl.paint.fill_opacity - SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY).abs() < 1e-4);
+
+        // Toggling Highlight Mode OFF keeps fill color & fill opacity intact.
+        hl.toggle_highlight_mode();
+        assert!(!hl.paint.highlight_mode);
+        assert_eq!(hl.paint.fill_color, Some(0xf59e0b));
+        assert!((hl.paint.fill_opacity - SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY).abs() < 1e-4);
+
+        // 5. Per-shape-type presets remain isolated and sanitize unsupported attributes.
+        let mut presets = ShapeToolPresets::default();
+        let mut rect_style = ShapeStyle::default();
+        rect_style.set_color(0x3b82f6);
+        rect_style.set_opacity(0.8);
+        rect_style.set_fill_color(Some(0xfef08a));
+        rect_style.set_fill_opacity(0.45);
+        rect_style.set_corner_radius(12.0);
+        rect_style.set_highlight_mode(true);
+        presets.set_for_tool(Tool::Rectangle, rect_style);
+        presets.set_for_tool(Tool::Ellipse, rect_style);
+        presets.set_for_tool(Tool::Line, rect_style);
+        presets.set_for_tool(Tool::Arrow, rect_style);
+        let mut freeform_style = ShapeStyle::default();
+        freeform_style.set_color(0x10b981);
+        freeform_style.set_width(3.5);
+        freeform_style.set_fill_color(Some(0x86efac));
+        freeform_style.set_fill_opacity(0.4);
+        freeform_style.set_corner_radius(8.0);
+        presets.set_for_tool(Tool::FreeformShape, freeform_style);
+
+        assert_eq!(presets.for_tool(Tool::Rectangle).paint.corner_radius, 12.0);
+        assert!(presets.for_tool(Tool::Rectangle).paint.highlight_mode);
+        // FreeformShape keeps its own isolated closed-shape + corner-radius preset.
+        let ff = presets.for_tool(Tool::FreeformShape);
+        assert_eq!(ff.color, 0x10b981);
+        assert!((ff.width - 3.5).abs() < 1e-4);
+        assert_eq!(ff.paint.fill_color, Some(0x86efac));
+        assert!((ff.paint.fill_opacity - 0.4).abs() < 1e-4);
+        assert_eq!(ff.paint.corner_radius, 8.0);
+        assert!(!ff.paint.highlight_mode);
+        // Polygon default remains untouched by FreeformShape edits.
+        assert_eq!(presets.for_tool(Tool::Polygon), ShapeStyle::default());
+        // Ellipse drops corner radius, preserves fill & highlight.
+        assert_eq!(
+            presets.for_tool(Tool::Ellipse).paint.corner_radius,
+            SHAPE_DEFAULT_CORNER_RADIUS
+        );
+        assert!(presets.for_tool(Tool::Ellipse).paint.highlight_mode);
+        assert_eq!(
+            presets.for_tool(Tool::Ellipse).paint.fill_color,
+            Some(0xfef08a)
+        );
+        // Line & Arrow strip fill, corner radius, and highlight mode while keeping stroke opacity.
+        for seg in [Tool::Line, Tool::Arrow] {
+            let st = presets.for_tool(seg);
+            assert_eq!(st.color, 0x3b82f6);
+            assert!((st.opacity - 0.8).abs() < 1e-4);
+            assert_eq!(st.paint, crate::ink::ShapeStyle::default());
+        }
+
+        // Shape capability checks and ShapeFill target identity.
+        assert!(Tool::Rectangle.shape_has_closed_area());
+        assert!(Tool::Rectangle.shape_supports_corner_radius());
+        assert!(Tool::Polygon.shape_has_closed_area());
+        assert!(Tool::Polygon.shape_supports_corner_radius());
+        assert!(Tool::FreeformShape.is_shape());
+        assert!(Tool::FreeformShape.shape_has_closed_area());
+        assert!(Tool::FreeformShape.shape_supports_corner_radius());
+        assert!(Tool::FreeformShape.has_tool_panel());
+        assert!(!Tool::FreeformShape.is_read_only_allowed());
+        assert!(Tool::Ellipse.shape_has_closed_area());
+        assert!(!Tool::Ellipse.shape_supports_corner_radius());
+        assert!(!Tool::Line.shape_has_closed_area());
+        assert!(!Tool::Arrow.shape_has_closed_area());
+        assert_ne!(ColorPickerTarget::Shape, ColorPickerTarget::ShapeFill);
+        let resolved_fill = ColorPickerResolvedTarget::ShapeFill {
+            initial_fill: None,
+            initial_fill_opacity_milli: 1000,
+        };
+        assert_ne!(ColorPickerResolvedTarget::Shape, resolved_fill);
+
+        // sanitized_paint_for_shape matches FittedShape capabilities.
+        let line_paint = rect_style.sanitized_paint_for_shape(&FittedShape::Line {
+            p0: Vec2::new(0.0, 0.0),
+            p1: Vec2::new(10.0, 0.0),
+        });
+        assert_eq!(line_paint, crate::ink::ShapeStyle::default());
+        let rect_paint = rect_style.sanitized_paint_for_shape(&FittedShape::Rectangle {
+            box_rect: PageRect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 20.0,
+            },
+        });
+        assert_eq!(rect_paint.corner_radius, 12.0);
+        assert_eq!(rect_paint.fill_color, Some(0xfef08a));
+        assert!(rect_paint.highlight_mode);
+        assert!(!rect_paint.outline);
+    }
+
+    #[test]
+    fn shape_outline_stroke_style_highlight_interaction_and_no_invisible_drawings() {
+        use super::{SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY, ShapeStyle, ShapeToolPresets, Tool};
+        use crate::ink::{FittedShape, PageRect, ShapeStrokeStyle, Vec2};
+
+        // 1. Default is solid + outlined.
+        let mut s = ShapeStyle::default();
+        assert!(s.paint.outline);
+        assert!(s.effective_outline());
+        assert_eq!(s.paint.stroke_style, ShapeStrokeStyle::Solid);
+
+        // 2. Turning outline OFF on a transparent shape auto-enables visible fill (no invisible drawing).
+        s.set_color(0x3b82f6);
+        s.toggle_outline();
+        assert!(!s.paint.outline);
+        assert!(!s.effective_outline());
+        assert_eq!(s.paint.fill_color, Some(0x3b82f6));
+        assert!((s.paint.fill_opacity - 1.0).abs() < 1e-4);
+
+        // 3. Clearing fill to transparent while borderless restores outline=true.
+        s.set_fill_color(None);
+        assert!(s.paint.outline);
+        assert!(s.effective_outline());
+
+        // 4. Setting fill_opacity to 0 while borderless restores outline=true.
+        s.set_fill_color(Some(0x10b981));
+        s.set_outline(false);
+        assert!(!s.paint.outline);
+        s.set_fill_opacity(0.0);
+        assert!(s.paint.outline);
+
+        // 5. Highlight Mode suppresses outline; turning Highlight Mode OFF restores outline=true.
+        let mut hl = ShapeStyle::default();
+        hl.set_color(0xf59e0b);
+        hl.set_stroke_style(ShapeStrokeStyle::Dashed);
+        hl.set_highlight_mode(true);
+        assert!(hl.paint.highlight_mode);
+        assert!(!hl.paint.outline);
+        assert!(!hl.effective_outline());
+        assert_eq!(hl.paint.fill_color, Some(0xf59e0b));
+        assert!((hl.paint.fill_opacity - SHAPE_HIGHLIGHT_DEFAULT_FILL_OPACITY).abs() < 1e-4);
+
+        // Turning Outline ON while in Highlight Mode exits Highlight Mode cleanly.
+        hl.toggle_outline();
+        assert!(!hl.paint.highlight_mode);
+        assert!(hl.paint.outline);
+        assert!(hl.effective_outline());
+        assert_eq!(hl.paint.stroke_style, ShapeStrokeStyle::Dashed);
+
+        // Re-enabling Highlight Mode and then turning it OFF restores outline=true.
+        hl.set_highlight_mode(true);
+        assert!(!hl.paint.outline);
+        hl.set_highlight_mode(false);
+        assert!(hl.paint.outline);
+        assert!(!hl.paint.highlight_mode);
+
+        // 6. Line & Arrow presets preserve Dashed/Dotted stroke_style while stripping fill/outline=false/highlight.
+        let mut presets = ShapeToolPresets::default();
+        let mut fancy = ShapeStyle::default();
+        fancy.set_fill_color(Some(0x22c55e));
+        fancy.set_outline(false);
+        fancy.set_stroke_style(ShapeStrokeStyle::Dotted);
+        presets.set_for_tool(Tool::Line, fancy);
+        presets.set_for_tool(Tool::Arrow, fancy);
+        presets.set_for_tool(Tool::Rectangle, fancy);
+
+        assert!(!presets.for_tool(Tool::Rectangle).paint.outline);
+        assert_eq!(
+            presets.for_tool(Tool::Rectangle).paint.stroke_style,
+            ShapeStrokeStyle::Dotted
+        );
+        for seg in [Tool::Line, Tool::Arrow] {
+            let seg_st = presets.for_tool(seg);
+            assert!(seg_st.paint.outline);
+            assert_eq!(seg_st.paint.fill_color, None);
+            assert!(!seg_st.paint.highlight_mode);
+            assert_eq!(seg_st.paint.stroke_style, ShapeStrokeStyle::Dotted);
+        }
+
+        // 7. sanitized_paint_for_shape preserves stroke_style on open shapes (Line/Polyline) and guards invisible closed shapes.
+        let poly_paint = fancy.sanitized_paint_for_shape(&FittedShape::Polyline {
+            points: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(40.0, 0.0),
+                Vec2::new(40.0, 40.0),
+            ],
+        });
+        assert!(poly_paint.outline);
+        assert_eq!(poly_paint.stroke_style, ShapeStrokeStyle::Dotted);
+        assert_eq!(poly_paint.fill_color, None);
+
+        let mut broken = ShapeStyle::default();
+        broken.paint.outline = false;
+        broken.paint.fill_color = None;
+        let safe_rect = broken.sanitized_paint_for_shape(&FittedShape::Rectangle {
+            box_rect: PageRect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 20.0,
+            },
+        });
+        assert!(
+            safe_rect.outline,
+            "sanitized_paint_for_shape must never allow an invisible closed shape"
+        );
+    }
+
+    #[test]
+    fn polygon_draw_preservation_policy_keeps_harmless_updates_and_clears_tool_or_doc_changes() {
+        use super::{
+            FileCommand, Tint, ViewMode, action_preserves_polygon_draw,
+            action_refreshes_polygon_preview,
+        };
+        use crate::ink::ShapeStrokeStyle;
+
+        let preserved = [
+            Action::AdjustToolSize(-1.0),
+            Action::AdjustToolSize(1.0),
+            Action::Panel,
+            Action::OpenToolPanel(Tool::Polygon),
+            Action::SelectToolbarToolFromBar(Tool::Polygon),
+            Action::Tool(Tool::Polygon),
+            Action::ShapeColor(0x2563eb),
+            Action::ShapeWidth(4.0),
+            Action::ShapeOpacity(0.7),
+            Action::ShapeFillColor(Some(0xfef08a)),
+            Action::ShapeFillOpacity(0.45),
+            Action::ShapeCornerRadius(12.0),
+            Action::ShapeStrokeStyle(ShapeStrokeStyle::Dashed),
+            Action::ShapeStrokeStyle(ShapeStrokeStyle::Dotted),
+            Action::ToggleShapeOutline,
+            Action::ToggleShapeHighlightMode,
+            Action::ToggleShapeSnapAngle15,
+            Action::ToggleShapeConnectLines,
+            Action::PolygonSides(6.0),
+            Action::ToggleRuler,
+            Action::CloseRuler,
+            Action::RulerCycleUnit,
+            Action::RulerRotate90,
+            Action::RulerToggle0And90,
+            Action::RulerToggleAngleSnap,
+            Action::ZoomIn,
+            Action::ZoomOut,
+            Action::ZoomPercent(150.0),
+            Action::Fit,
+            Action::FitPage,
+            Action::FitHeight,
+            Action::ResetView,
+            Action::ViewMenu,
+            Action::Mode(ViewMode::Single),
+            Action::Tint(Tint::SoftDark),
+            Action::Theme,
+        ];
+        for action in &preserved {
+            assert!(
+                action_preserves_polygon_draw(action, Tool::Polygon, None),
+                "expected {action:?} to preserve active polygon on Tool::Polygon"
+            );
+            assert!(
+                !action_preserves_polygon_draw(action, Tool::Pen, None),
+                "must not preserve polygon when active tool is not Polygon"
+            );
+            assert!(
+                !action_preserves_polygon_draw(action, Tool::Polygon, Some("slot-1")),
+                "must not preserve polygon when a custom slot is active"
+            );
+        }
+
+        let cleared = [
+            Action::Tool(Tool::Pen),
+            Action::Tool(Tool::Rectangle),
+            Action::Tool(Tool::FreeformShape),
+            Action::Tool(Tool::Hand),
+            Action::SelectToolbarToolFromBar(Tool::Line),
+            Action::OpenToolPanel(Tool::Ellipse),
+            Action::TextSelect,
+            Action::ActivateToolbarSlot("slot-1".into()),
+            Action::SelectToolbarSlotFromBar("slot-1".into()),
+            Action::OpenSlotPanel("slot-1".into()),
+            Action::Tab(1),
+            Action::Open,
+            Action::OpenHomeShelf,
+            Action::OpenSessionDoc(0),
+            Action::CloseTab,
+            Action::CloseTabAt(0),
+            Action::CloseOtherTabs(0),
+            Action::DuplicateReadOnly(0),
+            Action::File(FileCommand::Save, 0),
+            Action::Undo,
+            Action::Redo,
+            Action::JumpHistoryStep(0),
+            Action::PasteClipboard,
+            Action::SwitchToolbarProfile("Minimal".into()),
+            Action::ResetToolbarProfileDefaults,
+            Action::ToggleCommandPalette,
+            Action::ToggleToolLibrary,
+            Action::ToggleSettingsModal,
+        ];
+        for action in &cleared {
+            assert!(
+                !action_preserves_polygon_draw(action, Tool::Polygon, None),
+                "expected {action:?} to clear active polygon"
+            );
+        }
+
+        for refresh_action in [
+            Action::ZoomIn,
+            Action::ZoomOut,
+            Action::ZoomPercent(125.0),
+            Action::Fit,
+            Action::FitPage,
+            Action::FitHeight,
+            Action::ResetView,
+            Action::ToggleShapeSnapAngle15,
+            Action::ToggleShapeConnectLines,
+            Action::ToggleRuler,
+            Action::CloseRuler,
+            Action::AdjustToolSize(1.0),
+            Action::ShapeCornerRadius(10.0),
+            Action::ShapeStrokeStyle(ShapeStrokeStyle::Dashed),
+            Action::ToggleShapeHighlightMode,
+        ] {
+            assert!(
+                action_refreshes_polygon_preview(&refresh_action),
+                "expected {refresh_action:?} to refresh polygon preview"
+            );
+        }
     }
 }
