@@ -172,6 +172,26 @@ test('save, refocus, tool changes and a new pen contact reuse the ink already on
   await expect(canvas).not.toHaveAttribute('data-clears', '0');
 });
 
+async function setInkTestZoom(page, percent) {
+  const trigger = page.locator('#view-expand-btn');
+  const popover = page.locator('#app-view-controls .vc-popover');
+  const input = page.locator('#view-zoom-input');
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  // fill() alone does not wait for the opening animation to settle.
+  await expect(popover).not.toHaveClass(/is-opening/);
+  await input.click();
+  await expect(input).toBeFocused();
+  await input.fill(String(percent));
+  await expect(input).toHaveValue(String(percent));
+  await input.press('Enter');
+  await expect(trigger).toHaveText(`${percent}%`);
+  await trigger.click();
+  await expect(popover).toBeHidden();
+  await expect(page.locator('.annot-chunk-canvas').first())
+    .toHaveAttribute('data-base-zoom', String(percent / 100));
+}
+
 for (const [width, zoom] of [[3], [50], [50, 600]]) {
   test(`live pressure ink matches the final tip at width ${width}, zoom ${zoom ?? 'fit'}`, async ({ editor: page }) => {
     await page.evaluate(penWidth => localStorage.setItem('veditor_tool_settings', JSON.stringify({
@@ -180,13 +200,7 @@ for (const [width, zoom] of [[3], [50], [50, 600]]) {
     await page.reload();
     await prepareFile(page, 1);
     await openFile(page);
-    if (zoom) {
-      await page.locator('#view-expand-btn').click();
-      await page.locator('#view-zoom-input').fill(String(zoom));
-      await page.locator('#view-zoom-input').press('Enter');
-      await page.locator('#view-expand-btn').click();
-      await expect(page.locator('.annot-chunk-canvas').first()).toHaveAttribute('data-base-zoom', String(zoom / 100));
-    }
+    if (zoom) await setInkTestZoom(page, zoom);
     await page.locator('.toolbar-main-row [data-tool="pen"]').first().click();
     const cdp = await page.context().newCDPSession(page);
     const point = (type, x, y, force) => cdp.send('Input.dispatchMouseEvent', {
@@ -283,12 +297,8 @@ test('pen contact after scrolling at high zoom moves only the live layer until r
   await prepareFile(page, 1);
   await openFile(page);
   await draw(page);
-  await page.locator('#view-expand-btn').click();
-  await page.locator('#view-zoom-input').fill('600');
-  await page.locator('#view-zoom-input').press('Enter');
-  await page.locator('#view-expand-btn').click();
+  await setInkTestZoom(page, 600);
   const chunk = page.locator('.annot-chunk-canvas').first();
-  await expect(chunk).toHaveAttribute('data-base-zoom', '6');
   const { before, during, live } = await page.evaluate(() => {
     const scroll = document.querySelector('#document-scroll-container');
     const canvas = document.querySelector('.scratchpad-canvas');
