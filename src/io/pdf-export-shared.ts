@@ -447,33 +447,96 @@ export function syncVEditorLinkAnnotations(
   }
 }
 
+export interface ApplyVEditorCatalogStateOptions {
+  /**
+   * When `pageMapping` is provided (selected-page export), restricts persisted
+   * `formValues` strictly to field names present on the selected pages.
+   * Defaults to an empty set (fail-closed) when `pageMapping` is provided.
+   */
+  allowedFormFieldNames?: ReadonlySet<string>;
+  /**
+   * For radio groups whose widgets were partially pruned on page selection,
+   * restricts persisted values to options that remain on the selected pages.
+   */
+  allowedRadioValuesByField?: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+function remapCompositeAnnotationForSelection(
+  ann: any,
+  newPageIdx: number,
+  pageIndexMap: ReadonlyMap<number, number>
+): any | null {
+  if (!ann || typeof ann !== 'object') return null;
+
+  if (ann.type === 'link' && ann.targetType === 'page') {
+    const remappedTarget =
+      typeof ann.targetPageIndex === 'number'
+        ? pageIndexMap.get(ann.targetPageIndex)
+        : undefined;
+    if (remappedTarget === undefined) {
+      // Target page was omitted from this selection -> drop the internal link
+      // so stale/omitted page references never travel or break on re-save.
+      return null;
+    }
+    return {
+      ...ann,
+      pageIndex: newPageIdx,
+      targetPageIndex: remappedTarget,
+    };
+  }
+
+  if (ann.type === 'sticky-note' && Array.isArray(ann.items)) {
+    const mappedItems = ann.items
+      .map((item: any) => remapCompositeAnnotationForSelection(item, newPageIdx, pageIndexMap))
+      .filter((item: any) => item !== null);
+    return {
+      ...ann,
+      pageIndex: newPageIdx,
+      items: mappedItems,
+    };
+  }
+
+  return { ...ann, pageIndex: newPageIdx };
+}
+
 export function applyVEditorCatalogState(
   catalog: PDFDict,
   doc: Pick<DocumentSession, 'userBookmarks' | 'formValues'>,
   compositeStateByPage: Record<number, any[]>,
   flatten: boolean,
-  pageMapping?: number[]
+  pageMapping?: number[],
+  options?: ApplyVEditorCatalogStateOptions
 ): void {
   if (flatten) {
     catalog.delete(PDFName.of('VEditorState'));
     return;
   }
+
+  const pageIndexMap = pageMapping
+    ? new Map<number, number>(pageMapping.map((origIdx, newIdx) => [origIdx, newIdx]))
+    : undefined;
+
   const rawBookmarks = doc.userBookmarks || [];
-  const mappedBookmarks = pageMapping
+  const mappedBookmarks = pageIndexMap
     ? rawBookmarks
         .map((bm) => {
-          const newPageIdx = pageMapping.indexOf(bm.pageIndex);
-          return newPageIdx >= 0 ? { ...bm, pageIndex: newPageIdx } : null;
+          const newPageIdx = pageIndexMap.get(bm.pageIndex);
+          return newPageIdx !== undefined ? { ...bm, pageIndex: newPageIdx } : null;
         })
         .filter((bm): bm is NonNullable<typeof bm> => bm !== null)
     : rawBookmarks;
 
   const mappedComposite: Record<number, any[]> = {};
-  if (pageMapping) {
+  if (pageMapping && pageIndexMap) {
     pageMapping.forEach((origPageIdx, newPageIdx) => {
       const list = compositeStateByPage[origPageIdx];
       if (list && list.length > 0) {
-        mappedComposite[newPageIdx] = list.map(a => ({ ...a, pageIndex: newPageIdx }));
+        const mappedList = list
+          .map((a) => remapCompositeAnnotationForSelection(a, newPageIdx, pageIndexMap))
+          .filter((a) => a !== null);
+        if (mappedList.length > 0) {
+          mappedComposite[newPageIdx] = mappedList;
+        }
       }
     });
   } else {
@@ -482,9 +545,28 @@ export function applyVEditorCatalogState(
     }
   }
 
-  const formValues = doc.formValues && Object.keys(doc.formValues).length > 0
-    ? doc.formValues
-    : undefined;
+  let formValues: Record<string, string | boolean> | undefined;
+  if (doc.formValues && Object.keys(doc.formValues).length > 0) {
+    if (pageMapping) {
+      const allowedNames = options?.allowedFormFieldNames;
+      if (allowedNames && allowedNames.size > 0) {
+        const filtered: Record<string, string | boolean> = {};
+        for (const [key, val] of Object.entries(doc.formValues)) {
+          if (!allowedNames.has(key)) continue;
+          const allowedRadioVals = options?.allowedRadioValuesByField?.get(key);
+          if (allowedRadioVals && !allowedRadioVals.has(String(val))) {
+            continue;
+          }
+          filtered[key] = val;
+        }
+        if (Object.keys(filtered).length > 0) {
+          formValues = filtered;
+        }
+      }
+    } else {
+      formValues = doc.formValues;
+    }
+  }
 
   if (mappedBookmarks.length === 0 && Object.keys(mappedComposite).length === 0 && !formValues) {
     catalog.delete(PDFName.of('VEditorState'));

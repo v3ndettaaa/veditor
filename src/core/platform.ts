@@ -52,6 +52,14 @@ export interface ElectronBridge {
   writeFile(filePath: string, bytes: Uint8Array, expectedRevision?: string, options?: NativeWriteOptions): Promise<boolean>;
   writeFileBegin?(filePath: string, expectedRevision?: string, options?: NativeWriteOptions,
     expectedSize?: number): Promise<NativeWriteResult & { writeId?: string }>;
+  writeFileIncrementalBegin?(
+    sourcePath: string,
+    destPath: string,
+    expectedRevision?: string,
+    sourceRevision?: string,
+    options?: NativeWriteOptions,
+    expectedDeltaSize?: number
+  ): Promise<NativeWriteResult & { writeId?: string }>;
   writeFileChunk?(writeId: string, chunk: Uint8Array): Promise<boolean | NativeWriteResult>;
   writeFileCommit?(writeId: string): Promise<NativeWriteResult>;
   writeFileAbort?(writeId: string): Promise<boolean>;

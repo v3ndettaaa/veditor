@@ -13,7 +13,6 @@ import {
   PDFName,
   PDFNumber,
   PDFString,
-  ParseSpeeds,
   degrees,
 } from 'pdf-lib';
 import { store } from '../core/store';
@@ -27,7 +26,19 @@ import { pdfEngine } from '../core/pdf-engine';
 import { annotationEngine } from '../annotations/engine';
 import { syncNativeInkAnnotations, stripNativeInkAnnotations } from '../core/native-ink';
 import { syncNativeAnnotations, stripImportedNativeAnnotations } from '../core/native-annotations';
-import { applyFormValuesToPdfLibDoc } from '../core/pdf-forms';
+import { AnnotationModelLimitError, isAnnotationModelLimitError } from '../core/native-annotation-model';
+import { applyFormValuesToPdfLibDocAsync, formValuesNeedUnicodeFont } from '../core/pdf-forms-writer';
+import {
+  ENCRYPTED_INPUT_PDF_ERROR_CODE,
+  FORM_APPEARANCE_ERROR_CODE,
+  EncryptedInputPdfError,
+  FormAppearanceError,
+  assertExportInputSupported,
+  isNonRetryableExportError,
+  loadPdfDocumentForExport,
+} from '../core/pdf-export-validation';
+import { embedVectorCompositeStampOnPage } from '../core/pdf-composite-fallback';
+import { stampTool } from '../annotations/tools/stamp';
 import { encryptAndSavePdfDocument } from '../core/pdf-encrypt';
 import {
   canVectorFlattenAnnotation,
@@ -50,6 +61,7 @@ import {
   syncVEditorLinkAnnotations,
   type PreRenderedCompositeStamp,
 } from './pdf-export-shared';
+import { finalizeAndSerializePdfExport } from './pdf-export-sanitize';
 import { createSaveCheckpoint } from './save-scheduling';
 import { materializeDocumentBytes } from './pdf-incremental';
 import type { PdfSaveWorkerRequest, PdfSaveWorkerResponse } from './pdf-save.worker';
@@ -64,6 +76,37 @@ export async function loadUnicodeFont(): Promise<Uint8Array> {
   if (!response.ok) throw new Error('Could not load the bundled Unicode font');
   cachedUnicodeFontBytes = new Uint8Array(await response.arrayBuffer());
   return cachedUnicodeFontBytes;
+}
+
+async function ensureCompositeImagesLoaded(annotations: Annotation[]): Promise<void> {
+  if (typeof Image === 'undefined') return;
+  const urls: Array<{ url: string; isStamp: boolean }> = [];
+  for (const ann of annotations) {
+    if (ann.type === 'stamp' && ann.stampType === 'custom' && ann.imageUrl) {
+      urls.push({ url: ann.imageUrl, isStamp: true });
+    } else if (ann.type === 'signature' && ann.pngDataUrl) {
+      urls.push({ url: ann.pngDataUrl, isStamp: false });
+    }
+  }
+  if (urls.length === 0) return;
+  await Promise.all(
+    urls.map(
+      ({ url, isStamp }) =>
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            if (isStamp) stampTool.primeImage(url, img);
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = url;
+          if (img.complete && img.naturalWidth > 0) {
+            if (isStamp) stampTool.primeImage(url, img);
+            resolve();
+          }
+        })
+    )
+  );
 }
 
 function annotationsNeedUnicodeFont(annotations: Record<number, Annotation[]>): boolean {
@@ -222,7 +265,8 @@ export class PDFExporter {
     pageIndices: number[],
     userRotations: Record<number, number>,
     bakePageRotations: boolean,
-    dpi: 72 | 150 | 300 | 600 = 150
+    dpi: 72 | 150 | 300 | 600 = 150,
+    isDarkTint: boolean = false
   ): Promise<Map<number, PreRenderedCompositeStamp>> {
     const out = new Map<number, PreRenderedCompositeStamp>();
     if (typeof document === 'undefined' || pageIndices.length === 0) return out;
@@ -235,6 +279,8 @@ export class PDFExporter {
         (a) => a.type !== 'latex' && !(a.type === 'link' && a.style === 'invisible')
       );
       if (compositeAnns.length === 0) continue;
+
+      await ensureCompositeImagesLoaded(compositeAnns);
 
       const { screenWidth, screenHeight, pageRot } = await getPageScreenGeometry(
         doc,
@@ -254,7 +300,12 @@ export class PDFExporter {
       ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
       ctx.save();
       ctx.translate(-cropRect.x * safeScale, -cropRect.y * safeScale);
-      annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
+      if (isDarkTint) annotationEngine.setDarkModeOverride(true);
+      try {
+        annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
+      } finally {
+        if (isDarkTint) annotationEngine.setDarkModeOverride(null);
+      }
       ctx.restore();
 
       const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
@@ -290,7 +341,15 @@ export class PDFExporter {
         } else if (msg.type === 'error') {
           settled = true;
           cleanup();
-          reject(new Error(msg.message || 'Worker PDF export failed'));
+          if (msg.code === ENCRYPTED_INPUT_PDF_ERROR_CODE) {
+            reject(new EncryptedInputPdfError(msg.message));
+          } else if (msg.code === FORM_APPEARANCE_ERROR_CODE) {
+            reject(new FormAppearanceError(msg.message));
+          } else if (msg.code === 'ANNOTATION_MODEL_LIMIT_EXCEEDED') {
+            reject(new AnnotationModelLimitError(msg.message));
+          } else {
+            reject(new Error(msg.message || 'Worker PDF export failed'));
+          }
         }
       };
       worker.onerror = (ev) => {
@@ -327,6 +386,7 @@ export class PDFExporter {
       throw new Error('No PDF document loaded to export');
     }
     const sourceParts = [doc.fileData, ...(doc.incrementalDeltas ?? [])];
+    await assertExportInputSupported(sourceParts);
     const userRotations = options.pageRotations ?? store.getPageRotationsForDoc(doc.id);
     const exportTint: ReadingTintMode = options.readingTint
       ? normalizeReadingTint(options.readingTint)
@@ -451,14 +511,19 @@ export class PDFExporter {
                 await yieldFrame();
               }
             }
-          } else if (options.embedCompositeAnnotations !== false) {
+          }
+
+          // Editable exports (including tinted editable exports) must always
+          // pre-render composite stamps (signatures, custom stamps, measurements).
+          if (!options.flatten && options.embedCompositeAnnotations !== false) {
             const compMap = await this.preRenderCompositeStampsForPages(
               doc,
               doc.annotations,
               selectedIndices,
               userRotations,
               bakeRotations,
-              options.dpi || 150
+              options.dpi || 150,
+              isDarkReadingTint(exportTint)
             );
             for (const [pageIndex, stamp] of compMap.entries()) {
               preRenderedComposites.push({ pageIndex, ...stamp });
@@ -467,11 +532,17 @@ export class PDFExporter {
         }
 
         let unicodeFontBytes: Uint8Array | undefined;
-        if (annotationsNeedUnicodeFont(doc.annotations)) {
+        const formNeedsUnicode = formValuesNeedUnicodeFont(doc.formValues);
+        if (annotationsNeedUnicodeFont(doc.annotations) || formNeedsUnicode) {
           try {
             unicodeFontBytes = await loadUnicodeFont();
-          } catch {
-            // Optional fallback when offline/test env lacks font asset
+          } catch (err: any) {
+            if (formNeedsUnicode) {
+              throw new FormAppearanceError(
+                `Failed to load Unicode font for non-Latin form text: ${err?.message || String(err)}`
+              );
+            }
+            // Optional fallback when offline/test env lacks font asset for annotations only
           }
         }
 
@@ -502,18 +573,20 @@ export class PDFExporter {
           options
         );
       } catch (workerErr) {
+        if (isNonRetryableExportError(workerErr) || isAnnotationModelLimitError(workerErr)) {
+          throw workerErr;
+        }
         console.warn('Worker export unavailable or failed; falling back to main-thread export:', workerErr);
       }
     }
 
     // In-process fallback (Node/Vitest or environments where module Worker cannot spawn)
     const baseBytes = materializeDocumentBytes(doc);
-    const pdfDoc = await PDFDocument.load(baseBytes, {
-      ignoreEncryption: true,
-      updateMetadata: false,
-      parseSpeed: ParseSpeeds.Fastest
+    const pdfDoc = await loadPdfDocumentForExport(baseBytes);
+    const formsModified = await applyFormValuesToPdfLibDocAsync(pdfDoc, doc.formValues, {
+      flatten: options.flatten,
+      getUnicodeFont: loadUnicodeFont,
     });
-    const formsModified = applyFormValuesToPdfLibDoc(pdfDoc, doc.formValues, options.flatten);
     const fallbackBakedIds = new Set<string>();
     const knownIds = new Set(doc.importedAnnotationIds);
     for (const list of Object.values(doc.annotations)) {
@@ -548,6 +621,7 @@ export class PDFExporter {
       try {
         await syncNativeAnnotations(pdfDoc, normalizedAnnotations, loadUnicodeFont, knownIds);
       } catch (err) {
+        if (isAnnotationModelLimitError(err)) throw err;
         console.warn('Native annotation sync encountered an unsupported item; falling back to composite bake for affected items:', err);
         for (const list of Object.values(annotations)) {
           if (!Array.isArray(list)) continue;
@@ -753,8 +827,20 @@ export class PDFExporter {
         const cropRect = computeUnionScreenBounds(compositeAnns, screenWidth, screenHeight);
         if (!cropRect) continue;
 
+        if (typeof document === 'undefined') {
+          await embedVectorCompositeStampOnPage(
+            pdfDoc,
+            pdfPage,
+            i,
+            compositeAnns,
+            metrics,
+            options.dpi || 150,
+            loadUnicodeFont
+          );
+          continue;
+        }
+        await ensureCompositeImagesLoaded(compositeAnns);
         const safeScale = resolveSafeRasterScale(cropRect.width, cropRect.height, (options.dpi || 150) / 72);
-        if (typeof document === 'undefined') continue;
         const offCanvas = document.createElement('canvas');
         offCanvas.width = Math.max(1, Math.ceil(cropRect.width * safeScale));
         offCanvas.height = Math.max(1, Math.ceil(cropRect.height * safeScale));
@@ -763,7 +849,13 @@ export class PDFExporter {
         ctx.clearRect(0, 0, offCanvas.width, offCanvas.height);
         ctx.save();
         ctx.translate(-cropRect.x * safeScale, -cropRect.y * safeScale);
-        annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
+        const isDarkTint = isDarkReadingTint(exportTint);
+        if (isDarkTint) annotationEngine.setDarkModeOverride(true);
+        try {
+          annotationEngine.renderCommittedAnnotations(ctx, compositeAnns, [], safeScale);
+        } finally {
+          if (isDarkTint) annotationEngine.setDarkModeOverride(null);
+        }
         ctx.restore();
 
         const orientedCanvas = orientCanvasForPdfPage(offCanvas, pageRot);
@@ -778,27 +870,23 @@ export class PDFExporter {
       objectsPerTick: 2500
     };
 
-    // Copy selected pages into a fresh document. This is more reliable than
-    // removing pages in-place across Firefox's pdf-lib worker boundary, and
-    // it supports non-contiguous sidebar selections.
-    if (options.pageRange || options.pageIndices?.length) {
-      const selectedDocument = await PDFDocument.create();
-      const copiedPages = await selectedDocument.copyPages(pdfDoc, selectedIndices);
-      copiedPages.forEach(page => selectedDocument.addPage(page));
-      syncVEditorLinkAnnotations(selectedDocument, selectedDocument.getPages(), selectedIndices, annotations);
-      applyVEditorCatalogState(selectedDocument.catalog, doc, compositeStateByPage, options.flatten, selectedIndices);
-      if (options.password) {
-        return encryptAndSavePdfDocument(selectedDocument, options.password);
-      }
-      return selectedDocument.save(saveOpts);
-    }
-
-    syncVEditorLinkAnnotations(pdfDoc, pages, pages.map((_, idx) => idx), annotations);
-    applyVEditorCatalogState(pdfDoc.catalog, doc, compositeStateByPage, options.flatten);
-    if (options.password) {
-      return encryptAndSavePdfDocument(pdfDoc, options.password);
-    }
-    return await pdfDoc.save(saveOpts);
+    // Build sanitized selected-page export (with pruned AcroForms, remapped
+    // internal links, and zero omitted-page objects) or garbage-collect
+    // unreachable obsolete objects before full serialization.
+    const isSelectedPagesExport = Boolean(options.pageRange || options.pageIndices?.length);
+    return await finalizeAndSerializePdfExport({
+      pdfDoc,
+      pages,
+      selectedIndices,
+      isSelectedPagesExport,
+      annotations,
+      docSnapshot: doc,
+      compositeStateByPage,
+      flatten: options.flatten,
+      formsModified,
+      password: options.password,
+      saveOpts,
+    });
   }
 
   /**

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { createRequire } from 'node:module';
-import { link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, link, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
@@ -11,6 +11,7 @@ import { history, PageOpsCommand } from '../src/core/history';
 import { pageActions } from '../src/core/page-actions';
 import { store } from '../src/core/store';
 import type { DocumentSession } from '../src/core/types';
+import { nativeWriteFileIncremental } from '../src/io/native-fs';
 import { pdfRevision, resolveNativeOpen } from '../src/io/pdf-revision';
 import {
   captureSavedSnapshot, flushPendingSessionSave, forgetSavedSnapshot,
@@ -18,8 +19,14 @@ import {
 } from '../src/io/save';
 
 // Exercise the real Electron disk writers, substituting only the IPC transport and picker.
-const { captureDestinationState, createAtomicPdfWriteStream, writePdfIncrementally, writeFailure } =
-  createRequire(import.meta.url)('../electron/atomic-write.cjs');
+const {
+  captureDestinationState,
+  createAtomicPdfIncrementalWriteStream,
+  createAtomicPdfWriteStream,
+  createAtomicWriteSessionRegistry,
+  writePdfIncrementally,
+  writeFailure
+} = createRequire(import.meta.url)('../electron/atomic-write.cjs');
 
 vi.mock('../src/ui/components/save-as-dialog', () => ({
   openSaveAsDialog: ({ onSubmit }: { onSubmit: (opts: object) => void }) => onSubmit({
@@ -305,4 +312,198 @@ it('can rescue the open copy after the source disappears', async () => {
   await checkPages(copy, [401, 402, 403], true);
   await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(isDocumentDirty(doc.id)).toBe(true);
+});
+
+it('rescues the open copy via Save As over a verified different existing target when source folder is missing', async () => {
+  dir = await mkdtemp(join(tmpdir(), 'veditor-missing-src-dir-'));
+  const srcDir = join(dir, 'gone-drive');
+  const destDir = join(dir, 'local-dir');
+  await mkdir(srcDir);
+  await mkdir(destDir);
+  const original = join(srcDir, 'original.pdf');
+  const existingCopy = join(destDir, 'copy.pdf');
+
+  const srcPdf = await PDFDocument.create();
+  srcPdf.addPage([401, 500]);
+  srcPdf.addPage([402, 500]);
+  const fileData = await srcPdf.save();
+  await writeFile(original, fileData);
+
+  const oldDestPdf = await PDFDocument.create();
+  oldDestPdf.addPage([600, 700]);
+  const oldDestBytes = await oldDestPdf.save();
+  await writeFile(existingCopy, oldDestBytes);
+
+  const doc: DocumentSession = {
+    fileData, diskRevision: await pdfRevision(fileData), nativeFilePath: original,
+    id: dir, name: 'original.pdf', pageCount: 2, bookmarks: [], annotations: {},
+    layers: {}, activePageIndex: 0, createdAt: 1, lastSavedAt: 1, lastModifiedAt: 1,
+    pages: [401, 402].map((width, i) => ({
+      pageIndex: i, pageNumber: i + 1, width, height: 500,
+      originalWidth: width, originalHeight: 500, rotation: 0
+    }))
+  };
+
+  const registry = createAtomicWriteSessionRegistry();
+  const begin = vi.fn(async (target: string, revision?: string, options?: object, size?: number) => {
+    try {
+      return await registry.begin(null, () => createAtomicPdfWriteStream(target, revision, options, size));
+    } catch (error) {
+      return writeFailure(error);
+    }
+  });
+  const incBegin = vi.fn(async (
+    srcPath: string, destPath: string, expectedRev?: string, srcRev?: string, options?: object, deltaSize?: number
+  ) => {
+    try {
+      return await registry.begin(null, () =>
+        createAtomicPdfIncrementalWriteStream(srcPath, destPath, expectedRev, srcRev, options, deltaSize)
+      );
+    } catch (error) {
+      return writeFailure(error);
+    }
+  });
+
+  vi.stubGlobal('document', { getElementById: () => null, body: { classList: { contains: () => false } } });
+  vi.stubGlobal('window', {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    __VEDITOR_ELECTRON__: {
+      isElectron: true, platform: 'linux', verifiesPdfRevision: true, readFile,
+      savePdfDialog: async (_name: string, sourcePath?: string) => {
+        try {
+          return { path: existingCopy, destinationState: await captureDestinationState(existingCopy, sourcePath) };
+        } catch (error) {
+          return writeFailure(error);
+        }
+      },
+      writeFileIncrementalBegin: incBegin,
+      writeFileBegin: begin,
+      writeFileChunk: (id: string, bytes: Uint8Array) => registry.writeChunk(id, bytes),
+      writeFileCommit: (id: string) => registry.commit(id),
+      writeFileAbort: (id: string) => registry.abort(id)
+    }
+  });
+
+  store.setActiveDocument(doc);
+  history.switchDocument(doc.id);
+  captureSavedSnapshot(doc);
+  draw(doc);
+
+  // Remove the entire source folder before Save As over the existing destination.
+  await rm(srcDir, { recursive: true, force: true });
+  expect(await saveActiveDocumentAs()).toBe(true);
+  expect(incBegin).toHaveBeenCalledOnce();
+  expect(begin).toHaveBeenCalledOnce();
+  await checkPages(existingCopy, [401, 402], true);
+  expect((await readFile(join(destDir, '.copy.pdf.veditor.bak'))).equals(oldDestBytes)).toBe(true);
+  expect((await readdir(destDir)).filter(f => f.endsWith('.tmp'))).toEqual([]);
+});
+
+it('streams large Electron incremental deltas in bounded 2 MiB chunks and cleans up on mid-stream failure', async () => {
+  dir = await mkdtemp(join(tmpdir(), 'veditor-inc-chunks-'));
+  const original = join(dir, 'large.pdf');
+  const copy = join(dir, 'large-copy.pdf');
+  const baseBytes = new TextEncoder().encode('%PDF-1.7\nbase-content\n%%EOF');
+  await writeFile(original, baseBytes);
+  const rev0 = await pdfRevision(baseBytes);
+
+  const registry = createAtomicWriteSessionRegistry();
+  const seenChunks: Array<{ byteLength: number; bufferLength: number }> = [];
+  let failChunkNumber = 0;
+  let chunkCall = 0;
+
+  const incBegin = vi.fn(async (
+    srcPath: string, destPath: string, expectedRev?: string, srcRev?: string, options?: object, deltaSize?: number
+  ) => {
+    try {
+      return await registry.begin(null, () =>
+        createAtomicPdfIncrementalWriteStream(srcPath, destPath, expectedRev, srcRev, options, deltaSize)
+      );
+    } catch (error) {
+      return writeFailure(error);
+    }
+  });
+  const writeChunk = vi.fn(async (id: string, bytes: Uint8Array) => {
+    chunkCall++;
+    seenChunks.push({ byteLength: bytes.byteLength, bufferLength: bytes.buffer.byteLength });
+    if (failChunkNumber > 0 && chunkCall === failChunkNumber) {
+      return { ok: false, code: 'ENOSPC', error: 'Disk full' };
+    }
+    return registry.writeChunk(id, bytes);
+  });
+  const commit = vi.fn((id: string) => registry.commit(id));
+  const abort = vi.fn((id: string) => registry.abort(id));
+
+  vi.stubGlobal('window', {
+    __VEDITOR_ELECTRON__: {
+      isElectron: true, platform: 'linux', verifiesPdfRevision: true,
+      writeFileIncrementalBegin: incBegin,
+      writeFileChunk: writeChunk,
+      writeFileCommit: commit,
+      writeFileAbort: abort
+    }
+  });
+
+  // 1. 4.5 MiB delta sliced out of a larger backing ArrayBuffer must arrive in 3 bounded <= 2 MiB buffers.
+  const backing = new Uint8Array(6 * 1024 * 1024);
+  for (let i = 0; i < backing.length; i += 4096) backing[i] = (i >> 12) & 0xff;
+  const delta = backing.subarray(512 * 1024, 512 * 1024 + (4 * 1024 * 1024 + 512 * 1024));
+
+  const res = await nativeWriteFileIncremental({
+    sourcePath: original,
+    sourceRevision: rev0,
+    baseSize: baseBytes.byteLength,
+    deltaBytes: delta
+  });
+  expect(res.ok).toBe(true);
+  expect(seenChunks).toHaveLength(3);
+  for (const c of seenChunks) {
+    expect(c.byteLength).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(c.bufferLength).toBe(c.byteLength);
+  }
+  const disk = await readFile(original);
+  expect(disk.byteLength).toBe(baseBytes.byteLength + delta.byteLength);
+  expect(res.revision).toBe(await pdfRevision(disk));
+  expect((await readFile(join(dir, '.large.pdf.veditor.bak'))).equals(baseBytes)).toBe(true);
+  expect((await readdir(dir)).filter(f => f.endsWith('.tmp'))).toEqual([]);
+
+  // 2. Empty delta in-place save completes in begin with zero chunk transfers.
+  const noopRes = await nativeWriteFileIncremental({
+    sourcePath: original,
+    sourceRevision: res.revision!,
+    baseSize: disk.byteLength,
+    deltaBytes: new Uint8Array(0)
+  });
+  expect(noopRes).toEqual({ ok: true, revision: res.revision });
+
+  // 3. Mid-stream chunk failure aborts cleanly, preserves original/backup, and releases the lock.
+  seenChunks.length = 0;
+  chunkCall = 0;
+  failChunkNumber = 2;
+  const failed = await nativeWriteFileIncremental({
+    sourcePath: original,
+    sourceRevision: res.revision!,
+    baseSize: disk.byteLength,
+    deltaBytes: delta
+  });
+  expect(failed.ok).toBe(false);
+  expect(failed.code).toBe('ENOSPC');
+  expect(abort).toHaveBeenCalledOnce();
+  expect((await readFile(original)).equals(disk)).toBe(true);
+  expect((await readFile(join(dir, '.large.pdf.veditor.bak'))).equals(baseBytes)).toBe(true);
+  expect((await readdir(dir)).filter(f => f.endsWith('.tmp'))).toEqual([]);
+
+  // 4. Subsequent Save As copy after failed chunk succeeds (lock was released).
+  failChunkNumber = 0;
+  const copyState = await captureDestinationState(copy, original);
+  const copyRes = await nativeWriteFileIncremental({
+    sourcePath: original,
+    sourceRevision: res.revision!,
+    baseSize: disk.byteLength,
+    deltaBytes: new TextEncoder().encode('\n%copy-tail'),
+    copy: { path: copy, destinationState: copyState }
+  });
+  expect(copyRes.ok).toBe(true);
+  expect((await readFile(copy)).byteLength).toBe(disk.byteLength + 11);
+  expect((await readdir(dir)).filter(f => f.endsWith('.tmp'))).toEqual([]);
 });

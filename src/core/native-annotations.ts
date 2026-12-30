@@ -1,7 +1,17 @@
 import { decodePdfText, encodePdfText } from './pdf-hex';
 import {
+  AnnotationModelLimitError,
+  annotationsEqual,
+  areStoredModelsIdentical,
+  assertAnnotationsWithinModelLimits,
+  contentHash128,
+  decodeStoredAnnotationModel,
+  encodeStoredAnnotationModel,
+  type DecodedStoredModel,
+} from './native-annotation-model';
+import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber,
-  PDFObject, PDFPage, PDFRef, PDFStream, PDFString, StandardFonts,
+  PDFObject, PDFPage, PDFRawStream, PDFRef, PDFStream, PDFString, StandardFonts,
 } from 'pdf-lib';
 import type { PDFFont } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
@@ -11,8 +21,25 @@ import { computeArrowHeadGeometry } from '../utils/geometry';
 
 type QuadHighlight = HighlighterAnnotation & { quadPoints: Point[][] };
 type NativeAnnotation = TextAnnotation | ShapeAnnotation | QuadHighlight | StampAnnotation | StickyNoteAnnotation;
-type Entry = { pageIndex: number; indices: number[]; raw: PDFObject; dict: PDFDict; annotation: NativeAnnotation };
+type Entry = {
+  pageIndex: number;
+  logicalPageIndex: number;
+  indices: number[];
+  raw: PDFObject;
+  dict: PDFDict;
+  annotation: NativeAnnotation;
+  storage?: DecodedStoredModel;
+};
 type Color = { rgb: number[]; alpha: number };
+
+export interface SyncNativeAnnotationsOptions {
+  /**
+   * Maps each `pdfDoc` page slot (`0..pages.length-1`) to its logical document
+   * page index when syncing a sparse staging document (e.g. incremental save).
+   * Stored `/VEditorData` models preserve the logical `pageIndex` untouched.
+   */
+  pageIndexMap?: readonly number[];
+}
 const name = PDFName.of;
 const subtypes = new Set(['FreeText', 'Square', 'Circle', 'Line', 'Highlight', 'Polygon', 'PolyLine', 'Stamp']);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -293,7 +320,7 @@ function subtypeFor(ann: NativeAnnotation): string {
   return 'PolyLine';
 }
 
-function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): NativeAnnotation {
+function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): { annotation: NativeAnnotation; storage?: DecodedStoredModel } {
   const subtype = pdfName(get(dict, 'Subtype'));
   if (!subtype || !subtypes.has(subtype)) throw new Error('Unsupported subtype');
   const flags = number(dict, 'F', 0);
@@ -331,13 +358,12 @@ function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): Nat
   const stored = get(dict, 'VEditorData');
   if (stored !== undefined) {
     if (number(dict, 'VEditorNative', 0) < 1) throw new Error('Unmarked internal data');
-    const json = text(stored);
-    if (!json || json.length > 4000000) throw new Error('Invalid internal data');
-    const data: unknown = JSON.parse(json);
+    const storage = decodeStoredAnnotationModel(dict);
+    const data = storage.data;
     if (!validModel(data) || subtypeFor(data) !== subtype || data.id !== id || (data.type === 'text' && data.text !== contents)) {
       throw new Error('Invalid internal annotation model');
     }
-    return { ...data, pageIndex };
+    return { annotation: { ...data, pageIndex }, storage };
   }
   const be = get(dict, 'BE');
   if (be !== undefined && (!(be instanceof PDFDict) || number(be, 'I', 0) !== 0 || ![undefined, 'S'].includes(pdfName(get(be, 'S'))))) throw new Error('Unsupported border effect');
@@ -358,10 +384,12 @@ function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): Nat
     const width = odd ? pdfBox.height : pdfBox.width, height = odd ? pdfBox.width : pdfBox.height;
     box = { x: center.x - width / 2, y: center.y - height / 2, width, height };
     const typography = appearanceText(dict, page);
-    return { ...base, box, type: 'text', text: contents, ...typography,
-      rotation: (f.rotation - rotate) * Math.PI / 180, textAlign: (['left', 'center', 'right'] as const)[q],
-      backgroundColor: nativeColor(dict, 'C', 'transparent'),
-      ...(stroke.width > 0 ? { borderColor: typography.color } : {}), padding: 0 };
+    return {
+      annotation: { ...base, box, type: 'text', text: contents, ...typography,
+        rotation: (f.rotation - rotate) * Math.PI / 180, textAlign: (['left', 'center', 'right'] as const)[q],
+        backgroundColor: nativeColor(dict, 'C', 'transparent'),
+        ...(stroke.width > 0 ? { borderColor: typography.color } : {}), padding: 0 }
+    };
   }
   const c = nativeColor(dict, 'C', subtype === 'Highlight' ? '#ffff00' : '#000000');
   if (subtype === 'Highlight') {
@@ -378,7 +406,7 @@ function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): Nat
     }
     const result: QuadHighlight = { ...base, type: 'highlighter', points: [], quadPoints, color: c, strokeWidth: 1, blendMode: 'multiply' };
     if (!validModel(result)) throw new Error('Invalid highlight geometry');
-    return result;
+    return { annotation: result };
   }
   const rawCa = get(dict, 'ca') !== undefined ? number(dict, 'ca', opacity) : undefined;
   const parsedFillOpacity = rawCa !== undefined && opacity > 0 ? Math.max(0, Math.min(1, rawCa / opacity)) : undefined;
@@ -392,7 +420,7 @@ function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): Nat
     const arrowStart = endings[0] !== 'None', arrowEnd = endings[1] !== 'None';
     const result: ShapeAnnotation = { ...shape, type: arrowStart || arrowEnd ? 'arrow' : 'line', points, arrowStart, arrowEnd };
     if (!validModel(result)) throw new Error('Invalid line');
-    return result;
+    return { annotation: result };
   }
   if (subtype === 'Polygon' || subtype === 'PolyLine') {
     const vertices = numbers(get(dict, 'Vertices'));
@@ -400,14 +428,14 @@ function parse(dict: PDFDict, page: PDFPage, pageIndex: number, id: string): Nat
     for (let i = 0; i < vertices.length; i += 2) points.push(f.toScreen({ x: vertices[i], y: vertices[i + 1] }));
     const result: ShapeAnnotation = { ...shape, type: subtype === 'Polygon' ? 'polygon' : 'freeform-shape', points };
     if (!validModel(result)) throw new Error('Invalid polygon vertices');
-    return result;
+    return { annotation: result };
   }
   if (subtype === 'Stamp') {
     const result: StampAnnotation = { ...base, type: 'stamp', stampType: 'preset', presetKey: 'APPROVED', color: c };
     if (!validModel(result)) throw new Error('Invalid stamp');
-    return result;
+    return { annotation: result };
   }
-  return { ...shape, type: subtype === 'Square' ? 'rectangle' : 'ellipse' };
+  return { annotation: { ...shape, type: subtype === 'Square' ? 'rectangle' : 'ellipse' } };
 }
 
 function lineEndings(dict: PDFDict): string[] {
@@ -425,10 +453,11 @@ function directId(dict: PDFDict): string {
   return (hash >>> 0).toString(16);
 }
 
-function entries(pdfDoc: PDFDocument): Entry[] {
+function entries(pdfDoc: PDFDocument, pageIndexMap?: readonly number[]): Entry[] {
   const result: Entry[] = [];
   const ids = new Map<string, Entry>();
   pdfDoc.getPages().forEach((page, pageIndex) => {
+    const logicalPageIndex = pageIndexMap ? pageIndexMap[pageIndex] : pageIndex;
     let annots: PDFObject | undefined;
     try { annots = get(page.node, 'Annots'); } catch { return; }
     if (!(annots instanceof PDFArray)) return;
@@ -439,18 +468,15 @@ function entries(pdfDoc: PDFDocument): Entry[] {
         if (!(dict instanceof PDFDict)) continue;
         if (!subtypes.has(pdfName(get(dict, 'Subtype')) ?? '')) continue;
         if (number(dict, 'VEditorComposite', 0) === 1) continue;
-        const fallback = `native-${pageIndex}-${raw instanceof PDFRef ? `${raw.objectNumber}-${raw.generationNumber}` : directId(dict)}`;
+        const fallback = `native-${logicalPageIndex}-${raw instanceof PDFRef ? `${raw.objectNumber}-${raw.generationNumber}` : directId(dict)}`;
         const nm = text(get(dict, 'NM'));
         let id = nm || fallback;
         const existing = ids.get(id);
         if (existing) {
           // Older saves appended another copy when a large note failed to
           // decode. Only coalesce identical, editor-owned models on this page.
-          const data = get(dict, 'VEditorData');
-          const prior = get(existing.dict, 'VEditorData');
           if (existing.pageIndex === pageIndex && number(dict, 'VEditorNative', 0) === 1 &&
-              data instanceof PDFHexString && prior instanceof PDFHexString &&
-              data.asString() === prior.asString() &&
+              areStoredModelsIdentical(existing.dict, dict, existing.storage) &&
               ['Subtype', 'Rect', 'F', 'Contents'].every(key =>
                 get(dict, key)?.toString() === get(existing.dict, key)?.toString())) {
             existing.indices.push(index);
@@ -458,9 +484,9 @@ function entries(pdfDoc: PDFDocument): Entry[] {
           }
           id = `${id}:${fallback}:${index}`;
         }
-        const annotation = parse(dict, page, pageIndex, id);
+        const { annotation, storage } = parse(dict, page, logicalPageIndex, id);
         if (!validModel(annotation)) continue;
-        const entry = { pageIndex, indices: [index], raw, dict, annotation };
+        const entry: Entry = { pageIndex, logicalPageIndex, indices: [index], raw, dict, annotation, storage };
         ids.set(id, entry);
         result.push(entry);
       } catch { continue; }
@@ -644,6 +670,7 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
   const geometry = corners(b);
   const ops: string[] = ['q', `${list(matrix)} cm`, '1 J', '1 j'];
   const states: Record<string, PDFDict> = {};
+  const xObjects: Record<string, PDFRef> = {};
   let usedFallbackFont = false;
   const paint = (fill: Color, stroke: Color, multiply = false) => {
     const key = `G${Object.keys(states).length}`;
@@ -710,7 +737,14 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
   set('Subtype', name(subtypeFor(ann)));
   set('NM', PDFHexString.fromText(ann.id));
   set('VEditorNative', PDFNumber.of(1));
-  set('VEditorData', encodePdfText(JSON.stringify(ann)));
+  const deferChunkManifest = ann.type === 'sticky-note' && !ann.collapsed;
+  const encodedModel = encodeStoredAnnotationModel(
+    ctx,
+    dict,
+    ann as unknown as Record<string, unknown>,
+    original?.storage,
+    { deferBaseWrite: deferChunkManifest }
+  );
   set('CA', PDFNumber.of(ann.opacity));
   set('P', page.ref);
   set('F', PDFNumber.of(4 | (ann.locked ? 128 : 0)));
@@ -857,7 +891,90 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
         }
       }
       // Freehand strokes inside note
-      if (Array.isArray(ann.strokes)) {
+      if (encodedModel.format === 'sticky-chunked' && encodedModel.chunkPlans) {
+        const apEntries: Array<{ hash: string; ref: PDFRef } | null> = [];
+        let xObjectCount = 0;
+        const fallbackStrokeColor = ann.textColor || '#3b2f1e';
+        for (const plan of encodedModel.chunkPlans) {
+          if (plan.renderStrokes.length === 0) {
+            apEntries.push(null);
+            continue;
+          }
+          const apHash = contentHash128(
+            `v1|${plan.hash}|${plan.bridgeSignature}|${ann.opacity}|${fallbackStrokeColor}`
+          );
+          const reusedApRef = encodedModel.reusableChunkApRefs?.get(apHash);
+          const reusedApObj = reusedApRef ? ctx.lookup(reusedApRef) : undefined;
+          let apRef: PDFRef;
+          if (reusedApRef && reusedApObj instanceof PDFRawStream) {
+            apRef = reusedApRef;
+          } else {
+            const chunkOps: string[] = ['q', '1 J', '1 j'];
+            const chunkStates: Record<string, PDFDict> = {};
+            const gsByAlpha = new Map<string, string>();
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            let maxW = 2;
+            for (const stroke of plan.renderStrokes) {
+              if (!stroke.points || stroke.points.length < 2) continue;
+              const sc = color(stroke.color || fallbackStrokeColor);
+              sc.alpha *= stroke.opacity ?? 1;
+              const effAlpha = ann.opacity * sc.alpha;
+              const alphaKey = String(effAlpha);
+              let gsKey = gsByAlpha.get(alphaKey);
+              if (!gsKey) {
+                gsKey = `G${gsByAlpha.size}`;
+                gsByAlpha.set(alphaKey, gsKey);
+                chunkStates[gsKey] = ctx.obj({
+                  Type: 'ExtGState',
+                  ca: effAlpha,
+                  CA: effAlpha,
+                  BM: 'Normal',
+                });
+              }
+              const w = stroke.strokeWidth || 2;
+              if (w > maxW) maxW = w;
+              chunkOps.push(`/${gsKey} gs`, `${list(sc.rgb)} rg`, `${list(sc.rgb)} RG`, `${n(w)} w`, '[] 0 d');
+              chunkOps.push(`${list([stroke.points[0].x, stroke.points[0].y])} m`);
+              for (let pIdx = 1; pIdx < stroke.points.length; pIdx++) {
+                chunkOps.push(`${list([stroke.points[pIdx].x, stroke.points[pIdx].y])} l`);
+              }
+              chunkOps.push('S');
+              for (const pt of stroke.points) {
+                if (pt.x < minX) minX = pt.x;
+                if (pt.y < minY) minY = pt.y;
+                if (pt.x > maxX) maxX = pt.x;
+                if (pt.y > maxY) maxY = pt.y;
+              }
+            }
+            chunkOps.push('Q');
+            if (!Number.isFinite(minX)) {
+              apEntries.push(null);
+              continue;
+            }
+            const padW = Math.max(2, maxW);
+            const chunkBBox = [
+              minX - padW,
+              minY - padW,
+              Math.max(maxX, minX + 0.01) + padW,
+              Math.max(maxY, minY + 0.01) + padW,
+            ];
+            const chunkStream = ctx.flateStream(chunkOps.join('\n'), {
+              Type: 'XObject',
+              Subtype: 'Form',
+              FormType: 1,
+              BBox: chunkBBox,
+              Matrix: [1, 0, 0, 1, 0, 0],
+              Resources: ctx.obj({ ExtGState: chunkStates }),
+            });
+            apRef = ctx.register(chunkStream);
+          }
+          const xName = `C${xObjectCount++}`;
+          xObjects[xName] = apRef;
+          ops.push(`/${xName} Do`);
+          apEntries.push({ hash: apHash, ref: apRef });
+        }
+        encodedModel.finalizeChunkManifest?.(apEntries);
+      } else if (Array.isArray(ann.strokes)) {
         for (const stroke of ann.strokes) {
           if (!stroke.points || stroke.points.length < 2) continue;
           const sc = color(stroke.color || ann.textColor || '#3b2f1e');
@@ -1002,29 +1119,63 @@ function build(pdfDoc: PDFDocument, page: PDFPage, ann: NativeAnnotation, origin
   if (!rect.every(finite)) throw new Error('Invalid transformed annotation bounds');
   set('Rect', ctx.obj(rect));
   if ((ann.type === 'rectangle' || ann.type === 'ellipse') && !angle) set('RD', ctx.obj([pad, pad, pad, pad]));
-  const resources = ctx.obj({ ExtGState: states, ...(font ? { Font: { F0: font.ref, ...(usedFallbackFont && fallbackFont ? { F1: fallbackFont.ref } : {}) } } : {}) });
+  const resources = ctx.obj({
+    ExtGState: states,
+    ...(Object.keys(xObjects).length > 0 ? { XObject: xObjects } : {}),
+    ...(font ? { Font: { F0: font.ref, ...(usedFallbackFont && fallbackFont ? { F1: fallbackFont.ref } : {}) } } : {}),
+  });
   const stream = ctx.flateStream(ops.join('\n'), { Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: rect, Matrix: [1, 0, 0, 1, 0, 0], Resources: resources });
   set('AP', ctx.obj({ N: ctx.register(stream) }));
+  if (encodedModel.format !== 'legacy-hex') {
+    const verified = decodeStoredAnnotationModel(dict);
+    if (!validModel(verified.data) || verified.data.id !== ann.id) {
+      throw new AnnotationModelLimitError(`Annotation ${ann.id} failed round-trip storage verification.`);
+    }
+  }
   return dict;
 }
 
-export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPage: Record<number, Annotation[]>, unicodeFontProvider?: () => Promise<Uint8Array>, knownIds?: ReadonlySet<string>): Promise<void> {
+export async function syncNativeAnnotations(
+  pdfDoc: PDFDocument,
+  annotationsByPage: Record<number, Annotation[]>,
+  unicodeFontProvider?: () => Promise<Uint8Array>,
+  knownIds?: ReadonlySet<string>,
+  options?: SyncNativeAnnotationsOptions
+): Promise<void> {
   let unicodeFont: PDFFont | undefined;
-  const imported = entries(pdfDoc);
   const pages = pdfDoc.getPages();
+  const pageIndexMap = options?.pageIndexMap;
+  let allowedLogicalPages: Set<number> | undefined;
+  if (pageIndexMap !== undefined) {
+    if (pageIndexMap.length !== pages.length) throw new Error('Invalid annotation page map');
+    allowedLogicalPages = new Set<number>();
+    for (const logicalIdx of pageIndexMap) {
+      if (!Number.isInteger(logicalIdx) || logicalIdx < 0 || allowedLogicalPages.has(logicalIdx)) {
+        throw new Error('Invalid annotation page map');
+      }
+      allowedLogicalPages.add(logicalIdx);
+    }
+  }
+  for (const key of Object.keys(annotationsByPage)) {
+    if (!/^\d+$/.test(key) || !Array.isArray(annotationsByPage[Number(key)])) throw new Error('Invalid annotation page');
+    const logicalIdx = Number(key);
+    if (allowedLogicalPages ? !allowedLogicalPages.has(logicalIdx) : logicalIdx >= pages.length) {
+      throw new Error('Invalid annotation page');
+    }
+  }
+  assertAnnotationsWithinModelLimits(annotationsByPage);
+  const imported = entries(pdfDoc, pageIndexMap);
   const fonts = new Map<StandardFonts, PDFFont>();
   const plans: Array<{ page: PDFPage; keep: PDFObject[]; replacements: Array<{ dict: PDFDict; ref?: PDFRef }> }> = [];
-  for (const key of Object.keys(annotationsByPage)) {
-    if (!/^\d+$/.test(key) || Number(key) >= pages.length || !Array.isArray(annotationsByPage[Number(key)])) throw new Error('Invalid annotation page');
-  }
   for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
     const page = pages[pageIndex];
+    const logicalPageIndex = pageIndexMap ? pageIndexMap[pageIndex] : pageIndex;
     const originals = imported.filter(e => e.pageIndex === pageIndex &&
       (!knownIds || knownIds.has(e.annotation.id)));
     const byId = new Map(originals.map(e => [e.annotation.id, e]));
     const originalIndices = new Set(originals.flatMap(e => e.indices));
     const annots = get(page.node, 'Annots');
-    const candidates = (annotationsByPage[pageIndex] ?? []).filter(a => ['text', 'sticky-note', 'rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'freeform-shape', 'stamp'].includes(a.type) || (a.type === 'highlighter' && 'quadPoints' in a));
+    const candidates = (annotationsByPage[logicalPageIndex] ?? []).filter(a => ['text', 'sticky-note', 'rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'freeform-shape', 'stamp'].includes(a.type) || (a.type === 'highlighter' && 'quadPoints' in a));
     if (!originals.length && !candidates.length) continue;
     if (annots !== undefined && !(annots instanceof PDFArray)) throw new Error('Cannot safely update malformed /Annots');
     const keep = annots instanceof PDFArray ? annots.asArray().filter((item, i) => {
@@ -1038,12 +1189,12 @@ export async function syncNativeAnnotations(pdfDoc: PDFDocument, annotationsByPa
     const replacements: Array<{ dict: PDFDict; ref?: PDFRef }> = [];
     const ids = new Set<string>();
     for (const candidate of candidates) {
-      if (!validModel(candidate) || candidate.pageIndex !== pageIndex) throw new Error(`Invalid or unsupported native annotation: ${candidate.id}`);
+      if (!validModel(candidate) || candidate.pageIndex !== logicalPageIndex) throw new Error(`Invalid or unsupported native annotation: ${candidate.id}`);
       if (ids.has(candidate.id)) throw new Error(`Duplicate annotation ID: ${candidate.id}`);
       ids.add(candidate.id);
       const ann = candidate;
       const original = byId.get(ann.id);
-      if (original && original.raw instanceof PDFRef && original.dict.has(name('AP')) && JSON.stringify(original.annotation) === JSON.stringify(ann)) {
+      if (original && original.raw instanceof PDFRef && original.dict.has(name('AP')) && annotationsEqual(original.annotation, ann)) {
         replacements.push({ dict: original.dict, ref: original.raw instanceof PDFRef ? original.raw : undefined });
         continue;
       }

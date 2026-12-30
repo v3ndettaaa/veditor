@@ -14,6 +14,14 @@
 
 import { decodePdfText } from '../core/pdf-hex';
 import {
+  annotationsEqual,
+  isAnnotationModelLimitError,
+} from '../core/native-annotation-model';
+import {
+  MAX_XREF_CHAIN_DEPTH,
+  shouldFallbackToFullRewrite,
+} from './incremental-policy';
+import {
   CharCodes,
   PDFArray,
   PDFContext,
@@ -171,6 +179,9 @@ interface XRefIndex {
   infoRef?: PDFRef;
   idObj?: PDFObject;
   isXRefStream: boolean;
+  baseBytes: number;
+  priorIncrementalBytes: number;
+  incrementalRevisions: number;
 }
 
 function decodeLatin1(bytes: Uint8Array): string {
@@ -355,6 +366,7 @@ async function parseXRefSectionFromSource(
   infoRef?: PDFRef;
   idObj?: PDFObject;
   maxObjNum: number;
+  endOffset: number;
 } | null> {
   const start = skipPdfWhitespace(source, sectionOffset);
   const head = readAsciiToken(source, start);
@@ -434,6 +446,7 @@ async function parseXRefSectionFromSource(
       infoRef,
       idObj,
       maxObjNum,
+      endOffset: dictEnd,
     };
   }
 
@@ -526,7 +539,32 @@ async function parseXRefSectionFromSource(
     infoRef,
     idObj,
     maxObjNum,
+    endOffset: Math.min(source.length, start + parsedObj.contents.byteLength),
   };
+}
+
+function findRevisionEndAfter(source: ChunkedByteSource, startOffset: number, upperBound: number): number {
+  const limit = Math.min(source.length, Math.max(startOffset, upperBound));
+  const chunkSize = 4096;
+  const overlap = 16;
+  let pos = Math.max(0, startOffset);
+  while (pos < limit) {
+    const readLen = Math.min(chunkSize, limit - pos);
+    const text = decodeLatin1(source.readSlice(pos, readLen));
+    const idx = text.indexOf('%%EOF');
+    if (idx !== -1) {
+      let end = pos + idx + 5;
+      while (end < limit) {
+        const b = source.readByte(end);
+        if (b === 13 || b === 10) end++;
+        else break;
+      }
+      return end;
+    }
+    if (pos + readLen >= limit) break;
+    pos += readLen - overlap;
+  }
+  return limit;
 }
 
 async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveCheckpoint): Promise<XRefIndex | null> {
@@ -535,6 +573,7 @@ async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveChec
 
   const entries = new Map<number, XRefEntry>();
   const visitedOffsets = new Set<number>();
+  const sectionOffsets: Array<{ offset: number; endOffset: number }> = [];
   let nextOffset: number | undefined = lastStartXRef;
   let isFirstSection = true;
   let firstSectionIsXRefStream = false;
@@ -544,13 +583,15 @@ async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveChec
   let maxSize = 0;
   let guard = 0;
 
-  while (nextOffset !== undefined && guard < 64) {
-    if (visitedOffsets.has(nextOffset)) break;
+  while (nextOffset !== undefined) {
+    if (guard >= MAX_XREF_CHAIN_DEPTH) return null;
+    if (visitedOffsets.has(nextOffset)) return null;
     visitedOffsets.add(nextOffset);
     guard++;
 
     const sec = await parseXRefSectionFromSource(source, nextOffset, entries, checkpoint);
     if (!sec || sec.hasEncrypt) return null;
+    sectionOffsets.push({ offset: nextOffset, endOffset: sec.endOffset });
 
     if (isFirstSection) {
       firstSectionIsXRefStream = sec.isXRefStream;
@@ -574,6 +615,22 @@ async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveChec
 
   if (!rootRef) return null;
 
+  // Compute base revision size and stacked incremental revision count
+  // (accounting for linearized PDFs whose base revision has a 2-section pair).
+  let baseIdx = sectionOffsets.length - 1;
+  if (baseIdx >= 1 && sectionOffsets[baseIdx - 1].offset < sectionOffsets[baseIdx].offset) {
+    baseIdx--;
+  }
+  const incrementalRevisions = Math.max(0, baseIdx);
+  let baseBytes = source.length;
+  let priorIncrementalBytes = 0;
+  if (incrementalRevisions > 0) {
+    const baseSection = sectionOffsets[sectionOffsets.length - 1];
+    const firstIncrementalXRefOffset = sectionOffsets[baseIdx - 1].offset;
+    baseBytes = findRevisionEndAfter(source, baseSection.endOffset, firstIncrementalXRefOffset);
+    priorIncrementalBytes = Math.max(0, source.length - baseBytes);
+  }
+
   return {
     entries,
     lastStartXRef,
@@ -582,6 +639,9 @@ async function parsePdfXRefIndex(source: ChunkedByteSource, checkpoint: SaveChec
     infoRef,
     idObj,
     isXRefStream: firstSectionIsXRefStream,
+    baseBytes,
+    priorIncrementalBytes,
+    incrementalRevisions,
   };
 }
 
@@ -652,7 +712,9 @@ class PdfByteObjectReader {
 
   private parseUncompressedAt(offset: number): PDFObject | undefined {
     if (offset < 0 || offset >= this.source.length) return undefined;
-    const maxWin = Math.min(this.source.length - offset, 16 * 1024 * 1024);
+    // Allow up to 72 MiB so legacy uncompressed UTF-16BE hex annotations up to
+    // MAX_ANNOTATION_MODEL_CHARS (16 MiB chars = 64 MiB hex) remain readable.
+    const maxWin = Math.min(this.source.length - offset, 72 * 1024 * 1024);
     if (maxWin <= 0) return undefined;
     let win = Math.min(32768, maxWin);
     while (win <= maxWin) {
@@ -838,8 +900,29 @@ export async function indexPdfForDisplay(bytes: Uint8Array) {
       if (!dict.has(PDFName.of('VEditorData')) &&
           (subtype === PDFName.of('FreeText') ||
            (subtype === PDFName.of('Stamp') && !dict.has(PDFName.of('VEditorComposite'))))) return null;
+      // Hydrate compact/chunked VEditor model streams so display import can decode them.
+      if (dict.has(PDFName.of('VEditorData'))) {
+        const vData = reader.resolve(dict.get(PDFName.of('VEditorData')));
+        if (!vData) return null;
+        if (dict.has(PDFName.of('VEditorChunks'))) {
+          const chunksArr = reader.resolve(dict.get(PDFName.of('VEditorChunks')), PDFArray);
+          if (!chunksArr) return null;
+          for (let c = 0; c < chunksArr.size(); c++) {
+            if (c % 64 === 0) await checkpoint();
+            const chunkObj = reader.resolve(chunksArr.get(c), PDFRawStream);
+            if (!chunkObj) return null;
+          }
+        }
+        if (dict.has(PDFName.of('VEditorChunkAPs'))) {
+          const apArr = reader.resolve(dict.get(PDFName.of('VEditorChunkAPs')), PDFArray);
+          if (!apArr) return null;
+        }
+      }
       for (const [key, value] of dict.entries()) {
-        if (value instanceof PDFRef && !['P', 'AP', 'Parent', 'Popup'].includes(key.decodeText())) return null;
+        if (
+          value instanceof PDFRef &&
+          !['P', 'AP', 'Parent', 'Popup', 'VEditorData', 'VEditorChunks', 'VEditorChunkAPs'].includes(key.decodeText())
+        ) return null;
       }
     }
   }
@@ -950,6 +1033,10 @@ export interface IncrementalSaveOptions {
   password?: string;
   pageRange?: { start: number; end: number };
   pageIndices?: number[];
+  /** Optional policy override for max incremental revisions before full rewrite. */
+  maxIncrementalRevisions?: number;
+  /** Optional policy override for cumulative incremental growth cap before full rewrite. */
+  maxIncrementalGrowthBytes?: number;
 }
 
 export interface IncrementalSaveResult {
@@ -1049,7 +1136,7 @@ export async function buildIncrementalPdfUpdate(
     for (const idx of candidatePages) {
       const curList = annotations[idx] ?? [];
       const prevList = options.previousAnnotations[idx] ?? [];
-      if (JSON.stringify(curList) !== JSON.stringify(prevList)) {
+      if (!annotationsEqual(curList, prevList)) {
         dirtyPageSet.add(idx);
       }
     }
@@ -1105,16 +1192,76 @@ export async function buildIncrementalPdfUpdate(
 
   const excludedNewRefs = new Set<string>([stagingCatalogRef.toString(), stagingPagesRef.toString()]);
   const preSyncFingerprints = new Map<string, string>();
-  const skipAnnotSubKeys = new Set(['AP', 'Parent', 'P', 'Popup']);
+  const skipAnnotSubKeys = new Set(['AP', 'Parent', 'P', 'Popup', 'VEditorData', 'VEditorChunks', 'VEditorChunkAPs']);
 
   // Track temporary keys added to page leafs during sync so we never spuriously dirty `/Pages` parent or inherited props
   const leafRestorers: Array<() => void> = [];
   const origToRemapped = new Map<number, number>();
   const remappedAnnotations: Record<number, Annotation[]> = {};
+  const dirtyLogicalAnnotations: Record<number, Annotation[]> = {};
+  const trackedLegacyHexAnnots: Array<{
+    leaf: PDFPageLeaf;
+    annotRef?: PDFRef;
+    directDict?: PDFDict;
+    origDataFingerprint: string;
+    legacyBytes: number;
+  }> = [];
 
   const assignOriginalRef = (ref: PDFRef, obj: PDFObject) => {
     stagingDoc.context.assign(ref, obj);
     preSyncFingerprints.set(ref.toString(), serializeObjectFingerprint(obj));
+  };
+
+  const hydrateIndirectRefIfNeeded = (ref: PDFRef): PDFObject | undefined => {
+    const key = ref.toString();
+    if (preSyncFingerprints.has(key)) {
+      return stagingDoc.context.lookup(ref);
+    }
+    const loaded = reader.loadIndirect(ref);
+    if (!loaded) return undefined;
+    const cloned = loaded.clone(stagingDoc.context);
+    assignOriginalRef(ref, cloned);
+    return cloned;
+  };
+
+  const hydrateVEditorModelRefs = (leaf: PDFPageLeaf, annotDict: PDFDict, annotRef?: PDFRef) => {
+    const vDataRaw = annotDict.get(PDFName.of('VEditorData'));
+    if (vDataRaw !== undefined) {
+      let resolvedData: PDFObject | undefined = vDataRaw;
+      if (vDataRaw instanceof PDFRef) {
+        resolvedData = hydrateIndirectRefIfNeeded(vDataRaw);
+      }
+      const vNative = reader.resolve(annotDict.get(PDFName.of('VEditorNative')), PDFNumber)?.asNumber() ?? 0;
+      if (vNative >= 1 && (resolvedData instanceof PDFHexString || resolvedData instanceof PDFString)) {
+        trackedLegacyHexAnnots.push({
+          leaf,
+          annotRef,
+          directDict: annotRef ? undefined : annotDict,
+          origDataFingerprint: serializeObjectFingerprint(resolvedData),
+          legacyBytes: resolvedData.sizeInBytes(),
+        });
+      }
+    }
+
+    const hydrateRefArray = (dictKey: string) => {
+      const rawArr = annotDict.get(PDFName.of(dictKey));
+      if (rawArr === undefined) return;
+      let arr: PDFObject | undefined = rawArr;
+      if (rawArr instanceof PDFRef) {
+        arr = hydrateIndirectRefIfNeeded(rawArr);
+      }
+      if (arr instanceof PDFArray) {
+        for (let idx = 0; idx < arr.size(); idx++) {
+          const elem = arr.get(idx);
+          if (elem instanceof PDFRef) {
+            hydrateIndirectRefIfNeeded(elem);
+          }
+        }
+      }
+    };
+
+    hydrateRefArray('VEditorChunks');
+    hydrateRefArray('VEditorChunkAPs');
   };
 
   // Clone origCatalogDict at xref.rootRef into stagingDoc.context (resolving direct/indirect VEditorState if ref)
@@ -1134,7 +1281,9 @@ export async function buildIncrementalPdfUpdate(
     await checkpoint();
     const origIdx = dirtyPageIndices[remappedIdx];
     origToRemapped.set(origIdx, remappedIdx);
-    remappedAnnotations[remappedIdx] = annotations[origIdx] ?? [];
+    const pageAnns = annotations[origIdx] ?? [];
+    remappedAnnotations[remappedIdx] = pageAnns;
+    dirtyLogicalAnnotations[origIdx] = pageAnns;
 
     const meta = allPages[origIdx];
     const leaf = PDFPageLeaf.fromMapWithContext(new Map(), stagingDoc.context, false);
@@ -1190,12 +1339,17 @@ export async function buildIncrementalPdfUpdate(
                   skipAnnotSubKeys
                 );
                 assignOriginalRef(item, clonedAnnot);
+                if (clonedAnnot instanceof PDFDict) {
+                  hydrateVEditorModelRefs(leaf, clonedAnnot, item);
+                }
               }
             }
           } else {
-            hydratedArr.push(
-              cloneResolvedSubValuesIntoContext(reader, item, stagingDoc.context, skipAnnotSubKeys)
-            );
+            const clonedDirect = cloneResolvedSubValuesIntoContext(reader, item, stagingDoc.context, skipAnnotSubKeys);
+            hydratedArr.push(clonedDirect);
+            if (clonedDirect instanceof PDFDict) {
+              hydrateVEditorModelRefs(leaf, clonedDirect);
+            }
           }
         }
         leaf.set(PDFName.of('Annots'), hydratedArr);
@@ -1249,12 +1403,19 @@ export async function buildIncrementalPdfUpdate(
     .sort((a, b) => a - b);
 
   const fallbackBakedIds = new Set<string>(allFallbackBakedIds);
-  const normalizedAnnotations = buildNormalizedNativeAnnotationsMap(remappedAnnotations, fallbackBakedIds);
+  const normalizedAnnotations = buildNormalizedNativeAnnotationsMap(dirtyLogicalAnnotations, fallbackBakedIds);
 
   if (dirtyPageIndices.length > 0 && (Object.keys(normalizedAnnotations).length > 0 || knownIds.size > 0)) {
     try {
-      await syncNativeAnnotations(stagingDoc, normalizedAnnotations, options.loadUnicodeFont, knownIds);
-    } catch {
+      await syncNativeAnnotations(
+        stagingDoc,
+        normalizedAnnotations,
+        options.loadUnicodeFont,
+        knownIds,
+        { pageIndexMap: dirtyPageIndices }
+      );
+    } catch (err) {
+      if (isAnnotationModelLimitError(err)) throw err;
       return null;
     }
     try {
@@ -1397,7 +1558,61 @@ export async function buildIncrementalPdfUpdate(
     }
   }
 
-  return serializeIncrement(source.length, xref, stagingDoc, objectsToWrite);
+  // Compute bytes of legacy uncompressed hex annotation payloads replaced or deleted
+  // by this save so policy can trigger a one-time reclaiming full rewrite when warranted.
+  let replacedLegacyHexBytes = 0;
+  for (const tracked of trackedLegacyHexAnnots) {
+    const annotsArr = tracked.leaf.Annots();
+    let stillUnchanged = false;
+    if (annotsArr instanceof PDFArray) {
+      for (let i = 0; i < annotsArr.size(); i++) {
+        const entry = annotsArr.get(i);
+        if (tracked.annotRef) {
+          if (entry === tracked.annotRef) {
+            const curDict = stagingDoc.context.lookup(tracked.annotRef);
+            if (curDict instanceof PDFDict) {
+              const curData = stagingDoc.context.lookup(curDict.get(PDFName.of('VEditorData')));
+              if (
+                (curData instanceof PDFHexString || curData instanceof PDFString) &&
+                serializeObjectFingerprint(curData) === tracked.origDataFingerprint
+              ) {
+                stillUnchanged = true;
+              }
+            }
+            break;
+          }
+        } else if (entry === tracked.directDict) {
+          const curData = stagingDoc.context.lookup(tracked.directDict.get(PDFName.of('VEditorData')));
+          if (
+            (curData instanceof PDFHexString || curData instanceof PDFString) &&
+            serializeObjectFingerprint(curData) === tracked.origDataFingerprint
+          ) {
+            stillUnchanged = true;
+          }
+          break;
+        }
+      }
+    }
+    if (!stillUnchanged) {
+      replacedLegacyHexBytes += tracked.legacyBytes;
+    }
+  }
+
+  const increment = serializeIncrement(source.length, xref, stagingDoc, objectsToWrite);
+  const policyDecision = shouldFallbackToFullRewrite({
+    baseBytes: xref.baseBytes,
+    currentTotalBytes: source.length,
+    priorIncrementalBytes: xref.priorIncrementalBytes,
+    incrementalRevisions: xref.incrementalRevisions,
+    deltaBytes: increment.deltaBytes.byteLength,
+    replacedLegacyHexBytes,
+    maxIncrementalRevisions: options.maxIncrementalRevisions,
+    maxIncrementalGrowthBytes: options.maxIncrementalGrowthBytes,
+  });
+  if (policyDecision.fallback) {
+    return null;
+  }
+  return increment;
 }
 
 function serializeIncrement(

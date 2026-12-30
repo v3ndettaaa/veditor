@@ -679,6 +679,31 @@ export interface DocumentSession {
    * in memory so large native files avoid full multi-hundred-MB reallocations.
    */
   incrementalDeltas?: Uint8Array[];
+  /**
+   * Persisted unbaked user page rotations (degrees: 90, 180, 270) applied on
+   * top of `fileData`'s native `/Rotate`. Omitted when empty or already baked.
+   */
+  pageRotations?: Record<number, number>;
+}
+
+/**
+ * Normalizes a page rotation map to non-negative integer page indices with
+ * non-zero clockwise angles in `{90, 180, 270}` (or any non-zero mod 360).
+ * Returns `undefined` when no pages are rotated.
+ */
+export function normalizePageRotations(
+  rotations?: Record<number, number>
+): Record<number, number> | undefined {
+  if (!rotations || typeof rotations !== 'object') return undefined;
+  const clean: Record<number, number> = {};
+  for (const [key, value] of Object.entries(rotations)) {
+    const idx = Number(key);
+    const deg = ((Number(value) || 0) % 360 + 360) % 360;
+    if (Number.isInteger(idx) && idx >= 0 && deg !== 0) {
+      clean[idx] = deg;
+    }
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
 /**

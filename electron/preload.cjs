@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('__VEDITOR_ELECTRON__', {
   readFile: (filePath, maxBytes) => ipcRenderer.invoke('fs:read-file', filePath, maxBytes),
   writeFile: (filePath, bytes, expectedRevision, options) => ipcRenderer.invoke('fs:write-file', filePath, bytes, expectedRevision, options),
   writeFileBegin: (filePath, expectedRevision, options, expectedSize) => ipcRenderer.invoke('fs:write-begin', filePath, expectedRevision, options, expectedSize),
+  writeFileIncrementalBegin: (sourcePath, destPath, expectedRevision, sourceRevision, options, expectedDeltaSize) =>
+    ipcRenderer.invoke('fs:write-incremental-begin', sourcePath, destPath, expectedRevision, sourceRevision, options, expectedDeltaSize),
   writeFileChunk: (writeId, chunk) => ipcRenderer.invoke('fs:write-chunk', writeId, chunk),
   writeFileCommit: (writeId) => ipcRenderer.invoke('fs:write-commit', writeId),
   writeFileAbort: (writeId) => ipcRenderer.invoke('fs:write-abort', writeId),

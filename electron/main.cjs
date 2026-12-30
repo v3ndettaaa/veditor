@@ -4,7 +4,16 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell } = requ
 const crypto = require('node:crypto');
 const { createPdfReader, readPreviewRange } = require('./pdf-reader.cjs');
 const pdfReader = createPdfReader();
-const { captureDestinationState, writeFailure, writePdfAtomically, createAtomicPdfWriteStream, writePdfIncrementally } = require('./atomic-write.cjs');
+const {
+  captureDestinationState,
+  createAtomicPdfIncrementalWriteStream,
+  createAtomicPdfWriteStream,
+  createAtomicWriteSessionRegistry,
+  writeFailure,
+  writePdfAtomically,
+  writePdfIncrementally
+} = require('./atomic-write.cjs');
+const writeSessions = createAtomicWriteSessionRegistry();
 const { createAutoRecoverStore } = require('./autorecover-store.cjs');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -589,8 +598,6 @@ function registerIpcHandlers() {
     }
   });
 
-  const activeWriteStreams = new Map();
-
   ipcMain.handle('fs:write-file', async (_event, filePath, bytes, expectedRevision, options) => {
     if (typeof filePath !== 'string' || !filePath || !bytes) return false;
     try {
@@ -609,66 +616,45 @@ function registerIpcHandlers() {
   ipcMain.handle('fs:write-begin', async ({ sender }, filePath, expectedRevision, options, expectedSize) => {
     if (typeof filePath !== 'string' || !filePath) return { ok: false, error: 'Invalid path' };
     try {
-      const stream = await createAtomicPdfWriteStream(filePath, expectedRevision, options, expectedSize);
-      const writeId = crypto.randomUUID();
-      // A crashed renderer cannot send write-abort. Release its temporary
-      // file and target lock before the window is reloaded.
-      const detach = () => {
-        activeWriteStreams.delete(writeId);
-        sender.off('destroyed', abandon);
-        sender.off('render-process-gone', abandon);
-      };
-      const abandon = () => {
-        detach();
-        void stream.abort().catch(error => console.warn('PDF write cleanup failed:', error));
-      };
-      if (sender.isDestroyed() || sender.isCrashed()) {
-        await stream.abort();
-        return { ok: false, error: 'Renderer unavailable' };
-      }
-      activeWriteStreams.set(writeId, { stream, detach });
-      sender.once('destroyed', abandon);
-      sender.once('render-process-gone', abandon);
-      return { ok: true, writeId };
+      return await writeSessions.begin(sender, () =>
+        createAtomicPdfWriteStream(filePath, expectedRevision, options, expectedSize)
+      );
     } catch (err) {
       console.warn('fs:write-begin failed:', err);
       return writeFailure(err);
     }
   });
 
-  ipcMain.handle('fs:write-chunk', async (_event, writeId, chunk) => {
-    const entry = activeWriteStreams.get(writeId);
-    if (!entry) return false;
-    try {
-      await entry.stream.writeChunk(chunk);
-      return true;
-    } catch (err) {
-      console.warn('fs:write-chunk failed:', err);
-      entry.detach();
-      await entry.stream.abort().catch(() => {});
-      return writeFailure(err);
+  ipcMain.handle(
+    'fs:write-incremental-begin',
+    async ({ sender }, sourcePath, destPath, expectedRevision, sourceRevision, options, expectedDeltaSize) => {
+      if (typeof sourcePath !== 'string' || !sourcePath || typeof destPath !== 'string' || !destPath) {
+        return { ok: false, error: 'Invalid path' };
+      }
+      try {
+        return await writeSessions.begin(sender, () =>
+          createAtomicPdfIncrementalWriteStream(
+            sourcePath, destPath, expectedRevision, sourceRevision, options, expectedDeltaSize
+          )
+        );
+      } catch (err) {
+        console.warn('fs:write-incremental-begin failed:', err);
+        return writeFailure(err);
+      }
     }
-  });
+  );
 
-  ipcMain.handle('fs:write-commit', async (_event, writeId) => {
-    const entry = activeWriteStreams.get(writeId);
-    if (!entry) return { ok: false, error: 'Unknown write session' };
-    entry.detach();
-    try {
-      return await entry.stream.commit();
-    } catch (err) {
-      console.warn('fs:write-commit failed:', err);
-      return writeFailure(err);
-    }
-  });
+  ipcMain.handle('fs:write-chunk', async ({ sender }, writeId, chunk) =>
+    writeSessions.writeChunk(writeId, chunk, sender)
+  );
 
-  ipcMain.handle('fs:write-abort', async (_event, writeId) => {
-    const entry = activeWriteStreams.get(writeId);
-    if (!entry) return true;
-    entry.detach();
-    await entry.stream.abort().catch(() => {});
-    return true;
-  });
+  ipcMain.handle('fs:write-commit', async ({ sender }, writeId) =>
+    writeSessions.commit(writeId, sender)
+  );
+
+  ipcMain.handle('fs:write-abort', async ({ sender }, writeId) =>
+    writeSessions.abort(writeId, sender)
+  );
 
   ipcMain.handle('fs:write-incremental', async (_event, sourcePath, destPath, deltaBytes, expectedRevision, sourceRevision, options) => {
     if (typeof sourcePath !== 'string' || !sourcePath || typeof destPath !== 'string' || !destPath) {
@@ -1253,6 +1239,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   stopLibraryWatcher();
+  void writeSessions.abortAll();
 });
 
 app.on('window-all-closed', () => {

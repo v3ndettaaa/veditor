@@ -8,12 +8,14 @@ import {
   PDFDocument,
   PDFFont,
   PDFName,
-  ParseSpeeds,
   degrees,
 } from 'pdf-lib';
-import { applyFormValuesToPdfLibDoc } from '../core/pdf-forms-writer';
+import { applyFormValuesToPdfLibDocAsync } from '../core/pdf-forms-writer';
+import { loadPdfDocumentForExport } from '../core/pdf-export-validation';
+import { embedVectorCompositeStampOnPage } from '../core/pdf-composite-fallback';
 import { drawFormula, removeFormulaStreams } from '../core/pdf-formula';
 import { syncNativeAnnotations, stripImportedNativeAnnotations } from '../core/native-annotations';
+import { isAnnotationModelLimitError } from '../core/native-annotation-model';
 import { syncNativeInkAnnotations, stripNativeInkAnnotations } from '../core/native-ink';
 import {
   canVectorFlattenAnnotation,
@@ -33,6 +35,7 @@ import {
   stripCompositeStampOnPage,
   syncVEditorLinkAnnotations,
 } from './pdf-export-shared';
+import { finalizeAndSerializePdfExport } from './pdf-export-sanitize';
 import type { Annotation, BoundingBox, LatexAnnotation, UserBookmarkItem } from '../core/types';
 
 export interface PdfSaveWorkerRequest {
@@ -72,7 +75,7 @@ export interface PdfSaveWorkerRequest {
 export type PdfSaveWorkerResponse =
   | { type: 'progress'; percent: number; status?: string }
   | { type: 'done'; bytes: Uint8Array; rotatedCopy?: Uint8Array }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string; code?: string };
 
 const workerScope = self as unknown as {
   onmessage: ((ev: MessageEvent<PdfSaveWorkerRequest>) => void) | null;
@@ -89,13 +92,12 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
     const opts = req.options;
 
     postProgress(18);
-    const pdfDoc = await PDFDocument.load(req.fileBytes, {
-      ignoreEncryption: true,
-      updateMetadata: false,
-      parseSpeed: ParseSpeeds.Fastest,
-    });
+    const pdfDoc = await loadPdfDocumentForExport(req.fileBytes);
 
-    const formsModified = applyFormValuesToPdfLibDoc(pdfDoc, req.formValues, opts.flatten);
+    const formsModified = await applyFormValuesToPdfLibDocAsync(pdfDoc, req.formValues, {
+      flatten: opts.flatten,
+      unicodeFontBytes: req.unicodeFontBytes,
+    });
     const fallbackBakedIds = new Set<string>();
     const knownIds = new Set<string>(req.importedAnnotationIds || []);
     for (const list of Object.values(req.annotations)) {
@@ -134,6 +136,7 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
       try {
         await syncNativeAnnotations(pdfDoc, normalizedAnnotations, getUnicodeFont, knownIds);
       } catch (err) {
+        if (isAnnotationModelLimitError(err)) throw err;
         console.warn('Worker native annotation sync encountered an unsupported item:', err);
         for (const list of Object.values(annotations)) {
           if (!Array.isArray(list)) continue;
@@ -299,16 +302,27 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
           continue;
         }
         const preRendered = compositesByPage.get(i);
-        if (!preRendered) continue;
-        await embedPreRenderedCompositeStampOnPage(
-          pdfDoc,
-          pdfPage,
-          i,
-          preRendered.compHash,
-          preRendered.cropRect,
-          preRendered.pngBytes,
-          metrics
-        );
+        if (preRendered) {
+          await embedPreRenderedCompositeStampOnPage(
+            pdfDoc,
+            pdfPage,
+            i,
+            preRendered.compHash,
+            preRendered.cropRect,
+            preRendered.pngBytes,
+            metrics
+          );
+        } else {
+          await embedVectorCompositeStampOnPage(
+            pdfDoc,
+            pdfPage,
+            i,
+            compositeAnns,
+            metrics,
+            opts.dpi || 150,
+            getFontBytesOrNull
+          );
+        }
       }
     }
 
@@ -324,33 +338,25 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
       formValues: req.formValues,
     };
 
-    let outBytes: Uint8Array;
-    if (opts.pageRange || opts.pageIndices?.length) {
-      const selectedDocument = await PDFDocument.create();
-      const copiedPages = await selectedDocument.copyPages(pdfDoc, selectedIndices);
-      copiedPages.forEach((page) => selectedDocument.addPage(page));
-      syncVEditorLinkAnnotations(selectedDocument, selectedDocument.getPages(), selectedIndices, annotations);
-      applyVEditorCatalogState(selectedDocument.catalog, docSnapshot, compositeStateByPage, opts.flatten, selectedIndices);
-      outBytes = opts.password
-        ? await encryptAndSavePdfDocument(selectedDocument, opts.password)
-        : await selectedDocument.save(saveOpts);
-    } else {
-      syncVEditorLinkAnnotations(
-        pdfDoc,
-        pages,
-        pages.map((_, idx) => idx),
-        annotations
-      );
-      applyVEditorCatalogState(pdfDoc.catalog, docSnapshot, compositeStateByPage, opts.flatten);
-      outBytes = opts.password
-        ? await encryptAndSavePdfDocument(pdfDoc, opts.password)
-        : await pdfDoc.save(saveOpts);
-    }
+    const isSelectedPagesExport = Boolean(opts.pageRange || opts.pageIndices?.length);
+    const outBytes = await finalizeAndSerializePdfExport({
+      pdfDoc,
+      pages,
+      selectedIndices,
+      isSelectedPagesExport,
+      annotations,
+      docSnapshot,
+      compositeStateByPage,
+      flatten: opts.flatten,
+      formsModified,
+      password: opts.password,
+      saveOpts,
+    });
 
     // In-place Save keeps session bytes unrotated. Reuse the parsed document
     // for the disk version instead of loading the serialized PDF in the UI.
     let rotatedCopy: Uint8Array | undefined;
-    if (opts.includeRotatedCopy && !opts.bakePageRotations && !opts.password && !opts.pageRange && !opts.pageIndices?.length) {
+    if (opts.includeRotatedCopy && !opts.bakePageRotations && !opts.password && !isSelectedPagesExport) {
       postProgress(85);
       rotatePages();
       rotatedCopy = await pdfDoc.save({ ...saveOpts, updateFieldAppearances: false });
@@ -363,6 +369,7 @@ workerScope.onmessage = async (event: MessageEvent<PdfSaveWorkerRequest>) => {
     workerScope.postMessage({
       type: 'error',
       message: err?.message || String(err),
+      code: typeof err?.code === 'string' ? err.code : undefined,
     });
   }
 };

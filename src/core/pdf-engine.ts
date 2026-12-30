@@ -5,7 +5,18 @@
 
 import { decodePdfText } from './pdf-hex';
 import * as pdfjsLib from 'pdfjs-dist';
-import { PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFObject,
+  PDFRef,
+  PDFStream,
+  PDFString
+} from 'pdf-lib';
 import { indexPdfForDisplay } from '../io/pdf-incremental';
 import { removeFormulaStreams } from './pdf-formula';
 import { importNativeAnnotations, importAndStripNativeAnnotations } from './native-annotations';
@@ -155,6 +166,226 @@ const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
 export const HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES = 40 * 1024 * 1024;
 export const HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES = 25 * 1024 * 1024;
 const RANGE_TRANSPORT_CHUNK_SIZE = 64 * 1024;
+const HEAVY_ANNOT_STRING_BYTES = 64 * 1024;
+
+interface InkOnlySource {
+  bytes: Uint8Array;
+  /** Maps PDF.js `a.id` inside the ink-only PDF back to the original ink name (NM or source refId). */
+  inkNames: Map<string, string>;
+  /** Original 0-based document pageIndex for each 0-based page in `bytes`. */
+  pageMap: number[];
+}
+
+const INK_COPY_KEYS = ['Rect', 'InkList', 'C', 'CA', 'BS', 'Border', 'F', 'NM', 'Rotate'] as const;
+
+function pdfRefId(ref: PDFRef): string {
+  return `${ref.objectNumber}R${ref.generationNumber || ''}`;
+}
+
+function collectInkPageIndices(doc: PDFDocument): number[] {
+  const inkSubtype = PDFName.of('Ink');
+  const subtypeKey = PDFName.of('Subtype');
+  const pages = doc.getPages();
+  const result: number[] = [];
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
+    const annots = pages[pageIndex].node.Annots();
+    if (!annots) continue;
+    for (let i = 0; i < annots.size(); i++) {
+      const dict = annots.lookupMaybe(i, PDFDict);
+      if (dict?.lookupMaybe(subtypeKey, PDFName) === inkSubtype) {
+        result.push(pageIndex);
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+function pdfObjectExceedsStringThreshold(
+  ctx: PDFDocument['context'],
+  obj: PDFObject | undefined,
+  threshold: number,
+  depth = 0
+): boolean {
+  if (!obj || depth > 4) return false;
+  const resolved = obj instanceof PDFRef ? ctx.lookup(obj) : obj;
+  if (!resolved) return false;
+  if (resolved instanceof PDFHexString || resolved instanceof PDFString) {
+    return resolved.asString().length >= threshold;
+  }
+  if (resolved instanceof PDFArray) {
+    for (let i = 0; i < resolved.size(); i++) {
+      if (pdfObjectExceedsStringThreshold(ctx, resolved.get(i), threshold, depth + 1)) return true;
+    }
+    return false;
+  }
+  if (resolved instanceof PDFDict) {
+    for (const [k, v] of resolved.entries()) {
+      const key = k.decodeText();
+      if (key === 'P' || key === 'Parent' || key === 'AP' || key === 'Popup') continue;
+      if (pdfObjectExceedsStringThreshold(ctx, v, threshold, depth + 1)) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function hasHeavyNonInkAnnotOnInkPages(doc: PDFDocument, inkPages: readonly number[]): boolean {
+  const inkSubtype = PDFName.of('Ink');
+  const subtypeKey = PDFName.of('Subtype');
+  const vEditorDataKey = PDFName.of('VEditorData');
+  const pages = doc.getPages();
+  for (const pageIndex of inkPages) {
+    const annots = pages[pageIndex]?.node.Annots();
+    if (!annots) continue;
+    for (let i = 0; i < annots.size(); i++) {
+      const dict = annots.lookupMaybe(i, PDFDict);
+      if (!dict) continue;
+      if (dict.lookupMaybe(subtypeKey, PDFName) === inkSubtype) continue;
+      if (dict.has(vEditorDataKey)) return true;
+      if (pdfObjectExceedsStringThreshold(doc.context, dict, HEAVY_ANNOT_STRING_BYTES)) return true;
+    }
+  }
+  return false;
+}
+
+function clonePdfValueWithoutStreams(
+  srcCtx: PDFDocument['context'],
+  obj: PDFObject | undefined,
+  dstCtx: PDFDocument['context'],
+  depth = 0,
+  activeRefs?: Set<number>
+): PDFObject | undefined {
+  if (!obj || depth > 16) return undefined;
+  if (obj instanceof PDFRef) {
+    const refs = activeRefs ?? new Set<number>();
+    if (refs.has(obj.objectNumber)) return undefined;
+    const resolved = srcCtx.lookup(obj);
+    if (!resolved || resolved instanceof PDFStream) return undefined;
+    refs.add(obj.objectNumber);
+    try {
+      return clonePdfValueWithoutStreams(srcCtx, resolved, dstCtx, depth + 1, refs);
+    } finally {
+      refs.delete(obj.objectNumber);
+    }
+  }
+  if (obj instanceof PDFStream) return undefined;
+  if (obj instanceof PDFArray) {
+    const out = PDFArray.withContext(dstCtx);
+    for (let i = 0; i < obj.size(); i++) {
+      const item = clonePdfValueWithoutStreams(srcCtx, obj.get(i), dstCtx, depth + 1, activeRefs);
+      if (item !== undefined) out.push(item);
+    }
+    return out;
+  }
+  if (obj instanceof PDFDict) {
+    const out = PDFDict.withContext(dstCtx);
+    for (const [k, v] of obj.entries()) {
+      const cloned = clonePdfValueWithoutStreams(srcCtx, v, dstCtx, depth + 1, activeRefs);
+      if (cloned !== undefined) out.set(k, cloned);
+    }
+    return out;
+  }
+  return obj.clone(dstCtx);
+}
+
+/**
+ * Builds a compact synthetic PDF containing ONLY the pages with `/Ink` annotations
+ * (exact MediaBox/CropBox/Rotate/UserUnit + lightweight `/Ink` dictionaries),
+ * mapping each newly registered `/Ink` ref back to its original `/NM` or source ref ID.
+ * Used as a fast fallback when incremental display indexing is unavailable or when
+ * unstripped heavy non-ink annotations remain on an ink page.
+ */
+async function buildInkOnlyPdfSource(
+  doc: PDFDocument,
+  inkPageIndices: readonly number[],
+  origInkNames: ReadonlyMap<string, string>
+): Promise<InkOnlySource | undefined> {
+  if (!inkPageIndices.length) return undefined;
+  const inkSubtype = PDFName.of('Ink');
+  const subtypeKey = PDFName.of('Subtype');
+  const nmKey = PDFName.of('NM');
+  const inkDoc = await PDFDocument.create({ updateMetadata: false });
+  const mappedInkNames = new Map<string, string>();
+  const pageMap: number[] = [];
+  const docPages = doc.getPages();
+
+  for (const origPageIndex of inkPageIndices) {
+    const srcPage = docPages[origPageIndex];
+    if (!srcPage) continue;
+    const srcAnnots = srcPage.node.Annots();
+    if (!srcAnnots) continue;
+
+    const copiedInkRefs: PDFRef[] = [];
+    for (let i = 0; i < srcAnnots.size(); i++) {
+      const raw = srcAnnots.get(i);
+      const dict = doc.context.lookup(raw);
+      if (!(dict instanceof PDFDict)) continue;
+      if (dict.lookupMaybe(subtypeKey, PDFName) !== inkSubtype) continue;
+
+      const cloned = PDFDict.withContext(inkDoc.context);
+      cloned.set(PDFName.of('Type'), PDFName.of('Annot'));
+      cloned.set(subtypeKey, inkSubtype);
+      for (const keyName of INK_COPY_KEYS) {
+        const k = PDFName.of(keyName);
+        const v = dict.get(k);
+        if (v === undefined) continue;
+        const clonedVal = clonePdfValueWithoutStreams(doc.context, v, inkDoc.context);
+        if (clonedVal !== undefined) cloned.set(k, clonedVal);
+      }
+
+      const newRef = inkDoc.context.register(cloned);
+      let origName: string | undefined;
+      if (raw instanceof PDFRef) {
+        const origId = pdfRefId(raw);
+        origName = origInkNames.get(origId);
+        if (!origName) {
+          const nmObj = dict.lookupMaybe(nmKey, PDFString, PDFHexString);
+          if (nmObj) {
+            try { origName = decodePdfText(nmObj); } catch {}
+          }
+        }
+        if (!origName) origName = origId;
+      } else {
+        const nmObj = dict.lookupMaybe(nmKey, PDFString, PDFHexString);
+        if (nmObj) {
+          try { origName = decodePdfText(nmObj); } catch {}
+        }
+      }
+      if (origName) {
+        mappedInkNames.set(pdfRefId(newRef), origName);
+      }
+      copiedInkRefs.push(newRef);
+    }
+
+    if (!copiedInkRefs.length) continue;
+    const mb = srcPage.getMediaBox();
+    const cb = srcPage.getCropBox();
+    const rot = srcPage.getRotation().angle || 0;
+    const dstPage = inkDoc.addPage([Math.max(1, mb.width), Math.max(1, mb.height)]);
+    dstPage.node.set(
+      PDFName.of('MediaBox'),
+      inkDoc.context.obj([mb.x, mb.y, mb.x + mb.width, mb.y + mb.height])
+    );
+    dstPage.node.set(
+      PDFName.of('CropBox'),
+      inkDoc.context.obj([cb.x, cb.y, cb.x + cb.width, cb.y + cb.height])
+    );
+    if (rot !== 0) {
+      dstPage.node.set(PDFName.of('Rotate'), PDFNumber.of(rot));
+    }
+    const userUnit = srcPage.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber();
+    if (typeof userUnit === 'number' && Number.isFinite(userUnit) && userUnit > 0 && userUnit !== 1) {
+      dstPage.node.set(PDFName.of('UserUnit'), PDFNumber.of(userUnit));
+    }
+    dstPage.node.set(PDFName.of('Annots'), inkDoc.context.obj(copiedInkRefs));
+    pageMap.push(origPageIndex);
+  }
+
+  if (!pageMap.length) return undefined;
+  const bytes = await inkDoc.save({ useObjectStreams: false });
+  return { bytes, inkNames: mappedInkNames, pageMap };
+}
 
 function resolveBasePdfDataRangeTransport(): typeof pdfjsLib.PDFDataRangeTransport | null {
   try {
@@ -568,6 +799,7 @@ export class PDFEngine {
     inkNames: ReadonlyMap<string, string>;
     inkPages: number[];
     inkDelta?: Uint8Array;
+    inkSource?: InkOnlySource;
   }>();
   private _currentDocId: string | null = null;
   private _currentDocIsHeavy: boolean = false;
@@ -768,8 +1000,8 @@ export class PDFEngine {
       this.trimInactiveSessionCaches(prev);
     }
 
-    // On large files read the page tree and annotation objects directly.
-    // An in-memory incremental update hides editable marks in the base raster.
+    // Prefer lightweight xref/annotation indexing across all PDF sizes so
+    // editable marks are hidden via a tiny in-memory delta without full re-serialization.
     this.prefetched.delete(data);
     let strippedRenderBytes: Uint8Array | null = null;
     const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
@@ -788,18 +1020,42 @@ export class PDFEngine {
       try {
         toolMap = extractNativeInkToolMap(doc);
         metaMap = extractNativeInkMetaMap(doc);
-        inkNames = inkNamesByReference(doc);
       } catch { /* Malformed tool hints should not block ink import. */ }
+      try {
+        inkNames = inkNamesByReference(doc);
+      } catch { /* Malformed ink references should not block ink import. */ }
+      const pages = doc.getPages();
+      const inkPageIndices = collectInkPageIndices(doc);
+      const annotsBeforeNative = inkPageIndices.length > 0
+        ? pages.map(p => p.node.get(PDFName.of('Annots')))
+        : null;
       const { importedNative, nativeStripped } = importAndStripNativeAnnotations(doc);
       // PDF.js reads every annotation on an ink page. Keep the ink but hide
-      // the already imported note payloads before the second worker opens it.
-      const inkDelta = indexed && nativeStripped && inkNames.size ? indexed.renderDelta() : undefined;
+      // the already imported note payloads (and any heavy non-ink hex) before
+      // the second worker opens it.
+      const anyInkPageStripped = Boolean(
+        nativeStripped &&
+        annotsBeforeNative &&
+        inkPageIndices.some(idx => pages[idx]?.node.get(PDFName.of('Annots')) !== annotsBeforeNative[idx])
+      );
+      const remainingHeavyOnInkPage = inkPageIndices.length > 0 && hasHeavyNonInkAnnotOnInkPages(doc, inkPageIndices);
+      let inkSource: InkOnlySource | undefined;
+      if (remainingHeavyOnInkPage || (!indexed && anyInkPageStripped)) {
+        try {
+          inkSource = await buildInkOnlyPdfSource(doc, inkPageIndices, inkNames);
+        } catch {
+          // Fall back to standard ink extraction if synthetic ink-only packaging fails.
+        }
+      }
+      const inkDelta = !inkSource && indexed && nativeStripped && inkPageIndices.length > 0
+        ? indexed.renderDelta()
+        : undefined;
       const inkStripped = stripNativeInkAnnotations(doc, undefined, inkPages);
       if (indexed) {
         if (inkStripped || nativeStripped) renderDelta = indexed.renderDelta();
       } else {
         let formulasStripped = false;
-        for (const page of doc.getPages()) {
+        for (const page of pages) {
           if (removeFormulaStreams(doc, page, true)) formulasStripped = true;
         }
         if (inkStripped || nativeStripped || formulasStripped) {
@@ -807,12 +1063,13 @@ export class PDFEngine {
         }
       }
       this.prefetched.set(data, {
-        ...state, importedNative, toolMap, metaMap, inkNames, inkPages, inkDelta
+        ...state, importedNative, toolMap, metaMap, inkNames, inkPages, inkDelta, inkSource
       });
     };
 
     let prepared = false;
-    if (large) {
+    const scanKind = large ? null : classifyPdfAnnotationScan(data);
+    if (large || scanKind !== 'none') {
       try {
         const index = await indexPdfForDisplay(data);
         if (index) {
@@ -824,7 +1081,6 @@ export class PDFEngine {
       }
     }
     if (!prepared) {
-      const scanKind = large ? 'none' : classifyPdfAnnotationScan(data);
       const parse = large ? await scanLargePdf(data) : scanKind === 'direct' ||
         (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
       if (large && !parse) this.cleanScans.add(data);
@@ -1285,36 +1541,89 @@ export class PDFEngine {
         reuseLoadedDoc,
         prefetched.inkNames,
         prefetched.inkPages,
-        prefetched.inkDelta
+        prefetched.inkDelta,
+        prefetched.inkSource
       );
       return [...inkStrokes, ...prefetched.importedNative, ...prefetched.compositeAnnotations];
     }
     // Consume the negative result only for the same buffer used at open.
     const alreadyScanned = this.cleanScans.delete(bytes);
     const scanKind = alreadyScanned ? 'none' : classifyPdfAnnotationScan(bytes);
+    if (scanKind === 'none') {
+      this._lastExtractedBookmarks = [];
+      this._lastExtractedFormValues = {};
+      return [];
+    }
+    let indexed: Awaited<ReturnType<typeof indexPdfForDisplay>> = null;
+    try {
+      indexed = await indexPdfForDisplay(bytes);
+    } catch {
+      indexed = null;
+    }
     if (
-      scanKind === 'none' ||
-      (scanKind === 'objstm-only' && bytes.byteLength > HEAVY_OBJSTM_ONLY_SKIP_BYTES) ||
-      (bytes.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES && !bytesMayContainEditablePdfLibState(bytes))
+      !indexed &&
+      ((scanKind === 'objstm-only' && bytes.byteLength > HEAVY_OBJSTM_ONLY_SKIP_BYTES) ||
+        (bytes.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES && !bytesMayContainEditablePdfLibState(bytes)))
     ) {
       this._lastExtractedBookmarks = [];
       this._lastExtractedFormValues = {};
       return [];
     }
+    const pdfDoc = indexed?.doc ?? await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    const { userBookmarks, compositeAnnotations, formValues } = this.parseVEditorStateFromDoc(pdfDoc);
+    this._lastExtractedBookmarks = userBookmarks;
+    this._lastExtractedFormValues = formValues;
+
     let toolMap: Map<string, 'pen' | 'highlighter'> | undefined;
     let metaMap: ReturnType<typeof extractNativeInkMetaMap> | undefined;
-    const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
-    if (bytesMayContainInkAnnotations(bytes)) {
+    let inkNames = new Map<string, string>();
+    const inkPages = pdfDoc.isEncrypted ? undefined : collectInkPageIndices(pdfDoc);
+    if (pdfDoc.isEncrypted ? bytesMayContainInkAnnotations(bytes) : inkPages!.length > 0) {
       try {
         toolMap = extractNativeInkToolMap(pdfDoc);
         metaMap = extractNativeInkMetaMap(pdfDoc);
       } catch (_) {}
+      try {
+        inkNames = inkNamesByReference(pdfDoc);
+      } catch (_) {}
     }
-    const { userBookmarks, compositeAnnotations, formValues } = this.parseVEditorStateFromDoc(pdfDoc);
-    this._lastExtractedBookmarks = userBookmarks;
-    this._lastExtractedFormValues = formValues;
-    const inkStrokes = await this.extractNativeInkStrokes(bytes, toolMap, metaMap, password, reuseLoadedDoc, inkNamesByReference(pdfDoc));
-    return [...inkStrokes, ...importNativeAnnotations(pdfDoc), ...compositeAnnotations];
+
+    let importedNative: Array<{ pageIndex: number; annotation: Annotation }>;
+    let inkDelta: Uint8Array | undefined;
+    let inkSource: InkOnlySource | undefined;
+    if (!pdfDoc.isEncrypted && inkPages && inkPages.length > 0) {
+      const pages = pdfDoc.getPages();
+      const annotsBefore = pages.map(p => p.node.get(PDFName.of('Annots')));
+      const stripped = importAndStripNativeAnnotations(pdfDoc);
+      importedNative = stripped.importedNative;
+      const anyInkPageStripped = stripped.nativeStripped && inkPages.some(
+        idx => pages[idx]?.node.get(PDFName.of('Annots')) !== annotsBefore[idx]
+      );
+      const remainingHeavyOnInkPage = hasHeavyNonInkAnnotOnInkPages(pdfDoc, inkPages);
+      if (remainingHeavyOnInkPage || (!indexed && anyInkPageStripped)) {
+        try {
+          inkSource = await buildInkOnlyPdfSource(pdfDoc, inkPages, inkNames);
+        } catch {}
+      }
+      if (!inkSource && indexed && stripped.nativeStripped) {
+        inkDelta = indexed.renderDelta();
+      }
+    } else {
+      importedNative = importNativeAnnotations(pdfDoc);
+    }
+
+    const inkStrokes = await this.extractNativeInkStrokes(
+      bytes,
+      toolMap,
+      metaMap,
+      password,
+      reuseLoadedDoc,
+      inkNames,
+      inkPages,
+      inkDelta,
+      inkSource
+    );
+    return [...inkStrokes, ...importedNative, ...compositeAnnotations];
   }
 
   public async extractNativeInkStrokes(
@@ -1325,30 +1634,40 @@ export class PDFEngine {
     reuseLoadedDoc: boolean = false,
     inkNames?: ReadonlyMap<string, string>,
     inkPages?: readonly number[],
-    inkDelta?: Uint8Array
+    inkDelta?: Uint8Array,
+    inkSource?: InkOnlySource
   ): Promise<Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }>> {
-    if (inkPages ? !inkPages.length : !bytesMayContainInkAnnotations(bytes)) return [];
+    if (inkSource ? !inkSource.pageMap.length : (inkPages ? !inkPages.length : !bytesMayContainInkAnnotations(bytes))) return [];
     const results: Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }> = [];
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     try {
       let doc: pdfjsLib.PDFDocumentProxy;
-      // NEVER reuse `_pdfDoc` when `loadFromBytes` stripped `/Ink` + native annotations from its copy!
-      if (reuseLoadedDoc && this._pdfDoc && !this._strippedPdfDocs.has(this._pdfDoc)) {
+      // NEVER reuse `_pdfDoc` when `loadFromBytes` stripped `/Ink` + native annotations from its copy,
+      // or when an ink-only source/delta is needed to skip heavy non-ink annotations on ink pages.
+      if (!inkSource && !inkDelta?.length && reuseLoadedDoc && this._pdfDoc && !this._strippedPdfDocs.has(this._pdfDoc)) {
         doc = this._pdfDoc;
       } else {
         await ensurePdfWorkerReady();
-        const source = await openPdfSource(bytes, {
-          ...(password ? { password } : {}),
-          ...pdfResourceOptions(),
-          verbosity: 0
-        }, inkDelta);
+        const source = inkSource
+          ? await openPdfSource(inkSource.bytes, {
+              ...pdfResourceOptions(),
+              verbosity: 0
+            })
+          : await openPdfSource(bytes, {
+              ...(password ? { password } : {}),
+              ...pdfResourceOptions(),
+              verbosity: 0
+            }, inkDelta);
         loadingTask = source.task;
         doc = source.doc;
       }
 
-      for (let i = 0; i < (inkPages?.length ?? doc.numPages); i++) {
-        const n = (inkPages?.[i] ?? i) + 1;
-        const page = await doc.getPage(n);
+      const effectiveInkNames = inkSource ? inkSource.inkNames : inkNames;
+      const pageCountToScan = inkSource ? inkSource.pageMap.length : (inkPages?.length ?? doc.numPages);
+      for (let i = 0; i < pageCountToScan; i++) {
+        const pdfPageNum = inkSource ? i + 1 : (inkPages?.[i] ?? i) + 1;
+        const targetPageIndex = inkSource ? inkSource.pageMap[i] : (inkPages?.[i] ?? i);
+        const page = await doc.getPage(pdfPageNum);
         const annotations = await page.getAnnotations({ intent: 'display' }).catch(() => []);
         const inkAnnotations = annotations.filter((a: any) => a.subtype === 'Ink' && Array.isArray(a.inkLists) && a.inkLists.length > 0);
         if (inkAnnotations.length === 0) continue;
@@ -1365,7 +1684,7 @@ export class PDFEngine {
           const width = Number.isFinite(a.borderStyle?.width) && a.borderStyle.width > 0 ? a.borderStyle.width : 1.5;
           const annotationName = typeof a.annotationName === 'string' && a.annotationName
             ? a.annotationName
-            : (inkNames?.get(a.id) ?? a.id ?? '');
+            : (effectiveInkNames?.get(a.id) ?? a.id ?? '');
           const inkMeta = annotationName ? metaMap?.get(annotationName) : undefined;
           const opacity = typeof inkMeta?.opacity === 'number' && Number.isFinite(inkMeta.opacity)
             ? inkMeta.opacity
@@ -1408,10 +1727,10 @@ export class PDFEngine {
                 ? `rgba(${parseInt(color.slice(1, 3), 16)}, ${parseInt(color.slice(3, 5), 16)}, ${parseInt(color.slice(5, 7), 16)}, ${effOpacity})`
                 : color;
               results.push({
-                pageIndex: n - 1,
+                pageIndex: targetPageIndex,
                 annotation: {
                   id: annotId,
-                  pageIndex: n - 1,
+                  pageIndex: targetPageIndex,
                   layerId: 'default',
                   type: 'highlighter',
                   box: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
@@ -1427,10 +1746,10 @@ export class PDFEngine {
               });
             } else {
               results.push({
-                pageIndex: n - 1,
+                pageIndex: targetPageIndex,
                 annotation: {
                   id: annotId,
-                  pageIndex: n - 1,
+                  pageIndex: targetPageIndex,
                   layerId: 'default',
                   type: 'pen',
                   box: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
@@ -2478,20 +2797,61 @@ export class PDFEngine {
     pageIndex: number,
     canvas: HTMLCanvasElement,
     scale: number,
-    rotation: number = 0
+    rotation: number = 0,
+    expectedDocId?: string
   ): Promise<boolean> {
-    if (!this._pdfDoc) return false;
+    const activeDoc = this._pdfDoc;
+    if (!activeDoc || !canvas) return false;
+    if (!Number.isInteger(pageIndex) || pageIndex < 0) return false;
+    if (Number.isInteger(activeDoc.numPages) && pageIndex >= activeDoc.numPages) return false;
+    if (!Number.isFinite(scale) || scale <= 0) return false;
+
+    const targetDocId = this._currentDocId;
+    const isStillTargetDoc = (): boolean =>
+      this._pdfDoc === activeDoc &&
+      this._currentDocId === targetDocId &&
+      (expectedDocId === undefined || this._currentDocId === null || this._currentDocId === expectedDocId);
+
+    if (!isStillTargetDoc()) return false;
+
+    const resetCanvas = (): void => {
+      try {
+        canvas.width = 0;
+        canvas.height = 0;
+      } catch (_) {}
+    };
+
+    const cachedPage = this._pageCache.get(pageIndex);
+    let page: pdfjsLib.PDFPageProxy | undefined = cachedPage;
 
     try {
-      const page = this._pageCache.get(pageIndex) || await this._pdfDoc.getPage(pageIndex + 1);
-      const totalRotation = ((rotation || 0) % 360 + 360) % 360;
+      if (!page) {
+        page = await activeDoc.getPage(pageIndex + 1);
+        if (!isStillTargetDoc()) return false;
+      }
+
+      const nativeRotation = Number.isFinite(page.rotate) ? page.rotate : 0;
+      const userRotation = Number.isFinite(rotation) ? rotation : 0;
+      const totalRotation = (((nativeRotation + userRotation) % 360) + 360) % 360;
       const viewport = page.getViewport({ scale, rotation: totalRotation });
+
+      if (
+        !Number.isFinite(viewport.width) ||
+        !Number.isFinite(viewport.height) ||
+        viewport.width <= 0 ||
+        viewport.height <= 0
+      ) {
+        return false;
+      }
 
       canvas.width = Math.max(1, Math.floor(viewport.width));
       canvas.height = Math.max(1, Math.floor(viewport.height));
 
       const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return false;
+      if (!ctx || ctx.isContextLost?.()) {
+        resetCanvas();
+        return false;
+      }
 
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -2503,10 +2863,30 @@ export class PDFEngine {
         intent: 'display',
         annotationMode: pdfjsLib.AnnotationMode.ENABLE
       }).promise;
+
+      if (!isStillTargetDoc() || ctx.isContextLost?.() || canvas.width <= 0 || canvas.height <= 0) {
+        resetCanvas();
+        return false;
+      }
       return true;
     } catch (err: any) {
+      resetCanvas();
       console.error(`Error rendering page ${pageIndex} to canvas:`, err);
       return false;
+    } finally {
+      if (
+        page &&
+        !cachedPage &&
+        activeDoc === this._pdfDoc &&
+        this._currentDocIsHeavy &&
+        !this._pageCache.has(pageIndex) &&
+        !this._activeRenderTasks.has(pageIndex) &&
+        !this._activeChunkTasks.has(pageIndex)
+      ) {
+        try {
+          page.cleanup?.();
+        } catch (_) {}
+      }
     }
   }
 

@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [11.5.0]
+
+### English
+
+- Large handwritten notes now save in compressed sections. Small edits add much less data, and PDFs that contain both handwriting and large notes reopen without the previous stall. Use version 11.5 or later to edit notes saved in the new format.
+- Exporting selected PDF pages excludes omitted pages and their form values, updates internal links, and removes links to omitted pages.
+- Ink stays aligned on rotated pages. Persian form values and handwritten signatures on tinted pages now appear in exported PDFs.
+- A second Save includes edits made while the first save was running. Save As checks for changes to the destination before replacing it.
+- Desktop saves better protect backups and recovery files when a write fails, a file is locked, or the app closes unexpectedly.
+- JSON backups include layers, bookmarks, and form values. You can merge a backup with recent edits and undo the import.
+- XFDF exports preserve more handwriting, highlights, and links. PNG and JPEG exports respect page rotation and report rendering failures.
+- Saving edits to an encrypted PDF is blocked to prevent damage to the file. You can still add a password when exporting an unencrypted PDF.
+
+### فارسی
+
+- یادداشت‌های دست‌نویس بزرگ به‌صورت بخش‌های فشرده ذخیره می‌شوند. ویرایش‌های کوچک حجم بسیار کمتری به فایل اضافه می‌کنند و فایل‌های دارای یادداشت‌های بزرگ و نوشته‌های روی صفحه بدون گیر کردن باز می‌شوند. برای ویرایش یادداشت‌های ذخیره‌شده با قالب جدید از نسخهٔ ۱۱٫۵ یا بالاتر استفاده کنید.
+- هنگام خروجی گرفتن از صفحات انتخابی، صفحات دیگر و مقادیر فرم‌های آن‌ها کنار گذاشته می‌شوند. مقصد پیوندهای داخلی به‌روز می‌شود و پیوند به صفحات حذف‌شده در خروجی نمی‌ماند.
+- نوشته‌های قلم روی صفحات چرخیده در جای درست می‌مانند. متن فارسی فرم‌ها و امضاهای دست‌نویس روی صفحات دارای رنگ مطالعه در خروجی PDF نمایش داده می‌شوند.
+- اگر در حین ذخیره دوباره دکمهٔ ذخیره را بزنید، ویرایش‌های تازه هم ذخیره می‌شوند. هنگام ذخیره با نام دیگر، برنامه پیش از جایگزینی فایل مقصد بررسی می‌کند که تغییری نکرده باشد.
+- نسخهٔ دسکتاپ هنگام خطای نوشتن، قفل بودن فایل یا بسته شدن ناگهانی برنامه از فایل‌های پشتیبان و بازیابی بهتر محافظت می‌کند.
+- پشتیبان JSON شامل لایه‌ها، نشانک‌ها و مقادیر فرم‌هاست. می‌توانید آن را با ویرایش‌های جدید ادغام کنید و در صورت نیاز این کار را برگردانید.
+- خروجی XFDF جزئیات بیشتری از دست‌نوشته‌ها، هایلایت‌ها و پیوندها را حفظ می‌کند. خروجی‌های PNG و JPEG چرخش صفحه را رعایت می‌کنند و خطای تولید تصویر را گزارش می‌دهند.
+- برای جلوگیری از آسیب به فایل، ذخیرهٔ ویرایش‌های PDF رمزدار مسدود شده است. همچنان می‌توانید هنگام خروجی گرفتن از PDF بدون رمز، برای آن رمز بگذارید.
+
 ## [11.4.0]
 
 ### English

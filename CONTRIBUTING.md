@@ -11,7 +11,9 @@
 
 Use Node.js 26 and `npm ci`. Keep both npm lockfiles and `src-tauri/Cargo.lock` in sync with their manifests, including release version changes. Avoid regenerating unrelated dependencies. Release packaging uses locked installs.
 
-`npm test` runs Vitest and the Node test suites. CI runs these checks along with type-checking, the desktop frontend build and Playwright on pull requests and all branch pushes (including `main`). `Release` also runs CI before creating or updating a release.
+`npm test` runs Vitest and the Node test suites. The PDF export tests require `qpdf`, `pdftotext` and `pdftoppm` on your PATH. On Debian or Ubuntu, install them with `sudo apt-get install qpdf poppler-utils`.
+
+CI runs these checks along with type-checking, the desktop frontend build and Playwright on pull requests and all branch pushes (including `main`). `Release` also runs CI before creating or updating a release.
 
 For browser tests, follow [Development](README.md#development). Set `CHROMIUM_PATH` to use a local Chromium executable instead of the Playwright download. Tests serve the built desktop frontend on localhost port 5371. Rebuild after editing the app. The file picker returns an isolated browser file so save tests never write to user documents.
 

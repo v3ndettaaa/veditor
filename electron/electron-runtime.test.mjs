@@ -712,6 +712,17 @@ test('Desktop builds remove native window controls bar and expose custom minimiz
   assert.ok(tauriCaps.permissions.includes('core:window:allow-start-dragging'));
 });
 
+test('Electron main and preload expose chunked incremental writes and reload-safe write session registry', () => {
+  const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
+  assert.match(electronMain, /createAtomicWriteSessionRegistry/);
+  assert.match(electronMain, /ipcMain\.handle\(\s*'fs:write-incremental-begin'/);
+  assert.match(electronMain, /writeSessions\.abortAll\(\)/);
+
+  const electronPreload = fs.readFileSync(path.resolve(process.cwd(), 'electron/preload.cjs'), 'utf8');
+  assert.match(electronPreload, /writeFileIncrementalBegin:/);
+  assert.match(electronPreload, /ipcRenderer\.invoke\('fs:write-incremental-begin'/);
+});
+
 test('Electron main process avoids unpackaged chokidar, guards stdio EPIPE, and closes watcher synchronously on disconnect', () => {
   const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
   assert.doesNotMatch(electronMain, /require\(['"]chokidar['"]\)/);

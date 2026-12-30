@@ -300,7 +300,7 @@ export class SaveAsDialogComponent {
           <!-- Serene Footer -->
           <div class="saveas-footer">
             ${this._opts.onImportJson ? `
-            <button type="button" id="saveas-import-json" class="saveas-ghost-btn" title="${tr('Import annotations from a .json backup file into this document', 'وارد کردن حاشیه‌نویسی‌ها از فایل پشتیبان JSON')}">
+            <button type="button" id="saveas-import-json" class="saveas-ghost-btn" title="${tr('Import annotations, layers, bookmarks, and form values from a .json backup (merges safely with Undo)', 'وارد کردن حاشیه‌نویسی‌ها، لایه‌ها، نشانک‌ها و مقادیر فرم از فایل پشتیبان JSON (ادغام امن با قابلیت واگرد)')}">
               ${getIconSvg('fileUp', 14)}
               <span>${tr('Import JSON…', 'وارد کردن JSON…')}</span>
             </button>
@@ -453,10 +453,10 @@ export class SaveAsDialogComponent {
     if (liveSummary) {
       if (fmt === 'xfdf') {
         liveSummary.textContent = passwordChecked
-          ? tr('All annotations · Adobe XML · Encrypted ZIP', 'همه حاشیه‌نویسی‌ها · XML ادوبی · ZIP رمزگذاری‌شده')
-          : tr('All annotations · Standard Adobe XFDF', 'همه حاشیه‌نویسی‌ها · فرمت استاندارد XFDF');
+          ? tr('Standard Adobe XFDF · Encrypted ZIP (not a full backup)', 'فرمت استاندارد Adobe XFDF · ZIP رمزگذاری‌شده (پشتیبان کامل نیست)')
+          : tr('Standard Adobe XFDF · Interop export (not a full backup)', 'فرمت استاندارد Adobe XFDF · خروجی تبادل (پشتیبان کامل نیست)');
       } else if (fmt === 'json') {
-        liveSummary.textContent = tr('Annotations & layers · Lossless backup', 'حاشیه‌نویسی‌ها و لایه‌ها · نسخه پشتیبان کامل');
+        liveSummary.textContent = tr('Annotations, layers, bookmarks & forms · Lossless backup', 'حاشیه‌نویسی‌ها، لایه‌ها، نشانک‌ها و فرم‌ها · پشتیبان کامل');
       } else {
         const effTint: ReadingTintMode = this._applyReadingTint ? this._selectedTint : 'normal';
         const tintPreset = READING_TINT_PRESETS[effTint];
@@ -476,10 +476,19 @@ export class SaveAsDialogComponent {
     if (hint) {
       if (fmt === 'xfdf') {
         hint.textContent = passwordChecked
-          ? tr('Packages XFDF annotations inside a password-protected .zip archive.', 'حاشیه‌نویسی‌های XFDF را در یک فایل ZIP رمزگذاری‌شده ذخیره می‌کند.')
-          : tr('Exports all annotations in standard Adobe XFDF XML format.', 'تمامی حاشیه‌نویسی‌ها را با فرمت استاندارد Adobe XFDF ذخیره می‌کند.');
+          ? tr(
+              'Packages standard XFDF annotations inside a password-protected .zip archive. Not a full backup: sticky-note ink exports as separate strokes; custom stamps, image signatures, LaTeX visuals, layers, and bookmarks are omitted.',
+              'خروجی استاندارد XFDF را در فایل ZIP رمزگذاری‌شده ذخیره می‌کند. پشتیبان کامل نیست: دست‌نویس یادداشت‌ها به صورت قلم جداگانه ثبت می‌شود و مهرهای سفارشی، امضای تصویری، ظاهر LaTeX، لایه‌ها و نشانک‌ها ثبت نمی‌شوند.'
+            )
+          : tr(
+              'Exports standard XFDF annotations for external PDF viewers. Not a full backup: sticky-note ink exports as separate strokes; custom stamps, image signatures, LaTeX visuals, layers, and bookmarks are omitted. Use JSON for lossless backups.',
+              'حاشیه‌نویسی‌های استاندارد را با فرمت XFDF برای نمایشگرهای دیگر صادر می‌کند. پشتیبان کامل نیست: دست‌نویس یادداشت‌ها به صورت قلم جداگانه ثبت می‌شود و مهرهای سفارشی، امضای تصویری، ظاهر LaTeX، لایه‌ها و نشانک‌ها ثبت نمی‌شوند. برای پشتیبان کامل از JSON استفاده کنید.'
+            );
       } else if (fmt === 'json') {
-        hint.textContent = tr('Exports all annotations and layers as a lossless veditor backup.', 'تمامی حاشیه‌نویسی‌ها و لایه‌ها را به صورت فایل پشتیبان JSON ذخیره می‌کند.');
+        hint.textContent = tr(
+          'Exports annotations, layers, bookmarks, and form values as a lossless veditor backup. Importing merges safely by ID and supports Undo.',
+          'تمامی حاشیه‌نویسی‌ها، لایه‌ها، نشانک‌ها و مقادیر فرم را به صورت فایل پشتیبان JSON ذخیره می‌کند. هنگام ورود، موارد به صورت امن ادغام می‌شوند و قابل واگرد (Undo) هستند.'
+        );
       } else if (isImage) {
         hint.textContent = passwordChecked
           ? tr('Packages exported image(s) inside a password-protected .zip archive.', 'تصویر(های) خروجی را در یک فایل ZIP رمزگذاری‌شده ذخیره می‌کند.')

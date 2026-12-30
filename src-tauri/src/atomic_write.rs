@@ -5,11 +5,42 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const HASH_BUFFER_BYTES: usize = 1024 * 1024;
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_AUTORECOVER_TEMPS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn active_autorecover_temps() -> &'static Mutex<HashSet<PathBuf>> {
+    ACTIVE_AUTORECOVER_TEMPS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn is_active_autorecover_temp(path: &Path) -> bool {
+    active_autorecover_temps()
+        .lock()
+        .map(|set| set.contains(path))
+        .unwrap_or(false)
+}
+
+struct ActiveAutoRecoverTempGuard(PathBuf);
+
+impl ActiveAutoRecoverTempGuard {
+    fn register(path: PathBuf) -> Self {
+        if let Ok(mut set) = active_autorecover_temps().lock() {
+            set.insert(path.clone());
+        }
+        Self(path)
+    }
+}
+
+impl Drop for ActiveAutoRecoverTempGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = active_autorecover_temps().lock() {
+            set.remove(&self.0);
+        }
+    }
+}
 
 pub(crate) fn sha256_finalize_hex(hasher: Sha256) -> String {
     let digest = hasher.finalize();
@@ -65,6 +96,8 @@ pub struct AtomicWriteResult {
     timings: Option<WriteTimings>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<bool>,
@@ -79,6 +112,7 @@ impl AtomicWriteResult {
         Self {
             timings,
             ok: true,
+            code: None,
             revision: Some(revision),
             conflict: None,
             recovery_path: None,
@@ -88,6 +122,7 @@ impl AtomicWriteResult {
 
     pub fn failure(err: AtomicWriteError) -> Self {
         let conflict = matches!(err, AtomicWriteError::Conflict(_));
+        let code = err.code();
         let recovery_path = match &err {
             AtomicWriteError::RecoveryRequired { recovery_path, .. } => {
                 Some(recovery_path.clone())
@@ -97,6 +132,7 @@ impl AtomicWriteResult {
         Self {
             timings: None,
             ok: false,
+            code,
             revision: None,
             conflict: if conflict { Some(true) } else { None },
             recovery_path,
@@ -137,14 +173,7 @@ impl AtomicWriteBeginResult {
         let conflict = matches!(err, AtomicWriteError::Conflict(_));
         Self {
             ok: false,
-            code: match &err {
-                AtomicWriteError::SourceChanged => Some("SOURCE_CHANGED"),
-                AtomicWriteError::Conflict(_) => Some("CONFLICT"),
-                AtomicWriteError::DiskFull(_) => Some("ENOSPC"),
-                AtomicWriteError::Locked(_) | AtomicWriteError::ConcurrentWrite(_) => Some("EBUSY"),
-                AtomicWriteError::ReadOnly(_) => Some("EROFS"),
-                _ => None,
-            },
+            code: err.code(),
             revision: None,
             write_id: None,
             conflict: if conflict { Some(true) } else { None },
@@ -158,10 +187,11 @@ pub enum AtomicWriteError {
     SourceChanged,
     Conflict(String),
     ReadOnly(String),
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Locked(String),
     DiskFull(String),
     ConcurrentWrite(String),
+    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
+    Unsupported(String),
     InvalidPayload(String),
     #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     RecoveryRequired {
@@ -169,6 +199,20 @@ pub enum AtomicWriteError {
         recovery_path: String,
     },
     Io(String),
+}
+
+impl AtomicWriteError {
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::SourceChanged => Some("SOURCE_CHANGED"),
+            Self::Conflict(_) => Some("CONFLICT"),
+            Self::DiskFull(_) => Some("ENOSPC"),
+            Self::Locked(_) | Self::ConcurrentWrite(_) => Some("EBUSY"),
+            Self::ReadOnly(_) => Some("EROFS"),
+            Self::Unsupported(_) => Some("ENOTSUP"),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for AtomicWriteError {
@@ -180,6 +224,7 @@ impl std::fmt::Display for AtomicWriteError {
             | Self::Locked(m)
             | Self::DiskFull(m)
             | Self::ConcurrentWrite(m)
+            | Self::Unsupported(m)
             | Self::InvalidPayload(m)
             | Self::Io(m) => f.write_str(m),
             Self::RecoveryRequired { message, .. } => f.write_str(message),
@@ -192,8 +237,20 @@ impl std::error::Error for AtomicWriteError {}
 fn classify_io_error(err: &io::Error, context: &str) -> AtomicWriteError {
     let raw = err.raw_os_error();
     #[cfg(unix)]
-    if raw == Some(28) {
-        return AtomicWriteError::DiskFull(format!("{context}: no space left on device ({err})"));
+    {
+        if raw == Some(libc::ENOSPC) || raw == Some(libc::EDQUOT) {
+            return AtomicWriteError::DiskFull(format!(
+                "{context}: no space left on device ({err})"
+            ));
+        }
+        if raw == Some(libc::EROFS) {
+            return AtomicWriteError::ReadOnly(format!("{context}: read-only filesystem ({err})"));
+        }
+        if raw == Some(libc::EBUSY) {
+            return AtomicWriteError::Locked(format!(
+                "{context}: file is busy or locked by another process ({err})"
+            ));
+        }
     }
     #[cfg(windows)]
     {
@@ -209,7 +266,9 @@ fn classify_io_error(err: &io::Error, context: &str) -> AtomicWriteError {
     if err.kind() == io::ErrorKind::StorageFull {
         return AtomicWriteError::DiskFull(format!("{context}: no space left on device ({err})"));
     }
-    if err.kind() == io::ErrorKind::PermissionDenied {
+    if err.kind() == io::ErrorKind::PermissionDenied
+        || err.kind() == io::ErrorKind::ReadOnlyFilesystem
+    {
         return AtomicWriteError::ReadOnly(format!("{context}: permission denied ({err})"));
     }
     AtomicWriteError::Io(format!("{context}: {err}"))
@@ -315,6 +374,155 @@ struct WinFileIdentity {
     last_write_time_high: u32,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WinDirIdentity {
+    volume_serial: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirIdentity(Option<WinDirIdentity>);
+
+impl DirIdentity {
+    fn to_state_string(self) -> String {
+        #[cfg(unix)]
+        {
+            format!("{}:{}", self.dev, self.ino)
+        }
+        #[cfg(windows)]
+        {
+            match self.0 {
+                Some(w) => format!(
+                    "{}:{}:{}",
+                    w.volume_serial, w.file_index_high, w.file_index_low
+                ),
+                None => "none".to_string(),
+            }
+        }
+    }
+}
+
+fn capture_dir_identity(dir: &Path) -> Result<DirIdentity, AtomicWriteError> {
+    let meta = fs::metadata(dir)
+        .map_err(|e| classify_io_error(&e, "Failed to inspect destination folder"))?;
+    if !meta.is_dir() {
+        return Err(AtomicWriteError::Io(
+            "Destination parent path is not a directory".to_string(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(DirIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(windows)]
+    {
+        let dir_w = to_wide_null(dir);
+        let handle = unsafe {
+            CreateFileW(
+                dir_w.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Ok(DirIdentity(None));
+        }
+        let _guard = HandleGuard(handle);
+        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+        if ok == 0 {
+            return Ok(DirIdentity(None));
+        }
+        let b = unsafe { info.assume_init() };
+        Ok(DirIdentity(Some(WinDirIdentity {
+            volume_serial: b.dw_volume_serial_number,
+            file_index_high: b.n_file_index_high,
+            file_index_low: b.n_file_index_low,
+        })))
+    }
+}
+
+fn encode_path_for_state(path: &Path) -> String {
+    let normalized = lock_key_for_path(path);
+    if let Some(s) = normalized.to_str() {
+        return s.to_string();
+    }
+    #[cfg(unix)]
+    {
+        use std::fmt::Write as _;
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = normalized.as_os_str().as_bytes();
+        let mut out = String::with_capacity(5 + bytes.len() * 2);
+        out.push_str("\0hex:");
+        for &b in bytes {
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+    #[cfg(windows)]
+    {
+        use std::fmt::Write as _;
+        use std::os::windows::ffi::OsStrExt;
+        let mut out = String::from("\0w16:");
+        for u in normalized.as_os_str().encode_wide() {
+            let _ = write!(&mut out, "{u:04x}");
+        }
+        out
+    }
+}
+
+fn anchor_requested_path(path: &Path) -> Result<PathBuf, AtomicWriteError> {
+    if path.as_os_str().is_empty() {
+        return Err(AtomicWriteError::Io("Invalid empty PDF path".to_string()));
+    }
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        let cwd = std::env::current_dir()
+            .map_err(|e| classify_io_error(&e, "Failed to resolve working directory"))?;
+        Ok(cwd.join(path))
+    }
+}
+
+fn resolve_nonexistent_path(
+    requested_path: &Path,
+    missing_parent_is_conflict: bool,
+) -> Result<(PathBuf, DirIdentity), AtomicWriteError> {
+    let file_name = requested_path
+        .file_name()
+        .ok_or_else(|| AtomicWriteError::Io("Target PDF path has no file name".to_string()))?;
+    let parent = target_parent(requested_path);
+    let canon_parent = fs::canonicalize(&parent).map_err(|e| {
+        if missing_parent_is_conflict && e.kind() == io::ErrorKind::NotFound {
+            AtomicWriteError::Conflict(
+                "Destination folder was moved or deleted after it was selected".to_string(),
+            )
+        } else {
+            classify_io_error(&e, "Destination folder does not exist")
+        }
+    })?;
+    let parent_id = capture_dir_identity(&canon_parent)?;
+    Ok((canon_parent.join(file_name), parent_id))
+}
+
 #[derive(Clone, Copy)]
 struct FileSnapshot {
     len: u64,
@@ -323,6 +531,8 @@ struct FileSnapshot {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
     #[cfg(unix)]
     ctime_nsec: i64,
     #[cfg(windows)]
@@ -340,6 +550,7 @@ impl FileSnapshot {
                 modified: meta.modified().ok(),
                 dev: meta.dev(),
                 ino: meta.ino(),
+                ctime: meta.ctime(),
                 ctime_nsec: meta.ctime_nsec(),
             })
         }
@@ -382,7 +593,11 @@ impl FileSnapshot {
             return false;
         }
         #[cfg(unix)]
-        if self.dev != other.dev || self.ino != other.ino || self.ctime_nsec != other.ctime_nsec {
+        if self.dev != other.dev
+            || self.ino != other.ino
+            || self.ctime != other.ctime
+            || self.ctime_nsec != other.ctime_nsec
+        {
             return false;
         }
         #[cfg(windows)]
@@ -398,6 +613,10 @@ impl FileSnapshot {
 pub struct DestinationState {
     pub existed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
@@ -409,6 +628,8 @@ pub struct DestinationState {
     pub unix_dev: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unix_ino: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unix_ctime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unix_ctime_nsec: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -428,15 +649,18 @@ pub struct DestinationState {
 }
 
 impl DestinationState {
-    fn nonexistent() -> Self {
+    fn nonexistent(target: String, parent: String) -> Self {
         Self {
             existed: false,
+            target: Some(target),
+            parent: Some(parent),
             revision: None,
             size: None,
             modified_secs: None,
             modified_nanos: None,
             unix_dev: None,
             unix_ino: None,
+            unix_ctime: None,
             unix_ctime_nsec: None,
             win_volume_serial: None,
             win_file_index_high: None,
@@ -483,18 +707,26 @@ fn parts_to_system_time(
 }
 
 impl FileSnapshot {
-    fn to_destination_state(self, revision: String) -> DestinationState {
+    fn to_destination_state(
+        self,
+        revision: String,
+        target: String,
+        parent: String,
+    ) -> DestinationState {
         let (modified_secs, modified_nanos) = system_time_to_parts(self.modified);
         #[cfg(unix)]
         {
             DestinationState {
                 existed: true,
+                target: Some(target),
+                parent: Some(parent),
                 revision: Some(revision),
                 size: Some(self.len.to_string()),
                 modified_secs,
                 modified_nanos,
                 unix_dev: Some(self.dev.to_string()),
                 unix_ino: Some(self.ino.to_string()),
+                unix_ctime: Some(self.ctime.to_string()),
                 unix_ctime_nsec: Some(self.ctime_nsec.to_string()),
                 win_volume_serial: None,
                 win_file_index_high: None,
@@ -510,12 +742,15 @@ impl FileSnapshot {
             let wid = self.win_id;
             DestinationState {
                 existed: true,
+                target: Some(target),
+                parent: Some(parent),
                 revision: Some(revision),
                 size: Some(self.len.to_string()),
                 modified_secs,
                 modified_nanos,
                 unix_dev: None,
                 unix_ino: None,
+                unix_ctime: None,
                 unix_ctime_nsec: None,
                 win_volume_serial: wid.map(|w| w.volume_serial),
                 win_file_index_high: wid.map(|w| w.file_index_high),
@@ -562,6 +797,20 @@ impl FileSnapshot {
                 .map_err(|_| {
                     AtomicWriteError::InvalidPayload("Invalid unix_ino in destination state".to_string())
                 })?;
+            let ctime: i64 = state
+                .unix_ctime
+                .as_deref()
+                .ok_or_else(|| {
+                    AtomicWriteError::InvalidPayload(
+                        "Missing unix_ctime in destination state".to_string(),
+                    )
+                })?
+                .parse()
+                .map_err(|_| {
+                    AtomicWriteError::InvalidPayload(
+                        "Invalid unix_ctime in destination state".to_string(),
+                    )
+                })?;
             let ctime_nsec: i64 = state
                 .unix_ctime_nsec
                 .as_deref()
@@ -577,6 +826,7 @@ impl FileSnapshot {
                 modified,
                 dev,
                 ino,
+                ctime,
                 ctime_nsec,
             })
         }
@@ -616,12 +866,10 @@ impl FileSnapshot {
 /// Captures the destination's existence, identity, metadata, and (when it
 /// already exists) SHA-256 revision right when the user picks a Save As target.
 pub fn capture_destination_state(path: &Path) -> Result<DestinationState, AtomicWriteError> {
-    if path.as_os_str().is_empty() {
-        return Err(AtomicWriteError::Io("Invalid empty PDF path".to_string()));
-    }
-    match fs::symlink_metadata(path) {
+    let requested_path = anchor_requested_path(path)?;
+    match fs::symlink_metadata(&requested_path) {
         Ok(_) => {
-            let real = fs::canonicalize(path)
+            let real = fs::canonicalize(&requested_path)
                 .map_err(|e| classify_io_error(&e, "Failed to resolve destination PDF path"))?;
             let meta = fs::metadata(&real)
                 .map_err(|e| classify_io_error(&e, "Failed to inspect destination PDF"))?;
@@ -641,29 +889,34 @@ pub fn capture_destination_state(path: &Path) -> Result<DestinationState, Atomic
                 Ok(probe) => drop(probe),
                 Err(e) => return Err(classify_io_error(&e, "Target PDF is not writable")),
             }
+            let parent_id = capture_dir_identity(&target_parent(&real))?;
             let snapshot = FileSnapshot::capture(&real, &meta)?;
             let revision = hash_file_sha256(&real).map_err(|e| {
                 classify_io_error(&e, "Failed to hash destination PDF at selection time")
             })?;
-            Ok(snapshot.to_destination_state(revision))
+            verify_target_unchanged(&requested_path, &real, &parent_id, &snapshot, None, false)?;
+            Ok(snapshot.to_destination_state(
+                revision,
+                encode_path_for_state(&real),
+                parent_id.to_state_string(),
+            ))
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let parent = target_parent(path);
-            let parent_meta = fs::metadata(&parent)
-                .map_err(|e| classify_io_error(&e, "Destination folder does not exist"))?;
-            if !parent_meta.is_dir() {
-                return Err(AtomicWriteError::Io(
-                    "Destination parent path is not a directory".to_string(),
-                ));
-            }
-            Ok(DestinationState::nonexistent())
+            let (resolved_target, parent_id) = resolve_nonexistent_path(&requested_path, false)?;
+            verify_nonexistent_target_unchanged(&requested_path, &resolved_target, &parent_id)?;
+            Ok(DestinationState::nonexistent(
+                encode_path_for_state(&resolved_target),
+                parent_id.to_state_string(),
+            ))
         }
         Err(err) => Err(classify_io_error(&err, "Failed to inspect destination PDF")),
     }
 }
 
 struct ResolvedTarget {
+    requested_path: PathBuf,
     target: PathBuf,
+    parent_id: DirIdentity,
     existing: bool,
     initial_snapshot: Option<FileSnapshot>,
     initial_revision: Option<String>,
@@ -703,9 +956,21 @@ const GENERIC_READ: u32 = 0x8000_0000;
 #[cfg(windows)]
 const GENERIC_WRITE: u32 = 0x4000_0000;
 #[cfg(windows)]
+const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+#[cfg(windows)]
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+#[cfg(windows)]
+const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+#[cfg(windows)]
 const CREATE_NEW: u32 = 1;
 #[cfg(windows)]
+const OPEN_EXISTING: u32 = 3;
+#[cfg(windows)]
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 #[cfg(windows)]
 const INVALID_HANDLE_VALUE: *mut core::ffi::c_void = (-1isize) as *mut core::ffi::c_void;
 #[cfg(windows)]
@@ -1000,20 +1265,28 @@ fn resolve_and_lock_target(
     expected_revision: Option<&str>,
     destination_state: Option<&DestinationState>,
 ) -> Result<ResolvedTarget, AtomicWriteError> {
-    if path.as_os_str().is_empty() {
-        return Err(AtomicWriteError::Io("Invalid empty PDF path".to_string()));
-    }
+    let requested_path = anchor_requested_path(path)?;
 
-    let (target, existing, target_meta) = match fs::symlink_metadata(path) {
+    let (target, parent_id, existing, target_meta) = match fs::symlink_metadata(&requested_path) {
         Ok(_) => {
-            let real = fs::canonicalize(path)
-                .map_err(|e| classify_io_error(&e, "Failed to resolve target PDF path"))?;
+            let real = fs::canonicalize(&requested_path).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound
+                    && (expected_revision.is_some() || destination_state.is_some())
+                {
+                    AtomicWriteError::Conflict(
+                        "Destination symlink target is missing or was moved".to_string(),
+                    )
+                } else {
+                    classify_io_error(&e, "Failed to resolve target PDF path")
+                }
+            })?;
             let meta = fs::metadata(&real)
                 .map_err(|e| classify_io_error(&e, "Failed to inspect target PDF"))?;
             if !meta.is_file() {
                 return Err(AtomicWriteError::Io("Expected a regular PDF file".to_string()));
             }
-            (real, true, Some(meta))
+            let parent_id = capture_dir_identity(&target_parent(&real))?;
+            (real, parent_id, true, Some(meta))
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             if expected_revision.is_some() {
@@ -1026,15 +1299,9 @@ fn resolve_and_lock_target(
                     "Destination PDF was moved or deleted after it was selected".to_string(),
                 ));
             }
-            let parent = target_parent(path);
-            let parent_meta = fs::metadata(&parent)
-                .map_err(|e| classify_io_error(&e, "Destination folder does not exist"))?;
-            if !parent_meta.is_dir() {
-                return Err(AtomicWriteError::Io(
-                    "Destination parent path is not a directory".to_string(),
-                ));
-            }
-            (path.to_path_buf(), false, None)
+            let (resolved_target, parent_id) =
+                resolve_nonexistent_path(&requested_path, destination_state.is_some())?;
+            (resolved_target, parent_id, false, None)
         }
         Err(err) => return Err(classify_io_error(&err, "Failed to inspect target PDF")),
     };
@@ -1043,6 +1310,26 @@ fn resolve_and_lock_target(
         return Err(AtomicWriteError::Conflict(
             "Destination PDF was created after it was selected".to_string(),
         ));
+    }
+
+    if let Some(ds) = destination_state {
+        let expected_target = ds.target.as_deref().ok_or_else(|| {
+            AtomicWriteError::InvalidPayload("Missing destination target in state".to_string())
+        })?;
+        if encode_path_for_state(&target) != expected_target {
+            return Err(AtomicWriteError::Conflict(
+                "Destination path changed or symlink was repointed after it was selected"
+                    .to_string(),
+            ));
+        }
+        let expected_parent = ds.parent.as_deref().ok_or_else(|| {
+            AtomicWriteError::InvalidPayload("Missing destination parent in state".to_string())
+        })?;
+        if parent_id.to_state_string() != expected_parent {
+            return Err(AtomicWriteError::Conflict(
+                "Destination folder changed after it was selected".to_string(),
+            ));
+        }
     }
 
     let key = lock_key_for_path(&target);
@@ -1110,7 +1397,9 @@ fn resolve_and_lock_target(
     }
 
     Ok(ResolvedTarget {
+        requested_path,
         target,
+        parent_id,
         existing,
         initial_snapshot,
         initial_revision,
@@ -1171,11 +1460,61 @@ fn best_effort_sync_dir(dir: &Path) {
 fn best_effort_sync_dir(_dir: &Path) {}
 
 fn verify_target_unchanged(
+    requested_path: &Path,
     target: &Path,
+    expected_parent_id: &DirIdentity,
     expected: &FileSnapshot,
     expected_revision: Option<&str>,
     rehash: bool,
 ) -> Result<(), AtomicWriteError> {
+    match fs::symlink_metadata(requested_path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(AtomicWriteError::Conflict(
+                "PDF was moved or deleted during save".to_string(),
+            ));
+        }
+        Err(err) => {
+            return Err(classify_io_error(
+                &err,
+                "Failed to re-inspect requested PDF path before replace",
+            ));
+        }
+    }
+    let current_real = match fs::canonicalize(requested_path) {
+        Ok(real) => real,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(AtomicWriteError::Conflict(
+                "PDF symlink target was moved or deleted during save".to_string(),
+            ));
+        }
+        Err(err) => {
+            return Err(classify_io_error(
+                &err,
+                "Failed to resolve requested PDF path before replace",
+            ));
+        }
+    };
+    if lock_key_for_path(&current_real) != lock_key_for_path(target) {
+        return Err(AtomicWriteError::Conflict(
+            "Destination path changed or symlink was repointed during save".to_string(),
+        ));
+    }
+    let current_parent_id = match capture_dir_identity(&target_parent(&current_real)) {
+        Ok(id) => id,
+        Err(AtomicWriteError::Io(_)) => {
+            return Err(AtomicWriteError::Conflict(
+                "Destination folder changed during save".to_string(),
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+    if current_parent_id != *expected_parent_id {
+        return Err(AtomicWriteError::Conflict(
+            "Destination folder was replaced during save".to_string(),
+        ));
+    }
+
     let meta = match fs::metadata(target) {
         Ok(m) => m,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -1190,6 +1529,11 @@ fn verify_target_unchanged(
             ));
         }
     };
+    if !meta.is_file() {
+        return Err(AtomicWriteError::Conflict(
+            "Destination PDF was replaced with a non-file during save".to_string(),
+        ));
+    }
     let current = FileSnapshot::capture(target, &meta)?;
     if !expected.matches_strict(&current) {
         return Err(AtomicWriteError::Conflict(
@@ -1207,6 +1551,39 @@ fn verify_target_unchanged(
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+fn verify_nonexistent_target_unchanged(
+    requested_path: &Path,
+    expected_target: &Path,
+    expected_parent_id: &DirIdentity,
+) -> Result<(), AtomicWriteError> {
+    match fs::symlink_metadata(requested_path) {
+        Ok(_) => {
+            return Err(AtomicWriteError::Conflict(
+                "Destination PDF was created before save completed".to_string(),
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(classify_io_error(
+                &err,
+                "Failed to re-inspect destination PDF before publish",
+            ));
+        }
+    }
+    let (current_target, current_parent_id) = resolve_nonexistent_path(requested_path, true)?;
+    if lock_key_for_path(&current_target) != lock_key_for_path(expected_target) {
+        return Err(AtomicWriteError::Conflict(
+            "Destination parent path changed or symlink was repointed during save".to_string(),
+        ));
+    }
+    if current_parent_id != *expected_parent_id {
+        return Err(AtomicWriteError::Conflict(
+            "Destination folder was replaced during save".to_string(),
+        ));
     }
     Ok(())
 }
@@ -1275,9 +1652,21 @@ fn atomic_publish_new_file(src: &Path, dst: &Path) -> Result<(), AtomicWriteErro
                 ));
             }
             Err(err) => {
-                return Err(AtomicWriteError::Io(format!(
-                    "Destination filesystem does not support atomic non-replacing PDF creation ({err})"
-                )));
+                let raw = err.raw_os_error();
+                if matches!(
+                    raw,
+                    Some(libc::EPERM)
+                        | Some(libc::ENOTSUP)
+                        | Some(libc::ENOSYS)
+                        | Some(libc::EINVAL)
+                        | Some(libc::EXDEV)
+                ) || raw == Some(libc::EOPNOTSUPP)
+                {
+                    return Err(AtomicWriteError::Unsupported(format!(
+                        "Destination filesystem does not support atomic non-replacing PDF creation ({err})"
+                    )));
+                }
+                return Err(classify_io_error(&err, "Failed to publish new PDF"));
             }
         }
     }
@@ -1356,8 +1745,10 @@ fn atomic_replace_backup_file(src: &Path, dst: &Path) -> Result<(), AtomicWriteE
 /// - On Unix: re-verifies the target snapshot immediately before `rename(2)`
 ///   and syncs the parent directory.
 fn atomic_replace_existing_file(
+    requested_path: &Path,
     src: &Path,
     dst: &Path,
+    parent_id: &DirIdentity,
     snapshot: &FileSnapshot,
     expected_revision: Option<&str>,
 ) -> Result<(), AtomicWriteError> {
@@ -1370,7 +1761,14 @@ fn atomic_replace_existing_file(
         let mut last_err: Option<io::Error> = None;
 
         for attempt in 0..=RETRY_DELAYS_MS.len() {
-            match verify_target_unchanged(dst, snapshot, expected_revision, attempt > 0) {
+            match verify_target_unchanged(
+                requested_path,
+                dst,
+                parent_id,
+                snapshot,
+                expected_revision,
+                attempt > 0,
+            ) {
                 Ok(()) => {}
                 Err(AtomicWriteError::Locked(msg)) if attempt < RETRY_DELAYS_MS.len() => {
                     last_err = Some(io::Error::other(msg));
@@ -1401,10 +1799,27 @@ fn atomic_replace_existing_file(
 
             // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177): `dst` was renamed to
             // `temp_replace_backup` and `src` could not be moved into `dst`.
-            // Attempt immediate non-replacing rollback; keep backup if rollback fails.
+            // Attempt immediate non-replacing rollback (retrying brief transient
+            // locks without ever clobbering a newly created `dst`); keep backup
+            // if rollback fails.
             if raw == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
-                let rollback_ok =
-                    unsafe { MoveFileExW(bak_w.as_ptr(), dst_w.as_ptr(), 0) } != 0;
+                const ROLLBACK_DELAYS_MS: [u64; 3] = [20, 50, 100];
+                let mut rollback_ok = false;
+                for rb_attempt in 0..=ROLLBACK_DELAYS_MS.len() {
+                    if unsafe { MoveFileExW(bak_w.as_ptr(), dst_w.as_ptr(), 0) } != 0 {
+                        rollback_ok = true;
+                        break;
+                    }
+                    let rb_raw = io::Error::last_os_error().raw_os_error();
+                    let transient = matches!(rb_raw, Some(32) | Some(33) | Some(5));
+                    if transient && rb_attempt < ROLLBACK_DELAYS_MS.len() {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            ROLLBACK_DELAYS_MS[rb_attempt],
+                        ));
+                        continue;
+                    }
+                    break;
+                }
                 if rollback_ok {
                     return Err(AtomicWriteError::Io(format!(
                         "ReplaceFileW failed after staging backup; original PDF was restored ({err})"
@@ -1432,7 +1847,14 @@ fn atomic_replace_existing_file(
 
             // Fallback to rename only on filesystems without ReplaceFileW support (e.g. FAT32/exFAT).
             if raw == Some(50) || raw == Some(1) {
-                verify_target_unchanged(dst, snapshot, expected_revision, true)?;
+                verify_target_unchanged(
+                    requested_path,
+                    dst,
+                    parent_id,
+                    snapshot,
+                    expected_revision,
+                    true,
+                )?;
                 return fs::rename(src, dst)
                     .map_err(|e| classify_io_error(&e, "Failed to replace target PDF"));
             }
@@ -1465,7 +1887,14 @@ fn atomic_replace_existing_file(
 
     #[cfg(not(windows))]
     {
-        verify_target_unchanged(dst, snapshot, expected_revision, false)?;
+        verify_target_unchanged(
+            requested_path,
+            dst,
+            parent_id,
+            snapshot,
+            expected_revision,
+            false,
+        )?;
         fs::rename(src, dst).map_err(|e| classify_io_error(&e, "Failed to replace target PDF"))?;
         best_effort_sync_dir(&target_parent(dst));
         Ok(())
@@ -1676,13 +2105,22 @@ impl Drop for StagedBackup {
 }
 
 fn stage_backup(
+    requested_path: &Path,
     target: &Path,
+    parent_id: &DirIdentity,
     initial_snapshot: &FileSnapshot,
     expected_revision: &str,
 ) -> Result<StagedBackup, AtomicWriteError> {
     // Reject any modification or file replacement that happened between begin() and commit()
     // before reading or touching the existing healthy `.veditor.bak`.
-    verify_target_unchanged(target, initial_snapshot, None, false)?;
+    verify_target_unchanged(
+        requested_path,
+        target,
+        parent_id,
+        initial_snapshot,
+        None,
+        false,
+    )?;
 
     let parent = target_parent(target);
     let file_name = target
@@ -1701,17 +2139,98 @@ fn stage_backup(
 
 fn publish_backup(
     mut backup: StagedBackup,
+    requested_path: &Path,
     target: &Path,
+    parent_id: &DirIdentity,
     initial_snapshot: &FileSnapshot,
     #[cfg(test)] hooks: Option<&TestHooks>,
 ) -> Result<(), AtomicWriteError> {
     #[cfg(test)]
     run_hook_after_hash_before_backup(hooks, target);
-    verify_target_unchanged(target, initial_snapshot, None, false)?;
+    verify_target_unchanged(
+        requested_path,
+        target,
+        parent_id,
+        initial_snapshot,
+        None,
+        false,
+    )?;
     #[cfg(test)]
     run_hook_before_backup_replace(hooks, &backup.temp, &backup.destination)?;
     atomic_replace_backup_file(&backup.temp, &backup.destination)?;
     backup.published = true;
+    Ok(())
+}
+
+/// Atomically writes a private AutoRecover snapshot using a collision-free
+/// temporary file, owner-only permissions/ACL, fsync, and in-place atomic
+/// replacement without ever deleting an existing good snapshot beforehand.
+pub fn write_autorecover_snapshot(
+    dir: &Path,
+    key: &str,
+    suffix: &str,
+    temp_prefix: &str,
+    payload: &[u8],
+) -> Result<(), AtomicWriteError> {
+    write_autorecover_snapshot_with_replace(
+        dir,
+        key,
+        suffix,
+        temp_prefix,
+        payload,
+        atomic_replace_backup_file,
+    )
+}
+
+fn write_autorecover_snapshot_with_replace<F>(
+    dir: &Path,
+    key: &str,
+    suffix: &str,
+    temp_prefix: &str,
+    payload: &[u8],
+    replace_fn: F,
+) -> Result<(), AtomicWriteError>
+where
+    F: FnOnce(&Path, &Path) -> Result<(), AtomicWriteError>,
+{
+    if key.is_empty() || payload.is_empty() {
+        return Err(AtomicWriteError::InvalidPayload(
+            "Invalid AutoRecover snapshot arguments".to_string(),
+        ));
+    }
+    fs::create_dir_all(dir)
+        .map_err(|e| classify_io_error(&e, "Failed to create AutoRecover directory"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+            classify_io_error(&e, "Failed to restrict AutoRecover directory permissions")
+        })?;
+    }
+    let final_path = dir.join(format!("{key}{suffix}"));
+    let temp_path = dir.join(format!(
+        "{}.tmp",
+        unique_token(&format!("{temp_prefix}{key}"))
+    ));
+    let _active_temp_guard = ActiveAutoRecoverTempGuard::register(temp_path.clone());
+
+    let write_res = (|| -> Result<(), AtomicWriteError> {
+        let mut file = open_temp_file(&temp_path)?;
+        file.write_all(payload)
+            .map_err(|e| classify_io_error(&e, "Failed to write AutoRecover snapshot"))?;
+        file.sync_all()
+            .map_err(|e| classify_io_error(&e, "Failed to sync AutoRecover snapshot"))?;
+        drop(file);
+
+        // Replace in-place without ever unlinking the prior good snapshot first.
+        replace_fn(&temp_path, &final_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -1729,7 +2248,9 @@ pub enum IncrementalTarget {
 
 struct StagedWriteSession {
     timings: Option<WriteTimings>,
+    requested_path: PathBuf,
     target: PathBuf,
+    parent_id: DirIdentity,
     temp_path: PathBuf,
     file: Option<File>,
     committed: bool,
@@ -1740,13 +2261,23 @@ struct StagedWriteSession {
     written_bytes: u64,
     disallow_same_file_as: Option<PathBuf>,
     existing: bool,
+    owner: Option<String>,
+    owner_generation: u64,
     _guard: TargetWriteGuard,
 }
 
 impl StagedWriteSession {
     // The session is private until the complete base has been verified. Hash the
     // exact bytes copied to the temporary file, retaining the state for the delta.
-    fn seed(&mut self, size: u64, revision: &str) -> Result<(), AtomicWriteError> {
+    fn seed<F>(
+        &mut self,
+        size: u64,
+        revision: &str,
+        mut is_cancelled: F,
+    ) -> Result<(), AtomicWriteError>
+    where
+        F: FnMut() -> bool,
+    {
         let start = self.timings.as_ref().map(|_| Instant::now());
         let source = self.disallow_same_file_as.as_ref().unwrap_or(&self.target);
         let changed = || {
@@ -1771,6 +2302,11 @@ impl StagedWriteSession {
             .ok_or_else(|| AtomicWriteError::Io("Write handle already closed".into()))?;
         let mut buf = vec![0; HASH_BUFFER_BYTES];
         while self.written_bytes < size {
+            if is_cancelled() {
+                return Err(AtomicWriteError::Io(
+                    "Write session cancelled because webview reloaded".into(),
+                ));
+            }
             let n = (size - self.written_bytes).min(buf.len() as u64) as usize;
             input.read_exact(&mut buf[..n]).map_err(source_error)?;
             output
@@ -1778,6 +2314,11 @@ impl StagedWriteSession {
                 .map_err(|e| classify_io_error(&e, "Failed to stage base PDF"))?;
             self.hasher.update(&buf[..n]);
             self.written_bytes += n as u64;
+        }
+        if is_cancelled() {
+            return Err(AtomicWriteError::Io(
+                "Write session cancelled because webview reloaded".into(),
+            ));
         }
         if input.metadata().map_err(source_error)?.len() != size
             || !sha256_finalize_hex(self.hasher.clone()).eq_ignore_ascii_case(revision)
@@ -1804,9 +2345,15 @@ impl Drop for StagedWriteSession {
     }
 }
 
+#[derive(Default)]
+struct SessionRegistry {
+    sessions: HashMap<String, StagedWriteSession>,
+    owner_generations: HashMap<String, u64>,
+}
+
 pub struct AtomicWriteManager {
     active_targets: Arc<Mutex<HashSet<PathBuf>>>,
-    sessions: Mutex<HashMap<String, StagedWriteSession>>,
+    registry: Mutex<SessionRegistry>,
     #[cfg(test)]
     hooks: Option<TestHooks>,
 }
@@ -1821,7 +2368,7 @@ impl AtomicWriteManager {
     pub fn new() -> Self {
         Self {
             active_targets: Arc::new(Mutex::new(HashSet::new())),
-            sessions: Mutex::new(HashMap::new()),
+            registry: Mutex::new(SessionRegistry::default()),
             #[cfg(test)]
             hooks: None,
         }
@@ -1831,9 +2378,44 @@ impl AtomicWriteManager {
     fn with_hooks(hooks: TestHooks) -> Self {
         Self {
             active_targets: Arc::new(Mutex::new(HashSet::new())),
-            sessions: Mutex::new(HashMap::new()),
+            registry: Mutex::new(SessionRegistry::default()),
             hooks: Some(hooks),
         }
+    }
+
+    pub fn owner_generation(&self, owner: &str) -> u64 {
+        self.registry
+            .lock()
+            .ok()
+            .and_then(|reg| reg.owner_generations.get(owner).copied())
+            .unwrap_or(0)
+    }
+
+    /// Invalidates all staged write sessions owned by a reloading or destroyed
+    /// webview, cleaning up their temporary files and releasing target locks
+    /// without interrupting sessions from other owners or already-committing saves.
+    pub fn abort_owner(&self, owner: &str) -> usize {
+        let abandoned: Vec<StagedWriteSession> = {
+            let Ok(mut reg) = self.registry.lock() else {
+                return 0;
+            };
+            let gen = reg.owner_generations.entry(owner.to_string()).or_insert(0);
+            *gen = gen.wrapping_add(1);
+            let stale_ids: Vec<String> = reg
+                .sessions
+                .iter()
+                .filter_map(|(id, session)| {
+                    (session.owner.as_deref() == Some(owner)).then(|| id.clone())
+                })
+                .collect();
+            stale_ids
+                .into_iter()
+                .filter_map(|id| reg.sessions.remove(&id))
+                .collect()
+        };
+        let count = abandoned.len();
+        drop(abandoned);
+        count
     }
 
     pub fn begin(
@@ -1875,10 +2457,47 @@ impl AtomicWriteManager {
             expected_size,
             disallow_same_file_as,
             destination_state,
+            None,
+            0,
         )?;
         self.register(session)
     }
 
+    fn is_owner_generation_stale(&self, owner: Option<&str>, expected_generation: u64) -> bool {
+        let Some(owner) = owner else {
+            return false;
+        };
+        self.owner_generation(owner) != expected_generation
+    }
+
+    pub fn begin_with_destination_state_for_owner(
+        &self,
+        path: &Path,
+        expected_revision: Option<String>,
+        expected_size: u64,
+        disallow_same_file_as: Option<&Path>,
+        destination_state: Option<&DestinationState>,
+        owner: &str,
+        owner_generation: u64,
+    ) -> Result<String, AtomicWriteError> {
+        if self.is_owner_generation_stale(Some(owner), owner_generation) {
+            return Err(AtomicWriteError::Io(
+                "Write session cancelled because webview reloaded".to_string(),
+            ));
+        }
+        let session = self.stage(
+            path,
+            expected_revision,
+            expected_size,
+            disallow_same_file_as,
+            destination_state,
+            Some(owner.to_string()),
+            owner_generation,
+        )?;
+        self.register(session)
+    }
+
+    #[cfg(test)]
     pub fn begin_incremental(
         &self,
         path: &Path,
@@ -1887,6 +2506,53 @@ impl AtomicWriteManager {
         base_size: u64,
         delta_size: u64,
     ) -> Result<AtomicWriteBeginResult, AtomicWriteError> {
+        self.begin_incremental_internal(
+            path,
+            target,
+            source_revision,
+            base_size,
+            delta_size,
+            None,
+            0,
+        )
+    }
+
+    pub fn begin_incremental_for_owner(
+        &self,
+        path: &Path,
+        target: IncrementalTarget,
+        source_revision: String,
+        base_size: u64,
+        delta_size: u64,
+        owner: &str,
+        owner_generation: u64,
+    ) -> Result<AtomicWriteBeginResult, AtomicWriteError> {
+        self.begin_incremental_internal(
+            path,
+            target,
+            source_revision,
+            base_size,
+            delta_size,
+            Some(owner.to_string()),
+            owner_generation,
+        )
+    }
+
+    fn begin_incremental_internal(
+        &self,
+        path: &Path,
+        target: IncrementalTarget,
+        source_revision: String,
+        base_size: u64,
+        delta_size: u64,
+        owner: Option<String>,
+        owner_generation: u64,
+    ) -> Result<AtomicWriteBeginResult, AtomicWriteError> {
+        if self.is_owner_generation_stale(owner.as_deref(), owner_generation) {
+            return Err(AtomicWriteError::Io(
+                "Write session cancelled because webview reloaded".into(),
+            ));
+        }
         if base_size == 0
             || source_revision.len() != 64
             || !source_revision.bytes().all(|b| b.is_ascii_hexdigit())
@@ -1906,8 +2572,22 @@ impl AtomicWriteManager {
                     .as_ref()
                     .filter(|s| s.len == base_size)
                     .ok_or_else(|| AtomicWriteError::Conflict("Base PDF size changed".into()))?;
-                verify_target_unchanged(&locked.target, initial, Some(&source_revision), true)?;
-                verify_target_unchanged(&locked.target, initial, None, false)?;
+                verify_target_unchanged(
+                    &locked.requested_path,
+                    &locked.target,
+                    &locked.parent_id,
+                    initial,
+                    Some(&source_revision),
+                    true,
+                )?;
+                verify_target_unchanged(
+                    &locked.requested_path,
+                    &locked.target,
+                    &locked.parent_id,
+                    initial,
+                    None,
+                    false,
+                )?;
                 return Ok(AtomicWriteBeginResult {
                     ok: true,
                     revision: Some(source_revision),
@@ -1917,17 +2597,35 @@ impl AtomicWriteManager {
                     error: None,
                 });
             }
-            IncrementalTarget::Original => {
-                self.stage(path, Some(source_revision.clone()), total, None, None)?
-            }
+            IncrementalTarget::Original => self.stage(
+                path,
+                Some(source_revision.clone()),
+                total,
+                None,
+                None,
+                owner,
+                owner_generation,
+            )?,
             IncrementalTarget::Copy { source_path, destination_state } => {
                 if source_path.as_os_str().is_empty() {
                     return Err(AtomicWriteError::InvalidPayload("Empty source PDF path".into()));
                 }
-                self.stage(path, None, total, Some(&source_path), Some(&destination_state))?
+                self.stage(
+                    path,
+                    None,
+                    total,
+                    Some(&source_path),
+                    Some(&destination_state),
+                    owner,
+                    owner_generation,
+                )?
             }
         };
-        session.seed(base_size, &source_revision)?;
+        let owner_for_seed = session.owner.clone();
+        let gen_for_seed = session.owner_generation;
+        session.seed(base_size, &source_revision, || {
+            self.is_owner_generation_stale(owner_for_seed.as_deref(), gen_for_seed)
+        })?;
         self.register(session).map(AtomicWriteBeginResult::success)
     }
 
@@ -1938,6 +2636,8 @@ impl AtomicWriteManager {
         expected_size: u64,
         disallow_same_file_as: Option<&Path>,
         destination_state: Option<&DestinationState>,
+        owner: Option<String>,
+        owner_generation: u64,
     ) -> Result<StagedWriteSession, AtomicWriteError> {
         if expected_size == 0 {
             return Err(AtomicWriteError::InvalidPayload(
@@ -1959,7 +2659,9 @@ impl AtomicWriteManager {
             destination_state,
         )?;
         if let Some(source) = disallow_same_file_as {
-            if paths_refer_to_same_file(&resolved.target, source)? {
+            if paths_refer_to_same_file(&resolved.requested_path, source)?
+                || paths_refer_to_same_file(&resolved.target, source)?
+            {
                 return Err(AtomicWriteError::Conflict(
                     "Destination refers to the same file as the source PDF".to_string(),
                 ));
@@ -1970,7 +2672,9 @@ impl AtomicWriteManager {
         Ok(StagedWriteSession {
             timings: (option_env!("VITE_TAURI_SAVE_PROFILE") == Some("1"))
                 .then(WriteTimings::default),
+            requested_path: resolved.requested_path,
             target: resolved.target,
+            parent_id: resolved.parent_id,
             temp_path,
             file: Some(file),
             committed: false,
@@ -1981,29 +2685,67 @@ impl AtomicWriteManager {
             written_bytes: 0,
             disallow_same_file_as: disallow_same_file_as.map(Path::to_path_buf),
             existing: resolved.existing,
+            owner,
+            owner_generation,
             _guard: resolved._guard,
         })
     }
 
     fn register(&self, session: StagedWriteSession) -> Result<String, AtomicWriteError> {
         let write_id = unique_token("w");
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| AtomicWriteError::Io("Write session table poisoned".to_string()))?;
-        sessions.insert(write_id.clone(), session);
+        let (abandoned, displaced) = {
+            let mut reg = self
+                .registry
+                .lock()
+                .map_err(|_| AtomicWriteError::Io("Write session table poisoned".to_string()))?;
+            let is_stale = session.owner.as_deref().is_some_and(|owner| {
+                reg.owner_generations.get(owner).copied().unwrap_or(0) != session.owner_generation
+            });
+            if is_stale {
+                (Some(session), None)
+            } else {
+                (None, reg.sessions.insert(write_id.clone(), session))
+            }
+        };
+        drop(displaced);
+        if let Some(mut stale_session) = abandoned {
+            stale_session.cleanup_temp();
+            drop(stale_session);
+            return Err(AtomicWriteError::Io(
+                "Write session cancelled because webview reloaded".to_string(),
+            ));
+        }
         Ok(write_id)
     }
 
     pub fn write_chunk(&self, write_id: &str, chunk: &[u8]) -> Result<(), AtomicWriteError> {
+        self.write_chunk_for_owner(write_id, None, chunk)
+    }
+
+    pub fn write_chunk_for_owner(
+        &self,
+        write_id: &str,
+        owner: Option<&str>,
+        chunk: &[u8],
+    ) -> Result<(), AtomicWriteError> {
         let mut session = {
-            let mut sessions = self
-                .sessions
+            let mut reg = self
+                .registry
                 .lock()
                 .map_err(|_| AtomicWriteError::Io("Write session table poisoned".to_string()))?;
-            sessions
-                .remove(write_id)
-                .ok_or_else(|| AtomicWriteError::Io("Unknown or closed write session".to_string()))?
+            if let Some(expected_owner) = owner {
+                match reg.sessions.get(write_id) {
+                    Some(s) if s.owner.as_deref() == Some(expected_owner) => {}
+                    _ => {
+                        return Err(AtomicWriteError::Io(
+                            "Unknown or closed write session".to_string(),
+                        ));
+                    }
+                }
+            }
+            reg.sessions.remove(write_id).ok_or_else(|| {
+                AtomicWriteError::Io("Unknown or closed write session".to_string())
+            })?
         };
 
         if !chunk.is_empty() {
@@ -2047,11 +2789,32 @@ impl AtomicWriteManager {
             }
         }
 
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| AtomicWriteError::Io("Write session table poisoned".to_string()))?;
-        sessions.insert(write_id.to_string(), session);
+        let (abandoned, displaced) = {
+            let mut reg = self
+                .registry
+                .lock()
+                .map_err(|_| AtomicWriteError::Io("Write session table poisoned".to_string()))?;
+            let is_stale = session.owner.as_deref().is_some_and(|session_owner| {
+                reg.owner_generations
+                    .get(session_owner)
+                    .copied()
+                    .unwrap_or(0)
+                    != session.owner_generation
+            });
+            if is_stale {
+                (Some(session), None)
+            } else {
+                (None, reg.sessions.insert(write_id.to_string(), session))
+            }
+        };
+        drop(displaced);
+        if let Some(mut stale_session) = abandoned {
+            stale_session.cleanup_temp();
+            drop(stale_session);
+            return Err(AtomicWriteError::Io(
+                "Write session cancelled because webview reloaded".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -2118,11 +2881,14 @@ impl AtomicWriteManager {
         let revision = session.expected_revision.clone().ok_or_else(|| {
             AtomicWriteError::Conflict("Missing initial destination revision".into())
         })?;
+        let requested_path = session.requested_path.clone();
         let target = session.target.clone();
+        let parent_id = session.parent_id;
         std::thread::scope(|scope| {
             let worker = std::thread::Builder::new().spawn_scoped(scope, || {
                 let start = Instant::now();
-                let backup = stage_backup(&target, &snapshot, &revision)?;
+                let backup =
+                    stage_backup(&requested_path, &target, &parent_id, &snapshot, &revision)?;
                 #[cfg(test)]
                 if let Some(hook) = self.hooks.as_ref().and_then(|h| h.on_backup_staged.as_ref()) {
                     hook();
@@ -2156,14 +2922,47 @@ impl AtomicWriteManager {
         &self,
         write_id: &str,
     ) -> Result<(String, Option<WriteTimings>), AtomicWriteError> {
+        self.commit_with_timings_for_owner(write_id, None)
+    }
+
+    pub fn commit_with_timings_for_owner(
+        &self,
+        write_id: &str,
+        owner: Option<&str>,
+    ) -> Result<(String, Option<WriteTimings>), AtomicWriteError> {
         let mut session = {
-            let mut sessions = self
-                .sessions
+            let mut reg = self
+                .registry
                 .lock()
                 .map_err(|_| AtomicWriteError::Io("Write session table poisoned".to_string()))?;
-            sessions
-                .remove(write_id)
-                .ok_or_else(|| AtomicWriteError::Io("Unknown or closed write session".to_string()))?
+            if let Some(expected_owner) = owner {
+                match reg.sessions.get(write_id) {
+                    Some(s) if s.owner.as_deref() == Some(expected_owner) => {}
+                    _ => {
+                        return Err(AtomicWriteError::Io(
+                            "Unknown or closed write session".to_string(),
+                        ));
+                    }
+                }
+            }
+            let session = reg.sessions.remove(write_id).ok_or_else(|| {
+                AtomicWriteError::Io("Unknown or closed write session".to_string())
+            })?;
+            if let Some(ref session_owner) = session.owner {
+                let current = reg
+                    .owner_generations
+                    .get(session_owner)
+                    .copied()
+                    .unwrap_or(0);
+                if session.owner_generation != current {
+                    drop(reg);
+                    drop(session);
+                    return Err(AtomicWriteError::Io(
+                        "Write session cancelled because webview reloaded".to_string(),
+                    ));
+                }
+            }
+            session
         };
 
         let result = (|| -> Result<String, AtomicWriteError> {
@@ -2177,6 +2976,26 @@ impl AtomicWriteManager {
                     "Incomplete PDF write: wrote {} of {} expected bytes",
                     session.written_bytes, session.expected_size
                 )));
+            }
+
+            if session.existing {
+                let initial_snapshot = session.initial_snapshot.ok_or_else(|| {
+                    AtomicWriteError::Conflict("Missing initial destination snapshot".to_string())
+                })?;
+                verify_target_unchanged(
+                    &session.requested_path,
+                    &session.target,
+                    &session.parent_id,
+                    &initial_snapshot,
+                    None,
+                    false,
+                )?;
+            } else {
+                verify_nonexistent_target_unchanged(
+                    &session.requested_path,
+                    &session.target,
+                    &session.parent_id,
+                )?;
             }
 
             let file = session
@@ -2193,7 +3012,9 @@ impl AtomicWriteManager {
             drop(file);
 
             if let Some(ref source) = session.disallow_same_file_as {
-                if paths_refer_to_same_file(&session.target, source)? {
+                if paths_refer_to_same_file(&session.requested_path, source)?
+                    || paths_refer_to_same_file(&session.target, source)?
+                {
                     return Err(AtomicWriteError::Conflict(
                         "Destination refers to the same file as the source PDF".to_string(),
                     ));
@@ -2211,11 +3032,19 @@ impl AtomicWriteManager {
 
                 let backup = match staged_backup {
                     Some(backup) => backup,
-                    None => stage_backup(&session.target, &initial_snapshot, expected_revision)?,
+                    None => stage_backup(
+                        &session.requested_path,
+                        &session.target,
+                        &session.parent_id,
+                        &initial_snapshot,
+                        expected_revision,
+                    )?,
                 };
                 publish_backup(
                     backup,
+                    &session.requested_path,
                     &session.target,
+                    &session.parent_id,
                     &initial_snapshot,
                     #[cfg(test)]
                     self.hooks.as_ref(),
@@ -2234,8 +3063,10 @@ impl AtomicWriteManager {
                 )?;
 
                 atomic_replace_existing_file(
+                    &session.requested_path,
                     &session.temp_path,
                     &session.target,
+                    &session.parent_id,
                     &initial_snapshot,
                     Some(expected_revision),
                 )?;
@@ -2247,6 +3078,11 @@ impl AtomicWriteManager {
                     &session.target,
                 )?;
 
+                verify_nonexistent_target_unchanged(
+                    &session.requested_path,
+                    &session.target,
+                    &session.parent_id,
+                )?;
                 atomic_publish_new_file(&session.temp_path, &session.target)?;
             }
 
@@ -2278,12 +3114,21 @@ impl AtomicWriteManager {
         self.commit(&write_id)
     }
 
+    #[cfg(test)]
     pub fn abort(&self, write_id: &str) -> bool {
-        let session = self
-            .sessions
-            .lock()
-            .ok()
-            .and_then(|mut sessions| sessions.remove(write_id));
+        self.abort_for_owner(write_id, None)
+    }
+
+    pub fn abort_for_owner(&self, write_id: &str, owner: Option<&str>) -> bool {
+        let session = self.registry.lock().ok().and_then(|mut reg| {
+            if let Some(expected_owner) = owner {
+                match reg.sessions.get(write_id) {
+                    Some(s) if s.owner.as_deref() == Some(expected_owner) => {}
+                    _ => return None,
+                }
+            }
+            reg.sessions.remove(write_id)
+        });
         if let Some(mut s) = session {
             s.cleanup_temp();
             return true;
@@ -2488,7 +3333,7 @@ mod tests {
             assert!(list_tmp_files(&dir).is_empty());
         }
         assert!(manager.active_targets.lock().unwrap().is_empty());
-        assert!(manager.sessions.lock().unwrap().is_empty());
+        assert!(manager.registry.lock().unwrap().sessions.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -3918,5 +4763,578 @@ mod save_as_review_v2 {
         let ok = capture_destination_state(&target).unwrap();
         assert!(ok.existed);
         assert!(ok.revision.is_some());
+    }
+}
+
+#[cfg(test)]
+mod tauri_audit_regressions {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(unique_token(&format!("veditor-audit-{label}")));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tmp_entries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_repointed_between_begin_and_commit_rejects_and_preserves_both_targets() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new("symlink-begin-commit");
+        let file1 = dir.0.join("first.pdf");
+        let file2 = dir.0.join("second.pdf");
+        let link = dir.0.join("selected.pdf");
+        let bak1 = dir.0.join(".first.pdf.veditor.bak");
+        fs::write(&file1, b"%PDF-1.7\nfirst\n%%EOF").unwrap();
+        fs::write(&file2, b"%PDF-1.7\nsecond\n%%EOF").unwrap();
+        fs::write(&bak1, b"%PDF-1.7\nprev-bak\n%%EOF").unwrap();
+        symlink(&file1, &link).unwrap();
+
+        let manager = AtomicWriteManager::new();
+        let payload = b"%PDF-1.7\nupdated\n%%EOF";
+        let rev1 = hash_file_sha256(&file1).unwrap();
+        let id = manager
+            .begin(&link, Some(rev1), payload.len() as u64)
+            .unwrap();
+        manager.write_chunk(&id, payload).unwrap();
+
+        // Repoint selected symlink from first.pdf to second.pdf before commit.
+        fs::remove_file(&link).unwrap();
+        symlink(&file2, &link).unwrap();
+
+        let err = manager
+            .commit(&id)
+            .expect_err("repointed symlink must conflict");
+        assert!(matches!(err, AtomicWriteError::Conflict(_)), "{err:?}");
+        assert_eq!(AtomicWriteResult::failure(err).code, Some("CONFLICT"));
+        assert_eq!(fs::read(&file1).unwrap(), b"%PDF-1.7\nfirst\n%%EOF");
+        assert_eq!(fs::read(&file2).unwrap(), b"%PDF-1.7\nsecond\n%%EOF");
+        assert_eq!(fs::read(&bak1).unwrap(), b"%PDF-1.7\nprev-bak\n%%EOF");
+        assert!(tmp_entries(&dir.0).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_repointed_between_picker_and_begin_rejects_including_hardlink_alias() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new("symlink-picker-begin");
+        let file1 = dir.0.join("first.pdf");
+        let file2 = dir.0.join("second.pdf");
+        let hard_alias = dir.0.join("hard-alias.pdf");
+        let link = dir.0.join("selected.pdf");
+        fs::write(&file1, b"%PDF-1.7\nfirst\n%%EOF").unwrap();
+        fs::write(&file2, b"%PDF-1.7\nsecond\n%%EOF").unwrap();
+        fs::hard_link(&file1, &hard_alias).unwrap();
+        symlink(&file1, &link).unwrap();
+
+        let captured = capture_destination_state(&link).unwrap();
+        assert!(captured.existed);
+        assert!(captured.target.is_some());
+        assert!(captured.parent.is_some());
+
+        let manager = AtomicWriteManager::new();
+        let payload = b"%PDF-1.7\nnew\n%%EOF";
+
+        // Case 1: Repoint symlink to a different file.
+        fs::remove_file(&link).unwrap();
+        symlink(&file2, &link).unwrap();
+        let err1 = manager
+            .begin_with_destination_state(&link, None, payload.len() as u64, None, Some(&captured))
+            .expect_err("repointed symlink to file2 must conflict");
+        assert!(matches!(err1, AtomicWriteError::Conflict(_)), "{err1:?}");
+
+        // Case 2: Repoint symlink to a hard link sharing file1's inode (different canonical path).
+        fs::remove_file(&link).unwrap();
+        symlink(&hard_alias, &link).unwrap();
+        let err2 = manager
+            .begin_with_destination_state(&link, None, payload.len() as u64, None, Some(&captured))
+            .expect_err("repointed symlink to hard link must conflict");
+        assert!(matches!(err2, AtomicWriteError::Conflict(_)), "{err2:?}");
+
+        // Case 3: Repoint symlink to a dangling target.
+        fs::remove_file(&link).unwrap();
+        symlink(dir.0.join("missing.pdf"), &link).unwrap();
+        let err3 = manager
+            .begin_with_destination_state(&link, None, payload.len() as u64, None, Some(&captured))
+            .expect_err("dangling symlink after selection must conflict");
+        assert!(matches!(err3, AtomicWriteError::Conflict(_)), "{err3:?}");
+        assert!(tmp_entries(&dir.0).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_repointed_in_late_commit_hook_rejects_without_overwriting_target() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new("symlink-late-hook");
+        let file1 = dir.0.join("first.pdf");
+        let file2 = dir.0.join("second.pdf");
+        let link = dir.0.join("selected.pdf");
+        fs::write(&file1, b"%PDF-1.7\nfirst\n%%EOF").unwrap();
+        fs::write(&file2, b"%PDF-1.7\nsecond\n%%EOF").unwrap();
+        symlink(&file1, &link).unwrap();
+
+        let link_for_hook = link.clone();
+        let file2_for_hook = file2.clone();
+        let manager = AtomicWriteManager::with_hooks(TestHooks {
+            on_before_commit_rename: Some(Box::new(move |_src, _dst| {
+                fs::remove_file(&link_for_hook).unwrap();
+                symlink(&file2_for_hook, &link_for_hook).unwrap();
+                Ok(())
+            })),
+            ..Default::default()
+        });
+        let payload = b"%PDF-1.7\nlate\n%%EOF";
+        let rev1 = hash_file_sha256(&file1).unwrap();
+        let id = manager
+            .begin(&link, Some(rev1), payload.len() as u64)
+            .unwrap();
+        manager.write_chunk(&id, payload).unwrap();
+        let err = manager
+            .commit(&id)
+            .expect_err("late symlink repoint must conflict");
+        assert!(matches!(err, AtomicWriteError::Conflict(_)), "{err:?}");
+        assert_eq!(fs::read(&file1).unwrap(), b"%PDF-1.7\nfirst\n%%EOF");
+        assert_eq!(fs::read(&file2).unwrap(), b"%PDF-1.7\nsecond\n%%EOF");
+        assert!(tmp_entries(&dir.0).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nonexistent_path_parent_symlink_repoint_and_dir_replace_reject_safely() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new("nonexistent-parent");
+        let dir_a = dir.0.join("dir_a");
+        let dir_b = dir.0.join("dir_b");
+        let dir_link = dir.0.join("dir_link");
+        fs::create_dir(&dir_a).unwrap();
+        fs::create_dir(&dir_b).unwrap();
+        symlink(&dir_a, &dir_link).unwrap();
+
+        let selected_path = dir_link.join("brand-new.pdf");
+        let payload = b"%PDF-1.7\nbrand-new\n%%EOF";
+        let manager = AtomicWriteManager::new();
+
+        // 1) Repoint parent symlink between picker and begin.
+        let captured = capture_destination_state(&selected_path).unwrap();
+        assert!(!captured.existed);
+        assert!(captured.target.is_some());
+        assert!(captured.parent.is_some());
+
+        fs::remove_file(&dir_link).unwrap();
+        symlink(&dir_b, &dir_link).unwrap();
+        let err = manager
+            .begin_with_destination_state(
+                &selected_path,
+                None,
+                payload.len() as u64,
+                None,
+                Some(&captured),
+            )
+            .expect_err("repointed parent symlink between picker and begin must conflict");
+        assert!(matches!(err, AtomicWriteError::Conflict(_)), "{err:?}");
+        assert!(!dir_a.join("brand-new.pdf").exists());
+        assert!(!dir_b.join("brand-new.pdf").exists());
+
+        // Restore dir_link -> dir_a.
+        fs::remove_file(&dir_link).unwrap();
+        symlink(&dir_a, &dir_link).unwrap();
+
+        // 2) Concurrent begin through symlinked parent and real parent share the same canonical lock.
+        let id_lock = manager
+            .begin(&selected_path, None, payload.len() as u64)
+            .unwrap();
+        let lock_err = manager
+            .begin(&dir_a.join("brand-new.pdf"), None, payload.len() as u64)
+            .expect_err("canonical parent lock must prevent concurrent write");
+        assert!(
+            matches!(lock_err, AtomicWriteError::ConcurrentWrite(_)),
+            "{lock_err:?}"
+        );
+        assert!(manager.abort(&id_lock));
+
+        // 3) Repoint parent symlink between begin and commit.
+        let id = manager
+            .begin(&selected_path, None, payload.len() as u64)
+            .unwrap();
+        manager.write_chunk(&id, payload).unwrap();
+        fs::remove_file(&dir_link).unwrap();
+        symlink(&dir_b, &dir_link).unwrap();
+        let err = manager
+            .commit(&id)
+            .expect_err("repointed parent symlink before commit must conflict");
+        assert!(matches!(err, AtomicWriteError::Conflict(_)), "{err:?}");
+        assert!(!dir_a.join("brand-new.pdf").exists());
+        assert!(!dir_b.join("brand-new.pdf").exists());
+        assert!(tmp_entries(&dir_a).is_empty());
+        assert!(tmp_entries(&dir_b).is_empty());
+
+        // 4) Replace actual parent directory inode at the same path between begin and commit.
+        let replaceable = dir.0.join("replaceable");
+        let moved = dir.0.join("replaceable_old");
+        fs::create_dir(&replaceable).unwrap();
+        let new_in_replaceable = replaceable.join("fresh.pdf");
+        let id2 = manager
+            .begin(&new_in_replaceable, None, payload.len() as u64)
+            .unwrap();
+        manager.write_chunk(&id2, payload).unwrap();
+        fs::rename(&replaceable, &moved).unwrap();
+        fs::create_dir(&replaceable).unwrap();
+        let err2 = manager
+            .commit(&id2)
+            .expect_err("replaced parent directory inode must conflict");
+        assert!(matches!(err2, AtomicWriteError::Conflict(_)), "{err2:?}");
+        assert!(!replaceable.join("fresh.pdf").exists());
+        assert!(!moved.join("fresh.pdf").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_snapshot_verifies_full_ctime_seconds_not_only_fractional_nanos() {
+        let dir = TempDir::new("full-unix-ctime");
+        let file = dir.0.join("ctime.pdf");
+        fs::write(&file, b"%PDF-1.7\nctime\n%%EOF").unwrap();
+
+        let snap_a = FileSnapshot {
+            len: 20,
+            modified: Some(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)),
+            dev: 1,
+            ino: 42,
+            ctime: 1_700_000_000,
+            ctime_nsec: 0,
+        };
+        let snap_b = FileSnapshot {
+            ctime: 1_700_000_001,
+            ..snap_a
+        };
+        assert!(
+            !snap_a.matches_strict(&snap_b),
+            "different ctime seconds with identical fractional nanos must not match"
+        );
+
+        let mut captured = capture_destination_state(&file).unwrap();
+        assert!(captured.unix_ctime.is_some());
+        assert!(captured.unix_ctime_nsec.is_some());
+        let orig_ctime: i64 = captured.unix_ctime.as_deref().unwrap().parse().unwrap();
+        // Shift whole seconds only while keeping unix_ctime_nsec, mtime, size, dev, ino, and revision identical.
+        captured.unix_ctime = Some((orig_ctime - 1).to_string());
+
+        let manager = AtomicWriteManager::new();
+        let err = manager
+            .begin_with_destination_state(&file, None, 20, None, Some(&captured))
+            .expect_err("mismatched unix_ctime seconds must conflict");
+        assert!(matches!(err, AtomicWriteError::Conflict(_)), "{err:?}");
+    }
+
+    #[test]
+    fn autorecover_replace_preserves_good_snapshot_on_failure_and_uses_safe_perms() {
+        let dir = TempDir::new("autorecover");
+        let ar_dir = dir.0.join("autorecover");
+        let key = "0123456789abcdef0123456789abcdef";
+        let final_path = ar_dir.join(format!("{key}.snapshot.json"));
+
+        write_autorecover_snapshot(&ar_dir, key, ".snapshot.json", ".veditor-ar-", b"{\"v\":1}")
+            .unwrap();
+        assert_eq!(fs::read(&final_path).unwrap(), b"{\"v\":1}");
+        assert!(tmp_entries(&ar_dir).is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&ar_dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(&final_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "autorecover dir must be owner-only 0o700");
+            assert_eq!(
+                file_mode, 0o600,
+                "autorecover snapshot must be owner-only 0o600"
+            );
+        }
+
+        // Simulate Windows rename/replace failure: existing good snapshot must never be deleted beforehand.
+        let saw_active_temp = Arc::new(AtomicBool::new(false));
+        let saw_clone = Arc::clone(&saw_active_temp);
+        let err = write_autorecover_snapshot_with_replace(
+            &ar_dir,
+            key,
+            ".snapshot.json",
+            ".veditor-ar-",
+            b"{\"v\":2}",
+            move |temp, dst| {
+                assert!(
+                    dst.exists(),
+                    "good snapshot must still exist when replace runs"
+                );
+                assert!(temp.exists(), "temp snapshot must exist before replace");
+                assert!(is_active_autorecover_temp(temp));
+                saw_clone.store(true, Ordering::SeqCst);
+                Err(AtomicWriteError::Locked(
+                    "simulated Windows lock".to_string(),
+                ))
+            },
+        )
+        .expect_err("simulated replace error must propagate");
+        assert!(saw_active_temp.load(Ordering::SeqCst));
+        assert!(matches!(err, AtomicWriteError::Locked(_)));
+        assert_eq!(
+            fs::read(&final_path).unwrap(),
+            b"{\"v\":1}",
+            "previous good snapshot must remain intact after failed replace"
+        );
+        assert!(
+            tmp_entries(&ar_dir).is_empty(),
+            "failed temp must be cleaned up"
+        );
+
+        // Concurrent snapshot writes for the same key use unique temps and never collide.
+        let mut handles = Vec::new();
+        for i in 0..8u32 {
+            let dir_clone = ar_dir.clone();
+            handles.push(std::thread::spawn(move || {
+                let body = format!("{{\"v\":{i}}}");
+                write_autorecover_snapshot(
+                    &dir_clone,
+                    key,
+                    ".snapshot.json",
+                    ".veditor-ar-",
+                    body.as_bytes(),
+                )
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let final_text = fs::read_to_string(&final_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&final_text).unwrap();
+        assert!(parsed["v"].is_u64());
+        assert!(tmp_entries(&ar_dir).is_empty());
+    }
+
+    #[test]
+    fn abort_owner_cleans_abandoned_streams_and_isolates_other_owners() {
+        let dir = TempDir::new("abort-owner");
+        let file_a = dir.0.join("a.pdf");
+        let file_b = dir.0.join("b.pdf");
+        fs::write(&file_a, b"%PDF-1.7\na\n%%EOF").unwrap();
+        fs::write(&file_b, b"%PDF-1.7\nb\n%%EOF").unwrap();
+
+        let manager = Arc::new(AtomicWriteManager::new());
+        let payload = b"%PDF-1.7\nupdated\n%%EOF";
+
+        let gen_main = manager.owner_generation("main");
+        let gen_other = manager.owner_generation("other");
+        let id_main = manager
+            .begin_with_destination_state_for_owner(
+                &file_a,
+                None,
+                payload.len() as u64,
+                None,
+                None,
+                "main",
+                gen_main,
+            )
+            .unwrap();
+        let id_other = manager
+            .begin_with_destination_state_for_owner(
+                &file_b,
+                None,
+                payload.len() as u64,
+                None,
+                None,
+                "other",
+                gen_other,
+            )
+            .unwrap();
+        manager
+            .write_chunk_for_owner(&id_main, Some("main"), &payload[..8])
+            .unwrap();
+        manager
+            .write_chunk_for_owner(&id_other, Some("other"), payload)
+            .unwrap();
+
+        // Cross-owner calls cannot write, commit, or abort another webview's session.
+        assert!(manager
+            .write_chunk_for_owner(&id_main, Some("other"), b"x")
+            .is_err());
+        assert!(manager
+            .commit_with_timings_for_owner(&id_main, Some("other"))
+            .is_err());
+        assert!(!manager.abort_for_owner(&id_main, Some("other")));
+
+        // While abandoned by main, another save to file_a is blocked with ConcurrentWrite.
+        let busy = manager
+            .begin(&file_a, None, payload.len() as u64)
+            .expect_err("lock must be held before reload cleanup");
+        assert!(matches!(busy, AtomicWriteError::ConcurrentWrite(_)));
+
+        // Simulating main webview reload cleans main's session, temp, and lock without touching other.
+        assert_eq!(manager.abort_owner("main"), 1);
+        assert!(manager
+            .write_chunk_for_owner(&id_main, Some("main"), &payload[8..])
+            .is_err());
+        assert!(manager
+            .commit_with_timings_for_owner(&id_main, Some("main"))
+            .is_err());
+
+        // Main can immediately save file_a again with its new generation.
+        let next_gen = manager.owner_generation("main");
+        assert_ne!(next_gen, gen_main);
+        let id_retry = manager
+            .begin_with_destination_state_for_owner(
+                &file_a,
+                None,
+                payload.len() as u64,
+                None,
+                None,
+                "main",
+                next_gen,
+            )
+            .unwrap();
+        manager
+            .write_chunk_for_owner(&id_retry, Some("main"), payload)
+            .unwrap();
+        manager
+            .commit_with_timings_for_owner(&id_retry, Some("main"))
+            .unwrap();
+        assert_eq!(fs::read(&file_a).unwrap(), payload);
+
+        // Other webview's session was unaffected and commits cleanly.
+        manager
+            .commit_with_timings_for_owner(&id_other, Some("other"))
+            .unwrap();
+        assert_eq!(fs::read(&file_b).unwrap(), payload);
+        assert!(tmp_entries(&dir.0).is_empty());
+        assert!(manager.active_targets.lock().unwrap().is_empty());
+        assert!(manager.registry.lock().unwrap().sessions.is_empty());
+    }
+
+    #[test]
+    fn reload_during_in_flight_begin_or_write_chunk_never_leaks_session_or_lock() {
+        let dir = TempDir::new("reload-race");
+        let file = dir.0.join("race.pdf");
+        fs::write(&file, b"%PDF-1.7\norig\n%%EOF").unwrap();
+        let payload = b"%PDF-1.7\nnext\n%%EOF";
+
+        // 1) Reload occurs between capturing generation and begin finishing.
+        let manager = AtomicWriteManager::new();
+        let stale_gen = manager.owner_generation("main");
+        assert_eq!(manager.abort_owner("main"), 0);
+        let err = manager
+            .begin_with_destination_state_for_owner(
+                &file,
+                None,
+                payload.len() as u64,
+                None,
+                None,
+                "main",
+                stale_gen,
+            )
+            .expect_err("stale generation begin must fail");
+        assert!(err.to_string().contains("reloaded"));
+        assert!(tmp_entries(&dir.0).is_empty());
+        assert!(manager.active_targets.lock().unwrap().is_empty());
+        assert!(manager.registry.lock().unwrap().sessions.is_empty());
+
+        // 2) Reload occurs while write_chunk has checked out the session.
+        let mgr_slot: Arc<Mutex<Option<Arc<AtomicWriteManager>>>> = Arc::new(Mutex::new(None));
+        let mgr_for_hook = Arc::clone(&mgr_slot);
+        let mgr_with_hook = Arc::new(AtomicWriteManager::with_hooks(TestHooks {
+            on_before_write_chunk: Some(Box::new(move || {
+                if let Some(m) = mgr_for_hook.lock().unwrap().as_ref() {
+                    let _ = m.abort_owner("main");
+                }
+                Ok(())
+            })),
+            ..Default::default()
+        }));
+        *mgr_slot.lock().unwrap() = Some(Arc::clone(&mgr_with_hook));
+
+        let g0 = mgr_with_hook.owner_generation("main");
+        let wid = mgr_with_hook
+            .begin_with_destination_state_for_owner(
+                &file,
+                None,
+                payload.len() as u64,
+                None,
+                None,
+                "main",
+                g0,
+            )
+            .unwrap();
+        let chunk_err = mgr_with_hook
+            .write_chunk_for_owner(&wid, Some("main"), payload)
+            .expect_err("in-flight chunk during reload must cancel cleanly");
+        assert!(chunk_err.to_string().contains("reloaded"));
+        assert!(tmp_entries(&dir.0).is_empty());
+        assert!(mgr_with_hook.active_targets.lock().unwrap().is_empty());
+        assert!(mgr_with_hook.registry.lock().unwrap().sessions.is_empty());
+
+        // Break Arc cycle cleanly before drop.
+        *mgr_slot.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn commit_failure_preserves_structured_error_codes_in_json() {
+        let cases = [
+            (
+                AtomicWriteError::Conflict("changed".into()),
+                Some("CONFLICT"),
+                Some(true),
+            ),
+            (
+                AtomicWriteError::DiskFull("full".into()),
+                Some("ENOSPC"),
+                None,
+            ),
+            (AtomicWriteError::Locked("busy".into()), Some("EBUSY"), None),
+            (
+                AtomicWriteError::ConcurrentWrite("busy".into()),
+                Some("EBUSY"),
+                None,
+            ),
+            (AtomicWriteError::ReadOnly("ro".into()), Some("EROFS"), None),
+            (
+                AtomicWriteError::Unsupported("nosup".into()),
+                Some("ENOTSUP"),
+                None,
+            ),
+            (AtomicWriteError::Io("io".into()), None, None),
+        ];
+        for (err, expected_code, expected_conflict) in cases {
+            let res = AtomicWriteResult::failure(err);
+            assert_eq!(res.code, expected_code);
+            let json = serde_json::to_value(&res).unwrap();
+            assert_eq!(json["ok"], false);
+            assert_eq!(json.get("code").and_then(|v| v.as_str()), expected_code);
+            assert_eq!(
+                json.get("conflict").and_then(|v| v.as_bool()),
+                expected_conflict
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let ebusy = io::Error::from_raw_os_error(libc::EBUSY);
+            let classified = classify_io_error(&ebusy, "replace");
+            assert!(matches!(classified, AtomicWriteError::Locked(_)));
+            assert_eq!(classified.code(), Some("EBUSY"));
+        }
     }
 }

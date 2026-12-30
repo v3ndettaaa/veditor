@@ -6,14 +6,14 @@ mod save_probe;
 use atomic_write::{AtomicWriteBeginResult, AtomicWriteManager, AtomicWriteResult};
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::io::{Read, Write};
+use std::io::Read;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "windows")]
@@ -773,6 +773,7 @@ async fn native_capture_destination_state(
 
 #[tauri::command]
 async fn native_write_pdf_begin(
+    webview: tauri::Webview,
     state: tauri::State<'_, Arc<AtomicWriteManager>>,
     path: String,
     expected_revision: Option<String>,
@@ -781,13 +782,17 @@ async fn native_write_pdf_begin(
     destination_state: Option<atomic_write::DestinationState>,
 ) -> Result<AtomicWriteBeginResult, String> {
     let manager = Arc::clone(&*state);
+    let owner = webview.label().to_string();
+    let generation = manager.owner_generation(&owner);
     tauri::async_runtime::spawn_blocking(move || {
-        match manager.begin_with_destination_state(
+        match manager.begin_with_destination_state_for_owner(
             Path::new(&path),
             expected_revision,
             expected_size,
             disallow_same_file_as.as_deref().map(Path::new),
             destination_state.as_ref(),
+            &owner,
+            generation,
         ) {
             Ok(write_id) => AtomicWriteBeginResult::success(write_id),
             Err(err) => AtomicWriteBeginResult::failure(err),
@@ -801,6 +806,7 @@ async fn native_write_pdf_begin(
 // bare delta as a complete PDF. Base I/O stays off the WebView thread.
 #[tauri::command]
 async fn native_write_pdf_begin_incremental(
+    webview: tauri::Webview,
     state: tauri::State<'_, Arc<AtomicWriteManager>>,
     path: String,
     target: atomic_write::IncrementalTarget,
@@ -809,9 +815,19 @@ async fn native_write_pdf_begin_incremental(
     delta_size: u64,
 ) -> Result<AtomicWriteBeginResult, String> {
     let manager = Arc::clone(&*state);
+    let owner = webview.label().to_string();
+    let generation = manager.owner_generation(&owner);
     tauri::async_runtime::spawn_blocking(move || {
         manager
-            .begin_incremental(Path::new(&path), target, source_revision, base_size, delta_size)
+            .begin_incremental_for_owner(
+                Path::new(&path),
+                target,
+                source_revision,
+                base_size,
+                delta_size,
+                &owner,
+                generation,
+            )
             .unwrap_or_else(AtomicWriteBeginResult::failure)
     })
     .await
@@ -820,6 +836,7 @@ async fn native_write_pdf_begin_incremental(
 
 #[tauri::command]
 async fn native_write_pdf_chunk(
+    webview: tauri::Webview,
     state: tauri::State<'_, Arc<AtomicWriteManager>>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<bool, String> {
@@ -835,9 +852,10 @@ async fn native_write_pdf_chunk(
         _ => return Err("Expected raw binary PDF chunk".to_string()),
     };
     let manager = Arc::clone(&*state);
+    let owner = webview.label().to_string();
     tauri::async_runtime::spawn_blocking(move || {
         manager
-            .write_chunk(&write_id, &chunk)
+            .write_chunk_for_owner(&write_id, Some(&owner), &chunk)
             .map(|_| true)
             .map_err(|e| e.to_string())
     })
@@ -847,13 +865,17 @@ async fn native_write_pdf_chunk(
 
 #[tauri::command]
 async fn native_write_pdf_commit(
+    webview: tauri::Webview,
     state: tauri::State<'_, Arc<AtomicWriteManager>>,
     write_id: String,
 ) -> Result<AtomicWriteResult, String> {
     let manager = Arc::clone(&*state);
-    tauri::async_runtime::spawn_blocking(move || match manager.commit_with_timings(&write_id) {
-        Ok((revision, timings)) => AtomicWriteResult::success(revision, timings),
-        Err(err) => AtomicWriteResult::failure(err),
+    let owner = webview.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        match manager.commit_with_timings_for_owner(&write_id, Some(&owner)) {
+            Ok((revision, timings)) => AtomicWriteResult::success(revision, timings),
+            Err(err) => AtomicWriteResult::failure(err),
+        }
     })
     .await
     .map_err(|e| e.to_string())
@@ -861,11 +883,13 @@ async fn native_write_pdf_commit(
 
 #[tauri::command]
 async fn native_write_pdf_abort(
+    webview: tauri::Webview,
     state: tauri::State<'_, Arc<AtomicWriteManager>>,
     write_id: String,
 ) -> Result<bool, String> {
     let manager = Arc::clone(&*state);
-    tauri::async_runtime::spawn_blocking(move || manager.abort(&write_id))
+    let owner = webview.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || manager.abort_for_owner(&write_id, Some(&owner)))
         .await
         .map_err(|e| e.to_string())
 }
@@ -905,46 +929,16 @@ async fn autorecover_write_snapshot(
     }
     let dir = autorecover_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let key = autorecover_key(&doc_id);
-        let final_path = dir.join(format!("{key}{AUTORECOVER_SUFFIX}"));
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let temp_path = dir.join(format!(
-            "{AUTORECOVER_TEMP_PREFIX}{key}-{}-{nanos}.tmp",
-            std::process::id()
-        ));
-
-        let write_res = (|| -> Result<(), String> {
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)
-                .map_err(|e| e.to_string())?;
-            file.write_all(json_text.as_bytes())
-                .map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-            drop(file);
-
-            #[cfg(target_os = "windows")]
-            if final_path.exists() {
-                let _ = std::fs::remove_file(&final_path);
-            }
-            std::fs::rename(&temp_path, &final_path).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            if let Ok(d) = std::fs::File::open(&dir) {
-                let _ = d.sync_all();
-            }
-            Ok(())
-        })();
-
-        if let Err(err) = write_res {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(err);
-        }
-        Ok(true)
+        atomic_write::write_autorecover_snapshot(
+            &dir,
+            &key,
+            AUTORECOVER_SUFFIX,
+            AUTORECOVER_TEMP_PREFIX,
+            json_text.as_bytes(),
+        )
+        .map(|()| true)
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -968,7 +962,9 @@ async fn autorecover_list_snapshots(app: tauri::AppHandle) -> Result<Vec<String>
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(AUTORECOVER_TEMP_PREFIX) && name.ends_with(".tmp") {
-                let _ = std::fs::remove_file(&path);
+                if !atomic_write::is_active_autorecover_temp(&path) {
+                    let _ = std::fs::remove_file(&path);
+                }
                 continue;
             }
             if !name.ends_with(AUTORECOVER_SUFFIX) {
@@ -1021,7 +1017,9 @@ async fn autorecover_clear_all(app: tauri::AppHandle) -> Result<bool, String> {
             }
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(AUTORECOVER_SUFFIX)
-                || (name.starts_with(AUTORECOVER_TEMP_PREFIX) && name.ends_with(".tmp"))
+                || (name.starts_with(AUTORECOVER_TEMP_PREFIX)
+                    && name.ends_with(".tmp")
+                    && !atomic_write::is_active_autorecover_temp(&entry.path()))
             {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -1154,22 +1152,46 @@ pub fn run() {
         ))))
         .manage(AllowClose(AtomicBool::new(false)))
         .manage(Arc::new(AtomicWriteManager::new()))
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("veditor-write-lifecycle")
+                .on_page_load(|webview, payload| {
+                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                        if let Some(manager) = webview.try_state::<Arc<AtomicWriteManager>>() {
+                            let _ = manager.abort_owner(webview.label());
+                        }
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let allow = window
-                        .app_handle()
-                        .state::<AllowClose>()
-                        .0
-                        .load(AtomicOrdering::SeqCst);
-                    if !allow {
-                        api.prevent_close();
-                        let _ = window.emit("veditor://close-requested", ());
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                let allow = window
+                    .app_handle()
+                    .state::<AllowClose>()
+                    .0
+                    .load(AtomicOrdering::SeqCst);
+                if !allow {
+                    api.prevent_close();
+                    let _ = window.emit("veditor://close-requested", ());
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
+                if let Some(manager) = window.app_handle().try_state::<Arc<AtomicWriteManager>>() {
+                    let mut cleared_window_label = false;
+                    for webview in window.webviews() {
+                        if webview.label() == window.label() {
+                            cleared_window_label = true;
+                        }
+                        let _ = manager.abort_owner(webview.label());
+                    }
+                    if !cleared_window_label {
+                        let _ = manager.abort_owner(window.label());
                     }
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             take_startup_file,

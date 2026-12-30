@@ -31,7 +31,8 @@ import {
   PageClipboard,
   MIN_ZOOM,
   MAX_ZOOM,
-  DEFAULT_TOOLBAR_ORDER
+  DEFAULT_TOOLBAR_ORDER,
+  normalizePageRotations
 } from './types';
 import type { PdfSearchMatch, PdfTextSelection } from './pdf-text-layout';
 import { getSystemDpi } from '../utils/dpi';
@@ -970,7 +971,15 @@ class StateStore {
     if (doc) {
       if (!doc.readOnly) recordOpen(doc.id);
       pruneUnsupportedAnnotations(doc);
+      const existingDoc = this._openDocuments.get(doc.id);
       this._openDocuments.set(doc.id, doc);
+      if (doc.pageRotations !== undefined) {
+        if (existingDoc !== doc || !this._pageRotationsByDoc.has(doc.id)) {
+          this.setPageRotationsForDoc(doc.id, doc.pageRotations);
+        }
+      } else if (existingDoc && existingDoc !== doc) {
+        this._pageRotationsByDoc.delete(doc.id);
+      }
       if (!this._documentTabs.some(t => t.id === doc.id)) {
         this._documentTabs.push({ id: doc.id, name: doc.name });
       }
@@ -1245,18 +1254,16 @@ class StateStore {
   }
 
   public setPageRotationsForDoc(docId: string, rotations: Record<number, number>): void {
-    const clean: Record<number, number> = {};
-    for (const [k, v] of Object.entries(rotations || {})) {
-      const idx = Number(k);
-      const deg = ((Number(v) || 0) % 360 + 360) % 360;
-      if (Number.isInteger(idx) && idx >= 0 && deg !== 0) {
-        clean[idx] = deg;
-      }
-    }
-    if (Object.keys(clean).length > 0) {
+    const clean = normalizePageRotations(rotations);
+    if (clean) {
       this._pageRotationsByDoc.set(docId, clean);
     } else {
       this._pageRotationsByDoc.delete(docId);
+    }
+    const openDoc = this._openDocuments.get(docId);
+    if (openDoc) {
+      if (clean) openDoc.pageRotations = { ...clean };
+      else delete openDoc.pageRotations;
     }
   }
 
@@ -1266,6 +1273,9 @@ class StateStore {
     // Normalize to [0,360) so -90 becomes 270 (consistent badge + geometry).
     rotations[pageIndex] = ((current + deltaDeg) % 360 + 360) % 360;
     if (this._activeDocument) {
+      const normalized = normalizePageRotations(rotations);
+      if (normalized) this._activeDocument.pageRotations = normalized;
+      else delete this._activeDocument.pageRotations;
       this._activeDocument.lastModifiedAt = Date.now();
     }
     this.notify();
@@ -1280,6 +1290,9 @@ class StateStore {
       const current = rotations[i] || 0;
       rotations[i] = ((current + deltaDeg) % 360 + 360) % 360;
     }
+    const normalized = normalizePageRotations(rotations);
+    if (normalized) doc.pageRotations = normalized;
+    else delete doc.pageRotations;
     doc.lastModifiedAt = Date.now();
     this.notify();
   }

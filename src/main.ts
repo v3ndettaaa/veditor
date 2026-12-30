@@ -77,6 +77,7 @@ import {
   rememberFileHandle,
   isDocumentDirty,
   flushPendingSessionSave,
+  waitForActiveSaves,
   captureSavedSnapshot,
   discardDocumentChanges,
   wasDocumentDiscarded,
@@ -136,7 +137,7 @@ import { normalizeLinkUrl } from './annotations/tools/link';
 import { openLinkDialog } from './ui/components/link-dialog';
 import { openLatexDialog } from './ui/components/latex-dialog';
 import { duplicateSelectedAnnotations } from './annotations/duplicate';
-import { Annotation, BoundingBox, DocumentSession, LatexAnnotation, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem } from './core/types';
+import { Annotation, BoundingBox, DocumentSession, LatexAnnotation, LinkAnnotation, NotebookSpec, Point, StickyNoteAnnotation, ToolType, MIN_ZOOM, MAX_ZOOM, RecentDocItem, normalizePageRotations } from './core/types';
 import { notebookController } from './core/notebook';
 import { onPageStructureChanged } from './core/page-ops';
 import { gestureEngine } from './input/gestures';
@@ -1212,6 +1213,7 @@ class VeditorApp {
         importedAnnotationIds: session?.importedAnnotationIds,
         userBookmarks: session?.userBookmarks,
         formValues: session?.formValues,
+        pageRotations: session?.pageRotations,
         fromLibrary: true
       },
       undefined,
@@ -1337,6 +1339,7 @@ class VeditorApp {
         annotations: cloneData(liveDoc?.annotations ?? stored?.annotations ?? {}),
         userBookmarks: cloneData(liveDoc?.userBookmarks ?? stored?.userBookmarks ?? []),
         formValues: cloneData(liveDoc?.formValues ?? stored?.formValues ?? {}),
+        pageRotations: normalizePageRotations(liveDoc ? store.getPageRotationsForDoc(docId) : stored?.pageRotations),
         readOnly: true,
         sourceDocId: docId
       }
@@ -1559,6 +1562,7 @@ class VeditorApp {
           importedAnnotationIds: existing?.importedAnnotationIds,
           userBookmarks: existing?.userBookmarks,
           formValues: existing?.formValues,
+          pageRotations: existing?.pageRotations,
           lastModifiedAt: existing?.lastModifiedAt,
           lastSavedAt: existing?.lastSavedAt,
           fromLibrary: Boolean(resolvedDocId)
@@ -1753,6 +1757,7 @@ class VeditorApp {
       importedAnnotationIds?: string[];
       userBookmarks?: DocumentSession['userBookmarks'];
       formValues?: DocumentSession['formValues'];
+      pageRotations?: DocumentSession['pageRotations'];
       readOnly?: boolean;
       sourceDocId?: string;
       fromLibrary?: boolean;
@@ -1872,6 +1877,12 @@ class VeditorApp {
         : initialState?.formValues && Object.keys(initialState.formValues).length > 0
           ? initialState.formValues
           : extractedFormValues;
+      const liveExistingSession = resolvedExistingDocId ? store.openDocuments.get(resolvedExistingDocId) : undefined;
+      const initialPageRotations = normalizePageRotations(
+        liveExistingSession
+          ? store.getPageRotationsForDoc(liveExistingSession.id)
+          : (initialState?.pageRotations ?? matchedSession?.pageRotations)
+      );
 
       const session: DocumentSession = {
         id: docId,
@@ -1895,6 +1906,7 @@ class VeditorApp {
         diskRevision: initialState?.diskRevision,
         notebook: notebook ?? matchedRecent?.notebook,
         nativeFilePath: isReadOnly ? undefined : (nativeFilePath ?? existingSession?.nativeFilePath ?? matchedRecent?.filePath),
+        ...(initialPageRotations ? { pageRotations: initialPageRotations } : {}),
         ...(initialState?.fromLibrary || existingSession?.fromLibrary || matchedRecent ? { fromLibrary: true } : {}),
         ...(isReadOnly ? { readOnly: true, sourceDocId: initialState?.sourceDocId } : {})
       };
@@ -8248,6 +8260,7 @@ class VeditorApp {
       }
       const dirty = [...store.openDocuments.values()].filter(doc => isDocumentDirty(doc.id));
       if (dirty.length === 0) {
+        await waitForActiveSaves();
         await flushPendingSessionSave();
         await autoRecover.clearAllSnapshots();
         return true;
@@ -8278,6 +8291,7 @@ class VeditorApp {
           return false;
         }
       }
+      await waitForActiveSaves();
       await flushPendingSessionSave();
       await autoRecover.clearAllSnapshots();
       return true;

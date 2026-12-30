@@ -258,10 +258,12 @@ export interface NativeDestinationState {
   mtime?: string;
   ctime?: string;
   mode?: number;
+  gid?: number;
   modifiedSecs?: string;
   modifiedNanos?: number;
   unixDev?: string;
   unixIno?: string;
+  unixCtime?: string;
   unixCtimeNsec?: string;
   winVolumeSerial?: number;
   winFileIndexHigh?: number;
@@ -494,6 +496,7 @@ async function streamTauriWrite(
       return {
         ok: false,
         conflict: Boolean(committed?.conflict),
+        ...(typeof committed?.code === 'string' && committed.code.length > 0 ? { code: committed.code } : {}),
         recoveryPath: committed?.recoveryPath,
         error: committed?.error
       };
@@ -510,7 +513,10 @@ async function streamTauriWrite(
 
 export function supportsNativeIncrementalSave(): boolean {
   const electron = getElectronBridge();
-  if (electron) return typeof electron.writeFileIncremental === 'function';
+  if (electron) {
+    return typeof electron.writeFileIncrementalBegin === 'function' ||
+      typeof electron.writeFileIncremental === 'function';
+  }
   return isTauri() && import.meta.env?.VITE_TAURI_INCREMENTAL_SAVE !== '0';
 }
 
@@ -527,17 +533,81 @@ export async function nativeWriteFileIncremental(
   profile?: TauriSaveProfile
 ): Promise<NativeWriteResult> {
   const electron = getElectronBridge();
+  if (
+    electron &&
+    typeof electron.writeFileIncrementalBegin === 'function' &&
+    typeof electron.writeFileChunk === 'function' &&
+    typeof electron.writeFileCommit === 'function' &&
+    typeof electron.writeFileAbort === 'function'
+  ) {
+    const destPath = copy?.path ?? sourcePath;
+    const expectedRevision = copy ? undefined : sourceRevision;
+    const copySourceRevision = copy ? sourceRevision : undefined;
+    const options = copy
+      ? { destinationState: copy.destinationState, disallowSameFileAs: sourcePath }
+      : undefined;
+    let writeId: string | undefined;
+    try {
+      const started = await electron.writeFileIncrementalBegin(
+        sourcePath,
+        destPath,
+        expectedRevision,
+        copySourceRevision,
+        options,
+        deltaBytes.byteLength
+      );
+      if (!started?.ok) {
+        return { ...started, ok: false };
+      }
+      if (!started.writeId) {
+        if (!copy && deltaBytes.byteLength === 0 && started.revision === sourceRevision) {
+          return { ok: true, revision: started.revision };
+        }
+        return { ...started, ok: false, error: started.error || 'Missing incremental write session' };
+      }
+      writeId = started.writeId;
+      const total = deltaBytes.byteLength;
+      for (let offset = 0; offset < total; offset += NATIVE_WRITE_CHUNK_BYTES) {
+        const end = Math.min(total, offset + NATIVE_WRITE_CHUNK_BYTES);
+        // Electron clones the backing ArrayBuffer, even for a small view.
+        // Give each message its own bounded buffer.
+        const chunk = new Uint8Array(deltaBytes.subarray(offset, end));
+        const wroteChunk = await electron.writeFileChunk(writeId, chunk);
+        if (wroteChunk !== true) {
+          await electron.writeFileAbort(writeId).catch(() => {});
+          writeId = undefined;
+          return { ...(wroteChunk || {}), ok: false };
+        }
+      }
+      const committed = await electron.writeFileCommit(writeId);
+      writeId = undefined;
+      if (!committed?.ok) {
+        return { ...committed, ok: false };
+      }
+      return { ok: true, revision: committed.revision };
+    } catch (e) {
+      if (writeId) {
+        await electron.writeFileAbort(writeId).catch(() => {});
+      }
+      console.warn('Electron streaming incremental write failed:', e);
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
   if (electron?.writeFileIncremental) {
     try {
+      const boundedDelta =
+        deltaBytes.byteOffset === 0 && deltaBytes.byteLength === deltaBytes.buffer.byteLength
+          ? deltaBytes
+          : new Uint8Array(deltaBytes);
       const res = await electron.writeFileIncremental(
-        sourcePath, copy?.path ?? sourcePath, deltaBytes,
+        sourcePath, copy?.path ?? sourcePath, boundedDelta,
         copy ? undefined : sourceRevision, copy ? sourceRevision : undefined,
         copy ? { destinationState: copy.destinationState, disallowSameFileAs: sourcePath } : undefined
       );
       return res && typeof res.ok === 'boolean' ? res : { ok: false };
     } catch (e) {
       console.warn('Electron incremental write failed:', e);
-      return { ok: false };
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   }
   if (!isTauri() || !sourceRevision || !sourcePath || !Number.isSafeInteger(baseSize) || baseSize <= 0 ||

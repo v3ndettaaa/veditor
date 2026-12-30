@@ -10,7 +10,8 @@ import {
   RecentDocItem,
   NotebookSpec,
   CustomPdfTemplate,
-  CustomNotebookCover
+  CustomNotebookCover,
+  normalizePageRotations
 } from '../core/types';
 import { store } from '../core/store';
 import { deduplicateRecentRecords } from './library-identity';
@@ -19,9 +20,24 @@ import { canonicalizeFilePath } from '../utils/path';
 
 // Chromium rejects large inline IndexedDB records (~127 MiB). A Blob keeps
 // the payload outside the serialized metadata, in the same atomic record.
-type StoredSession = DocumentSession & { pdfBlob?: Blob };
+type StoredSession = DocumentSession & {
+  pdfBlob?: Blob;
+  /** Internal: user rotations already baked into this record's stored/disk PDF bytes. */
+  _bakedPageRotations?: Record<number, number>;
+};
 
-function storePdfBytes(session: DocumentSession, data: Uint8Array | Blob | undefined = session.fileData): StoredSession {
+function stripStoredSessionInternals(record: StoredSession): DocumentSession {
+  const { pdfBlob: _blob, _bakedPageRotations: _baked, ...session } = record;
+  const normalized = normalizePageRotations(session.pageRotations);
+  if (normalized) session.pageRotations = normalized;
+  else delete session.pageRotations;
+  return session;
+}
+
+function storePdfBytes(
+  session: DocumentSession & { _bakedPageRotations?: Record<number, number> },
+  data: Uint8Array | Blob | undefined = session.fileData
+): StoredSession {
   const { incrementalDeltas: deltas, ...rest } = session;
   if (data instanceof Blob) return { ...rest, fileData: undefined, pdfBlob: data };
   if (deltas && deltas.length > 0 && data?.byteLength) {
@@ -37,9 +53,9 @@ function storePdfBytes(session: DocumentSession, data: Uint8Array | Blob | undef
 }
 
 async function restorePdfBytes(record: StoredSession): Promise<DocumentSession> {
-  if (!record.pdfBlob) return record;
-  const { pdfBlob, ...session } = record;
-  return { ...session, fileData: new Uint8Array(await pdfBlob.arrayBuffer()) };
+  const session = stripStoredSessionInternals(record);
+  if (!record.pdfBlob) return session;
+  return { ...session, fileData: new Uint8Array(await record.pdfBlob.arrayBuffer()) };
 }
 
 interface VeditorDB extends DBSchema {
@@ -219,7 +235,10 @@ async function readDocumentMetadataCursor(db: IDBPDatabase<VeditorDB>): Promise<
   const metas: DocumentSession[] = [];
   let cursor = await tx.store.openCursor();
   while (cursor) {
-    const { pdfBlob: _blob, fileData: _bytes, ...metadata } = cursor.value;
+    const { pdfBlob: _blob, fileData: _bytes, _bakedPageRotations: _baked, ...metadata } = cursor.value;
+    const normalized = normalizePageRotations(metadata.pageRotations);
+    if (normalized) metadata.pageRotations = normalized;
+    else delete metadata.pageRotations;
     metas.push(metadata);
     cursor = await cursor.continue();
   }
@@ -281,7 +300,10 @@ export async function findExistingDocByPath(
         (matchingDoc.lastModifiedAt ?? 0) <= (matchingDoc.lastSavedAt ?? matchingDoc.createdAt ?? 0)
       );
       if (isCleanWithDiskRevision) {
-        const { pdfBlob: _blob, fileData: _bytes, ...lightSession } = matchingDoc;
+        const { pdfBlob: _blob, fileData: _bytes, _bakedPageRotations: _baked, ...lightSession } = matchingDoc;
+        const normalized = normalizePageRotations(lightSession.pageRotations);
+        if (normalized) lightSession.pageRotations = normalized;
+        else delete lightSession.pageRotations;
         session = applyStoredPosition({ ...lightSession, fileData: undefined });
       } else {
         session = applyStoredPosition(await restorePdfBytes(matchingDoc));
@@ -319,7 +341,10 @@ export async function getDocumentSessionMetadata(id: string): Promise<DocumentSe
     const db = await getDB();
     const record = await db.get('documents', id);
     if (!record) return undefined;
-    const { pdfBlob: _blob, fileData: _bytes, ...metadata } = record;
+    const { pdfBlob: _blob, fileData: _bytes, _bakedPageRotations: _baked, ...metadata } = record;
+    const normalized = normalizePageRotations(metadata.pageRotations);
+    if (normalized) metadata.pageRotations = normalized;
+    else delete metadata.pageRotations;
     return applyStoredPosition(metadata);
   } catch (err) {
     console.warn('Could not get document metadata from IndexedDB:', err);
@@ -395,10 +420,13 @@ type SaveSessionOpts = {
   fileSize?: number;
   rethrowOnError?: boolean;
   expectedEpoch?: number;
+  bakedPageRotations?: Record<number, number> | null;
 };
 
 interface PendingSessionWrite {
   session: DocumentSession;
+  fromLiveDoc: boolean;
+  preservedPendingBytes?: boolean;
   opts: Omit<SaveSessionOpts, 'rethrowOnError' | 'expectedEpoch'>;
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void; rethrowOnError: boolean }>;
 }
@@ -416,22 +444,65 @@ function bumpDocumentWriteEpoch(docId: string): number {
   return next;
 }
 
-function cloneSessionForPersist(session: DocumentSession): DocumentSession {
-  return {
+function subtractPageRotations(
+  live: Record<number, number> | undefined,
+  baked: Record<number, number> | undefined
+): Record<number, number> | undefined {
+  if (!baked) return normalizePageRotations(live);
+  const diff: Record<number, number> = {};
+  const keys = new Set([
+    ...Object.keys(live ?? {}),
+    ...Object.keys(baked),
+  ]);
+  for (const key of keys) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    const liveDeg = live?.[idx] ?? 0;
+    const bakedDeg = baked[idx] ?? 0;
+    const delta = (((liveDeg - bakedDeg) % 360) + 360) % 360;
+    if (delta !== 0) diff[idx] = delta;
+  }
+  return Object.keys(diff).length > 0 ? diff : undefined;
+}
+
+function cloneSessionForPersist(session: DocumentSession): {
+  cloned: DocumentSession;
+  fromLiveDoc: boolean;
+} {
+  const fromLiveDoc = store.openDocuments.get(session.id) === session;
+  const pageRotations = normalizePageRotations(
+    fromLiveDoc ? store.getPageRotationsForDoc(session.id) : session.pageRotations
+  );
+  const cloned: DocumentSession = {
     ...session,
-    ...(session.incrementalDeltas ? { incrementalDeltas: session.incrementalDeltas.slice() } : {})
+    ...(session.incrementalDeltas ? { incrementalDeltas: session.incrementalDeltas.slice() } : {}),
   };
+  if (pageRotations) cloned.pageRotations = pageRotations;
+  else delete cloned.pageRotations;
+  return { cloned, fromLiveDoc };
 }
 
 function mergeSaveSessionOpts(
   prev: Omit<SaveSessionOpts, 'rethrowOnError' | 'expectedEpoch'>,
   next?: SaveSessionOpts
 ): Omit<SaveSessionOpts, 'rethrowOnError' | 'expectedEpoch'> {
+  const nextBaked =
+    next?.bakedPageRotations === null
+      ? null
+      : next?.bakedPageRotations !== undefined
+        ? (normalizePageRotations(next.bakedPageRotations) ?? null)
+        : undefined;
   return {
     includeBytes: Boolean(prev.includeBytes || next?.includeBytes),
     openedFromDisk: Boolean(prev.openedFromDisk || next?.openedFromDisk),
     folderId: next?.folderId !== undefined ? next.folderId : prev.folderId,
-    fileSize: next?.fileSize ?? prev.fileSize
+    fileSize: next?.fileSize ?? prev.fileSize,
+    bakedPageRotations:
+      nextBaked !== undefined
+        ? nextBaked
+        : next?.includeBytes
+          ? null
+          : prev.bakedPageRotations
   };
 }
 
@@ -468,21 +539,42 @@ export async function saveDocumentSession(
     rethrowOnError: Boolean(opts?.rethrowOnError)
   };
 
+  const { cloned, fromLiveDoc } = cloneSessionForPersist(session);
   const existingPending = pendingSessionWrites.get(session.id);
   if (existingPending) {
-    existingPending.session = cloneSessionForPersist(session);
+    const preserveBakedBytes = Boolean(
+      existingPending.opts.includeBytes &&
+      existingPending.opts.bakedPageRotations &&
+      !opts?.includeBytes
+    );
+    if (preserveBakedBytes) {
+      cloned.fileData = existingPending.session.fileData;
+      cloned.incrementalDeltas = existingPending.session.incrementalDeltas?.slice();
+    }
+    existingPending.session = cloned;
+    existingPending.fromLiveDoc = fromLiveDoc;
+    existingPending.preservedPendingBytes =
+      preserveBakedBytes || (Boolean(existingPending.preservedPendingBytes) && !opts?.includeBytes);
     existingPending.opts = mergeSaveSessionOpts(existingPending.opts, opts);
     existingPending.waiters.push(waiter);
     return waiterPromise;
   }
 
   pendingSessionWrites.set(session.id, {
-    session: cloneSessionForPersist(session),
+    session: cloned,
+    fromLiveDoc,
+    preservedPendingBytes: false,
     opts: {
       includeBytes: opts?.includeBytes,
       openedFromDisk: opts?.openedFromDisk,
       folderId: opts?.folderId,
-      fileSize: opts?.fileSize
+      fileSize: opts?.fileSize,
+      bakedPageRotations:
+        opts?.bakedPageRotations === null
+          ? null
+          : opts?.bakedPageRotations !== undefined
+            ? (normalizePageRotations(opts.bakedPageRotations) ?? null)
+            : undefined
     },
     waiters: [waiter]
   });
@@ -499,8 +591,9 @@ export async function saveDocumentSession(
       const existing = await db.get('documents', currentSession.id).catch(() => undefined);
       const existingRecent = await db.get('recent', currentSession.id).catch(() => undefined);
       const existingHasBytes = Boolean(existing?.pdfBlob?.size || existing?.fileData?.byteLength);
+      const reusedExistingBytes = !currentOpts.includeBytes && Boolean(existing?.pdfBlob || existing?.fileData?.byteLength);
 
-      if (!currentOpts.includeBytes && (existing?.pdfBlob || existing?.fileData?.byteLength)) {
+      if (reusedExistingBytes && existing) {
         // Autosave / metadata path: preserve already stored PDF bytes so annotation saves stay cheap.
         fileData = existing.pdfBlob ?? existing.fileData;
       }
@@ -512,10 +605,10 @@ export async function saveDocumentSession(
       // structural draft already has bytes stored; openRecentById reloads bytes from disk.
       const isHugeNativeFile = Boolean(resolvedNativeFilePath && byteLength && byteLength > 40 * 1024 * 1024);
       const isClean = (currentSession.lastModifiedAt ?? 0) <= (currentSession.lastSavedAt ?? currentSession.createdAt ?? 0);
-      const persistFileData =
-        isHugeNativeFile && (isClean || (!currentOpts.includeBytes && !existingHasBytes))
-          ? new Uint8Array(0)
-          : fileData;
+      const droppedHugeNativeBytes = isHugeNativeFile && (isClean || (!currentOpts.includeBytes && !existingHasBytes));
+      const persistFileData = droppedHugeNativeBytes
+        ? new Uint8Array(0)
+        : fileData;
 
       // Never replace previously persisted non-empty annotations with an uninitialized empty map
       const incomingHasAnns = hasAnyAnnotations(currentSession.annotations);
@@ -528,12 +621,31 @@ export async function saveDocumentSession(
           ? existing.annotations
           : currentSession.annotations;
 
+      const usesBakedBytes =
+        reusedExistingBytes || droppedHugeNativeBytes || Boolean(current.preservedPendingBytes);
+      const resolvedBakedRotations =
+        currentOpts.bakedPageRotations === null
+          ? undefined
+          : currentOpts.bakedPageRotations !== undefined
+            ? normalizePageRotations(currentOpts.bakedPageRotations)
+            : usesBakedBytes
+              ? normalizePageRotations(existing?._bakedPageRotations)
+              : undefined;
+      const resolvedPageRotations =
+        current.fromLiveDoc && resolvedBakedRotations && usesBakedBytes
+          ? subtractPageRotations(currentSession.pageRotations, resolvedBakedRotations)
+          : normalizePageRotations(currentSession.pageRotations);
+
       const cleanSession = storePdfBytes({
         ...currentSession,
         annotations: safeAnnotations,
         annotationsInitialized: initialized || Boolean(existing?.annotationsInitialized),
-        nativeFilePath: resolvedNativeFilePath
+        nativeFilePath: resolvedNativeFilePath,
+        ...(resolvedPageRotations ? { pageRotations: resolvedPageRotations } : {}),
+        ...(resolvedBakedRotations ? { _bakedPageRotations: resolvedBakedRotations } : {})
       }, persistFileData);
+      if (!resolvedPageRotations) delete cleanSession.pageRotations;
+      if (!resolvedBakedRotations) delete cleanSession._bakedPageRotations;
 
       const resolvedFolderId =
         currentOpts.folderId !== undefined
