@@ -1127,6 +1127,7 @@ class StateStore {
       this.persistActiveSessionId(targetDoc.id);
     }
     this._selectedAnnotationIds.clear();
+    this._selectedPageIndices.clear();
     this._searchMatches = [];
     this._activeSearchMatchIndex = -1;
     this._searchQuery = '';
@@ -1192,7 +1193,15 @@ class StateStore {
     if (this._activeDocument) {
       this.notifyBeforeDocumentChange(null);
     }
-    for (const [id, doc] of this._openDocuments.entries()) {
+    const closedEntries = Array.from(this._openDocuments.entries());
+    this._documentTabs = [];
+    this._openDocuments.clear();
+    this._activeDocument = null;
+    this._activePageIndex = 0;
+    this._sidebarOpen = false;
+    // Notify listeners BEFORE deleting per-doc rotations (matching closeDocumentTab)
+    // while ensuring openDocuments/activeDocument already reflect the closed state.
+    for (const [id, doc] of closedEntries) {
       for (const listener of this._closeTabListeners) {
         try {
           listener(id, doc);
@@ -1201,13 +1210,8 @@ class StateStore {
         }
       }
     }
-    this._documentTabs = [];
-    this._openDocuments.clear();
     this._pageRotationsByDoc.clear();
     this._tabToolStates.clear();
-    this._activeDocument = null;
-    this._activePageIndex = 0;
-    this._sidebarOpen = false;
     this._selectedAnnotationIds.clear();
     this._selectedPageIndices.clear();
     this._searchMatches = [];

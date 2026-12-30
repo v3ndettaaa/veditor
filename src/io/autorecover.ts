@@ -135,18 +135,20 @@ function clonePlain<T>(value: T): T {
   }
 }
 
-export function buildAutoRecoverSnapshot(
+function buildAutoRecoverSnapshotPayload(
   doc: DocumentSession,
   pageRotations?: Record<number, number>,
-  now: number = Date.now()
+  now: number = Date.now(),
+  clone: boolean = true
 ): AutoRecoverSnapshot {
-  const annotations = clonePlain(doc.annotations || {});
-  const userBookmarks = doc.userBookmarks?.length ? clonePlain(doc.userBookmarks) : undefined;
+  const maybeClone = <T>(v: T): T => (clone ? clonePlain(v) : v);
+  const annotations = maybeClone(doc.annotations || {});
+  const userBookmarks = doc.userBookmarks?.length ? maybeClone(doc.userBookmarks) : undefined;
   const formValues =
-    doc.formValues && Object.keys(doc.formValues).length > 0 ? clonePlain(doc.formValues) : undefined;
-  const layers = doc.layers && Object.keys(doc.layers).length > 0 ? clonePlain(doc.layers) : undefined;
+    doc.formValues && Object.keys(doc.formValues).length > 0 ? maybeClone(doc.formValues) : undefined;
+  const layers = doc.layers && Object.keys(doc.layers).length > 0 ? maybeClone(doc.layers) : undefined;
   const rotations =
-    pageRotations && Object.keys(pageRotations).length > 0 ? clonePlain(pageRotations) : undefined;
+    pageRotations && Object.keys(pageRotations).length > 0 ? maybeClone(pageRotations) : undefined;
 
   return {
     version: 1,
@@ -164,6 +166,14 @@ export function buildAutoRecoverSnapshot(
     ...(layers ? { layers } : {}),
     ...(rotations ? { pageRotations: rotations } : {})
   };
+}
+
+export function buildAutoRecoverSnapshot(
+  doc: DocumentSession,
+  pageRotations?: Record<number, number>,
+  now: number = Date.now()
+): AutoRecoverSnapshot {
+  return buildAutoRecoverSnapshotPayload(doc, pageRotations, now, true);
 }
 
 export function computeSnapshotSignature(
@@ -270,7 +280,7 @@ export class AutoRecoverManager {
   private _dirtyPredicate: (docId: string) => boolean = () => false;
   private _errorHandler: ((err: unknown) => void) | null = null;
   private _lastErrorAt = 0;
-  private _inFlightByDocId = new Set<string>();
+  private _inFlightOps = new Map<string, { cancelled: boolean; done: Promise<void> }>();
   private _lastSignatureByDocId = new Map<string, string>();
   private _cyclePromise: Promise<void> | null = null;
 
@@ -359,6 +369,10 @@ export class AutoRecoverManager {
     }
   }
 
+  public getTrackedSignatureCount(): number {
+    return this._lastSignatureByDocId.size;
+  }
+
   public async runSnapshotCycle(): Promise<void> {
     if (this._cyclePromise) {
       return this._cyclePromise;
@@ -371,10 +385,20 @@ export class AutoRecoverManager {
       }
 
       const docs = Array.from(this._documentsProvider());
+      const liveIds = new Set<string>();
+      for (const d of docs) {
+        if (d && !d.readOnly) liveIds.add(d.id);
+      }
+      for (const trackedId of Array.from(this._lastSignatureByDocId.keys())) {
+        if (!liveIds.has(trackedId) && !this._inFlightOps.has(trackedId)) {
+          this._lastSignatureByDocId.delete(trackedId);
+        }
+      }
+
       for (const doc of docs) {
         if (!doc || doc.readOnly) continue;
         if (!this._dirtyPredicate(doc.id)) continue;
-        if (this._inFlightByDocId.has(doc.id)) continue;
+        if (this._inFlightOps.has(doc.id)) continue;
 
         const rotations = this._rotationsProvider(doc.id);
         const sig = computeSnapshotSignature(doc, rotations);
@@ -388,16 +412,30 @@ export class AutoRecoverManager {
           return;
         }
 
-        this._inFlightByDocId.add(doc.id);
+        let resolveDone!: () => void;
+        const op = {
+          cancelled: false,
+          done: new Promise<void>((resolve) => {
+            resolveDone = resolve;
+          })
+        };
+        this._inFlightOps.set(doc.id, op);
         try {
-          const snapshot = buildAutoRecoverSnapshot(doc, rotations);
+          const snapshot = buildAutoRecoverSnapshotPayload(doc, rotations, Date.now(), false);
           const payload = JSON.stringify(snapshot);
           await this._backend.write(doc.id, payload, snapshot.savedAt);
-          this._lastSignatureByDocId.set(doc.id, sig);
+          if (!op.cancelled) {
+            this._lastSignatureByDocId.set(doc.id, sig);
+          }
         } catch (err) {
-          this.notifyFailure(err);
+          if (!op.cancelled) {
+            this.notifyFailure(err);
+          }
         } finally {
-          this._inFlightByDocId.delete(doc.id);
+          if (this._inFlightOps.get(doc.id) === op) {
+            this._inFlightOps.delete(doc.id);
+          }
+          resolveDone();
         }
       }
     })();
@@ -435,6 +473,12 @@ export class AutoRecoverManager {
   public async deleteSnapshot(docId: string): Promise<void> {
     if (!docId) return;
     this._lastSignatureByDocId.delete(docId);
+    const inFlight = this._inFlightOps.get(docId);
+    if (inFlight) {
+      inFlight.cancelled = true;
+      await inFlight.done;
+      this._lastSignatureByDocId.delete(docId);
+    }
     try {
       await this._backend.delete(docId);
     } catch (err) {
@@ -444,6 +488,14 @@ export class AutoRecoverManager {
 
   public async clearAllSnapshots(): Promise<void> {
     this._lastSignatureByDocId.clear();
+    const inFlightOps = Array.from(this._inFlightOps.values());
+    for (const op of inFlightOps) {
+      op.cancelled = true;
+    }
+    if (inFlightOps.length > 0) {
+      await Promise.all(inFlightOps.map((op) => op.done));
+      this._lastSignatureByDocId.clear();
+    }
     try {
       await this._backend.clearAll();
     } catch (err) {

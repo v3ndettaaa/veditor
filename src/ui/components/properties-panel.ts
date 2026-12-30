@@ -10,7 +10,8 @@ import { selectionManager } from '../../annotations/selection';
 import { normalizeHighlighterColor } from '../../annotations/spline';
 import { getIconSvg } from '../../utils/icons';
 import { t, tr } from '../i18n';
-import { Annotation, ShapeToolType, isShapeTool } from '../../core/types';
+import { Annotation, DocumentSession, ShapeToolType, isShapeTool } from '../../core/types';
+import { plainValueEqual } from '../../core/sticky-note-history';
 import { textTool } from '../../annotations/tools/text';
 import { stickyNoteTool } from '../../annotations/tools/sticky-note';
 import { enhanceRangeSliders, isSliderDragging } from '../slider-scrub';
@@ -32,14 +33,139 @@ function sliderPercent(val: number, min: number, max: number): number {
   return Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
 }
 
+export interface PropertiesAnnotationTarget {
+  readonly id: string;
+  readonly pageIndex: number;
+}
+
+export type PropertiesOriginDocRef = DocumentSession | WeakRef<DocumentSession> | null;
+
+function resolveOriginDoc(originDoc: PropertiesOriginDocRef): DocumentSession | null {
+  const doc = originDoc instanceof WeakRef ? (originDoc.deref() ?? null) : originDoc;
+  if (!doc || store.activeDocument !== doc) return null;
+  return doc;
+}
+
+export function resolveLiveAnnotation(
+  originDoc: PropertiesOriginDocRef,
+  pageIndex: number,
+  id: string
+): Annotation | null {
+  const doc = resolveOriginDoc(originDoc);
+  if (!doc) return null;
+  const list = doc.annotations[pageIndex];
+  if (!Array.isArray(list)) return null;
+  return list.find((a) => a.id === id) ?? null;
+}
+
+function hasAnnotationFieldChanges(prev: Annotation, next: Annotation): boolean {
+  if (prev === next) return false;
+  if (prev.id !== next.id || prev.type !== next.type) return true;
+  const a = prev as unknown as Record<string, unknown>;
+  const b = next as unknown as Record<string, unknown>;
+  for (const key of Object.keys(a)) {
+    if (key === 'updatedAt') continue;
+    if (!plainValueEqual(a[key], b[key])) return true;
+  }
+  for (const key of Object.keys(b)) {
+    if (key === 'updatedAt' || key in a) continue;
+    if (!plainValueEqual(a[key], b[key])) return true;
+  }
+  return false;
+}
+
+export function executeBatchModifyTargets(
+  originDoc: PropertiesOriginDocRef,
+  targets: ReadonlyArray<PropertiesAnnotationTarget>,
+  mutator: (ann: Annotation) => Annotation | null
+): boolean {
+  const doc = resolveOriginDoc(originDoc);
+  if (!doc) return false;
+  const byPage = new Map<number, Array<{ prev: Annotation; next: Annotation }>>();
+  for (const target of targets) {
+    const live = resolveLiveAnnotation(doc, target.pageIndex, target.id);
+    if (!live) continue;
+    const next = mutator(live);
+    if (!next || !hasAnnotationFieldChanges(live, next)) continue;
+    const pagePairs = byPage.get(target.pageIndex) ?? [];
+    pagePairs.push({ prev: { ...live }, next });
+    byPage.set(target.pageIndex, pagePairs);
+  }
+  let executed = false;
+  for (const [pageIdx, pairs] of byPage.entries()) {
+    if (pairs.length > 0) {
+      history.execute(new BulkModifyCommand(pageIdx, pairs));
+      executed = true;
+    }
+  }
+  return executed;
+}
+
+interface PropertiesPanelDefaults {
+  readonly strokeCol: string;
+  readonly widthVal: number;
+  readonly widthMax: number;
+  readonly isTextAnn: boolean;
+  readonly initialOpacity: number;
+}
+
 export class PropertiesPanelComponent {
   private _container: HTMLElement;
   private _lastSelectedKey: string | null = null;
+  private _renderedDocId: string | null = null;
+  private _renderEpoch: number = 0;
+  private _unsubs: Array<() => void> = [];
 
   constructor(container: HTMLElement) {
     this._container = container;
-    store.subscribe(() => this.render());
+    this._unsubs.push(store.subscribe(() => this.render()));
+    if (typeof store.onBeforeDocumentChange === 'function') {
+      this._unsubs.push(
+        store.onBeforeDocumentChange((_outgoingDoc, nextDocId) => {
+          if (this._renderedDocId !== nextDocId || this.hasMountedControls()) {
+            this._container.classList.add('collapsed');
+            this.clearControls();
+          }
+        })
+      );
+    }
+    if (typeof store.onTabClosed === 'function') {
+      this._unsubs.push(
+        store.onTabClosed((tabId) => {
+          if (this._renderedDocId === tabId || !store.activeDocument) {
+            this._container.classList.add('collapsed');
+            this.clearControls();
+          }
+        })
+      );
+    }
     this.render();
+  }
+
+  private hasMountedControls(): boolean {
+    if (typeof this._container.hasChildNodes === 'function') {
+      return this._container.hasChildNodes();
+    }
+    return this._container.innerHTML !== '';
+  }
+
+  private clearControls(): void {
+    this._renderEpoch++;
+    this._lastSelectedKey = null;
+    this._renderedDocId = null;
+    if (!this.hasMountedControls()) return;
+    if (typeof this._container.replaceChildren === 'function') {
+      this._container.replaceChildren();
+    } else {
+      this._container.innerHTML = '';
+    }
+  }
+
+  public destroy(): void {
+    for (const unsub of this._unsubs) unsub();
+    this._unsubs = [];
+    this._container.classList.add('collapsed');
+    this.clearControls();
   }
 
   public render(): void {
@@ -48,40 +174,58 @@ export class PropertiesPanelComponent {
 
     if (!isOpen || selectedIds.length === 0) {
       this._container.classList.add('collapsed');
+      this.clearControls();
       return;
     }
 
-    this._container.classList.remove('collapsed');
-
     const doc = store.activeDocument;
-    if (!doc) return;
+    if (!doc) {
+      this._container.classList.add('collapsed');
+      this.clearControls();
+      return;
+    }
 
     const selectedAnnotations: Annotation[] = [];
-    for (const [, list] of Object.entries(doc.annotations)) {
+    const selectedTargets: PropertiesAnnotationTarget[] = [];
+    for (const [pageKey, list] of Object.entries(doc.annotations)) {
+      const pageIdx = Number(pageKey);
       for (const ann of list) {
         if (store.selectedAnnotationIds.has(ann.id)) {
           selectedAnnotations.push(ann);
+          selectedTargets.push({
+            id: ann.id,
+            pageIndex: Number.isFinite(pageIdx) ? pageIdx : ann.pageIndex
+          });
         }
       }
     }
 
     if (selectedAnnotations.length === 0) {
       this._container.classList.add('collapsed');
-      this._lastSelectedKey = null;
+      this.clearControls();
       return;
     }
 
+    this._container.classList.remove('collapsed');
+
     // Never rebuild while the user is actively interacting with a slider or input
-    const selectedKey = selectedIds.slice().sort().join(',');
+    // for the same document and selection.
+    const selectedKey = `${doc.id}:${selectedIds.slice().sort().join(',')}`;
     const activeEl = document.activeElement as HTMLElement | null;
     const userIsEditing = !!activeEl && this._container.contains(activeEl) &&
       ['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName);
     const draggingSlider = isSliderDragging() || Boolean(this._container.querySelector('input[data-dragging="1"]'));
-    if ((userIsEditing || draggingSlider) && selectedKey === this._lastSelectedKey &&
-        this._container.querySelector('#prop-width-val, #prop-color-picker')) {
+    if (
+      (userIsEditing || draggingSlider) &&
+      this._renderedDocId === doc.id &&
+      selectedKey === this._lastSelectedKey &&
+      this._container.querySelector('#prop-width-val, #prop-color-picker')
+    ) {
       return;
     }
+    const renderEpoch = ++this._renderEpoch;
     this._lastSelectedKey = selectedKey;
+    this._renderedDocId = doc.id;
 
     const firstAnn = selectedAnnotations[0];
     const hasShape = selectedAnnotations.some(ann =>
@@ -333,15 +477,38 @@ export class PropertiesPanelComponent {
       </div>
     `;
 
+    this.attachHandlers(new WeakRef(doc), selectedTargets, renderEpoch, {
+      strokeCol,
+      widthVal,
+      widthMax,
+      isTextAnn,
+      initialOpacity: firstAnn.opacity ?? 1,
+    });
+  }
+
+  private attachHandlers(
+    originDocRef: WeakRef<DocumentSession>,
+    selectedTargets: ReadonlyArray<PropertiesAnnotationTarget>,
+    renderEpoch: number,
+    defaults: PropertiesPanelDefaults
+  ): void {
+    const { strokeCol, widthVal, widthMax, isTextAnn, initialOpacity } = defaults;
+
     enhanceRangeSliders(this._container);
 
+    const isCurrentRender = (): boolean => this._renderEpoch === renderEpoch;
+    const getOriginDoc = (): DocumentSession | null =>
+      isCurrentRender() ? resolveOriginDoc(originDocRef) : null;
+
     this._container.querySelector('#close-props-btn')?.addEventListener('click', () => {
+      if (!isCurrentRender()) return;
       store.clearSelection();
     });
 
     this._container.querySelectorAll<HTMLElement>('.gn-num-badge').forEach(badge => {
       badge.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (!isCurrentRender()) return;
         const inp = badge.querySelector<HTMLInputElement>('input');
         if (inp && document.activeElement !== inp) {
           inp.focus();
@@ -367,23 +534,32 @@ export class PropertiesPanelComponent {
       }
     };
 
-    const executeBatchModify = (mutator: (ann: Annotation) => Annotation | null) => {
-      const byPage = new Map<number, Array<{ prev: Annotation; next: Annotation }>>();
-      for (const ann of selectedAnnotations) {
-        const next = mutator(ann);
-        if (!next) continue;
-        const pagePairs = byPage.get(ann.pageIndex) ?? [];
-        pagePairs.push({ prev: { ...ann }, next });
-        byPage.set(ann.pageIndex, pagePairs);
+    const resolveLiveSelected = (): Annotation[] => {
+      const doc = getOriginDoc();
+      if (!doc) return [];
+      const liveList: Annotation[] = [];
+      for (const target of selectedTargets) {
+        const live = resolveLiveAnnotation(doc, target.pageIndex, target.id);
+        if (live) liveList.push(live);
       }
-      for (const [pageIdx, pairs] of byPage.entries()) {
-        if (pairs.length > 0) {
-          history.execute(new BulkModifyCommand(pageIdx, pairs));
-        }
-      }
+      return liveList;
+    };
+
+    const resolveLiveFirst = (): Annotation | null => {
+      const doc = getOriginDoc();
+      if (!doc) return null;
+      const firstTarget = selectedTargets[0];
+      return firstTarget ? resolveLiveAnnotation(doc, firstTarget.pageIndex, firstTarget.id) : null;
+    };
+
+    const executeBatchModify = (mutator: (ann: Annotation) => Annotation | null): boolean => {
+      const doc = getOriginDoc();
+      if (!doc) return false;
+      return executeBatchModifyTargets(doc, selectedTargets, mutator);
     };
 
     const applyStrokeColor = (val: string) => {
+      if (!getOriginDoc()) return;
       updateLivePreview(val);
       executeBatchModify(ann => {
         const next = { ...ann };
@@ -415,11 +591,14 @@ export class PropertiesPanelComponent {
     const colorHex = this._container.querySelector<HTMLInputElement>('#prop-color-val');
     const commitColorHex = () => {
       if (!colorHex) return;
+      const liveFirst = resolveLiveFirst();
+      if (!liveFirst) return;
       const parsed = parseHexInput(colorHex.value);
-      const current = String((firstAnn as any).color || (firstAnn as any).strokeColor || '#4f46e5');
+      const current = String((liveFirst as any).color || (liveFirst as any).strokeColor || '#4f46e5');
       if (parsed) {
-        if (parsed !== current.toLowerCase()) applyStrokeColor(parsed);
+        applyStrokeColor(parsed);
         colorHex.value = parsed;
+        if (colorPicker) colorPicker.value = parsed;
       } else {
         colorHex.value = current;
       }
@@ -427,7 +606,12 @@ export class PropertiesPanelComponent {
     colorHex?.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') { e.preventDefault(); commitColorHex(); colorHex.blur(); }
-      else if (e.key === 'Escape') { e.preventDefault(); colorHex.value = String((firstAnn as any).color || (firstAnn as any).strokeColor || '#4f46e5'); colorHex.blur(); }
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        const liveFirst = resolveLiveFirst();
+        colorHex.value = String((liveFirst as any)?.color || (liveFirst as any)?.strokeColor || strokeCol);
+        colorHex.blur();
+      }
     });
     colorHex?.addEventListener('focus', () => colorHex.select());
     colorHex?.addEventListener('blur', () => commitColorHex());
@@ -435,6 +619,7 @@ export class PropertiesPanelComponent {
     // Fill picker & No-Fill button
     const fillPicker = this._container.querySelector('#prop-fill-picker') as HTMLInputElement;
     const onFillChange = (val: string) => {
+      if (!getOriginDoc()) return;
       syncHexInput('#prop-fill-val', val === 'transparent' ? '' : val);
       const noFillBtn = this._container.querySelector('#prop-no-fill-btn');
       noFillBtn?.classList.toggle('active', val === 'transparent');
@@ -451,6 +636,9 @@ export class PropertiesPanelComponent {
     const fillHex = this._container.querySelector<HTMLInputElement>('#prop-fill-val');
     const commitFillHex = () => {
       if (!fillHex) return;
+      const liveFirst = resolveLiveFirst();
+      if (!liveFirst) return;
+      const liveFillColor = (liveFirst as any).fillColor || 'transparent';
       const raw = fillHex.value.trim();
       if (raw === '') {
         onFillChange('transparent');
@@ -462,13 +650,19 @@ export class PropertiesPanelComponent {
         onFillChange(parsed);
         fillHex.value = parsed;
       } else {
-        fillHex.value = firstFillColor === 'transparent' ? '' : firstFillColor;
+        fillHex.value = liveFillColor === 'transparent' ? '' : liveFillColor;
       }
     };
     fillHex?.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') { e.preventDefault(); commitFillHex(); fillHex.blur(); }
-      else if (e.key === 'Escape') { e.preventDefault(); fillHex.value = firstFillColor === 'transparent' ? '' : firstFillColor; fillHex.blur(); }
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        const liveFirst = resolveLiveFirst();
+        const liveFillColor = (liveFirst as any)?.fillColor || 'transparent';
+        fillHex.value = liveFillColor === 'transparent' ? '' : liveFillColor;
+        fillHex.blur();
+      }
     });
     fillHex?.addEventListener('focus', () => fillHex.select());
     fillHex?.addEventListener('blur', () => commitFillHex());
@@ -493,6 +687,7 @@ export class PropertiesPanelComponent {
     const fillOpNum = this._container.querySelector<HTMLInputElement>('#prop-fill-opacity-val');
     const fillOpSlider = this._container.querySelector<HTMLInputElement>('#prop-fill-opacity-slider');
     const applyFillOpacity = (pctRaw: number) => {
+      if (!getOriginDoc()) return;
       const pct = Math.max(0, Math.min(100, Math.round(pctRaw)));
       const fillOp = pct / 100;
       if (fillOpSlider && document.activeElement !== fillOpSlider) fillOpSlider.value = String(pct);
@@ -530,6 +725,7 @@ export class PropertiesPanelComponent {
     });
 
     const applyStrokeWidth = (val: number) => {
+      if (!getOriginDoc()) return;
       updateLivePreview(undefined, val);
       executeBatchModify(ann => {
         if ('strokeWidth' in ann) {
@@ -562,6 +758,7 @@ export class PropertiesPanelComponent {
     };
 
     const applyOpacity = (val: number) => {
+      if (!getOriginDoc()) return;
       updateLivePreview(undefined, undefined, val);
       executeBatchModify(ann => {
         const next = { ...ann, opacity: val };
@@ -585,7 +782,9 @@ export class PropertiesPanelComponent {
 
     const commitWidthNum = () => {
       if (!widthNum) return;
-      const fallback = Number((firstAnn as any).strokeWidth || (firstAnn as any).fontSize) || 3;
+      const liveFirst = resolveLiveFirst();
+      if (!liveFirst) return;
+      const fallback = Number((liveFirst as any).strokeWidth || (liveFirst as any).fontSize) || 3;
       const n = parseFloat(widthNum.value);
       const val = Number.isFinite(n) ? Math.min(120, Math.max(0.5, n)) : fallback;
       widthNum.value = String(val);
@@ -598,7 +797,12 @@ export class PropertiesPanelComponent {
     widthNum?.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') { e.preventDefault(); commitWidthNum(); widthNum.blur(); }
-      else if (e.key === 'Escape') { e.preventDefault(); widthNum.value = String((firstAnn as any).strokeWidth || (firstAnn as any).fontSize || 3); widthNum.blur(); }
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        const liveFirst = resolveLiveFirst();
+        widthNum.value = String((liveFirst as any)?.strokeWidth || (liveFirst as any)?.fontSize || widthVal);
+        widthNum.blur();
+      }
     });
     widthNum?.addEventListener('focus', () => widthNum.select());
     widthNum?.addEventListener('change', () => commitWidthNum());
@@ -608,6 +812,7 @@ export class PropertiesPanelComponent {
     const cornerRadNum = this._container.querySelector<HTMLInputElement>('#prop-corner-radius-val');
     const cornerRadSlider = this._container.querySelector<HTMLInputElement>('#prop-corner-radius-slider');
     const applyCornerRadius = (rawVal: number) => {
+      if (!getOriginDoc()) return;
       const r = Math.max(0, Math.min(48, Math.round(rawVal)));
       if (cornerRadSlider && document.activeElement !== cornerRadSlider) cornerRadSlider.value = String(r);
       if (cornerRadSlider) cornerRadSlider.style.setProperty('--slider-pct', `${sliderPercent(r, 0, 48)}%`);
@@ -650,7 +855,9 @@ export class PropertiesPanelComponent {
 
     const commitOpacityNum = () => {
       if (!opacityNum) return;
-      const fallback = Math.round((firstAnn.opacity || 1) * 100);
+      const liveFirst = resolveLiveFirst();
+      if (!liveFirst) return;
+      const fallback = Math.round((liveFirst.opacity ?? 1) * 100);
       const n = parseFloat(opacityNum.value);
       const pct = Number.isFinite(n) ? Math.min(100, Math.max(1, Math.round(n))) : fallback;
       opacityNum.value = String(pct);
@@ -663,7 +870,12 @@ export class PropertiesPanelComponent {
     opacityNum?.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') { e.preventDefault(); commitOpacityNum(); opacityNum.blur(); }
-      else if (e.key === 'Escape') { e.preventDefault(); opacityNum.value = String(Math.round((firstAnn.opacity || 1) * 100)); opacityNum.blur(); }
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        const liveFirst = resolveLiveFirst();
+        opacityNum.value = String(Math.round((liveFirst?.opacity ?? initialOpacity) * 100));
+        opacityNum.blur();
+      }
     });
     opacityNum?.addEventListener('focus', () => opacityNum.select());
     opacityNum?.addEventListener('change', () => commitOpacityNum());
@@ -672,7 +884,11 @@ export class PropertiesPanelComponent {
     // Highlight Mode switch (replaces Shape Border toggle for closed shapes)
     const highlightSwitch = this._container.querySelector<HTMLElement>('#prop-highlight-switch');
     highlightSwitch?.addEventListener('click', () => {
-      const currentlyOn = highlightSwitch.getAttribute('aria-pressed') === 'true';
+      if (!getOriginDoc()) return;
+      const liveFirst = resolveLiveFirst();
+      const currentlyOn = liveFirst
+        ? (liveFirst as any).highlightMode === true
+        : highlightSwitch.getAttribute('aria-pressed') === 'true';
       const nextOn = !currentlyOn;
       highlightSwitch.setAttribute('aria-pressed', String(nextOn));
       highlightSwitch.querySelector('.gn-switch')?.classList.toggle('is-on', nextOn);
@@ -697,8 +913,10 @@ export class PropertiesPanelComponent {
 
     // Delete button (grouped by pageIndex so multi-page selections delete cleanly)
     this._container.querySelector('#prop-delete-btn')?.addEventListener('click', () => {
+      const liveSelected = resolveLiveSelected();
+      if (liveSelected.length === 0) return;
       const byPage = new Map<number, Annotation[]>();
-      for (const ann of selectedAnnotations) {
+      for (const ann of liveSelected) {
         const list = byPage.get(ann.pageIndex) ?? [];
         list.push(ann);
         byPage.set(ann.pageIndex, list);
@@ -709,14 +927,16 @@ export class PropertiesPanelComponent {
         }
       }
       store.clearSelection();
-      store.setActivePageIndex(firstAnn.pageIndex);
+      store.setActivePageIndex(liveSelected[0].pageIndex);
     });
 
     // Align buttons
     this._container.querySelectorAll('[data-align]').forEach(btn => {
       btn.addEventListener('click', () => {
+        const liveSelected = resolveLiveSelected();
+        if (liveSelected.length === 0) return;
         const alignType = btn.getAttribute('data-align') as any;
-        const aligned = selectionManager.alignAnnotations(selectedAnnotations, alignType);
+        const aligned = selectionManager.alignAnnotations(liveSelected, alignType);
         const alignedById = new Map(aligned.map(a => [a.id, a]));
         executeBatchModify(ann => alignedById.get(ann.id) ?? null);
         store.setActivePageIndex(store.activePageIndex);
@@ -726,6 +946,7 @@ export class PropertiesPanelComponent {
     // Sticky Note specific controls
     const noteTextColInput = this._container.querySelector<HTMLInputElement>('#prop-note-textcolor');
     noteTextColInput?.addEventListener('input', () => {
+      if (!getOriginDoc()) return;
       const val = noteTextColInput.value;
       executeBatchModify(ann => {
         if (ann.type === 'sticky-note') {
@@ -739,6 +960,7 @@ export class PropertiesPanelComponent {
 
     const noteAuthorInput = this._container.querySelector<HTMLInputElement>('#prop-note-author');
     noteAuthorInput?.addEventListener('change', () => {
+      if (!getOriginDoc()) return;
       const val = noteAuthorInput.value;
       executeBatchModify(ann => {
         if (ann.type === 'sticky-note') {
@@ -751,10 +973,12 @@ export class PropertiesPanelComponent {
     });
 
     this._container.querySelector('#prop-note-collapse-btn')?.addEventListener('click', () => {
+      const liveDoc = getOriginDoc();
+      if (!liveDoc) return;
       let anyCollapsed = false;
       executeBatchModify(ann => {
         if (ann.type === 'sticky-note') {
-          const pageMeta = store.activeDocument?.pages?.[ann.pageIndex];
+          const pageMeta = liveDoc.pages?.[ann.pageIndex];
           const rot = (((store.pageRotations?.[ann.pageIndex] ?? pageMeta?.rotation ?? 0) % 360) + 360) % 360;
           const swapped = rot === 90 || rot === 270;
           const pageW = pageMeta ? (swapped ? pageMeta.height : pageMeta.width) : 0;
@@ -776,6 +1000,7 @@ export class PropertiesPanelComponent {
     // Text / Sticky Note font family tiles
     this._container.querySelectorAll<HTMLElement>('[data-prop-font-fam]').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (!getOriginDoc()) return;
         const nextFam = btn.getAttribute('data-prop-font-fam');
         if (!nextFam) return;
         this._container.querySelectorAll<HTMLElement>('[data-prop-font-fam]').forEach(el => {
@@ -817,6 +1042,7 @@ export class PropertiesPanelComponent {
     });
 
     this._container.querySelector('#prop-note-clear-ink-btn')?.addEventListener('click', () => {
+      if (!getOriginDoc()) return;
       executeBatchModify(ann => {
         if (ann.type === 'sticky-note' && (ann.strokes?.length ?? 0) > 0) {
           return { ...ann, strokes: [], updatedAt: Date.now() };

@@ -102,6 +102,23 @@ import {
   STROKE_CONTACT_BUTTON_MASK,
 } from './input-helpers';
 
+/**
+ * Shallow immutable snapshot of a StickyNoteAnnotation that shares existing
+ * stroke and embedded-item references instead of deep-cloning tens of thousands
+ * of stroke points on every pointerdown. Safe because sticky-note edits
+ * (pen/highlighter append, eraseStickyNoteContent, shape/measure/item edits)
+ * always construct new stroke/item arrays rather than mutating existing entries.
+ */
+function snapshotStickyNoteShallow(note: StickyNoteAnnotation): StickyNoteAnnotation {
+  return {
+    ...note,
+    box: { ...note.box },
+    ...(note.expandedBox ? { expandedBox: { ...note.expandedBox } } : {}),
+    strokes: Array.isArray(note.strokes) ? note.strokes.slice() : [],
+    ...(Array.isArray(note.items) ? { items: note.items.slice() } : {})
+  };
+}
+
 export class PointerHandler {
   constructor() {
     store.onBeforeDocumentChange(() => {
@@ -1584,7 +1601,7 @@ export class PointerHandler {
           points: [clampedPt],
           color: '#2563eb',
           strokeWidth: 2,
-          originalNote: cloneAnnotation(note)
+          originalNote: snapshotStickyNoteShallow(note)
         };
         if (this._pageScratchCtx && this._pageScratchCanvas) {
           const c = this._pageScratchCtx;
@@ -1682,7 +1699,7 @@ export class PointerHandler {
             points: [clampedPt],
             color: shapeS.shapeColor,
             strokeWidth: shapeW,
-            originalNote: cloneAnnotation(note)
+            originalNote: snapshotStickyNoteShallow(note)
           };
           return;
         }
@@ -1709,7 +1726,7 @@ export class PointerHandler {
           points: [clampedPt],
           color: shapeS.shapeColor,
           strokeWidth: shapeW,
-          originalNote: cloneAnnotation(note)
+          originalNote: snapshotStickyNoteShallow(note)
         };
         return;
       }
@@ -1742,7 +1759,7 @@ export class PointerHandler {
         tipShape: tSettings.highlighterTipShape || 'chisel',
         straightLine: tSettings.highlighterStraightLine === true,
         modified: false,
-        originalNote: cloneAnnotation(note)
+        originalNote: snapshotStickyNoteShallow(note)
       };
       if (mode === 'eraser') {
         const radius = Math.max(8, tSettings.eraserWidth / 2);
@@ -2431,7 +2448,7 @@ export class PointerHandler {
           pageIndex,
           noteId: selected[0].id,
           itemId: embeddedHit.id,
-          originalNote: cloneAnnotation(selected[0]),
+          originalNote: snapshotStickyNoteShallow(selected[0]),
           originalItem: cloneAnnotation(embeddedHit),
           startPt: { x: pt.x, y: pt.y },
           lastPt: { x: pt.x, y: pt.y },

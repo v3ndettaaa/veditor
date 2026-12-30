@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, expect, it, vi } from 'vitest';
 import { capturePageSnapshot } from '../src/core/page-ops';
-import { putUndoSpillBytes } from '../src/core/undo-spill';
+import { putUndoSpillBytes, setUndoSpillBackendForTests } from '../src/core/undo-spill';
 import { history, PageOpsCommand } from '../src/core/history';
 import { pageActions } from '../src/core/page-actions';
 import { store } from '../src/core/store';
@@ -230,20 +230,86 @@ it('keeps restoring pages through a second, rotation-only undo', async () => {
 });
 
 it('does not write mismatched page data when undo bytes are missing', async () => {
-  const { doc, original, incremental, begin } = await openPdf();
+  const { doc, original, copy, fileData, incremental, begin, pick } = await openPdf();
+  const before = capturePageSnapshot(doc, store.pageRotations);
+  expect(await pageActions.deletePages([0])).toBe(true);
+  expect(doc.pageCount).toBe(2);
+  expect(doc.pages.map(p => p.width)).toEqual([402, 403]);
   const after = capturePageSnapshot(doc, store.pageRotations);
-  const before = { ...after, bytes: undefined, spillId: 'missing:' + doc.id };
-  const command = new PageOpsCommand('Move pages', before, after);
-  command.undo();
-  expect(await pageActions.deletePages([0])).toBe(false);
-  expect(await pageActions.extractPagesToFile([0])).toBe(false);
-  expect(await saveActiveDocument()).toBe(false);
-  expect(await saveActiveDocumentAs()).toBe(false);
+  before.bytes = undefined;
+  before.spillId = 'missing:' + doc.id;
+  const command = new PageOpsCommand('Delete page', before, after);
+
+  let releaseMissingGet!: () => void;
+  const missingGetGate = new Promise<void>(resolve => {
+    releaseMissingGet = resolve;
+  });
+  let pickFinished!: () => void;
+  const pickDone = new Promise<void>(resolve => {
+    pickFinished = resolve;
+  });
+  const basePick = pick.getMockImplementation()!;
+  pick.mockImplementationOnce(async (name: string, sourcePath?: string) => {
+    const res = await basePick(name, sourcePath);
+    pickFinished();
+    return res;
+  });
+
+  setUndoSpillBackendForTests({
+    put: async () => true,
+    get: async () => {
+      await missingGetGate;
+      return null;
+    },
+    deleteMany: async () => {},
+    deleteByDoc: async () => {},
+    clearAll: async () => {}
+  });
+
+  try {
+    command.undo();
+    expect(PageOpsCommand.pendingRestore(doc)).toBeDefined();
+    expect(doc.pageCount).toBe(3);
+
+    // Start every page/save operation while the missing-blob restore is still pending.
+    const del = pageActions.deletePages([0]);
+    const ext = pageActions.extractPagesToFile([0]);
+    const save = saveActiveDocument();
+    const saveAs = saveActiveDocumentAs();
+    await pickDone;
+    // Allow saveActiveDocumentAs to resume after the picker and park on pendingRestore.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    // While pending, the speculative 3-page metadata is still unresolved and nothing was written.
+    expect(PageOpsCommand.pendingRestore(doc)).toBeDefined();
+    expect(doc.pageCount).toBe(3);
+    expect(incremental).not.toHaveBeenCalled();
+    expect(begin).not.toHaveBeenCalled();
+    expect((await readFile(original)).equals(fileData)).toBe(true);
+    await expect(readFile(copy)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    releaseMissingGet();
+    expect(await Promise.all([del, ext, save, saveAs])).toEqual([false, false, false, false]);
+  } finally {
+    setUndoSpillBackendForTests(null);
+  }
+
   expect(incremental).not.toHaveBeenCalled();
   expect(begin).not.toHaveBeenCalled();
-  command.execute();
-  expect(await saveActiveDocument()).toBe(true);
+  expect((await readFile(original)).equals(fileData)).toBe(true);
   await checkPages(original, [401, 402, 403]);
+  await expect(readFile(copy)).rejects.toMatchObject({ code: 'ENOENT' });
+
+  // Rollback cleared pendingRestore and restored coherent 2-page state matching doc.fileData.
+  expect(PageOpsCommand.pendingRestore(doc)).toBeUndefined();
+  expect(doc.pageCount).toBe(2);
+  expect(doc.pages.map(p => p.width)).toEqual([402, 403]);
+
+  // Post-rollback saves succeed with the real 2-page PDF.
+  expect(await saveActiveDocument()).toBe(true);
+  await checkPages(original, [402, 403]);
+  expect(await saveActiveDocumentAs()).toBe(true);
+  await checkPages(copy, [402, 403]);
 });
 
 it('does not append to a rotated disk copy after the rotation is undone', async () => {

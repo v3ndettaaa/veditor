@@ -739,18 +739,37 @@ export class StreamingInkRenderer {
   public reset(): void {
     this._underTip = null;
     const buffer = this._tipBuffer?.canvas;
-    if (buffer && buffer.width * buffer.height > 256 * 256) this._tipBuffer = null;
+    if (buffer && buffer.width * buffer.height > 256 * 256) {
+      buffer.width = 0;
+      buffer.height = 0;
+      this._tipBuffer = null;
+    }
     this._drawnPointCount = 0;
     this._hasInitialDot = false;
+    this._lastCanvas = null;
+    this._lastW = 0;
+    this._lastH = 0;
     this._lastScale = 0;
     this._lastOffsetX = 0;
     this._lastOffsetY = 0;
     this._lastColor = '';
     this._lastBaseWidth = 0;
+    this._lastPressureEnabled = false;
     this._dirtyMinX = Infinity;
     this._dirtyMinY = Infinity;
     this._dirtyMaxX = -Infinity;
     this._dirtyMaxY = -Infinity;
+  }
+
+  /** Releases all retained canvas references including the reusable tip backing store. */
+  public dispose(): void {
+    const buffer = this._tipBuffer?.canvas;
+    if (buffer) {
+      buffer.width = 0;
+      buffer.height = 0;
+    }
+    this._tipBuffer = null;
+    this.reset();
   }
 
   /**
@@ -1735,6 +1754,7 @@ export function warmInkPipeline(): boolean {
           );
         }
         ctx.clearRect(0, 0, 16, 16);
+        renderer.dispose();
       }
       tiny.width = 0;
       tiny.height = 0;

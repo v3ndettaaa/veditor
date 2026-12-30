@@ -205,17 +205,35 @@ function readStoredPosition(docId: string): { activePageIndex?: number; savedScr
   }
 }
 
-function writeStoredPosition(doc: DocumentSession): void {
+interface StoredDocPositionSnapshot {
+  id: string;
+  activePageIndex: number;
+  savedScrollTop: number;
+  savedScrollLeft: number;
+  savedZoom?: number;
+}
+
+function writeStoredPositionSnapshot(pos: StoredDocPositionSnapshot): void {
   try {
     const storage = getStorageSafe();
     if (!storage) return;
-    storage.setItem(DOC_POS_PREFIX + doc.id, JSON.stringify({
-      activePageIndex: doc.activePageIndex || 0,
-      savedScrollTop: doc.savedScrollTop ?? 0,
-      savedScrollLeft: doc.savedScrollLeft ?? 0,
-      savedZoom: doc.savedZoom
+    storage.setItem(DOC_POS_PREFIX + pos.id, JSON.stringify({
+      activePageIndex: pos.activePageIndex,
+      savedScrollTop: pos.savedScrollTop,
+      savedScrollLeft: pos.savedScrollLeft,
+      savedZoom: pos.savedZoom
     }));
   } catch (_) {}
+}
+
+function writeStoredPosition(doc: DocumentSession): void {
+  writeStoredPositionSnapshot({
+    id: doc.id,
+    activePageIndex: doc.activePageIndex || 0,
+    savedScrollTop: doc.savedScrollTop ?? 0,
+    savedScrollLeft: doc.savedScrollLeft ?? 0,
+    savedZoom: doc.savedZoom
+  });
 }
 
 function applyStoredPosition(session: DocumentSession | undefined): DocumentSession | undefined {
@@ -522,10 +540,11 @@ export async function saveDocumentSession(
 ): Promise<void> {
   if (session.readOnly) return;
   if (typeof indexedDB === 'undefined') return;
-  if (opts?.expectedEpoch !== undefined && getDocumentWriteEpoch(session.id) !== opts.expectedEpoch) {
+  const docId = session.id;
+  if (opts?.expectedEpoch !== undefined && getDocumentWriteEpoch(docId) !== opts.expectedEpoch) {
     return;
   }
-  bumpDocumentWriteEpoch(session.id);
+  bumpDocumentWriteEpoch(docId);
 
   let resolveWaiter!: () => void;
   let rejectWaiter!: (err: unknown) => void;
@@ -540,7 +559,7 @@ export async function saveDocumentSession(
   };
 
   const { cloned, fromLiveDoc } = cloneSessionForPersist(session);
-  const existingPending = pendingSessionWrites.get(session.id);
+  const existingPending = pendingSessionWrites.get(docId);
   if (existingPending) {
     const preserveBakedBytes = Boolean(
       existingPending.opts.includeBytes &&
@@ -560,7 +579,7 @@ export async function saveDocumentSession(
     return waiterPromise;
   }
 
-  pendingSessionWrites.set(session.id, {
+  pendingSessionWrites.set(docId, {
     session: cloned,
     fromLiveDoc,
     preservedPendingBytes: false,
@@ -580,9 +599,9 @@ export async function saveDocumentSession(
   });
 
   void enqueueIdbWrite(async () => {
-    const current = pendingSessionWrites.get(session.id);
+    const current = pendingSessionWrites.get(docId);
     if (!current) return;
-    pendingSessionWrites.delete(session.id);
+    pendingSessionWrites.delete(docId);
     const currentSession = current.session;
     const currentOpts = current.opts;
     try {
@@ -889,6 +908,7 @@ export async function saveRecentDocumentsBatch(docs: RecentDocItem[]): Promise<v
 
 export async function deleteRecentDocument(docId: string): Promise<void> {
   cancelPendingSessionWrite(docId);
+  cancelDocPositionTimer(docId);
   try {
     await enqueueIdbWrite(async () => {
       const storage = getStorageSafe();
@@ -933,6 +953,7 @@ export async function deleteDuplicateRecentIds(docIds: string[]): Promise<void> 
         await recent.put({ id, name, pageCount: session.pageCount, lastOpenedAt: session.lastModifiedAt });
       } else {
         cancelPendingSessionWrite(id);
+        cancelDocPositionTimer(id);
         await recent.delete(id);
         await documents.delete(id);
       }
@@ -1036,6 +1057,7 @@ export async function emptyTrashDocuments(): Promise<void> {
       for (const item of all) {
         if (item.trashedAt) {
           cancelPendingSessionWrite(item.id);
+          cancelDocPositionTimer(item.id);
           if (storage) {
             try { storage.removeItem(DOC_POS_PREFIX + item.id); } catch (_) {}
           }
@@ -1256,28 +1278,47 @@ export async function idbClearAutoRecoverSnapshots(): Promise<void> {
  */
 const positionSaveTimers = new Map<string, any>();
 
+function cancelDocPositionTimer(docId: string): void {
+  const existing = positionSaveTimers.get(docId);
+  if (existing) {
+    clearTimeout(existing);
+    positionSaveTimers.delete(docId);
+  }
+}
+
 export function persistDocPosition(doc: DocumentSession): void {
   if (doc.readOnly) return;
-  const existing = positionSaveTimers.get(doc.id);
-  if (existing) clearTimeout(existing);
-  positionSaveTimers.set(doc.id, setTimeout(() => {
-    positionSaveTimers.delete(doc.id);
-    writeStoredPosition(doc);
+  const docId = doc.id;
+  // Snapshot only primitive position fields so the debounce timer never pins a closed DocumentSession/fileData.
+  const snapshot: StoredDocPositionSnapshot = {
+    id: docId,
+    activePageIndex: doc.activePageIndex || 0,
+    savedScrollTop: doc.savedScrollTop ?? 0,
+    savedScrollLeft: doc.savedScrollLeft ?? 0,
+    savedZoom: doc.savedZoom
+  };
+  cancelDocPositionTimer(docId);
+  positionSaveTimers.set(docId, setTimeout(() => {
+    positionSaveTimers.delete(docId);
+    writeStoredPositionSnapshot(snapshot);
   }, 400));
 }
 
 /** Immediately flushes any pending position save for `doc` (tab close / app exit). */
 export async function flushDocPosition(doc: DocumentSession): Promise<void> {
   if (doc.readOnly) return;
-  const existing = positionSaveTimers.get(doc.id);
-  if (existing) {
-    clearTimeout(existing);
-    positionSaveTimers.delete(doc.id);
-  }
+  cancelDocPositionTimer(doc.id);
   writeStoredPosition(doc);
 }
 
 export async function clearAllStorage(): Promise<void> {
+  for (const timer of positionSaveTimers.values()) {
+    clearTimeout(timer);
+  }
+  positionSaveTimers.clear();
+  for (const docId of Array.from(pendingSessionWrites.keys())) {
+    cancelPendingSessionWrite(docId);
+  }
   try {
     const db = await getDB();
     await db.clear('documents');
@@ -1286,6 +1327,7 @@ export async function clearAllStorage(): Promise<void> {
     await db.clear('versions');
     await db.clear('pdfTemplates');
     await db.clear('customCovers');
+    await db.clear('fileHandles');
     await db.clear('autorecover');
     const storage = getStorageSafe();
     if (storage) {

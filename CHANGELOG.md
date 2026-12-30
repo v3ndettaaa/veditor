@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [11.6.0]
+
+### English
+
+- Editing long handwritten notes uses less memory. Undo and Redo keep track of changes without copying the entire note for every stroke.
+- Large PDFs in inactive tabs keep fewer rendered pages in memory. Switching back to an older tab may take a little longer.
+- Closing a tab releases more of its memory, including page previews and hidden annotation controls.
+- If Undo cannot restore a page, the document returns to its last consistent state so you can save safely.
+- Switching tabs while a save is queued keeps the save tied to the document you originally selected.
+- Opacity, fill and text color controls now handle continuous changes correctly, including when you return to the original value.
+
+### فارسی
+
+- ویرایش یادداشت‌های دست‌نویس طولانی رم کمتری مصرف می‌کند. برای واگرد و ازنو دیگر با هر خط یک کپی کامل از یادداشت نگه داشته نمی‌شود.
+- برنامه برای فایل‌های سنگین در تب‌های غیرفعال، صفحه‌های کمتری در حافظه نگه می‌دارد. برگشت به تب‌های قدیمی ممکن است کمی بیشتر طول بکشد.
+- با بستن تب، حافظهٔ بیشتری آزاد می‌شود، از جمله حافظهٔ پیش‌نمایش صفحه‌ها و ابزارهای پنهان ویرایش.
+- اگر هنگام واگرد بازیابی صفحه ممکن نباشد، سند به آخرین وضعیت سالم برمی‌گردد تا بتوانید آن را ذخیره کنید.
+- اگر در زمان انتظار برای ذخیره تب را عوض کنید، فرمان ذخیره همچنان روی همان سندی اجرا می‌شود که ابتدا انتخاب کرده بودید.
+- تغییر پیوستهٔ شفافیت، رنگ داخل شکل و رنگ متن درست اعمال می‌شود، حتی وقتی به مقدار اولیه برمی‌گردید.
+
 ## [11.5.0]
 
 ### English

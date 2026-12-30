@@ -132,6 +132,7 @@ export class AnnotationEngine {
   private _darkModeOverride: boolean | null = null;
   private _latexImageCache: Map<string, HTMLImageElement> = new Map();
   private _latexRerasterizing: Set<string> = new Set();
+  private _latexCacheGeneration = 0;
   private static readonly MAX_LATEX_IMAGE_CACHE = 96;
 
   private setLatexCacheEntry(key: string, img: HTMLImageElement): void {
@@ -144,8 +145,22 @@ export class AnnotationEngine {
       if (!oldestKey) break;
       const evicted = this._latexImageCache.get(oldestKey);
       this._latexImageCache.delete(oldestKey);
-      if (evicted) evicted.src = '';
+      if (evicted) {
+        evicted.onload = null;
+        evicted.src = '';
+      }
     }
+  }
+
+  /** Releases all cached LaTeX raster images and invalidates in-flight rerasterizations. */
+  public clearLatexImageCache(): void {
+    this._latexCacheGeneration++;
+    for (const img of this._latexImageCache.values()) {
+      img.onload = null;
+      img.src = '';
+    }
+    this._latexImageCache.clear();
+    this._latexRerasterizing.clear();
   }
 
   public primeLatexImage(pngDataUrl: string): void {
@@ -483,6 +498,7 @@ export class AnnotationEngine {
       }
     } else if (ann.latex && !this._latexRerasterizing.has(ann.id) && typeof document !== 'undefined') {
       // Self-heal formulas imported without cached PNG data URL
+      const gen = this._latexCacheGeneration;
       this._latexRerasterizing.add(ann.id);
       void rasterizeLatexFormula({
         latex: ann.latex,
@@ -491,6 +507,7 @@ export class AnnotationEngine {
         fontSize: ann.fontSize || 22,
         backgroundColor: ann.backgroundColor,
       }).then((res) => {
+        if (gen !== this._latexCacheGeneration) return;
         if (res.pngDataUrl) {
           ann.pngDataUrl = res.pngDataUrl;
           this.primeLatexImage(res.pngDataUrl);
@@ -652,3 +669,11 @@ export class AnnotationEngine {
 }
 
 export const annotationEngine = new AnnotationEngine();
+
+if (typeof store?.onTabClosed === 'function') {
+  store.onTabClosed(() => {
+    if (!store.openDocuments || store.openDocuments.size === 0) {
+      annotationEngine.clearLatexImageCache();
+    }
+  });
+}

@@ -254,5 +254,10 @@ export function watchSidebarThumbnails(
     clearTimeout(retry);
     cancelAnimationFrame(frame);
     for (const job of jobs.values()) job.abort();
+    jobs.clear();
+    visible.clear();
+    nearby.clear();
+    rendering.clear();
+    lastMounted = new Map();
   };
 }

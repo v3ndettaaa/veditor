@@ -513,6 +513,22 @@ export class ViewportManager {
   private _programmaticPageLock: { pageIndex: number; expiresAt: number } | null = null;
   private _activePageTimer: number | null = null;
   private _animatedZoomHandler: AnimatedZoomHandler | null = null;
+  private _listenersAbort: AbortController | null = null;
+
+  /** Drops jump history and zoom anchor entries belonging to a closed document. */
+  public clearDocumentState(docId: string): void {
+    if (!docId) return;
+    if (this._zoomAnchor?.docId === docId) {
+      this._zoomAnchor = null;
+    }
+    const prevLen = this._jumpHistory.length;
+    if (prevLen > 0) {
+      this._jumpHistory = this._jumpHistory.filter((item) => item.docId !== docId);
+      if (this._jumpHistory.length !== prevLen) {
+        this.emitJumpHistoryChanged();
+      }
+    }
+  }
 
   public setAnimatedZoomHandler(handler: AnimatedZoomHandler | null): void {
     this._animatedZoomHandler = handler;
@@ -541,6 +557,11 @@ export class ViewportManager {
     pagesWrapper: HTMLElement,
     onVisiblePagesChange: (visibleIndices: number[]) => void
   ) {
+    this._listenersAbort?.abort();
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this._listenersAbort = ac;
+    const listenerOpts: AddEventListenerOptions = ac ? { passive: true, signal: ac.signal } : { passive: true };
+
     this._scrollContainer = scrollContainer;
     this._pagesWrapper = pagesWrapper;
     this._onVisiblePagesChange = onVisiblePagesChange;
@@ -548,8 +569,8 @@ export class ViewportManager {
     const clearPageLock = () => {
       this._programmaticPageLock = null;
     };
-    this._scrollContainer.addEventListener('wheel', clearPageLock, { passive: true });
-    this._scrollContainer.addEventListener('touchstart', clearPageLock, { passive: true });
+    this._scrollContainer.addEventListener('wheel', clearPageLock, listenerOpts);
+    this._scrollContainer.addEventListener('touchstart', clearPageLock, listenerOpts);
 
     this._scrollContainer.addEventListener('scroll', () => {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -561,11 +582,11 @@ export class ViewportManager {
         this._onScrollImmediate(this._scrollContainer.scrollTop, this._scrollContainer.clientHeight);
       }
       this.scheduleScrollCheck();
-    }, { passive: true });
+    }, listenerOpts);
     window.addEventListener('resize', () => {
       this._zoomAnchor = null;
       this.updateLayout();
-    }, { passive: true });
+    }, listenerOpts);
   }
 
   private scheduleScrollCheck(): void {
@@ -589,6 +610,10 @@ export class ViewportManager {
 
   /** Drops visible-set tracking (tab switch / mode change needs a clean pass). */
   public clearVisible(): void {
+    if (this._scrollRafId !== null) {
+      cancelAnimationFrame(this._scrollRafId);
+      this._scrollRafId = null;
+    }
     if (this._activePageTimer !== null) {
       clearTimeout(this._activePageTimer);
       this._activePageTimer = null;
@@ -1417,3 +1442,7 @@ export class ViewportManager {
 }
 
 export const viewportManager = new ViewportManager();
+
+if (typeof store?.onTabClosed === 'function') {
+  store.onTabClosed((docId) => viewportManager.clearDocumentState(docId));
+}

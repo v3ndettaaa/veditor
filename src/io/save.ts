@@ -150,6 +150,7 @@ interface SaveStateSignature {
 }
 
 interface ActiveManualSave {
+  doc: DocumentSession;
   settled: Promise<void>;
   initialSignature: SaveStateSignature;
   inFlightSignature: SaveStateSignature | null;
@@ -159,6 +160,8 @@ interface ActiveManualSave {
     resolve: (ok: boolean) => void;
     requestedSignature: SaveStateSignature;
   } | null;
+  discarded: boolean;
+  handleSuperseded: boolean;
 }
 
 interface BrowserDestinationState {
@@ -175,12 +178,42 @@ const discardedDocIds = new Set<string>();
 const discardPendingDocIds = new Set<string>();
 let pendingSessionPersist: Promise<void> = Promise.resolve();
 
+function isLiveDocumentSession(doc: DocumentSession | null | undefined): boolean {
+  if (!doc) return false;
+  return store.openDocuments.get(doc.id) === doc || store.activeDocument === doc;
+}
+
+function hasOtherLiveDocumentSession(doc: DocumentSession): boolean {
+  const openDoc = store.openDocuments.get(doc.id);
+  if (openDoc && openDoc !== doc) return true;
+  if (store.activeDocument?.id === doc.id && store.activeDocument !== doc) return true;
+  return false;
+}
+
+// Always release per-tab save snapshots and file handles when a tab closes,
+// even in headless/isolated store flows without VeditorApp mounted.
+store.onTabClosed((tabId, closedDoc) => {
+  fileHandles.delete(tabId);
+  savedSnapshots.delete(tabId);
+  const active = manualWrites.get(tabId);
+  if (active && closedDoc && active.doc !== closedDoc) {
+    active.handleSuperseded = true;
+  }
+});
+
 function cloneSnapshotData<T>(val: T): T {
   try {
     return structuredClone(val);
   } catch {
     return JSON.parse(JSON.stringify(val));
   }
+}
+
+function cloneNotebookSpecPreservingTemplateBytes(notebook?: NotebookSpec): NotebookSpec | undefined {
+  if (!notebook) return undefined;
+  if (!notebook.pdfTemplateBytes) return cloneSnapshotData(notebook);
+  const { pdfTemplateBytes, ...rest } = notebook;
+  return { ...cloneSnapshotData(rest), pdfTemplateBytes };
 }
 
 const HEAVY_INCREMENTAL_BYTES = 10 * 1024 * 1024;
@@ -310,7 +343,7 @@ function captureSaveSignature(
   rotations?: Record<number, number>
 ): SaveStateSignature {
   const normRot = normalizePageRotations(
-    rotations ?? (store.openDocuments.has(doc.id) ? store.getPageRotationsForDoc(doc.id) : doc.pageRotations)
+    rotations ?? (store.openDocuments.get(doc.id) === doc ? store.getPageRotationsForDoc(doc.id) : doc.pageRotations)
   );
   const state: [number, number] = [0x811c9dc5, 0x9e3779b9];
   hashSortedRecord(normRot, state);
@@ -393,7 +426,7 @@ function storeSavedSnapshot(
     pages: cloneSnapshotData(doc.pages || []),
     pageCount: doc.pageCount,
     pageRotations: normalizedRotations,
-    notebook: doc.notebook ? cloneSnapshotData(doc.notebook) : undefined,
+    notebook: cloneNotebookSpecPreservingTemplateBytes(doc.notebook),
     name: doc.name,
     fileData: doc.fileData,
     incrementalDeltas: doc.incrementalDeltas?.slice(),
@@ -414,6 +447,10 @@ export function captureSavedSnapshot(
   // A reopened dirty draft may already contain unsaved page operations.
   canAppend = doc.lastModifiedAt <= (doc.lastSavedAt ?? doc.createdAt)
 ): void {
+  const active = doc ? manualWrites.get(doc.id) : undefined;
+  if (active && active.doc !== doc) {
+    active.handleSuperseded = true;
+  }
   storeSavedSnapshot(doc, canAppend);
 }
 
@@ -437,6 +474,10 @@ export function forgetSavedSnapshot(docId: string): void {
   savedSnapshots.delete(docId);
 }
 
+export function hasSavedSnapshot(docId: string): boolean {
+  return savedSnapshots.has(docId);
+}
+
 export function wasDocumentDiscarded(docId: string): boolean {
   return discardedDocIds.has(docId);
 }
@@ -457,6 +498,9 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
     // Cancel any queued follow-up save before waiting for the current write pass
     // so discarded edits are never flushed to disk.
     const activeSave = manualWrites.get(docId);
+    if (activeSave) {
+      activeSave.discarded = true;
+    }
     if (activeSave?.queuedPass) {
       const queued = activeSave.queuedPass;
       activeSave.queuedPass = null;
@@ -486,7 +530,7 @@ export async function discardDocumentChanges(docId: string): Promise<boolean> {
     const revertedBookmarks = cloneSnapshotData(snapshot.userBookmarks);
     const revertedFormValues = cloneSnapshotData(snapshot.formValues);
     const revertedPages = cloneSnapshotData(snapshot.pages);
-    const revertedNotebook = snapshot.notebook ? cloneSnapshotData(snapshot.notebook) : undefined;
+    const revertedNotebook = cloneNotebookSpecPreservingTemplateBytes(snapshot.notebook);
     const revertedRotations = normalizePageRotations(snapshot.pageRotations);
 
     doc.annotations = revertedAnnotations;
@@ -599,9 +643,11 @@ export function flushPendingSessionSave(): Promise<void> {
  */
 export async function waitForActiveSaves(docId?: string): Promise<void> {
   if (docId) {
-    const active = manualWrites.get(docId);
-    if (active) await active.settled;
-    return;
+    while (true) {
+      const active = manualWrites.get(docId);
+      if (!active) return;
+      await active.settled;
+    }
   }
   while (manualWrites.size > 0) {
     await Promise.all([...manualWrites.values()].map((entry) => entry.settled));
@@ -627,11 +673,15 @@ const pendingBackgroundPersists = new Map<string, PendingBackgroundPersistEntry>
 
 function persistSessionInBackground(doc: any, overrides?: BackgroundPersistOverrides): void {
   if (!doc || discardPendingDocIds.has(doc.id)) return;
+  const docId = doc.id;
+  // If this tab was closed and a new session with the same docId was reopened,
+  // do not overwrite the reopened session's IndexedDB record with stale data.
+  if (hasOtherLiveDocumentSession(doc)) return;
   const targetFileData = overrides?.fileData ?? doc.fileData;
   const isHugeNative = Boolean(doc?.nativeFilePath && targetFileData?.byteLength > 40 * 1024 * 1024);
   const includeBytes = overrides?.includeBytes ?? !isHugeNative;
-  const liveRotations = store.openDocuments.has(doc.id)
-    ? store.getPageRotationsForDoc(doc.id)
+  const liveRotations = isLiveDocumentSession(doc)
+    ? store.getPageRotationsForDoc(docId)
     : doc.pageRotations;
   const resolvedRotations = overrides && 'pageRotations' in overrides
     ? normalizePageRotations(overrides.pageRotations)
@@ -649,21 +699,21 @@ function persistSessionInBackground(doc: any, overrides?: BackgroundPersistOverr
   const bakedPageRotations = overrides?.bakedPageRotations === null
     ? null
     : normalizePageRotations(overrides?.bakedPageRotations);
-  const existing = pendingBackgroundPersists.get(doc.id);
+  const existing = pendingBackgroundPersists.get(docId);
   if (existing) {
     existing.snapshot = snapshot;
     existing.includeBytes = existing.includeBytes || includeBytes;
     existing.bakedPageRotations = bakedPageRotations;
     return;
   }
-  pendingBackgroundPersists.set(doc.id, { snapshot, includeBytes, bakedPageRotations });
+  pendingBackgroundPersists.set(docId, { snapshot, includeBytes, bakedPageRotations });
   pendingSessionPersist = pendingSessionPersist
     .catch(() => {})
     .then(async () => {
-      const entry = pendingBackgroundPersists.get(doc.id);
+      const entry = pendingBackgroundPersists.get(docId);
       if (!entry) return;
-      pendingBackgroundPersists.delete(doc.id);
-      if (discardPendingDocIds.has(doc.id) || discardedDocIds.has(doc.id)) return;
+      pendingBackgroundPersists.delete(docId);
+      if (discardPendingDocIds.has(docId) || discardedDocIds.has(docId)) return;
       await saveDocumentSession(entry.snapshot, {
         includeBytes: entry.includeBytes,
         bakedPageRotations: entry.bakedPageRotations,
@@ -681,13 +731,40 @@ function persistSessionInBackground(doc: any, overrides?: BackgroundPersistOverr
 
 export function rememberFileHandle(docId: string, handle: any): void {
   if (handle) {
+    const active = manualWrites.get(docId);
+    if (active && !isLiveDocumentSession(active.doc)) {
+      active.handleSuperseded = true;
+    }
     fileHandles.set(docId, handle);
     void savePersistedFileHandle(docId, handle);
   }
 }
 
 export function forgetFileHandle(docId: string): void {
+  const active = manualWrites.get(docId);
+  if (active && !isLiveDocumentSession(active.doc)) {
+    active.handleSuperseded = true;
+  }
   fileHandles.delete(docId);
+}
+
+function persistCompletedBrowserHandle(
+  doc: DocumentSession,
+  handle: any,
+  isHandleSuperseded?: () => boolean
+): void {
+  if (isLiveDocumentSession(doc)) {
+    rememberFileHandle(doc.id, handle);
+    return;
+  }
+  if (hasOtherLiveDocumentSession(doc) || isHandleSuperseded?.()) {
+    return;
+  }
+  void savePersistedFileHandle(doc.id, handle);
+}
+
+export function hasFileHandle(docId: string): boolean {
+  return fileHandles.has(docId);
 }
 
 /** Dirty when edits happened after the last successful Save/load. */
@@ -889,21 +966,27 @@ function acceptSavedBytes(
   if (!unchangedContent) {
     doc.lastModifiedAt = Math.max(doc.lastModifiedAt, doc.lastSavedAt + 1);
   }
-  storeSavedSnapshot(
-    {
-      ...snapshot,
-      diskRevision: revision,
-      name: doc.name,
-      fileData: bytes,
-      incrementalDeltas: deltas,
-      importedAnnotationIds,
-      lastSavedAt: doc.lastSavedAt,
-    },
-    canAppend,
-    rotations,
-    persisted
-  );
-  if (doc.lastModifiedAt <= doc.lastSavedAt) void autoRecover.deleteSnapshot(doc.id);
+  // Only retain an in-memory snapshot or clear AutoRecover when `doc` is still
+  // the live open session; a tab closed (or reopened with the same id) during
+  // an in-flight save must not leak bytes into `savedSnapshots` or clobber the
+  // reopened session.
+  if (isLiveDocumentSession(doc)) {
+    storeSavedSnapshot(
+      {
+        ...snapshot,
+        diskRevision: revision,
+        name: doc.name,
+        fileData: bytes,
+        incrementalDeltas: deltas,
+        importedAnnotationIds,
+        lastSavedAt: doc.lastSavedAt,
+      },
+      canAppend,
+      rotations,
+      persisted
+    );
+    if (doc.lastModifiedAt <= doc.lastSavedAt) void autoRecover.deleteSnapshot(doc.id);
+  }
 }
 
 function acceptIncrementalSave(
@@ -1057,13 +1140,38 @@ export async function saveActiveDocument(): Promise<boolean> {
     showToast(tr('No PDF document loaded to save', 'هیچ سند PDF برای ذخیره باز نیست'), 'error');
     return false;
   }
-  if (discardPendingDocIds.has(doc.id)) {
+  return saveLiveDocument(doc);
+}
+
+async function saveLiveDocument(doc: DocumentSession): Promise<boolean> {
+  const docId = doc.id;
+  if (!doc.fileData || !isLiveDocumentSession(doc) || discardPendingDocIds.has(docId)) {
     return false;
   }
 
-  const nowSig = captureSaveSignature(doc);
-  const active = manualWrites.get(doc.id);
-  if (active) {
+  while (true) {
+    const active = manualWrites.get(docId);
+    if (!active) break;
+
+    if (active.doc !== doc) {
+      // A previous session with the same docId was closed while its write was
+      // still finishing. Serialize behind it while keeping the originally
+      // requested live session (never re-resolving store.activeDocument).
+      active.handleSuperseded = true;
+      await active.settled;
+      if (
+        active.discarded ||
+        discardPendingDocIds.has(docId) ||
+        discardedDocIds.has(docId) ||
+        !isLiveDocumentSession(doc) ||
+        !doc.fileData
+      ) {
+        return false;
+      }
+      continue;
+    }
+
+    const nowSig = captureSaveSignature(doc);
     const baseline = active.inFlightSignature ?? active.initialSignature;
     if (!active.queuedPass && sameSaveSignature(nowSig, baseline)) {
       return active.currentPass;
@@ -1080,6 +1188,8 @@ export async function saveActiveDocument(): Promise<boolean> {
     return active.queuedPass.promise;
   }
 
+  const nowSig = captureSaveSignature(doc);
+
   let resolveFirst!: (ok: boolean) => void;
   const firstPassPromise = new Promise<boolean>((resolve) => {
     resolveFirst = resolve;
@@ -1089,14 +1199,17 @@ export async function saveActiveDocument(): Promise<boolean> {
     resolveSettled = resolve;
   });
   const entry: ActiveManualSave = {
+    doc,
     settled,
     initialSignature: nowSig,
     inFlightSignature: null,
     currentPass: firstPassPromise,
     queuedPass: null,
+    discarded: false,
+    handleSuperseded: false,
   };
-  manualWrites.set(doc.id, entry);
-  activeSavesByDocId.add(doc.id);
+  manualWrites.set(docId, entry);
+  activeSavesByDocId.add(docId);
 
   void (async () => {
     let resolveCurrent: ((ok: boolean) => void) | null = resolveFirst;
@@ -1106,7 +1219,8 @@ export async function saveActiveDocument(): Promise<boolean> {
         const ok = await saveRequestedDocument(
           doc,
           (snapSig) => { entry.inFlightSignature = snapSig; },
-          (postSaveSig) => { completedSig = postSaveSig; }
+          (postSaveSig) => { completedSig = postSaveSig; },
+          () => entry.handleSuperseded
         );
         resolveCurrent?.(ok);
         resolveCurrent = null;
@@ -1116,9 +1230,10 @@ export async function saveActiveDocument(): Promise<boolean> {
         entry.queuedPass = null;
 
         const isDocGone =
-          discardPendingDocIds.has(doc.id) ||
-          discardedDocIds.has(doc.id) ||
-          (!store.openDocuments.has(doc.id) && store.activeDocument?.id !== doc.id);
+          entry.discarded ||
+          discardPendingDocIds.has(docId) ||
+          discardedDocIds.has(docId) ||
+          !isLiveDocumentSession(doc);
         if (!ok || isDocGone) {
           queued.resolve(false);
           break;
@@ -1126,7 +1241,7 @@ export async function saveActiveDocument(): Promise<boolean> {
 
         const liveAfterPass = captureSaveSignature(doc);
         const stillHasChanges =
-          isDocumentDirty(doc.id) ||
+          isDocumentDirty(docId) ||
           (completedSig !== null && !sameSaveSignature(liveAfterPass, completedSig));
         if (!stillHasChanges) {
           queued.resolve(true);
@@ -1144,8 +1259,10 @@ export async function saveActiveDocument(): Promise<boolean> {
       entry.queuedPass?.resolve(false);
       entry.queuedPass = null;
     } finally {
-      manualWrites.delete(doc.id);
-      activeSavesByDocId.delete(doc.id);
+      if (manualWrites.get(docId) === entry) {
+        manualWrites.delete(docId);
+      }
+      activeSavesByDocId.delete(docId);
       resolveSettled();
     }
   })();
@@ -1156,7 +1273,8 @@ export async function saveActiveDocument(): Promise<boolean> {
 async function saveRequestedDocument(
   doc: DocumentSession,
   onSnapshotCaptured?: (sig: SaveStateSignature) => void,
-  onCompleted?: (sig: SaveStateSignature) => void
+  onCompleted?: (sig: SaveStateSignature) => void,
+  isHandleSuperseded?: () => boolean
 ): Promise<boolean> {
   showToast(tr('Saving…', 'در حال ذخیره…'), 'progress');
   if (doc.nativeFilePath) {
@@ -1172,7 +1290,9 @@ async function saveRequestedDocument(
     if (!desktopPath && !browserHandle) {
       const persisted = await getPersistedFileHandle(doc.id);
       if (persisted) {
-        fileHandles.set(doc.id, persisted);
+        if (isLiveDocumentSession(doc)) {
+          fileHandles.set(doc.id, persisted);
+        }
         browserHandle = persisted;
       }
     }
@@ -1228,7 +1348,9 @@ async function saveRequestedDocument(
       reportRestoreFailure();
       return false;
     }
-    const normalizedRotations = normalizePageRotations(store.getPageRotationsForDoc(doc.id));
+    const normalizedRotations = normalizePageRotations(
+      isLiveDocumentSession(doc) ? store.getPageRotationsForDoc(doc.id) : doc.pageRotations
+    );
     const rotations = normalizedRotations ? { ...normalizedRotations } : {};
     const snapshot = snapshotForExport(doc, normalizedRotations);
     const snapshotSig = captureSaveSignature(doc, rotations);
@@ -1303,7 +1425,9 @@ async function saveRequestedDocument(
             original,
             existingDestination ? undefined : browserDestinationState
           );
-          if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
+          if (!existingDestination) {
+            persistCompletedBrowserHandle(doc, browserHandle, isHandleSuperseded);
+          }
           const isHeavyBrowser = snapshot.fileData!.byteLength > HEAVY_INCREMENTAL_BYTES;
           const finalRev = isHeavyBrowser
             ? undefined
@@ -1460,7 +1584,9 @@ async function saveRequestedDocument(
         original,
         existingDestination ? undefined : browserDestinationState
       );
-      if (!existingDestination) rememberFileHandle(doc.id, browserHandle);
+      if (!existingDestination) {
+        persistCompletedBrowserHandle(doc, browserHandle, isHandleSuperseded);
+      }
       revision = await pdfRevision(diskBytes);
     } else {
       const result = await pdfExporter.saveToFileWithResult(diskBytes, doc.name);
@@ -1468,9 +1594,16 @@ async function saveRequestedDocument(
       revision = await pdfRevision(diskBytes);
     }
 
+    const isHugeNativeDiskBytes = Boolean(
+      doc.nativeFilePath &&
+      diskBytes.byteLength > 40 * 1024 * 1024 &&
+      sessionBytes.byteLength > 40 * 1024 * 1024
+    );
     const persistedOverrides: PersistedSnapshotOverrides | undefined = isRotatedDiskSave
       ? {
-          fileData: diskBytes,
+          // Huge (>40MB) native PDFs drop stored bytes on clean/discard persist and reload from disk;
+          // avoid retaining a duplicate 40MB+ rotated buffer in savedSnapshots for the tab's lifetime.
+          fileData: isHugeNativeDiskBytes ? undefined : diskBytes,
           pageRotations: undefined,
           bakedRotations: normalizedRotations,
           importedAnnotationIds: snapshotAnnIds,
@@ -1490,18 +1623,21 @@ async function saveRequestedDocument(
 
     if (!isLibraryManagedOnly || doc.lastModifiedAt !== snapshot.lastModifiedAt) {
       if (isRotatedDiskSave) {
-        const liveRotations = normalizePageRotations(store.getPageRotationsForDoc(doc.id));
+        const liveRotations = normalizePageRotations(
+          isLiveDocumentSession(doc) ? store.getPageRotationsForDoc(doc.id) : doc.pageRotations
+        );
         const hasNewerEdits =
           doc.lastModifiedAt !== snapshot.lastModifiedAt ||
           !samePdfBase(doc, snapshot) ||
           JSON.stringify(liveRotations ?? {}) !== JSON.stringify(normalizedRotations ?? {});
         if (!hasNewerEdits) {
           persistSessionInBackground(doc, {
-            fileData: diskBytes,
+            fileData: isHugeNativeDiskBytes ? sessionBytes : diskBytes,
             incrementalDeltas: undefined,
             importedAnnotationIds: snapshotAnnIds,
             pageRotations: undefined,
             bakedPageRotations: normalizedRotations,
+            ...(isHugeNativeDiskBytes ? { includeBytes: false } : {}),
           });
         } else {
           const isHugeNative = Boolean(
@@ -1710,14 +1846,22 @@ export function promptImportAnnotationsJson(): void {
   }
 
   const targetDocId = initialDoc.id;
+  // Hold a weak reference to initialDoc so cancelling a file picker in runtimes
+  // that omit the `cancel` event can never retain a closed DocumentSession/fileData.
+  const initialDocRef = typeof WeakRef === 'function' ? new WeakRef(initialDoc) : null;
+  const fallbackInitialDoc = initialDocRef ? null : initialDoc;
   const resolveTargetDoc = () => {
+    const expected = initialDocRef ? initialDocRef.deref() : fallbackInitialDoc;
+    if (!expected) return null;
     const live =
       store.openDocuments.get(targetDocId) ??
       (store.activeDocument?.id === targetDocId ? store.activeDocument : null);
-    return live === initialDoc && !live.readOnly ? live : null;
+    return live === expected && !live.readOnly ? live : null;
   };
 
+  document.getElementById?.('veditor-import-json-input')?.remove();
   const input = document.createElement('input');
+  input.id = 'veditor-import-json-input';
   input.type = 'file';
   input.accept = '.json,application/json';
   input.style.display = 'none';

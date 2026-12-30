@@ -168,6 +168,260 @@ declare global {
     app?: VeditorApp;
   }
 }
+
+export const MAX_STASH_PIXELS = 24 * 1024 * 1024;
+export const MAX_STASHED_TABS = 4;
+
+export interface PageDomStashPage {
+  container: HTMLElement;
+  pdfCanvas: HTMLCanvasElement;
+  chunkCanvas?: HTMLCanvasElement;
+  hlCanvas: HTMLCanvasElement;
+  hlChunkCanvas?: HTMLCanvasElement;
+  annotCanvas: HTMLCanvasElement;
+  annotChunkCanvas?: HTMLCanvasElement;
+  scratchCanvas: HTMLCanvasElement;
+  scratchChunkCanvas?: HTMLCanvasElement;
+  linkLayer?: HTMLElement;
+  linksLoadedKey?: string;
+  geomKey?: string;
+  needsRaster?: boolean;
+  needsRepaint?: boolean;
+  annotBaseDirty?: boolean;
+  hlBaseDirty?: boolean;
+}
+
+export interface PageDomStashEntry {
+  sig: string;
+  rendered: Map<number, PageDomStashPage>;
+  shells: Map<number, HTMLElement>;
+}
+
+function collectPageCanvases(p: PageDomStashPage): Set<HTMLCanvasElement> {
+  const canvases = new Set<HTMLCanvasElement>();
+  for (const c of [
+    p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas,
+    p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas
+  ]) {
+    if (c) canvases.add(c);
+  }
+  const containerCanvases = p.container?.querySelectorAll?.('canvas');
+  if (containerCanvases) {
+    for (const c of Array.from(containerCanvases)) {
+      canvases.add(c);
+    }
+  }
+  return canvases;
+}
+
+function releasePageCanvases(p: PageDomStashPage): void {
+  for (const c of collectPageCanvases(p)) {
+    c.width = 0;
+    c.height = 0;
+  }
+}
+
+function releasePageTransientScratchCanvases(p: PageDomStashPage): void {
+  if (p.scratchCanvas) {
+    if (p.scratchCanvas.width > 0 || p.scratchCanvas.height > 0) {
+      p.scratchCanvas.width = 0;
+      p.scratchCanvas.height = 0;
+    }
+    if (p.scratchCanvas.dataset) delete p.scratchCanvas.dataset.gpuPrimed;
+  }
+  if (p.scratchChunkCanvas) {
+    if (p.scratchChunkCanvas.width > 0 || p.scratchChunkCanvas.height > 0) {
+      p.scratchChunkCanvas.width = 0;
+      p.scratchChunkCanvas.height = 0;
+    }
+    if (p.scratchChunkCanvas.style) p.scratchChunkCanvas.style.display = 'none';
+    if (p.scratchChunkCanvas.dataset) delete p.scratchChunkCanvas.dataset.gpuPrimed;
+  }
+}
+
+function releasePageChunkCanvases(p: PageDomStashPage): void {
+  let droppedAnnotChunk = false;
+  if (p.chunkCanvas) {
+    if (p.chunkCanvas.width > 0 || p.chunkCanvas.height > 0) {
+      p.chunkCanvas.width = 0;
+      p.chunkCanvas.height = 0;
+    }
+    if (p.chunkCanvas.style) p.chunkCanvas.style.display = 'none';
+    if (p.chunkCanvas.dataset) delete p.chunkCanvas.dataset.chunkKey;
+  }
+  if (p.annotChunkCanvas) {
+    if (p.annotChunkCanvas.style?.display === 'block' || p.annotChunkCanvas.width > 1 || p.annotChunkCanvas.height > 1) {
+      droppedAnnotChunk = true;
+    }
+    if (p.annotChunkCanvas.width > 0 || p.annotChunkCanvas.height > 0) {
+      p.annotChunkCanvas.width = 0;
+      p.annotChunkCanvas.height = 0;
+    }
+    if (p.annotChunkCanvas.style) p.annotChunkCanvas.style.display = 'none';
+    if (p.annotChunkCanvas.dataset) delete p.annotChunkCanvas.dataset.annotKey;
+  }
+  if (p.hlChunkCanvas) {
+    if (p.hlChunkCanvas.style?.display === 'block' || p.hlChunkCanvas.width > 1 || p.hlChunkCanvas.height > 1) {
+      droppedAnnotChunk = true;
+    }
+    if (p.hlChunkCanvas.width > 0 || p.hlChunkCanvas.height > 0) {
+      p.hlChunkCanvas.width = 0;
+      p.hlChunkCanvas.height = 0;
+    }
+    if (p.hlChunkCanvas.style) p.hlChunkCanvas.style.display = 'none';
+    if (p.hlChunkCanvas.dataset) delete p.hlChunkCanvas.dataset.hlKey;
+  }
+  if (droppedAnnotChunk) {
+    if (p.annotCanvas?.style) {
+      p.annotCanvas.style.clipPath = '';
+      p.annotCanvas.style.opacity = '';
+    }
+    if (p.hlCanvas?.style) {
+      p.hlCanvas.style.clipPath = '';
+      p.hlCanvas.style.opacity = '';
+    }
+    p.needsRepaint = true;
+  }
+}
+
+export function countStashEntryPixels(entry: PageDomStashEntry): number {
+  const seen = new Set<HTMLCanvasElement>();
+  let total = 0;
+  for (const p of entry.rendered.values()) {
+    for (const c of collectPageCanvases(p)) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      if (c.width > 0 && c.height > 0) total += c.width * c.height;
+    }
+  }
+  for (const shell of entry.shells.values()) {
+    const shellCanvases = shell?.querySelectorAll?.('canvas');
+    if (!shellCanvases) continue;
+    for (const c of Array.from(shellCanvases)) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      if (c.width > 0 && c.height > 0) total += c.width * c.height;
+    }
+  }
+  return total;
+}
+
+export function countPageDomStashPixels(stash: Map<string, PageDomStashEntry>): number {
+  let total = 0;
+  for (const entry of stash.values()) {
+    total += countStashEntryPixels(entry);
+  }
+  return total;
+}
+
+export function destroyPageDomStashEntryHelper(entry: PageDomStashEntry): void {
+  const seen = new Set<HTMLCanvasElement>();
+  for (const p of entry.rendered.values()) {
+    for (const c of collectPageCanvases(p)) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      c.width = 0;
+      c.height = 0;
+    }
+  }
+  for (const shell of entry.shells.values()) {
+    const shellCanvases = shell?.querySelectorAll?.('canvas');
+    if (!shellCanvases) continue;
+    for (const c of Array.from(shellCanvases)) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      c.width = 0;
+      c.height = 0;
+    }
+  }
+  entry.rendered.clear();
+  entry.shells.clear();
+}
+
+/**
+ * Enforces both the LRU tab count cap and a strict pixel cap across all
+ * stashed inactive tabs (including when only a single large tab remains).
+ * Preserves instant reactivation by dropping transient scratch/chunk surfaces
+ * and farthest off-screen pages before ever evicting the active page(s).
+ */
+export function enforcePageDomStashBudget(
+  stash: Map<string, PageDomStashEntry>,
+  getAnchorPageIndex: (docId: string) => number,
+  maxTabs: number = MAX_STASHED_TABS,
+  maxPixels: number = MAX_STASH_PIXELS
+): void {
+  for (const entry of stash.values()) {
+    for (const p of entry.rendered.values()) {
+      releasePageTransientScratchCanvases(p);
+    }
+  }
+
+  while (stash.size > maxTabs) {
+    const oldest = stash.keys().next().value;
+    if (oldest === undefined) break;
+    const entry = stash.get(oldest);
+    stash.delete(oldest);
+    if (entry) destroyPageDomStashEntryHelper(entry);
+  }
+
+  let totalPixels = countPageDomStashPixels(stash);
+  while (stash.size > 1 && totalPixels > maxPixels) {
+    const oldest = stash.keys().next().value;
+    if (oldest === undefined) break;
+    const entry = stash.get(oldest);
+    stash.delete(oldest);
+    if (entry) {
+      totalPixels -= countStashEntryPixels(entry);
+      destroyPageDomStashEntryHelper(entry);
+    }
+  }
+
+  if (totalPixels <= maxPixels || stash.size === 0) return;
+
+  // Hard cap enforcement for the single remaining stashed tab:
+  const lastDocId = stash.keys().next().value;
+  if (lastDocId === undefined) return;
+  const lastEntry = stash.get(lastDocId);
+  if (!lastEntry) return;
+
+  // Stage 1: Drop high-DPI viewport chunk canvases (rebuilt cleanly on reactivation).
+  for (const p of lastEntry.rendered.values()) {
+    releasePageChunkCanvases(p);
+  }
+  totalPixels = countStashEntryPixels(lastEntry);
+  if (totalPixels <= maxPixels) return;
+
+  // Stage 2: Evict off-screen rendered pages farthest from the tab's active page first.
+  const anchorPage = getAnchorPageIndex(lastDocId);
+  const sortedPages = Array.from(lastEntry.rendered.keys()).sort(
+    (a, b) => Math.abs(b - anchorPage) - Math.abs(a - anchorPage)
+  );
+  for (const pageIndex of sortedPages) {
+    if (totalPixels <= maxPixels) break;
+    const p = lastEntry.rendered.get(pageIndex);
+    if (!p) continue;
+    releasePageCanvases(p);
+    p.container?.classList?.remove('is-page-rendered');
+    for (const el of [
+      p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas,
+      p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas, p.linkLayer
+    ]) {
+      if (el && el.parentNode === p.container) {
+        p.container.removeChild(el);
+      }
+    }
+    lastEntry.rendered.delete(pageIndex);
+    totalPixels = countStashEntryPixels(lastEntry);
+  }
+
+  // Stage 3: If even a single page exceeded the cap (or no rendered pages remain),
+  // evict the stash entry completely so reactivation mounts fresh.
+  if (lastEntry.rendered.size === 0 || totalPixels > maxPixels) {
+    stash.delete(lastDocId);
+    destroyPageDomStashEntryHelper(lastEntry);
+  }
+}
+
 class VeditorApp {
   private _scrollContainer: HTMLElement;
   private _pagesWrapper: HTMLElement;
@@ -213,10 +467,9 @@ class VeditorApp {
    * when the geometry signature still matches — no teardown, remount, PDF
    * re-blit, or annotation repaint on the switch path.
    */
-  private _pageDomStash: Map<
-    string,
-    { sig: string; rendered: Map<number, any>; shells: Map<number, HTMLElement> }
-  > = new Map();
+  private _pageDomStash: Map<string, PageDomStashEntry> = new Map();
+  private _postOpenTasks: Map<string, Set<{ timerId: number; flushOnClose?: () => void }>> = new Map();
+  private _dimUpdateTimer: number | null = null;
 
   private _lastZoom: number = 1.0;
   private _lastDocId: string | null = null;
@@ -583,12 +836,15 @@ class VeditorApp {
       if (wasDiscarded) {
         clearDiscardedFlag(tabId);
       }
+      this.cancelPostOpenTasks(tabId, !wasDiscarded);
       if (closedDoc) {
         void flushDocPosition(closedDoc);
       }
       forgetFileHandle(tabId);
       forgetSavedSnapshot(tabId);
-      void autoRecover.deleteSnapshot(tabId);
+      if (!closedDoc?.readOnly) {
+        void autoRecover.deleteSnapshot(tabId);
+      }
       // Nothing left open: the landing page is about to show. Reset the
       // scroll container so it doesn't inherit a bottom-scrolled offset
       // from whatever document was just closed.
@@ -865,6 +1121,7 @@ class VeditorApp {
     // scrolling/coasting so layout recalculation never stalls or snaps momentum.
     pdfEngine.onDimensionsUpdated((docId) => {
       const applyDims = () => {
+        this._dimUpdateTimer = null;
         if (store.activeDocument?.id !== docId) return;
         if (store.isDocSwitching) return;
         if (
@@ -874,7 +1131,8 @@ class VeditorApp {
           this._isZoomGestureActive ||
           this._scrollContainer.dataset.kineticScrolling === '1'
         ) {
-          window.setTimeout(applyDims, 160);
+          if (this._dimUpdateTimer !== null) window.clearTimeout(this._dimUpdateTimer);
+          this._dimUpdateTimer = window.setTimeout(applyDims, 160);
           return;
         }
         // Preserve the page under the viewport even when earlier placeholder
@@ -890,6 +1148,10 @@ class VeditorApp {
         scroller.scrollLeft = left;
         viewportManager.handleScroll(true);
       };
+      if (this._dimUpdateTimer !== null) {
+        window.clearTimeout(this._dimUpdateTimer);
+        this._dimUpdateTimer = null;
+      }
       applyDims();
     });
 
@@ -925,6 +1187,10 @@ class VeditorApp {
     // 6b. Paste images copied outside the editor straight onto the page.
     this.setupClipboardImagePaste();
 
+    // Register tab cleanup BEFORE any document can open or restore so closing
+    // a tab at any point during startup never leaks per-tab state or caches.
+    this.setupTabCleanup();
+
     // 7a. Register desktop close guard BEFORE awaiting session restore so
     //     clicking Close or Alt+F4 immediately after launch always uses our custom dialog.
     if (isDesktop()) {
@@ -933,7 +1199,6 @@ class VeditorApp {
     }
 
     if (__SAVE_BENCH_DIR__) {
-      this.setupTabCleanup();
       const { runSaveBenchmark } = await import('../scripts/native-save-benchmark');
       await runSaveBenchmark(path => this.openNativeFile(path), () => {
         store.subscribe(() => { void this.handleStoreUpdate(); });
@@ -978,8 +1243,6 @@ class VeditorApp {
     });
     this.syncAutoRecoverConfig();
     void this.checkAndPromptAutoRecover();
-
-    this.setupTabCleanup();
 
     // 9. Track document interactions for prompts and flush lightweight scroll
     //    position when the tab hides or unloads (auto-save is disabled).
@@ -1337,6 +1600,8 @@ class VeditorApp {
         savedScrollTop: liveDoc?.savedScrollTop ?? stored?.savedScrollTop,
         savedScrollLeft: liveDoc?.savedScrollLeft ?? stored?.savedScrollLeft,
         annotations: cloneData(liveDoc?.annotations ?? stored?.annotations ?? {}),
+        annotationsInitialized: true,
+        importedAnnotationIds: (liveDoc?.importedAnnotationIds ?? stored?.importedAnnotationIds)?.slice(),
         userBookmarks: cloneData(liveDoc?.userBookmarks ?? stored?.userBookmarks ?? []),
         formValues: cloneData(liveDoc?.formValues ?? stored?.formValues ?? {}),
         pageRotations: normalizePageRotations(liveDoc ? store.getPageRotationsForDoc(docId) : stored?.pageRotations),
@@ -1768,6 +2033,9 @@ class VeditorApp {
     stopBackgroundThumbnailQueue();
     const isFa = store.appSettings.language === 'fa';
     let loadingOverlayActive = false;
+    let cleanupDocId: string | null = null;
+    let loadedIntoEngine = false;
+    let capturedSnapshot = false;
     try {
       const masterBytes = bytes;
       if (!this.hasValidPdfHeader(masterBytes)) {
@@ -1801,11 +2069,13 @@ class VeditorApp {
       }
 
       const docId = resolvedExistingDocId || createDocumentId();
+      cleanupDocId = docId;
       let loadedMeta: Awaited<ReturnType<typeof pdfEngine.loadFromBytes>> | null = null;
       let passwordAttempt: string | undefined = undefined;
 
       try {
         loadedMeta = await pdfEngine.loadFromBytes(masterBytes, docId, Boolean(nativeFilePath), undefined);
+        loadedIntoEngine = true;
       } catch (initialErr: any) {
         if (!isPdfPasswordError(initialErr)) throw initialErr;
 
@@ -1818,6 +2088,7 @@ class VeditorApp {
           onVerify: async (candidate) => {
             try {
               loadedMeta = await pdfEngine.loadFromBytes(masterBytes, docId, Boolean(nativeFilePath), candidate);
+              loadedIntoEngine = true;
               passwordAttempt = candidate;
               return true;
             } catch (verifyErr: any) {
@@ -1912,6 +2183,7 @@ class VeditorApp {
       };
       if (!isReadOnly) {
         captureSavedSnapshot(session);
+        capturedSnapshot = true;
         const persistFolderId = targetFolderId ?? matchedRecent?.folderId;
         const isHugeNativeFromDisk = Boolean(
           initialState?.openedFromDisk &&
@@ -1937,9 +2209,11 @@ class VeditorApp {
         } else {
           // Keep the existing deferred write for large PDFs and reopened documents.
           this.schedulePostOpenIdleWork(
+            docId,
             () => saveDocumentSession(session, persistSessionPayload),
             650,
-            2400
+            2400,
+            { flushOnClose: true }
           );
         }
       }
@@ -1961,6 +2235,7 @@ class VeditorApp {
         this._scrollContainer.scrollTop = 0;
         this._scrollContainer.scrollLeft = 0;
         viewportManager.clearVisible();
+        this.destroyPageDomStash(docId);
         this.clearRenderedPages();
 
         // Register document and compute target default zoom BEFORE the layout pass
@@ -1992,16 +2267,23 @@ class VeditorApp {
       // Capture crisp HiDPI first-page cover thumbnail off the critical initial-scroll path.
       if (!isReadOnly) {
         this.schedulePostOpenIdleWork(
+          docId,
           async () => {
             try {
               if (store.activeDocument?.id !== docId) return;
-              const thumbCanvas =
-                pdfEngine.thumbnailFromCache(0, 540, 720) ??
-                await pdfEngine.renderThumbnail(0, 540, 720);
+              const cachedThumb = pdfEngine.thumbnailFromCache(0, 540, 720);
+              const thumbCanvas = cachedThumb ?? await pdfEngine.renderThumbnail(0, 540, 720);
               if (thumbCanvas) {
-                const dataUrl = await encodeThumbnail(thumbCanvas, 0.88);
-                if (dataUrl) {
-                  await updateRecentThumbnail(docId, dataUrl);
+                try {
+                  const dataUrl = await encodeThumbnail(thumbCanvas, 0.88);
+                  if (dataUrl) {
+                    await updateRecentThumbnail(docId, dataUrl);
+                  }
+                } finally {
+                  if (!cachedThumb) {
+                    thumbCanvas.width = 0;
+                    thumbCanvas.height = 0;
+                  }
                 }
               }
             } catch (_) {}
@@ -2021,6 +2303,11 @@ class VeditorApp {
       return docId;
     } catch (err: any) {
       store.endDocSwitch();
+      if (cleanupDocId && !store.openDocuments.has(cleanupDocId)) {
+        this.cancelPostOpenTasks(cleanupDocId, false);
+        if (loadedIntoEngine) pdfEngine.unloadDoc(cleanupDocId);
+        if (capturedSnapshot) forgetSavedSnapshot(cleanupDocId);
+      }
       console.error('Error opening PDF:', err);
       showToast(`Error opening PDF: ${err.message}`, 'error');
       return null;
@@ -2032,8 +2319,43 @@ class VeditorApp {
     }
   }
 
-  private schedulePostOpenIdleWork(fn: () => void | Promise<void>, delayMs: number, maxWaitMs: number): void {
+  private cancelPostOpenTasks(docId: string, flushDeferredPersist: boolean): void {
+    const tasks = this._postOpenTasks.get(docId);
+    if (!tasks) return;
+    this._postOpenTasks.delete(docId);
+    for (const task of tasks) {
+      window.clearTimeout(task.timerId);
+      if (flushDeferredPersist && task.flushOnClose) {
+        try {
+          task.flushOnClose();
+        } catch (_) {}
+      }
+    }
+  }
+
+  private schedulePostOpenIdleWork(
+    docId: string,
+    fn: () => void | Promise<void>,
+    delayMs: number,
+    maxWaitMs: number,
+    opts?: { flushOnClose?: boolean }
+  ): void {
     const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let bucket = this._postOpenTasks.get(docId);
+    if (!bucket) {
+      bucket = new Set();
+      this._postOpenTasks.set(docId, bucket);
+    }
+    const task: { timerId: number; flushOnClose?: () => void } = {
+      timerId: 0,
+      ...(opts?.flushOnClose ? { flushOnClose: () => { void fn(); } } : {})
+    };
+    const cleanupTask = () => {
+      const set = this._postOpenTasks.get(docId);
+      if (!set) return;
+      set.delete(task);
+      if (set.size === 0) this._postOpenTasks.delete(docId);
+    };
     const poll = () => {
       const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startAt;
       const busy =
@@ -2043,12 +2365,14 @@ class VeditorApp {
         pointerHandler.isPointerDown ||
         pdfEngine.isDisplayRenderBusy;
       if (busy && elapsed < maxWaitMs) {
-        window.setTimeout(poll, 220);
+        task.timerId = window.setTimeout(poll, 220);
         return;
       }
+      cleanupTask();
       void fn();
     };
-    window.setTimeout(poll, delayMs);
+    task.timerId = window.setTimeout(poll, delayMs);
+    bucket.add(task);
   }
 
   private createPlaceholderShell(pageIndex: number, docId: string): HTMLElement {
@@ -2178,8 +2502,7 @@ class VeditorApp {
     }
   }
 
-  private clearRenderedPages() {
-    this._visibleRenderGen++;
+  private clearTransientPageTimersAndRefs(): void {
     if (this._scrollMountRafId !== null) {
       window.cancelAnimationFrame(this._scrollMountRafId);
       this._scrollMountRafId = null;
@@ -2189,24 +2512,30 @@ class VeditorApp {
       this._annotBaseSyncTimer = null;
     }
     this._pendingBaseAnnotSyncPages.clear();
+    if (this._scratchPrewarmTimer !== null) {
+      window.clearTimeout(this._scratchPrewarmTimer);
+      this._scratchPrewarmTimer = null;
+    }
+    if (this._dimUpdateTimer !== null) {
+      window.clearTimeout(this._dimUpdateTimer);
+      this._dimUpdateTimer = null;
+    }
+    if (this._coveredLinksTimers.size > 0) {
+      for (const id of this._coveredLinksTimers.values()) {
+        window.clearTimeout(id);
+      }
+      this._coveredLinksTimers.clear();
+    }
+    this.cancelPendingHover();
+    this.endHandPan(false);
+  }
+
+  private clearRenderedPages() {
+    this._visibleRenderGen++;
+    this.clearTransientPageTimersAndRefs();
     for (const [pageIndex, p] of this._renderedPages) {
       pdfEngine.cancelPageRender(pageIndex);
-      p.pdfCanvas.width = 0; p.pdfCanvas.height = 0;
-      if (p.chunkCanvas) {
-        p.chunkCanvas.width = 0; p.chunkCanvas.height = 0;
-      }
-      p.hlCanvas.width = 0; p.hlCanvas.height = 0;
-      if (p.hlChunkCanvas) {
-        p.hlChunkCanvas.width = 0; p.hlChunkCanvas.height = 0;
-      }
-      p.annotCanvas.width = 0; p.annotCanvas.height = 0;
-      if (p.annotChunkCanvas) {
-        p.annotChunkCanvas.width = 0; p.annotChunkCanvas.height = 0;
-      }
-      p.scratchCanvas.width = 0; p.scratchCanvas.height = 0;
-      if (p.scratchChunkCanvas) {
-        p.scratchChunkCanvas.width = 0; p.scratchChunkCanvas.height = 0;
-      }
+      releasePageCanvases(p);
       if (p.container.parentNode === this._pagesWrapper) {
         this._pagesWrapper.removeChild(p.container);
       }
@@ -2253,20 +2582,8 @@ class VeditorApp {
     ].join('|');
   }
 
-  private destroyPageDomStashEntry(entry: {
-    rendered: Map<number, any>;
-  }): void {
-    for (const p of entry.rendered.values()) {
-      for (const c of [
-        p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas,
-        p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas
-      ]) {
-        if (c) {
-          c.width = 0;
-          c.height = 0;
-        }
-      }
-    }
+  private destroyPageDomStashEntry(entry: PageDomStashEntry): void {
+    destroyPageDomStashEntryHelper(entry);
   }
 
   private destroyPageDomStash(docId: string): void {
@@ -2278,21 +2595,23 @@ class VeditorApp {
 
   /**
    * Detaches the live rendered-page DOM into the per-tab stash WITHOUT
-   * zeroing canvas backing stores, so a later switch back restores the
-   * already-painted pages (PDF raster + annotation layers + links) as-is.
-   * Annotations cannot change while a document is inactive, so the painted
-   * layers stay correct. Stash is LRU-capped to the 4 most recent tabs.
+   * zeroing visible raster/annotation backing stores, so a later switch back
+   * restores already-painted pages as-is while releasing transient scratch
+   * canvases and strictly enforcing the MAX_STASH_PIXELS cap.
    */
   private stashLivePageDom(
     docId: string | null,
     zoomOverride?: number,
     viewModeOverride?: string
   ): void {
+    this.clearTransientPageTimersAndRefs();
     if (!docId) return;
     if (this._renderedPages.size === 0 && this._pageShells.size === 0) return;
-    const rendered = new Map<number, any>();
+    const rendered = new Map<number, PageDomStashPage>();
     const shells = new Map<number, HTMLElement>();
     for (const [pageIndex, p] of this._renderedPages) {
+      // Inactive tabs never need live-stroke scratchpad backing stores.
+      releasePageTransientScratchCanvases(p);
       rendered.set(pageIndex, p);
       if (p.container.parentNode === this._pagesWrapper) {
         this._pagesWrapper.removeChild(p.container);
@@ -2316,29 +2635,12 @@ class VeditorApp {
       rendered,
       shells
     });
-    while (this._pageDomStash.size > 4) {
-      const oldest = this._pageDomStash.keys().next().value;
-      if (oldest === undefined) break;
-      this.destroyPageDomStash(oldest);
-    }
-    // Also enforce a total stashed canvas pixel budget across background tabs
-    const MAX_STASH_PIXELS = 24 * 1024 * 1024;
-    const countStashPixels = () => {
-      let total = 0;
-      for (const [, st] of this._pageDomStash) {
-        for (const [, p] of st.rendered) {
-          for (const c of [p.pdfCanvas, p.chunkCanvas, p.hlCanvas, p.hlChunkCanvas, p.annotCanvas, p.annotChunkCanvas, p.scratchCanvas, p.scratchChunkCanvas]) {
-            if (c && c.width > 0 && c.height > 0) total += c.width * c.height;
-          }
-        }
-      }
-      return total;
-    };
-    while (this._pageDomStash.size > 1 && countStashPixels() > MAX_STASH_PIXELS) {
-      const oldest = this._pageDomStash.keys().next().value;
-      if (oldest === undefined) break;
-      this.destroyPageDomStash(oldest);
-    }
+    enforcePageDomStashBudget(
+      this._pageDomStash,
+      (id) => store.openDocuments.get(id)?.activePageIndex ?? 0,
+      MAX_STASHED_TABS,
+      MAX_STASH_PIXELS
+    );
   }
 
   /**
@@ -4897,6 +5199,7 @@ class VeditorApp {
       // never reuse — remount so dataset guards + geometry stay correct.
       if (pageElements && pageElements.container.dataset.docId !== undefined && pageElements.container.dataset.docId !== docId) {
         pdfEngine.cancelPageRender(pageIndex);
+        releasePageCanvases(pageElements);
         if (pageElements.container.parentNode === this._pagesWrapper) {
           this._pagesWrapper.removeChild(pageElements.container);
         }
@@ -5040,6 +5343,7 @@ class VeditorApp {
       const layout = viewportManager.getLayout(pageIndex);
       if (!layout) {
         pdfEngine.cancelPageRender(pageIndex);
+        releasePageCanvases(p);
         if (p.container.parentNode === this._pagesWrapper) {
           this._pagesWrapper.removeChild(p.container);
         }
@@ -8326,8 +8630,18 @@ class VeditorApp {
 }
 
 // Bootstrap application when ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => {
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      try {
+        window.app = new VeditorApp();
+      } catch (e: unknown) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        console.error('FAILED TO INIT VEDITOR APP:', err);
+        Object.assign(window, { __appError: err.message + '\n' + err.stack });
+      }
+    });
+  } else if (document.getElementById('document-scroll-container')) {
     try {
       window.app = new VeditorApp();
     } catch (e: unknown) {
@@ -8335,13 +8649,5 @@ if (document.readyState === 'loading') {
       console.error('FAILED TO INIT VEDITOR APP:', err);
       Object.assign(window, { __appError: err.message + '\n' + err.stack });
     }
-  });
-} else {
-  try {
-    window.app = new VeditorApp();
-  } catch (e: unknown) {
-    const err = e instanceof Error ? e : new Error(String(e));
-    console.error('FAILED TO INIT VEDITOR APP:', err);
-    Object.assign(window, { __appError: err.message + '\n' + err.stack });
   }
 }

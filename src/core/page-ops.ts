@@ -539,6 +539,41 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+/**
+ * Clones the outer shell of an annotation (and its `box`, `expandedBox`, and
+ * outer `strokes`/`items` arrays) so live mutations to top-level fields or
+ * container arrays cannot corrupt a captured snapshot, while sharing immutable
+ * heavy payloads (`StrokePoint[]`, `StickyNoteStroke` objects, `quadPoints`,
+ * data URLs) instead of deep-cloning every point twice per page operation.
+ */
+function cloneAnnotationSharingHeavyData(ann: Annotation): Annotation {
+  const copy = {
+    ...ann,
+    ...(ann.box ? { box: { ...ann.box } } : {})
+  } as Annotation;
+  if (copy.type === 'sticky-note') {
+    if (copy.expandedBox) copy.expandedBox = { ...copy.expandedBox };
+    if (Array.isArray(copy.strokes)) copy.strokes = copy.strokes.slice();
+    if (Array.isArray(copy.items)) copy.items = copy.items.map(cloneAnnotationSharingHeavyData);
+  }
+  return copy;
+}
+
+function cloneAnnotationsRecordShallow(
+  records: Record<number, Annotation[]> | undefined
+): Record<number, Annotation[]> {
+  const out: Record<number, Annotation[]> = {};
+  if (!records) return out;
+  for (const key of Object.keys(records)) {
+    const idx = Number(key);
+    const list = records[idx];
+    if (Array.isArray(list)) {
+      out[idx] = list.map(cloneAnnotationSharingHeavyData);
+    }
+  }
+  return out;
+}
+
 export function capturePageSnapshot(
   doc: DocumentSession,
   rotations: Record<number, number>,
@@ -558,7 +593,10 @@ export function capturePageSnapshot(
     byteLength: !opts?.omitBytes ? materialized?.byteLength : undefined,
     pages: doc.pages.map(p => ({ ...p })),
     pageCount: doc.pageCount,
-    annotations: clone(doc.annotations ?? {}),
+    // Shallow per-page array copies share immutable Annotation objects (and
+    // large sticky-note stroke arrays) across snapshots instead of deep-cloning
+    // every point on every page twice per page operation.
+    annotations: cloneAnnotationsRecordShallow(doc.annotations),
     layers: clone(doc.layers ?? {}),
     rotations: { ...rotations },
     bookmarks: clone(doc.bookmarks ?? []),
@@ -580,7 +618,7 @@ export function applyPageSnapshot(
   }
   doc.pages = snapshot.pages.map(p => ({ ...p }));
   doc.pageCount = snapshot.pageCount;
-  doc.annotations = clone(snapshot.annotations);
+  doc.annotations = cloneAnnotationsRecordShallow(snapshot.annotations);
   doc.layers = clone(snapshot.layers);
   doc.bookmarks = clone(snapshot.bookmarks);
   if (snapshot.userBookmarks !== undefined) {

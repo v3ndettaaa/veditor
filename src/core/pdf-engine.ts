@@ -165,6 +165,12 @@ export async function scanLargePdf(bytes: Uint8Array): Promise<boolean> {
 const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
 export const HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES = 40 * 1024 * 1024;
 export const HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES = 25 * 1024 * 1024;
+export const MAX_INACTIVE_CACHED_SESSIONS = 2;
+export const MAX_INACTIVE_HEAVY_SESSIONS = 1;
+export const MAX_INACTIVE_RENDERED_BITMAPS = 1;
+export const MAX_INACTIVE_HEAVY_RENDERED_BITMAPS = 0;
+export const MAX_INACTIVE_PREVIEW_BITMAPS = 8;
+export const MAX_INACTIVE_HEAVY_PREVIEW_BITMAPS = 4;
 const RANGE_TRANSPORT_CHUNK_SIZE = 64 * 1024;
 const HEAVY_ANNOT_STRING_BYTES = 64 * 1024;
 
@@ -462,34 +468,97 @@ export class MemoryPDFDataRangeTransport extends BasePDFDataRangeTransport {
   }
 }
 
+interface PendingLoad {
+  docId?: string;
+  cancelled: boolean;
+  task?: pdfjsLib.PDFDocumentLoadingTask | null;
+  range?: MemoryPDFDataRangeTransport | null;
+}
+
+const disposedPdfResources = new WeakSet<object>();
+
+function destroyLoadingTaskOnce(task: pdfjsLib.PDFDocumentLoadingTask | null | undefined): Promise<void> {
+  if (!task || disposedPdfResources.has(task)) return Promise.resolve();
+  disposedPdfResources.add(task);
+  try {
+    if (typeof (task as any).destroy === 'function') {
+      return Promise.resolve((task as any).destroy()).catch(() => {});
+    }
+  } catch (_) {}
+  return Promise.resolve();
+}
+
 // Both the main viewer and ink import must leave the editor's source bytes
 // intact. Fall back to a transferable copy for PDFs that reject range loading.
-async function openPdfSource(data: Uint8Array, options: ReturnType<typeof pdfResourceOptions> & {
-  password?: string; verbosity: number;
-}, delta?: Uint8Array) {
+async function openPdfSource(
+  data: Uint8Array,
+  options: ReturnType<typeof pdfResourceOptions> & {
+    password?: string; verbosity: number;
+  },
+  delta?: Uint8Array,
+  pendingLoad?: PendingLoad
+): Promise<{
+  doc: pdfjsLib.PDFDocumentProxy;
+  task: pdfjsLib.PDFDocumentLoadingTask;
+  range: MemoryPDFDataRangeTransport | null;
+}> {
+  if (pendingLoad?.cancelled) {
+    throw new DOMException('PDF closed during load', 'AbortError');
+  }
   if (data.byteLength > HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES && resolveBasePdfDataRangeTransport()) {
     const range = new MemoryPDFDataRangeTransport(data, delta);
     const task = pdfjsLib.getDocument({
       range, rangeChunkSize: RANGE_TRANSPORT_CHUNK_SIZE,
       disableAutoFetch: true, disableStream: true, ...options
     });
+    if (pendingLoad) {
+      pendingLoad.range = range;
+      pendingLoad.task = task;
+    }
     try {
-      return { doc: await task.promise, task };
+      const doc = await task.promise;
+      if (pendingLoad?.cancelled) {
+        range.abort();
+        await destroyLoadingTaskOnce(task);
+        throw new DOMException('PDF closed during load', 'AbortError');
+      }
+      return { doc, task, range };
     } catch (error: any) {
       range.abort();
-      try { await task.destroy(); } catch {}
+      if (pendingLoad?.range === range) pendingLoad.range = null;
+      if (pendingLoad?.task === task) pendingLoad.task = null;
+      await destroyLoadingTaskOnce(task);
+      if (pendingLoad?.cancelled || error?.name === 'AbortError') {
+        throw new DOMException('PDF closed during load', 'AbortError');
+      }
       if (error?.name === 'PasswordException') throw error;
       console.warn('Range transport PDF load failed, falling back to full buffer:', error);
     }
+  }
+  if (pendingLoad?.cancelled) {
+    throw new DOMException('PDF closed during load', 'AbortError');
   }
   const copy = new Uint8Array(data.length + (delta?.length ?? 0));
   copy.set(data);
   if (delta) copy.set(delta, data.length);
   const task = pdfjsLib.getDocument({ data: copy, ...options });
+  if (pendingLoad) {
+    pendingLoad.range = null;
+    pendingLoad.task = task;
+  }
   try {
-    return { doc: await task.promise, task };
-  } catch (error) {
-    try { await task.destroy(); } catch {}
+    const doc = await task.promise;
+    if (pendingLoad?.cancelled) {
+      await destroyLoadingTaskOnce(task);
+      throw new DOMException('PDF closed during load', 'AbortError');
+    }
+    return { doc, task, range: null };
+  } catch (error: any) {
+    if (pendingLoad?.task === task) pendingLoad.task = null;
+    await destroyLoadingTaskOnce(task);
+    if (pendingLoad?.cancelled || error?.name === 'AbortError') {
+      throw new DOMException('PDF closed during load', 'AbortError');
+    }
     throw error;
   }
 }
@@ -560,13 +629,18 @@ function hasMissingScan(page: pdfjsLib.PDFPageProxy, canvas: HTMLCanvasElement):
     if (data !== null || !id.startsWith('img_')) continue;
     const probe = document.createElement('canvas');
     probe.width = probe.height = 64;
-    const ctx = probe.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return true;
-    ctx.drawImage(canvas, 0, 0, 64, 64);
-    const pixels = ctx.getImageData(0, 0, 64, 64).data;
-    const background = pixels[0];
-    if (background !== 0 && background !== 255) return false;
-    return pixels.every((value, i) => i % 4 === 3 || value === background);
+    try {
+      const ctx = probe.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return true;
+      ctx.drawImage(canvas, 0, 0, 64, 64);
+      const pixels = ctx.getImageData(0, 0, 64, 64).data;
+      const background = pixels[0];
+      if (background !== 0 && background !== 255) return false;
+      return pixels.every((value, i) => i % 4 === 3 || value === background);
+    } finally {
+      probe.width = 0;
+      probe.height = 0;
+    }
   }
   return false;
 }
@@ -692,6 +766,14 @@ interface CachedDocSession {
   renderedBitmaps: Map<string, CachedBitmap>;
   /** Lightweight ~240px previews kept across long scrolls for <1ms recall. */
   previewBitmaps: Map<number, CachedBitmap>;
+  /** Range transport retained while the PDF.js worker is alive; aborted on dispose. */
+  range?: MemoryPDFDataRangeTransport | null;
+  /** True when opened with a user password; pinned against inactive session eviction. */
+  isEncrypted?: boolean;
+  /** True once background page dimension & outline crawl has completed. */
+  metaFilled?: boolean;
+  /** True while background metadata crawl is currently running for this session. */
+  metaFilling?: boolean;
   /** True when file size > 25MB or page dimensions > 2000pt (e.g. 4000x6000 scans). */
   isHeavyDocument?: boolean;
   /** Original PDF byte length for adaptive background work limits. */
@@ -785,8 +867,9 @@ export class PDFEngine {
   private _heavyRendersSinceCleanup: number = 0;
   private _idleDocCleanupTimer: ReturnType<typeof setTimeout> | null = null;
   private _docSessions: Map<string, CachedDocSession> = new Map();
+  private _ephemeralSession: { doc: pdfjsLib.PDFDocumentProxy; range?: MemoryPDFDataRangeTransport | null } | null = null;
   private _strippedPdfDocs: WeakSet<pdfjsLib.PDFDocumentProxy> = new WeakSet();
-  private readonly pendingLoads = new Set<{ docId?: string }>();
+  private readonly pendingLoads = new Set<PendingLoad>();
   // Restored and read-only tabs can skip annotation import. An unconsumed
   // result must not pin the PDF after its last tab closes.
   private readonly prefetched = new WeakMap<Uint8Array, {
@@ -869,7 +952,7 @@ export class PDFEngine {
       this._heavyRendersSinceCleanup = 0;
       try {
         if (typeof (targetDoc as any).cleanup === 'function') {
-          void Promise.resolve((targetDoc as any).cleanup()).catch(() => {});
+          void Promise.resolve((targetDoc as any).cleanup(true)).catch(() => {});
         }
       } catch (_) {}
     };
@@ -886,23 +969,177 @@ export class PDFEngine {
     }
   }
 
+  private zeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+    if (!canvas) return;
+    try {
+      canvas.width = 0;
+      canvas.height = 0;
+    } catch (_) {}
+  }
+
+  private disposeLoadingTask(task: pdfjsLib.PDFDocumentLoadingTask | null | undefined): Promise<void> {
+    return destroyLoadingTaskOnce(task);
+  }
+
+  private disposeDocProxy(
+    doc: pdfjsLib.PDFDocumentProxy | null | undefined,
+    range?: MemoryPDFDataRangeTransport | null
+  ): void {
+    try { range?.abort(); } catch (_) {}
+    if (!doc || disposedPdfResources.has(doc)) return;
+    disposedPdfResources.add(doc);
+    try {
+      if (doc.loadingTask && typeof (doc.loadingTask as any).destroy === 'function') {
+        void destroyLoadingTaskOnce(doc.loadingTask);
+      } else if (typeof (doc as any).destroy === 'function') {
+        void Promise.resolve((doc as any).destroy()).catch(() => {});
+      } else if (typeof (doc as any).cleanup === 'function') {
+        void Promise.resolve((doc as any).cleanup()).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  private disposeSessionResources(session: CachedDocSession): void {
+    for (const [, p] of session.pageCache) {
+      try { p.cleanup(); } catch (_) {}
+    }
+    session.pageCache.clear();
+    for (const [, entry] of session.renderedBitmaps) {
+      this.zeroCanvas(entry.canvas);
+    }
+    session.renderedBitmaps.clear();
+    for (const [, entry] of session.previewBitmaps) {
+      this.zeroCanvas(entry.canvas);
+    }
+    session.previewBitmaps.clear();
+    const range = session.range;
+    session.range = null;
+    this.disposeDocProxy(session.doc, range);
+  }
+
+  private cancelActiveRenderAndChunkTasks(): void {
+    for (const [, task] of this._activeRenderTasks) {
+      try { task.cancel(); } catch (_) {}
+    }
+    this._activeRenderTasks.clear();
+    this._activeRenderKeys.clear();
+    this._activeRenderTargets.clear();
+    for (const [, task] of this._activeChunkTasks) {
+      try { task.cancel(); } catch (_) {}
+    }
+    this._activeChunkTasks.clear();
+    this._activeChunkKeys.clear();
+  }
+
+  private cancelPendingLoad(load: PendingLoad): void {
+    load.cancelled = true;
+    this.pendingLoads.delete(load);
+    try { load.range?.abort(); } catch (_) {}
+    load.range = null;
+    if (load.task) {
+      const task = load.task;
+      load.task = null;
+      void this.disposeLoadingTask(task);
+    }
+  }
+
+  private disposeEphemeralSession(): void {
+    if (!this._ephemeralSession) return;
+    const { doc, range } = this._ephemeralSession;
+    this._ephemeralSession = null;
+    if (this._pdfDoc === doc) {
+      for (const [, p] of this._pageCache) {
+        try { p.cleanup(); } catch (_) {}
+      }
+      this._pageCache.clear();
+      this.clearBitmapCache();
+      this._pdfDoc = null;
+      this._currentDocIsHeavy = false;
+    }
+    this.disposeDocProxy(doc, range);
+  }
+
   private trimInactiveSessionCaches(session: CachedDocSession): void {
     for (const [, p] of session.pageCache) {
       try { p.cleanup(); } catch (_) {}
     }
     session.pageCache.clear();
-    while (session.renderedBitmaps.size > 2) {
+    const isHeavy = Boolean(session.isHeavyDocument);
+    const maxFullRes = isHeavy ? MAX_INACTIVE_HEAVY_RENDERED_BITMAPS : MAX_INACTIVE_RENDERED_BITMAPS;
+    const maxPreviews = isHeavy ? MAX_INACTIVE_HEAVY_PREVIEW_BITMAPS : MAX_INACTIVE_PREVIEW_BITMAPS;
+    while (session.renderedBitmaps.size > maxFullRes) {
       const oldestKey = session.renderedBitmaps.keys().next().value;
       if (oldestKey === undefined) break;
       const entry = session.renderedBitmaps.get(oldestKey);
       if (entry) {
-        this.saveLightweightPreviewToMap(entry, session.previewBitmaps, Boolean(session.isHeavyDocument));
-        if (entry.canvas) {
-          entry.canvas.width = 0;
-          entry.canvas.height = 0;
-        }
+        this.saveLightweightPreviewToMap(entry, session.previewBitmaps, isHeavy, maxPreviews);
+        this.zeroCanvas(entry.canvas);
       }
       session.renderedBitmaps.delete(oldestKey);
+    }
+    while (session.previewBitmaps.size > maxPreviews) {
+      const oldestKey = session.previewBitmaps.keys().next().value;
+      if (oldestKey === undefined) break;
+      const entry = session.previewBitmaps.get(oldestKey);
+      this.zeroCanvas(entry?.canvas);
+      session.previewBitmaps.delete(oldestKey);
+    }
+    try {
+      if (typeof (session.doc as any).cleanup === 'function') {
+        void Promise.resolve((session.doc as any).cleanup()).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  /**
+   * Enforces bounded retention across inactive cached sessions so switching
+   * among many large PDFs keeps live PDF.js worker count and heap bounded.
+   * Never evicts the active document or password-protected sessions.
+   */
+  private evictExcessInactiveSessions(): void {
+    const collectInactive = (heavyOnly: boolean): Array<[string, CachedDocSession]> => {
+      const list: Array<[string, CachedDocSession]> = [];
+      for (const [id, session] of this._docSessions) {
+        if (id === this._currentDocId) continue;
+        if (session.isEncrypted) continue;
+        if (heavyOnly && !session.isHeavyDocument) continue;
+        list.push([id, session]);
+      }
+      return list;
+    };
+
+    const evictOne = (id: string, session: CachedDocSession): void => {
+      this._docSessions.delete(id);
+      this.clearLinkCache(id);
+      this.disposeSessionResources(session);
+    };
+
+    const inactiveHeavy = collectInactive(true);
+    let heavyExcess = inactiveHeavy.length - MAX_INACTIVE_HEAVY_SESSIONS;
+    for (let i = 0; i < heavyExcess; i++) {
+      const [id, session] = inactiveHeavy[i];
+      evictOne(id, session);
+    }
+
+    const inactiveAll = collectInactive(false);
+    let totalExcess = inactiveAll.length - MAX_INACTIVE_CACHED_SESSIONS;
+    for (let i = 0; i < totalExcess; i++) {
+      const [id, session] = inactiveAll[i];
+      evictOne(id, session);
+    }
+  }
+
+  private touchDocSessionLru(docId: string, session: CachedDocSession, placeOldest: boolean = false): void {
+    this._docSessions.delete(docId);
+    if (placeOldest && this._docSessions.size > 0) {
+      const existing = Array.from(this._docSessions.entries());
+      this._docSessions.clear();
+      this._docSessions.set(docId, session);
+      for (const [k, v] of existing) {
+        this._docSessions.set(k, v);
+      }
+    } else {
+      this._docSessions.set(docId, session);
     }
   }
 
@@ -915,13 +1152,20 @@ export class PDFEngine {
    */
   public activateCachedDocument(docId: string): boolean {
     if (!docId || !this._docSessions.has(docId)) return false;
+    const cached = this._docSessions.get(docId)!;
     if (this._currentDocId === docId) {
       // Always advance _activationSeq even when re-activating the already-current
       // docId so any in-flight loadFromBytes() for another tab is superseded and
       // cannot hijack _pdfDoc/_currentDocId when it settles later.
+      this.touchDocSessionLru(docId, cached);
       this._activationSeq++;
       return true;
     }
+
+    // Cancel any ongoing rendering/chunk tasks and idle timers BEFORE trimming
+    // the outgoing session so `prev.doc.cleanup()` sees zero active render tasks.
+    this.clearIdleDocCleanupTimer();
+    this.cancelActiveRenderAndChunkTasks();
 
     // Save previous active session state and release excess VRAM/page proxies
     if (this._currentDocId && this._docSessions.has(this._currentDocId)) {
@@ -930,23 +1174,12 @@ export class PDFEngine {
       prev.renderedBitmaps = this._renderedBitmaps;
       prev.previewBitmaps = this._previewBitmaps;
       this.trimInactiveSessionCaches(prev);
+    } else if (this._ephemeralSession) {
+      this.disposeEphemeralSession();
     }
 
-    // Cancel any ongoing rendering/chunk tasks from the previous document
-    for (const [, task] of this._activeRenderTasks) {
-      try { task.cancel(); } catch (e) {}
-    }
-    this._activeRenderTasks.clear();
-    this._activeRenderKeys.clear();
-    this._activeRenderTargets.clear();
-    for (const [, task] of this._activeChunkTasks) {
-      try { task.cancel(); } catch (e) {}
-    }
-    this._activeChunkTasks.clear();
-    this._activeChunkKeys.clear();
-
-    // Switch active references
-    const cached = this._docSessions.get(docId)!;
+    // Switch active references and mark newly active session most-recently-used
+    this.touchDocSessionLru(docId, cached);
     this._pdfDoc = cached.doc;
     this._pageCache = cached.pageCache;
     this._renderedBitmaps = cached.renderedBitmaps;
@@ -954,6 +1187,10 @@ export class PDFEngine {
     this._currentDocId = docId;
     this._currentDocIsHeavy = Boolean(cached.isHeavyDocument);
     this._activationSeq++;
+    this.evictExcessInactiveSessions();
+    if (!cached.metaFilled && !cached.metaFilling) {
+      void this.fillMetadataBackground(docId);
+    }
     return true;
   }
 
@@ -975,7 +1212,15 @@ export class PDFEngine {
       return this._docSessions.get(docId)!.meta;
     }
 
-    const load = { docId };
+    // Cancel any earlier in-flight load for the same docId (or ephemeral slot)
+    // so a stale load can never race with or overwrite the newer load.
+    for (const existing of Array.from(this.pendingLoads)) {
+      if (existing.docId === docId) {
+        this.cancelPendingLoad(existing);
+      }
+    }
+
+    const load: PendingLoad = { docId, cancelled: false };
     this.pendingLoads.add(load);
     try {
       return await this.loadUncached(data, load, password);
@@ -984,8 +1229,17 @@ export class PDFEngine {
     }
   }
 
-  private async loadUncached(data: Uint8Array, load: { docId?: string }, password?: string) {
+  private async loadUncached(data: Uint8Array, load: PendingLoad, password?: string) {
     const { docId } = load;
+    const isLoadAborted = () => load.cancelled || !this.pendingLoads.has(load);
+    const throwIfAborted = (prefetchedEntry?: unknown) => {
+      if (!isLoadAborted()) return;
+      if (prefetchedEntry && this.prefetched.get(data) === prefetchedEntry) {
+        this.prefetched.delete(data);
+      }
+      throw new DOMException('PDF closed during load', 'AbortError');
+    };
+
     // Claim an activation slot: if a newer tab switch activates another
     // document while this load is in flight, this load becomes superseded
     // and will cache-only instead of swapping live references (see below).
@@ -993,6 +1247,8 @@ export class PDFEngine {
 
     // Save previous active session before replacing (only if switching to a different doc)
     if (this._currentDocId && this._currentDocId !== docId && this._docSessions.has(this._currentDocId)) {
+      this.clearIdleDocCleanupTimer();
+      this.cancelActiveRenderAndChunkTasks();
       const prev = this._docSessions.get(this._currentDocId)!;
       prev.pageCache = this._pageCache;
       prev.renderedBitmaps = this._renderedBitmaps;
@@ -1003,11 +1259,14 @@ export class PDFEngine {
     // Prefer lightweight xref/annotation indexing across all PDF sizes so
     // editable marks are hidden via a tiny in-memory delta without full re-serialization.
     this.prefetched.delete(data);
+    let myPrefetchedEntry: unknown = undefined;
     let strippedRenderBytes: Uint8Array | null = null;
     const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
     let renderDelta: Uint8Array | undefined;
     const prepare = async (indexed: Awaited<ReturnType<typeof indexPdfForDisplay>>): Promise<void> => {
+      throwIfAborted(myPrefetchedEntry);
       const doc = indexed?.doc ?? await PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
+      throwIfAborted(myPrefetchedEntry);
       if (doc.isEncrypted) return;
       const state = this.parseVEditorStateFromDoc(doc);
       if (indexed && state.compositeAnnotations.some(item => item.annotation.type === 'latex')) {
@@ -1047,6 +1306,7 @@ export class PDFEngine {
           // Fall back to standard ink extraction if synthetic ink-only packaging fails.
         }
       }
+      throwIfAborted(myPrefetchedEntry);
       const inkDelta = !inkSource && indexed && nativeStripped && inkPageIndices.length > 0
         ? indexed.renderDelta()
         : undefined;
@@ -1062,9 +1322,12 @@ export class PDFEngine {
           strippedRenderBytes = await doc.save({ useObjectStreams: false });
         }
       }
-      this.prefetched.set(data, {
+      throwIfAborted(myPrefetchedEntry);
+      const entry = {
         ...state, importedNative, toolMap, metaMap, inkNames, inkPages, inkDelta, inkSource
-      });
+      };
+      myPrefetchedEntry = entry;
+      this.prefetched.set(data, entry);
     };
 
     let prepared = false;
@@ -1072,25 +1335,39 @@ export class PDFEngine {
     if (large || scanKind !== 'none') {
       try {
         const index = await indexPdfForDisplay(data);
+        throwIfAborted(myPrefetchedEntry);
         if (index) {
           await prepare(index);
           prepared = true;
         }
-      } catch {
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || isLoadAborted()) {
+          throwIfAborted(myPrefetchedEntry);
+          throw err;
+        }
         // Malformed or unsupported indexes still get the original scan and parser.
       }
     }
     if (!prepared) {
       const parse = large ? await scanLargePdf(data) : scanKind === 'direct' ||
         (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
+      throwIfAborted(myPrefetchedEntry);
       if (large && !parse) this.cleanScans.add(data);
       if (parse) {
         try { await prepare(null); }
-        catch (error) { console.warn('Could not strip native annotations for rendering:', error); }
+        catch (error: any) {
+          if (error?.name === 'AbortError' || isLoadAborted()) {
+            throwIfAborted(myPrefetchedEntry);
+            throw error;
+          }
+          console.warn('Could not strip native annotations for rendering:', error);
+        }
       }
     }
 
+    throwIfAborted(myPrefetchedEntry);
     await ensurePdfWorkerReady();
+    throwIfAborted(myPrefetchedEntry);
     const preHeavyByBytes = data.byteLength > HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES;
     const commonPdfOptions = {
       ...(password ? { password } : {}),
@@ -1104,11 +1381,39 @@ export class PDFEngine {
       verbosity: 0
     };
 
-    if (!this.pendingLoads.has(load)) throw new DOMException('PDF closed during load', 'AbortError');
-    // Stripped bytes are disposable, so PDF.js can take ownership directly.
-    const newPdfDoc = strippedRenderBytes
-      ? await pdfjsLib.getDocument({ data: strippedRenderBytes, ...commonPdfOptions }).promise
-      : (await openPdfSource(data, commonPdfOptions, renderDelta)).doc;
+    let newPdfDoc: pdfjsLib.PDFDocumentProxy;
+    let newRange: MemoryPDFDataRangeTransport | null = null;
+    if (strippedRenderBytes) {
+      const task = pdfjsLib.getDocument({ data: strippedRenderBytes, ...commonPdfOptions });
+      load.task = task;
+      load.range = null;
+      try {
+        newPdfDoc = await task.promise;
+      } catch (err) {
+        if (load.task === task) load.task = null;
+        await this.disposeLoadingTask(task);
+        if (isLoadAborted()) {
+          if (myPrefetchedEntry && this.prefetched.get(data) === myPrefetchedEntry) {
+            this.prefetched.delete(data);
+          }
+          throw new DOMException('PDF closed during load', 'AbortError');
+        }
+        throw err;
+      }
+    } else {
+      const opened = await openPdfSource(data, commonPdfOptions, renderDelta, load);
+      newPdfDoc = opened.doc;
+      newRange = opened.range;
+    }
+
+    if (isLoadAborted()) {
+      this.disposeDocProxy(newPdfDoc, newRange);
+      if (myPrefetchedEntry && this.prefetched.get(data) === myPrefetchedEntry) {
+        this.prefetched.delete(data);
+      }
+      throw new DOMException('PDF closed during load', 'AbortError');
+    }
+
     if (strippedRenderBytes || renderDelta?.length) {
       this._strippedPdfDocs.add(newPdfDoc);
     }
@@ -1132,15 +1437,28 @@ export class PDFEngine {
       defaultHeight = vp.height;
       defaultRotation = vp.rotation;
     } catch (e) {
-      console.warn('Error loading first page dimensions:', e);
+      if (!isLoadAborted()) {
+        console.warn('Error loading first page dimensions:', e);
+      }
     }
 
     // A switch can still warm an inactive tab. A closed tab must never
     // recreate a cache entry, even if its ID has already been reopened.
-    if (!this.pendingLoads.has(load)) {
-      try { await newPdfDoc.loadingTask.destroy(); } catch {}
+    if (isLoadAborted()) {
+      for (const [, p] of newPageCache) {
+        try { p.cleanup(); } catch (_) {}
+      }
+      newPageCache.clear();
+      this.disposeDocProxy(newPdfDoc, newRange);
+      if (myPrefetchedEntry && this.prefetched.get(data) === myPrefetchedEntry) {
+        this.prefetched.delete(data);
+      }
       throw new DOMException('PDF closed during load', 'AbortError');
     }
+
+    // Ownership transfers from pending load to session/ephemeral slot below.
+    load.task = null;
+    load.range = null;
 
     for (let i = 1; i <= pageCount; i++) {
       pages.push({
@@ -1162,46 +1480,24 @@ export class PDFEngine {
 
     // Cancel any ongoing rendering tasks and atomically swap out the old session
     if (!superseded) {
-      for (const [, task] of this._activeRenderTasks) {
-        try { task.cancel(); } catch (e) {}
+      this.clearIdleDocCleanupTimer();
+      this.cancelActiveRenderAndChunkTasks();
+      if (!this._currentDocId && this._ephemeralSession) {
+        this.disposeEphemeralSession();
+      } else if (this._currentDocId && this._currentDocId !== docId && this._docSessions.has(this._currentDocId)) {
+        const prev = this._docSessions.get(this._currentDocId)!;
+        prev.pageCache = this._pageCache;
+        prev.renderedBitmaps = this._renderedBitmaps;
+        prev.previewBitmaps = this._previewBitmaps;
+        this.trimInactiveSessionCaches(prev);
       }
-      this._activeRenderTasks.clear();
-      this._activeRenderKeys.clear();
-      this._activeRenderTargets.clear();
-      for (const [, task] of this._activeChunkTasks) {
-        try { task.cancel(); } catch (e) {}
-      }
-      this._activeChunkTasks.clear();
-      this._activeChunkKeys.clear();
     }
 
     if (docId) {
       this.clearLinkCache(docId);
       const oldSession = this._docSessions.get(docId);
       if (oldSession && oldSession.doc !== newPdfDoc) {
-        try {
-          oldSession.pageCache.clear();
-          for (const [, entry] of oldSession.renderedBitmaps) {
-            if (entry.canvas) {
-              entry.canvas.width = 0;
-              entry.canvas.height = 0;
-            }
-          }
-          oldSession.renderedBitmaps.clear();
-          for (const [, entry] of oldSession.previewBitmaps) {
-            if (entry.canvas) {
-              entry.canvas.width = 0;
-              entry.canvas.height = 0;
-            }
-          }
-          oldSession.previewBitmaps.clear();
-          if (typeof (oldSession.doc as any).cleanup === 'function') {
-            (oldSession.doc as any).cleanup();
-          }
-          if (oldSession.doc.loadingTask && typeof (oldSession.doc.loadingTask as any).destroy === 'function') {
-            (oldSession.doc.loadingTask as any).destroy();
-          }
-        } catch (_) {}
+        this.disposeSessionResources(oldSession);
       }
     }
 
@@ -1211,35 +1507,60 @@ export class PDFEngine {
       maxPageWidthPt: defaultWidth,
       maxPageHeightPt: defaultHeight
     });
+    const isEncrypted = password !== undefined;
 
     const newPreviewBitmaps = new Map<number, CachedBitmap>();
+    const meta = { pageCount, pages, bookmarks: [] as PDFBookmarkItem[] };
+
+    if (!docId) {
+      if (superseded) {
+        for (const [, p] of newPageCache) {
+          try { p.cleanup(); } catch (_) {}
+        }
+        newPageCache.clear();
+        this.disposeDocProxy(newPdfDoc, newRange);
+        return meta;
+      }
+      this._ephemeralSession = { doc: newPdfDoc, range: newRange };
+      this._pdfDoc = newPdfDoc;
+      this._pageCache = newPageCache;
+      this._renderedBitmaps = newRenderedBitmaps;
+      this._previewBitmaps = newPreviewBitmaps;
+      this._currentDocId = null;
+      this._currentDocIsHeavy = isHeavyDocument;
+      void this.fillMetadataBackground(null, { doc: newPdfDoc, byteLength: data.byteLength, meta });
+      return meta;
+    }
+
     if (!superseded) {
       this._pdfDoc = newPdfDoc;
       this._pageCache = newPageCache;
       this._renderedBitmaps = newRenderedBitmaps;
       this._previewBitmaps = newPreviewBitmaps;
+      this._currentDocId = docId;
       this._currentDocIsHeavy = isHeavyDocument;
     }
 
-    const meta = { pageCount, pages, bookmarks: [] as PDFBookmarkItem[] };
-    if (docId) {
-      // Superseded loads cache their session with the LOCAL maps so the
-      // now-active document's live references are never disturbed.
-      this._docSessions.set(docId, {
-        doc: superseded ? newPdfDoc : this._pdfDoc!,
-        pageCache: superseded ? newPageCache : this._pageCache,
-        renderedBitmaps: superseded ? newRenderedBitmaps : this._renderedBitmaps,
-        previewBitmaps: superseded ? newPreviewBitmaps : this._previewBitmaps,
-        isHeavyDocument,
-        byteLength: data.byteLength,
-        meta
-      });
-      if (!superseded) {
-        this._currentDocId = docId;
-      }
+    // Superseded loads cache their session with the LOCAL maps so the
+    // now-active document's live references are never disturbed.
+    const session: CachedDocSession = {
+      doc: superseded ? newPdfDoc : this._pdfDoc!,
+      pageCache: superseded ? newPageCache : this._pageCache,
+      renderedBitmaps: superseded ? newRenderedBitmaps : this._renderedBitmaps,
+      previewBitmaps: superseded ? newPreviewBitmaps : this._previewBitmaps,
+      range: newRange,
+      isEncrypted,
+      isHeavyDocument,
+      byteLength: data.byteLength,
+      meta
+    };
+    this.touchDocSessionLru(docId, session, superseded);
+    if (superseded) {
+      this.trimInactiveSessionCaches(session);
+    }
+    this.evictExcessInactiveSessions();
+    if (!superseded && this._docSessions.get(docId) === session) {
       void this.fillMetadataBackground(docId);
-    } else {
-      void this.fillMetadataBackground(null, { doc: newPdfDoc, byteLength: data.byteLength, meta });
     }
 
     return meta;
@@ -1259,12 +1580,19 @@ export class PDFEngine {
       meta: { pageCount: number; pages: PageInfo[]; bookmarks: PDFBookmarkItem[] };
     }
   ): Promise<void> {
+    const session = docId ? this._docSessions.get(docId) : undefined;
+    if (session) {
+      if (session.metaFilled || session.metaFilling) return;
+      session.metaFilling = true;
+    }
     try {
-      const session = docId ? this._docSessions.get(docId) : undefined;
-      const stillOpen = () => !docId || this._docSessions.get(docId) === session;
+      const stillOpen = () =>
+        docId
+          ? this._docSessions.get(docId) === session && this._currentDocId === docId
+          : this._pdfDoc === ephemeral?.doc;
       const doc = session?.doc ?? ephemeral?.doc ?? null;
       const meta = session?.meta ?? ephemeral?.meta ?? null;
-      if (!doc || !meta) return;
+      if (!doc || !meta || !stillOpen()) return;
       const pageCount = meta.pageCount;
 
       const docByteLength = session?.byteLength ?? ephemeral?.byteLength ?? 0;
@@ -1291,7 +1619,12 @@ export class PDFEngine {
         try {
           const cached = session?.pageCache.get(pageNum - 1);
           const p = cached ?? await doc.getPage(pageNum);
-          if (!stillOpen()) return;
+          if (!stillOpen()) {
+            if (!cached) {
+              try { p.cleanup(); } catch (_) {}
+            }
+            return;
+          }
           const vp = p.getViewport({ scale: 1.0 });
           if (session && !session.pageCache.has(pageNum - 1)) {
             if (session.isHeavyDocument) {
@@ -1398,8 +1731,15 @@ export class PDFEngine {
       } catch (err) {
         console.warn('Could not extract outline:', err);
       }
+      if (session && stillOpen()) {
+        session.metaFilled = true;
+      }
     } catch (e) {
       console.warn('Background metadata fill failed:', e);
+    } finally {
+      if (session) {
+        session.metaFilling = false;
+      }
     }
   }
 
@@ -1640,6 +1980,7 @@ export class PDFEngine {
     if (inkSource ? !inkSource.pageMap.length : (inkPages ? !inkPages.length : !bytesMayContainInkAnnotations(bytes))) return [];
     const results: Array<{ pageIndex: number; annotation: PenAnnotation | HighlighterAnnotation }> = [];
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    let range: MemoryPDFDataRangeTransport | null = null;
     try {
       let doc: pdfjsLib.PDFDocumentProxy;
       // NEVER reuse `_pdfDoc` when `loadFromBytes` stripped `/Ink` + native annotations from its copy,
@@ -1659,6 +2000,7 @@ export class PDFEngine {
               verbosity: 0
             }, inkDelta);
         loadingTask = source.task;
+        range = source.range;
         doc = source.doc;
       }
 
@@ -1668,111 +2010,123 @@ export class PDFEngine {
         const pdfPageNum = inkSource ? i + 1 : (inkPages?.[i] ?? i) + 1;
         const targetPageIndex = inkSource ? inkSource.pageMap[i] : (inkPages?.[i] ?? i);
         const page = await doc.getPage(pdfPageNum);
-        const annotations = await page.getAnnotations({ intent: 'display' }).catch(() => []);
-        const inkAnnotations = annotations.filter((a: any) => a.subtype === 'Ink' && Array.isArray(a.inkLists) && a.inkLists.length > 0);
-        if (inkAnnotations.length === 0) continue;
+        try {
+          const annotations = await page.getAnnotations({ intent: 'display' }).catch(() => []);
+          const inkAnnotations = annotations.filter((a: any) => a.subtype === 'Ink' && Array.isArray(a.inkLists) && a.inkLists.length > 0);
+          if (inkAnnotations.length === 0) continue;
 
-        const viewport = page.getViewport({ scale: 1.0 });
-        for (const a of inkAnnotations) {
-          const rawColor = (a as any).color ?? (a as any).C;
-          const colorEntries = rawColor != null
-            ? Array.from(rawColor as ArrayLike<number>)
-            : [];
-          const color = colorEntries.length >= 3
-            ? `#${colorEntries.slice(0, 3).map((c: number) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('')}`
-            : '#000000';
-          const width = Number.isFinite(a.borderStyle?.width) && a.borderStyle.width > 0 ? a.borderStyle.width : 1.5;
-          const annotationName = typeof a.annotationName === 'string' && a.annotationName
-            ? a.annotationName
-            : (effectiveInkNames?.get(a.id) ?? a.id ?? '');
-          const inkMeta = annotationName ? metaMap?.get(annotationName) : undefined;
-          const opacity = typeof inkMeta?.opacity === 'number' && Number.isFinite(inkMeta.opacity)
-            ? inkMeta.opacity
-            : (Number.isFinite(a.opacity) ? a.opacity : 1);
+          const viewport = page.getViewport({ scale: 1.0 });
+          for (const a of inkAnnotations) {
+            const rawColor = (a as any).color ?? (a as any).C;
+            const colorEntries = rawColor != null
+              ? Array.from(rawColor as ArrayLike<number>)
+              : [];
+            const color = colorEntries.length >= 3
+              ? `#${colorEntries.slice(0, 3).map((c: number) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('')}`
+              : '#000000';
+            const width = Number.isFinite(a.borderStyle?.width) && a.borderStyle.width > 0 ? a.borderStyle.width : 1.5;
+            const annotationName = typeof a.annotationName === 'string' && a.annotationName
+              ? a.annotationName
+              : (effectiveInkNames?.get(a.id) ?? a.id ?? '');
+            const inkMeta = annotationName ? metaMap?.get(annotationName) : undefined;
+            const opacity = typeof inkMeta?.opacity === 'number' && Number.isFinite(inkMeta.opacity)
+              ? inkMeta.opacity
+              : (Number.isFinite(a.opacity) ? a.opacity : 1);
 
-          const isHighlighter =
-            inkMeta?.tool === 'highlighter' ||
-            (annotationName && toolMap?.get(annotationName) === 'highlighter') ||
-            (!inkMeta?.tool && opacity <= 0.5 && width >= 10);
+            const isHighlighter =
+              inkMeta?.tool === 'highlighter' ||
+              (annotationName && toolMap?.get(annotationName) === 'highlighter') ||
+              (!inkMeta?.tool && opacity <= 0.5 && width >= 10);
 
-          const lists = a.inkLists as number[][];
-          for (let listIndex = 0; listIndex < lists.length; listIndex++) {
-            const list = lists[listIndex];
-            const points: StrokePoint[] = [];
-            for (let p = 0; p + 1 < list.length; p += 2) {
-              const [vx, vy] = viewport.convertToViewportPoint(list[p], list[p + 1]);
-              points.push({ x: vx, y: vy, pressure: 0.5 });
-            }
-            if (points.length === 0) continue;
-            if (points.length === 1) {
-              points.push({ ...points[0] });
-            }
+            const lists = a.inkLists as number[][];
+            for (let listIndex = 0; listIndex < lists.length; listIndex++) {
+              const list = lists[listIndex];
+              const points: StrokePoint[] = [];
+              for (let p = 0; p + 1 < list.length; p += 2) {
+                const [vx, vy] = viewport.convertToViewportPoint(list[p], list[p + 1]);
+                points.push({ x: vx, y: vy, pressure: 0.5 });
+              }
+              if (points.length === 0) continue;
+              if (points.length === 1) {
+                points.push({ ...points[0] });
+              }
 
-            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-            for (const pt of points) {
-              if (pt.x < minX) minX = pt.x;
-              if (pt.y < minY) minY = pt.y;
-              if (pt.x > maxX) maxX = pt.x;
-              if (pt.y > maxY) maxY = pt.y;
-            }
+              let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              for (const pt of points) {
+                if (pt.x < minX) minX = pt.x;
+                if (pt.y < minY) minY = pt.y;
+                if (pt.x > maxX) maxX = pt.x;
+                if (pt.y > maxY) maxY = pt.y;
+              }
 
-            const now = Date.now();
-            const annotId = lists.length > 1
-              ? `${annotationName || `ink_${Math.random().toString(36).slice(2, 10)}_${now.toString(36)}`}#${listIndex}`
-              : (annotationName || `ink_${Math.random().toString(36).slice(2, 10)}_${now.toString(36)}`);
+              const now = Date.now();
+              const annotId = lists.length > 1
+                ? `${annotationName || `ink_${Math.random().toString(36).slice(2, 10)}_${now.toString(36)}`}#${listIndex}`
+                : (annotationName || `ink_${Math.random().toString(36).slice(2, 10)}_${now.toString(36)}`);
 
-            if (isHighlighter) {
-              const effOpacity = Math.max(0.05, Math.min(1, opacity));
-              const hlColor = color.startsWith('#') && color.length === 7
-                ? `rgba(${parseInt(color.slice(1, 3), 16)}, ${parseInt(color.slice(3, 5), 16)}, ${parseInt(color.slice(5, 7), 16)}, ${effOpacity})`
-                : color;
-              results.push({
-                pageIndex: targetPageIndex,
-                annotation: {
-                  id: annotId,
+              if (isHighlighter) {
+                const effOpacity = Math.max(0.05, Math.min(1, opacity));
+                const hlColor = color.startsWith('#') && color.length === 7
+                  ? `rgba(${parseInt(color.slice(1, 3), 16)}, ${parseInt(color.slice(3, 5), 16)}, ${parseInt(color.slice(5, 7), 16)}, ${effOpacity})`
+                  : color;
+                results.push({
                   pageIndex: targetPageIndex,
-                  layerId: 'default',
-                  type: 'highlighter',
-                  box: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
-                  createdAt: now,
-                  updatedAt: now,
-                  opacity: effOpacity,
-                  points,
-                  color: hlColor,
-                  strokeWidth: width,
-                  blendMode: 'source-over',
-                  tipShape: inkMeta?.tipShape || 'round'
-                }
-              });
-            } else {
-              results.push({
-                pageIndex: targetPageIndex,
-                annotation: {
-                  id: annotId,
+                  annotation: {
+                    id: annotId,
+                    pageIndex: targetPageIndex,
+                    layerId: 'default',
+                    type: 'highlighter',
+                    box: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
+                    createdAt: now,
+                    updatedAt: now,
+                    opacity: effOpacity,
+                    points,
+                    color: hlColor,
+                    strokeWidth: width,
+                    blendMode: 'source-over',
+                    tipShape: inkMeta?.tipShape || 'round'
+                  }
+                });
+              } else {
+                results.push({
                   pageIndex: targetPageIndex,
-                  layerId: 'default',
-                  type: 'pen',
-                  box: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
-                  createdAt: now,
-                  updatedAt: now,
-                  opacity,
-                  points,
-                  color,
-                  strokeWidth: width,
-                  ...(inkMeta?.calligraphy?{penMode:'calligraphy' as const}:{}),
-                  pressureEnabled: false,
-                  smoothing: false,
-                  strokeSmoothing: 'none'
-                }
-              });
+                  annotation: {
+                    id: annotId,
+                    pageIndex: targetPageIndex,
+                    layerId: 'default',
+                    type: 'pen',
+                    box: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
+                    createdAt: now,
+                    updatedAt: now,
+                    opacity,
+                    points,
+                    color,
+                    strokeWidth: width,
+                    ...(inkMeta?.calligraphy?{penMode:'calligraphy' as const}:{}),
+                    pressureEnabled: false,
+                    smoothing: false,
+                    strokeSmoothing: 'none'
+                  }
+                });
+              }
             }
+          }
+        } finally {
+          if (
+            doc !== this._pdfDoc ||
+            (!this._pageCache.has(targetPageIndex) &&
+              !this._activeRenderTasks.has(targetPageIndex) &&
+              !this._activeChunkTasks.has(targetPageIndex))
+          ) {
+            try { page.cleanup?.(); } catch (_) {}
           }
         }
       }
     } catch (e) {
       console.warn('Could not import native ink annotations:', e);
     } finally {
-      try { await loadingTask?.destroy(); } catch (_) {}
+      try { range?.abort(); } catch (_) {}
+      await this.disposeLoadingTask(loadingTask);
     }
     return results;
   }
@@ -1896,9 +2250,12 @@ export class PDFEngine {
   private saveLightweightPreviewToMap(
     entry: CachedBitmap,
     targetMap: Map<number, CachedBitmap>,
-    isHeavy: boolean
+    isHeavy: boolean,
+    maxPreviewsOverride?: number
   ): void {
     if (typeof document === 'undefined' || !entry.canvas || entry.width <= 0 || entry.height <= 0) return;
+    const maxPreviews = maxPreviewsOverride ?? (isHeavy ? 32 : 64);
+    if (maxPreviews <= 0) return;
     const existing = targetMap.get(entry.pageIndex);
     if (existing && existing.rotation === entry.rotation) return;
     const maxDim = 260;
@@ -1922,7 +2279,6 @@ export class PDFEngine {
       existing.canvas.width = 0;
       existing.canvas.height = 0;
     }
-    const maxPreviews = isHeavy ? 32 : 64;
     while (targetMap.size >= maxPreviews) {
       const oldestKey = targetMap.keys().next().value;
       if (oldestKey === undefined) break;
@@ -2067,13 +2423,25 @@ export class PDFEngine {
         annotationMode: pdfjsLib.AnnotationMode.ENABLE
       });
       task.onContinue = this.continueDisplayRender;
-      this._activeRenderTasks.set(pageIndex, task);
+      let cancelled = false;
+      const controller = {
+        cancel: () => {
+          cancelled = true;
+          try { task.cancel(); } catch (_) {}
+        }
+      };
+      this._activeRenderTasks.set(pageIndex, controller);
       this._activeRenderKeys.set(pageIndex, renderKey);
       this._activeRenderTargets.set(pageIndex, targetCanvas);
       try {
         await task.promise;
+        if (cancelled) {
+          const cancelErr = new Error('Rendering cancelled');
+          cancelErr.name = 'RenderingCancelledException';
+          throw cancelErr;
+        }
       } finally {
-        if (this._activeRenderTasks.get(pageIndex) === task) {
+        if (this._activeRenderTasks.get(pageIndex) === controller) {
           this._activeRenderTasks.delete(pageIndex);
           this._activeRenderKeys.delete(pageIndex);
           this._activeRenderTargets.delete(pageIndex);
@@ -2212,10 +2580,23 @@ export class PDFEngine {
         }
         return;
       }
-      // Stale fetch after a tab switch must not pollute the new doc's cache.
-      if (renderDocId !== this._currentDocId || this._pdfDoc !== activeProxy) return;
-      if (!canvas.isConnected) return;
-      if (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId) return;
+      // Stale fetch after a tab switch or disconnected canvas must not pollute or leak page resources.
+      if (
+        renderDocId !== this._currentDocId ||
+        this._pdfDoc !== activeProxy ||
+        !canvas.isConnected ||
+        (canvas.dataset.docId && renderDocId && canvas.dataset.docId !== renderDocId)
+      ) {
+        if (
+          this._pdfDoc !== activeProxy ||
+          (!this._pageCache.has(pageIndex) &&
+            !this._activeRenderTasks.has(pageIndex) &&
+            !this._activeChunkTasks.has(pageIndex))
+        ) {
+          try { page.cleanup?.(); } catch (_) {}
+        }
+        return;
+      }
 
       // Keep active heavy pages warm in a bounded LRU cache instead of re-decoding on every zoom/pan.
       this.cachePageProxy(pageIndex, page);
@@ -2699,29 +3080,37 @@ export class PDFEngine {
     const targetH = Math.max(1, Math.round(cached.height * scale));
 
     let source: HTMLCanvasElement = cached.canvas;
-    // Progressive 2-step downscale when shrinking more than 2x keeps fine notebook lines and cover text sharp.
-    if (cached.width > targetW * 2.1 || cached.height > targetH * 2.1) {
-      const midCanvas = document.createElement('canvas');
-      midCanvas.width = Math.max(targetW, Math.round(targetW * 2));
-      midCanvas.height = Math.max(targetH, Math.round(targetH * 2));
-      const midCtx = midCanvas.getContext('2d', { alpha: false });
-      if (midCtx) {
-        midCtx.imageSmoothingEnabled = true;
-        midCtx.imageSmoothingQuality = 'high';
-        midCtx.drawImage(source, 0, 0, midCanvas.width, midCanvas.height);
-        source = midCanvas;
+    let midCanvas: HTMLCanvasElement | null = null;
+    try {
+      // Progressive 2-step downscale when shrinking more than 2x keeps fine notebook lines and cover text sharp.
+      if (cached.width > targetW * 2.1 || cached.height > targetH * 2.1) {
+        midCanvas = document.createElement('canvas');
+        midCanvas.width = Math.max(targetW, Math.round(targetW * 2));
+        midCanvas.height = Math.max(targetH, Math.round(targetH * 2));
+        const midCtx = midCanvas.getContext('2d', { alpha: false });
+        if (midCtx) {
+          midCtx.imageSmoothingEnabled = true;
+          midCtx.imageSmoothingQuality = 'high';
+          midCtx.drawImage(source, 0, 0, midCanvas.width, midCanvas.height);
+          source = midCanvas;
+        }
       }
-    }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return null;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, 0, 0, targetW, targetH);
-    return canvas;
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) {
+        this.zeroCanvas(canvas);
+        return null;
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+      return canvas;
+    } finally {
+      this.zeroCanvas(midCanvas);
+    }
   }
 
   public async renderThumbnail(pageIndex: number, maxWidth = 240, maxHeight = 312, signal?: AbortSignal): Promise<HTMLCanvasElement | null> {
@@ -2732,7 +3121,12 @@ export class PDFEngine {
     if (!page) {
       try {
         page = await doc.getPage(pageIndex + 1);
-        if (doc !== this._pdfDoc || signal?.aborted) return null;
+        if (doc !== this._pdfDoc || signal?.aborted) {
+          if (doc !== this._pdfDoc || (!this._pageCache.has(pageIndex) && !this._activeRenderTasks.has(pageIndex) && !this._activeChunkTasks.has(pageIndex))) {
+            try { page.cleanup?.(); } catch (_) {}
+          }
+          return null;
+        }
         if (!this._currentDocIsHeavy && this._pageCache.size < 24) {
           this._pageCache.set(pageIndex, page);
         }
@@ -2749,13 +3143,17 @@ export class PDFEngine {
     canvas.height = Math.max(1, Math.floor(viewport.height));
 
     const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return null;
+    if (!ctx) {
+      this.zeroCanvas(canvas);
+      return null;
+    }
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    let ok = false;
     try {
       const task = page.render({
         canvas,
@@ -2769,6 +3167,7 @@ export class PDFEngine {
       signal?.addEventListener('abort', cancel, { once: true });
       try {
         await task.promise;
+        ok = doc === this._pdfDoc && !signal?.aborted;
       } finally {
         signal?.removeEventListener('abort', cancel);
       }
@@ -2778,15 +3177,22 @@ export class PDFEngine {
       }
       return null;
     } finally {
+      if (!ok) {
+        this.zeroCanvas(canvas);
+      }
       // PDF.js keeps page proxies alive even outside our LRU. Release decoded
-      // scan images after thumbnail-only work without evicting viewport pages.
-      if (doc === this._pdfDoc && this._currentDocIsHeavy && !this._pageCache.has(pageIndex)
-          && !this._activeRenderTasks.has(pageIndex) && !this._activeChunkTasks.has(pageIndex)) {
-        page.cleanup();
+      // page resources after thumbnail-only work without evicting viewport pages.
+      if (
+        (doc !== this._pdfDoc ||
+          (!this._pageCache.has(pageIndex) &&
+            !this._activeRenderTasks.has(pageIndex) &&
+            !this._activeChunkTasks.has(pageIndex)))
+      ) {
+        try { page.cleanup?.(); } catch (_) {}
       }
     }
 
-    return doc === this._pdfDoc && !signal?.aborted ? canvas : null;
+    return ok ? canvas : null;
   }
 
   /**
@@ -2877,11 +3283,10 @@ export class PDFEngine {
       if (
         page &&
         !cachedPage &&
-        activeDoc === this._pdfDoc &&
-        this._currentDocIsHeavy &&
-        !this._pageCache.has(pageIndex) &&
-        !this._activeRenderTasks.has(pageIndex) &&
-        !this._activeChunkTasks.has(pageIndex)
+        (activeDoc !== this._pdfDoc ||
+          (!this._pageCache.has(pageIndex) &&
+            !this._activeRenderTasks.has(pageIndex) &&
+            !this._activeChunkTasks.has(pageIndex)))
       ) {
         try {
           page.cleanup?.();
@@ -2894,18 +3299,37 @@ export class PDFEngine {
    * Extracts text items for search and selection.
    */
   public async getPageText(pageIndex: number): Promise<{ text: string; items: any[] }> {
-    if (!this._pdfDoc) return { text: '', items: [] };
+    const doc = this._pdfDoc;
+    if (!doc) return { text: '', items: [] };
 
+    const wasCached = this._pageCache.has(pageIndex);
     let page = this._pageCache.get(pageIndex);
     if (!page) {
-      const doc = this._pdfDoc;
       page = await doc.getPage(pageIndex + 1);
-      if (doc === this._pdfDoc) this.cachePageProxy(pageIndex, page);
+      if (doc !== this._pdfDoc) {
+        try { page.cleanup?.(); } catch (_) {}
+        return { text: '', items: [] };
+      }
+      if (!this._currentDocIsHeavy) {
+        this.cachePageProxy(pageIndex, page);
+      }
     }
 
-    const textContent = await page.getTextContent();
-    const fullText = textContent.items.map((item: any) => item.str).join(' ');
-    return { text: fullText, items: textContent.items };
+    try {
+      const textContent = await page.getTextContent();
+      const fullText = textContent.items.map((item: any) => item.str).join(' ');
+      return { text: fullText, items: textContent.items };
+    } finally {
+      if (
+        !wasCached &&
+        (doc !== this._pdfDoc ||
+          (!this._pageCache.has(pageIndex) &&
+            !this._activeRenderTasks.has(pageIndex) &&
+            !this._activeChunkTasks.has(pageIndex)))
+      ) {
+        try { page.cleanup?.(); } catch (_) {}
+      }
+    }
   }
 
   private textLayoutKey(pageIndex: number, rotationOverride?: number): string {
@@ -2953,17 +3377,28 @@ export class PDFEngine {
     const existingPromise = this._textLayoutInFlight.get(key);
     if (existingPromise) return existingPromise;
 
+    const targetDoc = this._pdfDoc;
+    const targetDocId = this._currentDocId;
     const userRot = rotationOverride ?? (store.pageRotations[pageIndex] || 0);
-    const promise = extractPageTextLayout(this._pdfDoc, pageIndex, userRot)
+    const promise = extractPageTextLayout(targetDoc, pageIndex, userRot)
       .then((layout) => {
-        const maxTextEntries = this._currentDocIsHeavy ? 16 : 48;
-        this.putBoundedMapEntry(this._textLayoutCache, key, layout, maxTextEntries);
-        this._textLayoutInFlight.delete(key);
+        const stillLive = targetDocId
+          ? this._docSessions.get(targetDocId)?.doc === targetDoc
+          : this._pdfDoc === targetDoc;
+        if (stillLive) {
+          const maxTextEntries = this._currentDocIsHeavy ? 16 : 48;
+          this.putBoundedMapEntry(this._textLayoutCache, key, layout, maxTextEntries);
+        }
+        if (this._textLayoutInFlight.get(key) === promise) {
+          this._textLayoutInFlight.delete(key);
+        }
         return layout;
       })
       .catch((err) => {
         console.warn(`Failed to extract text layout for page ${pageIndex}:`, err);
-        this._textLayoutInFlight.delete(key);
+        if (this._textLayoutInFlight.get(key) === promise) {
+          this._textLayoutInFlight.delete(key);
+        }
         return null;
       });
 
@@ -3188,8 +3623,10 @@ export class PDFEngine {
       // --- LAYER 2: Raw PDF Page `/Annots` Dictionary Inspector via pdf-lib ---
       // Skip on heavy/large PDFs (>12 MiB) so scrolling never parses a massive PDF
       // synchronously on the main thread just to look for legacy non-standard links.
+      if (doc !== this._pdfDoc || renderDocId !== this._currentDocId) return [];
       if (
         store.activeDocument?.fileData &&
+        (!renderDocId || store.activeDocument.id === renderDocId) &&
         !this._currentDocIsHeavy &&
         store.activeDocument.fileData.byteLength <= 12 * 1024 * 1024
       ) {
@@ -3396,8 +3833,13 @@ export class PDFEngine {
         }
       } catch (_) {}
 
-      const maxLinkEntries = this._currentDocIsHeavy ? 24 : 64;
-      this.putBoundedMapEntry(this._linkCache, key, links, maxLinkEntries);
+      const stillLive = renderDocId
+        ? this._docSessions.get(renderDocId)?.doc === doc
+        : this._pdfDoc === doc;
+      if (stillLive) {
+        const maxLinkEntries = this._currentDocIsHeavy ? 24 : 64;
+        this.putBoundedMapEntry(this._linkCache, key, links, maxLinkEntries);
+      }
       return links;
     } catch (e) {
       console.warn(`Could not extract links for page ${pageIndex}:`, e);
@@ -3409,6 +3851,7 @@ export class PDFEngine {
     if (!docId) {
       this._linkCache.clear();
       this._textLayoutCache.clear();
+      this._textLayoutInFlight.clear();
       return;
     }
     const prefix = `${docId}:`;
@@ -3417,6 +3860,9 @@ export class PDFEngine {
     }
     for (const k of this._textLayoutCache.keys()) {
       if (k.startsWith(prefix)) this._textLayoutCache.delete(k);
+    }
+    for (const k of this._textLayoutInFlight.keys()) {
+      if (k.startsWith(prefix)) this._textLayoutInFlight.delete(k);
     }
   }
 
@@ -3427,57 +3873,40 @@ export class PDFEngine {
     // Supersede any in-flight load for this document so it cannot
     // resurrect live references after the tab was closed.
     this._activationSeq++;
-    for (const load of this.pendingLoads) {
-      if (load.docId === docId) this.pendingLoads.delete(load);
+    for (const load of Array.from(this.pendingLoads)) {
+      if (load.docId === docId) {
+        this.cancelPendingLoad(load);
+      }
     }
     this.clearLinkCache(docId);
-    if (this._docSessions.has(docId)) {
-      const session = this._docSessions.get(docId)!;
-      try {
-        session.pageCache.clear();
-        for (const [, entry] of session.renderedBitmaps) {
-          if (entry.canvas) {
-            entry.canvas.width = 0;
-            entry.canvas.height = 0;
-          }
-        }
-        session.renderedBitmaps.clear();
-        for (const [, entry] of session.previewBitmaps) {
-          if (entry.canvas) {
-            entry.canvas.width = 0;
-            entry.canvas.height = 0;
-          }
-        }
-        session.previewBitmaps.clear();
-        if (typeof (session.doc as any).cleanup === 'function') {
-          (session.doc as any).cleanup();
-        }
-        if (session.doc.loadingTask && typeof (session.doc.loadingTask as any).destroy === 'function') {
-          (session.doc.loadingTask as any).destroy();
-        }
-      } catch (e) {
-        // ignored
-      }
-      this._docSessions.delete(docId);
-    }
 
     if (this._currentDocId === docId) {
       this.clearIdleDocCleanupTimer();
-      for (const [, task] of this._activeRenderTasks) {
-        try { task.cancel(); } catch (e) {}
+      this.cancelActiveRenderAndChunkTasks();
+      const session = this._docSessions.get(docId);
+      if (session) {
+        session.pageCache = this._pageCache;
+        session.renderedBitmaps = this._renderedBitmaps;
+        session.previewBitmaps = this._previewBitmaps;
+      } else {
+        for (const [, p] of this._pageCache) {
+          try { p.cleanup(); } catch (_) {}
+        }
+        this._pageCache.clear();
+        this.clearBitmapCache();
       }
-      this._activeRenderTasks.clear();
-      this._activeRenderKeys.clear();
-      this._activeRenderTargets.clear();
-      for (const [, task] of this._activeChunkTasks) {
-        try { task.cancel(); } catch (e) {}
-      }
-      this._activeChunkTasks.clear();
-      this._activeChunkKeys.clear();
       this._pdfDoc = null;
-      this._pageCache.clear();
-      this.clearBitmapCache();
+      this._pageCache = new Map();
+      this._renderedBitmaps = new Map();
+      this._previewBitmaps = new Map();
       this._currentDocId = null;
+      this._currentDocIsHeavy = false;
+    }
+
+    const session = this._docSessions.get(docId);
+    if (session) {
+      this._docSessions.delete(docId);
+      this.disposeSessionResources(session);
     }
   }
 
@@ -3485,49 +3914,35 @@ export class PDFEngine {
    * Cleans up all document instances and caches.
    */
   public destroy() {
+    this._activationSeq++;
+    for (const load of Array.from(this.pendingLoads)) {
+      this.cancelPendingLoad(load);
+    }
     this.pendingLoads.clear();
     this.clearLinkCache();
-    for (const [id] of this._docSessions) {
+    this.clearIdleDocCleanupTimer();
+    this.cancelActiveRenderAndChunkTasks();
+
+    for (const id of Array.from(this._docSessions.keys())) {
       this.unloadDoc(id);
     }
     this._docSessions.clear();
 
-    for (const [, task] of this._activeRenderTasks) {
-      try {
-        task.cancel();
-      } catch (e) {
-        // ignored
-      }
+    this.disposeEphemeralSession();
+    for (const [, p] of this._pageCache) {
+      try { p.cleanup(); } catch (_) {}
     }
-    this._activeRenderTasks.clear();
-    this._activeRenderKeys.clear();
-    this._activeRenderTargets.clear();
-    for (const [, task] of this._activeChunkTasks) {
-      try {
-        task.cancel();
-      } catch (e) {
-        // ignored
-      }
-    }
-    this._activeChunkTasks.clear();
-    this._activeChunkKeys.clear();
-    this.clearIdleDocCleanupTimer();
     this._pageCache.clear();
-    this._renderedBitmaps.clear();
+    this.clearBitmapCache();
     if (this._pdfDoc) {
-      try {
-        if (typeof (this._pdfDoc as any).cleanup === 'function') {
-          (this._pdfDoc as any).cleanup();
-        }
-        if (this._pdfDoc.loadingTask && typeof (this._pdfDoc.loadingTask as any).destroy === 'function') {
-          (this._pdfDoc.loadingTask as any).destroy();
-        }
-      } catch (e) {
-        // ignored
-      }
+      const remainingDoc = this._pdfDoc;
       this._pdfDoc = null;
+      this.disposeDocProxy(remainingDoc, null);
     }
     this._currentDocId = null;
+    this._currentDocIsHeavy = false;
+    this._lastExtractedBookmarks = [];
+    this._lastExtractedFormValues = {};
   }
 }
 

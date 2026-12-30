@@ -52,6 +52,8 @@ export class HeaderComponent {
   private _unsubMaximized: (() => void) | null = null;
   private _resizeTimer: number | null = null;
   private _onWindowResizeBound: (() => void) | null = null;
+  private _cleanupFns: Array<() => void> = [];
+  private _destroyed = false;
   private _knownTabIds = new Set<string>();
 
   constructor(
@@ -65,9 +67,12 @@ export class HeaderComponent {
     // instead of jumping straight to the file picker.
     this._onAddTabRequested = onAddTabRequested ?? onOpenFileRequested;
     initFullscreenSync();
-    store.subscribe(() => this.render());
-    document.addEventListener('fullscreenchange', () => this.render());
-    window.addEventListener('veditor:fullscreenchange', () => this.render());
+    const onRender = () => this.render();
+    this._cleanupFns.push(store.subscribe(onRender));
+    document.addEventListener('fullscreenchange', onRender);
+    this._cleanupFns.push(() => document.removeEventListener('fullscreenchange', onRender));
+    window.addEventListener('veditor:fullscreenchange', onRender);
+    this._cleanupFns.push(() => window.removeEventListener('veditor:fullscreenchange', onRender));
 
     // Keep header revealed while hovering directly over the header or hover zone,
     // and hide it again when the pointer leaves the header in fullscreen / focus mode.
@@ -76,42 +81,54 @@ export class HeaderComponent {
         document.body.classList.contains('fullscreen-autohide')) ||
       document.body.classList.contains('focus-mode');
 
-    this._container.addEventListener('mouseenter', () => {
+    const onContainerMouseEnter = () => {
       if (isAutoHideActive()) {
         document.body.classList.add('header-peek');
       }
-    });
-    this._container.addEventListener('mouseleave', (e: MouseEvent) => {
+    };
+    const onContainerMouseLeave = (e: MouseEvent) => {
       if (this._dropdownOpen) return;
       if (e.clientY <= 6) return;
       if (isAutoHideActive()) {
         document.body.classList.remove('header-peek');
       }
+    };
+    this._container.addEventListener('mouseenter', onContainerMouseEnter);
+    this._container.addEventListener('mouseleave', onContainerMouseLeave);
+    this._cleanupFns.push(() => {
+      this._container.removeEventListener('mouseenter', onContainerMouseEnter);
+      this._container.removeEventListener('mouseleave', onContainerMouseLeave);
     });
     const hoverZone = document.getElementById('header-hover-zone');
-    hoverZone?.addEventListener('mouseenter', () => {
-      if (isAutoHideActive()) {
-        document.body.classList.add('header-peek');
-      }
-    });
+    if (hoverZone) {
+      const onHoverZoneEnter = () => {
+        if (isAutoHideActive()) {
+          document.body.classList.add('header-peek');
+        }
+      };
+      hoverZone.addEventListener('mouseenter', onHoverZoneEnter);
+      this._cleanupFns.push(() => hoverZone.removeEventListener('mouseenter', onHoverZoneEnter));
+    }
 
     // Consume the first contact on the PDF viewport so closing the documents menu never draws underneath.
-    window.addEventListener('pointerdown', (e) => {
+    const onWindowPointerDownCapture = (e: PointerEvent) => {
       if (!this._dropdownOpen) return;
       const target = e.target as HTMLElement | null;
       if (target && target.closest('.header-docs-dropdown-wrap')) return;
       if (!consumeDocumentPageContact(e)) return;
       this.setDropdownOpen(false);
-    }, true);
+    };
+    window.addEventListener('pointerdown', onWindowPointerDownCapture, true);
+    this._cleanupFns.push(() => window.removeEventListener('pointerdown', onWindowPointerDownCapture, true));
 
     // Close the open documents dropdown when clicking outside or pressing Escape
-    document.addEventListener('pointerdown', (e) => {
+    const onDocumentPointerDown = (e: PointerEvent) => {
       if (!this._dropdownOpen) return;
       const target = e.target as HTMLElement | null;
       if (target && target.closest('.header-docs-dropdown-wrap')) return;
       this.setDropdownOpen(false);
-    });
-    document.addEventListener('keydown', (e) => {
+    };
+    const onDocumentKeyDown = (e: KeyboardEvent) => {
       if (!this._dropdownOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -135,6 +152,12 @@ export class HeaderComponent {
           store.switchDocumentTab(tabId);
         }
       }
+    };
+    document.addEventListener('pointerdown', onDocumentPointerDown);
+    document.addEventListener('keydown', onDocumentKeyDown);
+    this._cleanupFns.push(() => {
+      document.removeEventListener('pointerdown', onDocumentPointerDown);
+      document.removeEventListener('keydown', onDocumentKeyDown);
     });
 
     this._isDesktop = isDesktop();
@@ -142,24 +165,18 @@ export class HeaderComponent {
 
     if (this._isDesktop) {
       void detectTilingWM().then((tiling) => {
+        if (this._destroyed) return;
         if (this._isTilingWM !== tiling) {
           this._isTilingWM = tiling;
-          this._onWindowResizeBound = () => {
-      if (this._resizeTimer !== null) window.clearTimeout(this._resizeTimer);
-      this._resizeTimer = window.setTimeout(() => {
-        this._resizeTimer = null;
-        this.render();
-      }, 90);
-    };
-    window.addEventListener('resize', this._onWindowResizeBound);
-
-    this.render();
+          this.render();
         }
       });
       void isDesktopWindowMaximized().then((max) => {
+        if (this._destroyed) return;
         this.setMaximizedState(max);
       });
       this._unsubMaximized = onDesktopWindowMaximizedChanged((max) => {
+        if (this._destroyed) return;
         this.setMaximizedState(max);
       });
 
@@ -171,24 +188,32 @@ export class HeaderComponent {
         );
 
       // Drag frameless window from any empty space in the header (Tauri v2)
-      this._container.addEventListener('mousedown', (e: MouseEvent) => {
+      const onHeaderMouseDown = (e: MouseEvent) => {
         if (!isTauri() || e.button !== 0 || e.detail !== 1) return;
         if (isInteractiveHeaderTarget(e.target as HTMLElement | null)) return;
         void startDesktopWindowDrag();
-      });
-
+      };
       // Double-click empty header space to maximize / restore
-      this._container.addEventListener('dblclick', (e: MouseEvent) => {
+      const onHeaderDblClick = (e: MouseEvent) => {
         if (isInteractiveHeaderTarget(e.target as HTMLElement | null)) return;
-        void toggleMaximizeDesktopWindow().then((max) => this.setMaximizedState(max));
+        void toggleMaximizeDesktopWindow().then((max) => {
+          if (!this._destroyed) this.setMaximizedState(max);
+        });
+      };
+      this._container.addEventListener('mousedown', onHeaderMouseDown);
+      this._container.addEventListener('dblclick', onHeaderDblClick);
+      this._cleanupFns.push(() => {
+        this._container.removeEventListener('mousedown', onHeaderMouseDown);
+        this._container.removeEventListener('dblclick', onHeaderDblClick);
       });
     }
 
     this._onWindowResizeBound = () => {
+      if (this._destroyed) return;
       if (this._resizeTimer !== null) window.clearTimeout(this._resizeTimer);
       this._resizeTimer = window.setTimeout(() => {
         this._resizeTimer = null;
-        this.render();
+        if (!this._destroyed) this.render();
       }, 90);
     };
     window.addEventListener('resize', this._onWindowResizeBound);
@@ -197,6 +222,7 @@ export class HeaderComponent {
   }
 
   public destroy(): void {
+    this._destroyed = true;
     this._unsubMaximized?.();
     this._unsubMaximized = null;
     if (this._onWindowResizeBound) {
@@ -207,6 +233,10 @@ export class HeaderComponent {
       window.clearTimeout(this._resizeTimer);
       this._resizeTimer = null;
     }
+    for (const cleanup of this._cleanupFns.splice(0)) {
+      cleanup();
+    }
+    this._knownTabIds.clear();
   }
 
   private setMaximizedState(maximized: boolean): void {

@@ -32,6 +32,8 @@ export {
 };
 
 export const VIRTUAL_THUMBNAIL_THRESHOLD = 40;
+export const MAX_THUMBNAIL_CACHE_ENTRIES = 160;
+export const MAX_PREV_THUMBNAIL_ENTRIES = 80;
 
 export let sidePanelsInstance: SidePanelsComponent | null = null;
 
@@ -64,6 +66,7 @@ export class SidePanelsComponent {
   /** Last page whose thumbnail was scrolled into view (avoids re-scrolling). */
   private _lastActivePageIndex: number = -1;
   private _stopThumbnails?: () => void;
+  private _stopThumbnailDrag?: () => void;
   /** Monotonic token to cancel stale in-flight searches immediately. */
   private _searchToken = 0;
   private _searchDebounceTimer: number | null = null;
@@ -98,6 +101,48 @@ export class SidePanelsComponent {
     this._virtualOrigin = 0;
     this._pinnedDragCard = null;
     this._pinnedDragIdx = null;
+  }
+
+  private getThumbnailCacheEntry(key: string): string | undefined {
+    const val = this._thumbnailCache.get(key);
+    if (val !== undefined) {
+      this._thumbnailCache.delete(key);
+      this._thumbnailCache.set(key, val);
+    }
+    return val;
+  }
+
+  private setThumbnailCacheEntry(key: string, value: string): void {
+    if (this._thumbnailCache.has(key)) {
+      this._thumbnailCache.delete(key);
+    }
+    this._thumbnailCache.set(key, value);
+    while (this._thumbnailCache.size > MAX_THUMBNAIL_CACHE_ENTRIES) {
+      const oldestKey = this._thumbnailCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this._thumbnailCache.delete(oldestKey);
+    }
+  }
+
+  private setPrevThumbnailEntry(key: string, value: string): void {
+    if (this._prevThumbnailByPage.has(key)) {
+      this._prevThumbnailByPage.delete(key);
+    }
+    this._prevThumbnailByPage.set(key, value);
+    while (this._prevThumbnailByPage.size > MAX_PREV_THUMBNAIL_ENTRIES) {
+      const oldestKey = this._prevThumbnailByPage.keys().next().value;
+      if (oldestKey === undefined) break;
+      this._prevThumbnailByPage.delete(oldestKey);
+    }
+  }
+
+  private releaseCardImages(root: ParentNode | null | undefined): void {
+    if (!root || typeof (root as HTMLElement).querySelectorAll !== 'function') return;
+    const imgs = (root as HTMLElement).querySelectorAll<HTMLImageElement>('img');
+    for (const img of imgs) {
+      if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+      else if ('src' in img) img.src = '';
+    }
   }
 
   /**
@@ -174,6 +219,8 @@ export class SidePanelsComponent {
       }
       this._stopThumbnails?.();
       this._stopThumbnails = undefined;
+      this._stopThumbnailDrag?.();
+      this._stopThumbnailDrag = undefined;
       if (!doc) {
         if (this._docSwitchRenderRafId !== null) {
           window.cancelAnimationFrame(this._docSwitchRenderRafId);
@@ -187,6 +234,7 @@ export class SidePanelsComponent {
         this._thumbnailCache.clear();
         this._prevThumbnailByPage.clear();
         this.resetVirtualState();
+        this.releaseCardImages(this._container);
         this._container.replaceChildren();
         this._lastRenderKey = '';
         this._lastRenderedTab = '';
@@ -245,6 +293,8 @@ export class SidePanelsComponent {
 
     this._stopThumbnails?.();
     this._stopThumbnails = undefined;
+    this._stopThumbnailDrag?.();
+    this._stopThumbnailDrag = undefined;
     // Defer sidebar DOM rebuild across a document switch to the next animation
     // frame so switching PDF tabs never pays thumbnail creation synchronously.
     if (this._anchorDocId !== null && this._anchorDocId !== doc.id && this._container.hasChildNodes()) {
@@ -1221,7 +1271,7 @@ export class SidePanelsComponent {
     const isSelected = selected.has(idx);
     const annotCount = doc.annotations[idx]?.length || 0;
     const isBookmarked = bookmarkedPages.has(idx);
-    const cachedSrc = this._thumbnailCache.get(`${doc.id}:${this._structureRevision}:${idx}`);
+    const cachedSrc = this.getThumbnailCacheEntry(`${doc.id}:${this._structureRevision}:${idx}`);
     const fallbackSrc = cachedSrc || this._prevThumbnailByPage.get(`${doc.id}:${idx}`);
     const isStale = !cachedSrc && Boolean(fallbackSrc);
     const rot = ((store.pageRotations[idx] || 0) % 360 + 360) % 360;
@@ -1300,6 +1350,7 @@ export class SidePanelsComponent {
           card.classList.add('is-drag-pinned');
           this._mountedCards.delete(idx);
         } else {
+          this.releaseCardImages(card);
           card.remove();
           this._mountedCards.delete(idx);
         }
@@ -1456,13 +1507,21 @@ export class SidePanelsComponent {
     };
 
     const tickAutoScroll = () => {
-      if (!scrollParent || autoScrollVelocity === 0) {
+      if (!scrollParent || !list.isConnected || autoScrollVelocity === 0) {
+        autoScrollVelocity = 0;
         autoScrollRafId = null;
         return;
       }
       scrollParent.scrollTop += autoScrollVelocity;
       updateIndicatorPosition(lastClientX, lastClientY);
       autoScrollRafId = requestAnimationFrame(tickAutoScroll);
+    };
+
+    this._stopThumbnailDrag?.();
+    this._stopThumbnailDrag = () => {
+      dragging = [];
+      cleanupPinnedDragCard();
+      hideDropIndicator();
     };
 
     const hasExternalFiles = (dt: DataTransfer | null): boolean => {
@@ -1894,16 +1953,22 @@ export class SidePanelsComponent {
           store.activeDocument?.id === docId && this._structureRevision === revision;
         if (!frame || !active()) return false;
         const key = `${docId}:${revision}:${idx}`;
-        let src = this._thumbnailCache.get(key);
+        let src = this.getThumbnailCacheEntry(key);
         if (!src) {
           const canvas = pdfEngine.thumbnailFromCache(idx) ??
             await pdfEngine.renderThumbnail(idx, undefined, undefined, signal);
           rendered();
-          if (!canvas || !active()) return false;
-          src = await encodeThumbnail(canvas, 0.80);
+          if (!canvas) return false;
+          try {
+            if (!active()) return false;
+            src = await encodeThumbnail(canvas, 0.80);
+          } finally {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
           if (!src || !active()) return false;
-          this._thumbnailCache.set(key, src);
-          this._prevThumbnailByPage.set(`${docId}:${idx}`, src);
+          this.setThumbnailCacheEntry(key, src);
+          this.setPrevThumbnailEntry(`${docId}:${idx}`, src);
         }
 
         // Keep a stale preview in place until its replacement is decoded.

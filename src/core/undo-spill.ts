@@ -132,8 +132,16 @@ const idbSpillBackend: UndoSpillBackend = {
 let activeBackend: UndoSpillBackend = idbSpillBackend;
 let spillCounter = 0;
 
+/**
+ * Tracks only currently in-flight `put` writes so a concurrent `deleteMany`,
+ * `deleteByDoc`, or `clearAll` aborts and immediately deletes any blob whose
+ * write resolves afterwards — zero persistent entries once the write settles.
+ */
+const inFlightPuts = new Map<string, { docId: string; aborted: boolean }>();
+
 export function setUndoSpillBackendForTests(backend: UndoSpillBackend | null): void {
   activeBackend = backend ?? idbSpillBackend;
+  inFlightPuts.clear();
 }
 
 export function createSpillId(docId: string): string {
@@ -141,8 +149,23 @@ export function createSpillId(docId: string): string {
   return `spill:${docId || 'doc'}:${Date.now()}:${spillCounter}`;
 }
 
-export function putUndoSpillBytes(id: string, docId: string, bytes: Uint8Array): Promise<boolean> {
-  return activeBackend.put(id, docId, bytes);
+export async function putUndoSpillBytes(id: string, docId: string, bytes: Uint8Array): Promise<boolean> {
+  const token = { docId, aborted: false };
+  inFlightPuts.set(id, token);
+  const backend = activeBackend;
+  try {
+    const ok = await backend.put(id, docId, bytes);
+    if (!ok) return false;
+    if (token.aborted) {
+      void backend.deleteMany([id]);
+      return false;
+    }
+    return true;
+  } finally {
+    if (inFlightPuts.get(id) === token) {
+      inFlightPuts.delete(id);
+    }
+  }
 }
 
 export function getUndoSpillBytes(id: string): Promise<Uint8Array | null> {
@@ -150,13 +173,25 @@ export function getUndoSpillBytes(id: string): Promise<Uint8Array | null> {
 }
 
 export function deleteUndoSpillIds(ids: readonly string[]): Promise<void> {
+  for (const id of ids) {
+    const inFlight = inFlightPuts.get(id);
+    if (inFlight) inFlight.aborted = true;
+  }
   return activeBackend.deleteMany(ids);
 }
 
 export function deleteUndoSpillForDoc(docId: string): Promise<void> {
+  if (docId) {
+    for (const entry of inFlightPuts.values()) {
+      if (entry.docId === docId) entry.aborted = true;
+    }
+  }
   return activeBackend.deleteByDoc(docId);
 }
 
 export function clearAllUndoSpill(): Promise<void> {
+  for (const entry of inFlightPuts.values()) {
+    entry.aborted = true;
+  }
   return activeBackend.clearAll();
 }
