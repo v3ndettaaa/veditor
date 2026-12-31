@@ -3,6 +3,7 @@
  * High-performance, offline-first PDF rendering and parsing.
  */
 
+import { viewBudget } from './view-memory';
 import { decodePdfText } from './pdf-hex';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
@@ -157,8 +158,8 @@ export async function scanLargePdf(bytes: Uint8Array): Promise<boolean> {
 const HEAVY_OBJSTM_ONLY_SKIP_BYTES = 15 * 1024 * 1024;
 export const HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES = 40 * 1024 * 1024;
 export const HEAVY_RANGE_TRANSPORT_THRESHOLD_BYTES = 25 * 1024 * 1024;
-export const MAX_INACTIVE_CACHED_SESSIONS = 2;
-export const MAX_INACTIVE_HEAVY_SESSIONS = 1;
+export const MAX_INACTIVE_CACHED_SESSIONS = viewBudget.inactiveSessions;
+export const MAX_INACTIVE_HEAVY_SESSIONS = viewBudget.inactiveHeavy;
 export const MAX_INACTIVE_RENDERED_BITMAPS = 1;
 export const MAX_INACTIVE_HEAVY_RENDERED_BITMAPS = 0;
 export const MAX_INACTIVE_PREVIEW_BITMAPS = 8;
@@ -906,6 +907,10 @@ export class PDFEngine {
 
   public get currentDocId(): string | null {
     return this._currentDocId;
+  }
+
+  public get currentDocByteLength(): number | undefined {
+    return this._currentDocId ? this._docSessions.get(this._currentDocId)?.byteLength : undefined;
   }
 
   public get isCurrentDocHeavy(): boolean {
@@ -2172,6 +2177,30 @@ export class PDFEngine {
     this._previewBitmaps.clear();
   }
 
+  /** Idle-only lookahead. A thumbnail must never be mistaken for an exact raster. */
+  public async warmScrollPreview(pageIndex: number, signal: AbortSignal): Promise<void> {
+    const doc = this._pdfDoc;
+    if (!doc || signal.aborted || this.hasCachedBitmap(pageIndex) || this._activeRenderTasks.has(pageIndex)) return;
+    const canvas = await this.renderThumbnail(pageIndex, 240, 240, signal, 'scroll');
+    if (!canvas) return;
+    try {
+      if (doc !== this._pdfDoc || signal.aborted || this.hasCachedBitmap(pageIndex)) return;
+      this.saveLightweightPreview({
+        pageIndex, canvas, width: canvas.width, height: canvas.height, scale: 0, rotation: 0,
+      });
+    } finally {
+      this.zeroCanvas(canvas);
+    }
+  }
+
+  public paintScrollPreview(pageIndex: number, canvas: HTMLCanvasElement, rotation: number): boolean {
+    const cached = this.findAnyBitmap(pageIndex, ((rotation % 360) + 360) % 360);
+    if (!cached) return false;
+    const ratio = Math.min(1, 260 / Math.max(cached.width, cached.height));
+    return blitPdfBitmap(cached.canvas, canvas, Math.max(1, Math.round(cached.width * ratio)),
+      Math.max(1, Math.round(cached.height * ratio)), getActiveReadingTint(), false, false);
+  }
+
   public hasCachedBitmap(pageIndex: number): boolean {
     return this.findAnyBitmap(pageIndex) !== undefined;
   }
@@ -2348,7 +2377,7 @@ export class PDFEngine {
 
     while (
       this._renderedBitmaps.size > 0 &&
-      (this._renderedBitmaps.size >= maxCachedBitmaps || totalCachedPixels + incomingPixels > maxTotalPixels)
+      (this._renderedBitmaps.size >= maxCachedBitmaps || totalCachedPixels + incomingPixels > maxTotalPixels * viewBudget.bitmapScale)
     ) {
       let oldestKey: string | undefined;
       for (const k of this._renderedBitmaps.keys()) {
@@ -3106,7 +3135,10 @@ export class PDFEngine {
     }
   }
 
-  public async renderThumbnail(pageIndex: number, maxWidth = 240, maxHeight = 312, signal?: AbortSignal): Promise<HTMLCanvasElement | null> {
+  public async renderThumbnail(
+    pageIndex: number, maxWidth = 240, maxHeight = 312, signal?: AbortSignal,
+    purpose: 'thumbnail' | 'scroll' = 'thumbnail'
+  ): Promise<HTMLCanvasElement | null> {
     if (!this._pdfDoc || signal?.aborted) return null;
 
     const doc = this._pdfDoc;
@@ -3120,16 +3152,19 @@ export class PDFEngine {
           }
           return null;
         }
-        if (!this._currentDocIsHeavy && this._pageCache.size < 24) {
+        // Keep speculative pages out of the viewport LRU. Their first real
+        // render still needs to check the document's estimated dimensions.
+        if (purpose !== 'scroll' && !this._currentDocIsHeavy && this._pageCache.size < 24) {
           this._pageCache.set(pageIndex, page);
         }
       } catch (_) {
         return null;
       }
     }
-    const base = page.getViewport({ scale: 1, rotation: page.rotate || 0 });
+    const rotation = purpose === 'scroll' ? 0 : page.rotate || 0;
+    const base = page.getViewport({ scale: 1, rotation });
     const scale = Math.min(maxWidth / base.width, maxHeight / base.height);
-    const viewport = page.getViewport({ scale, rotation: page.rotate || 0 });
+    const viewport = page.getViewport({ scale, rotation });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(viewport.width));

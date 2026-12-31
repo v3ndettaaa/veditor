@@ -1,3 +1,4 @@
+import { viewMemoryBudget } from '../src/core/view-memory';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import type * as pdfjsLib from 'pdfjs-dist';
@@ -502,6 +503,12 @@ describe('PDFEngine cancelled loads, stale races, orphan sessions & safe disposa
 
     internal._currentDocIsHeavy = false;
     internal._pdfDoc = { numPages: 50, getPage: async () => uncachedPage };
+    await engine.warmScrollPreview(29, new AbortController().signal);
+    expect(internal._pageCache.has(29)).toBe(false);
+    expect(engine.hasCachedBitmap(29)).toBe(true);
+    expect(uncachedPage.cleanup).toHaveBeenCalledTimes(1);
+    uncachedPage.cleanup.mockClear();
+
     // Fill _pageCache to 24 so page 30 is uncached (simulating scrolling sidebar / printing 50-page doc)
     for (let i = 0; i < 24; i++) {
       internal._pageCache.set(i, { cleanup: vi.fn() });
@@ -597,5 +604,42 @@ describe('PDFEngine cancelled loads, stale races, orphan sessions & safe disposa
     expect(fullCanvas.width).toBe(0);
     expect(previewCanvas.width).toBe(0);
     expect(rejectingDestroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Viewport memory and scroll previews', () => {
+  it('limits inactive tabs and rasters on small devices, with a bounded fallback', () => {
+    expect(viewMemoryBudget(4)).toMatchObject({
+      inactiveHeavy: 0, inactiveSessions: 1, stashTabs: 1,
+      stashPixels: 8 * 1024 * 1024, bitmapScale: 0.5, previewAhead: 2,
+    });
+    expect(viewMemoryBudget()).toEqual(viewMemoryBudget(16));
+    expect(viewMemoryBudget(0)).toEqual(viewMemoryBudget());
+    expect(viewMemoryBudget().stashPixels).toBe(24 * 1024 * 1024);
+  });
+
+  it.each(['abort', 'switch', 'complete'])('releases the temporary thumbnail on %s', async (action) => {
+    const engine = new PDFEngine();
+    const internal = engine as any;
+    internal._pdfDoc = {};
+    vi.stubGlobal('document', { createElement: () => makeFakeCanvas() });
+    const thumb = makeFakeCanvas(180, 240);
+    vi.spyOn(engine, 'renderThumbnail').mockResolvedValue(thumb);
+    const controller = new AbortController();
+    const job = engine.warmScrollPreview(2, controller.signal);
+    if (action === 'abort') controller.abort();
+    if (action === 'switch') internal._pdfDoc = {};
+    await job;
+    expect([thumb.width, thumb.height]).toEqual([0, 0]);
+    expect(engine.hasCachedBitmap(2)).toBe(action === 'complete');
+    expect(engine.hasFullResBitmap(2, 0)).toBe(false);
+    expect(engine.paintScrollPreview(2, makeFakeCanvas(), 90)).toBe(false);
+    if (action === 'complete') {
+      const target = makeFakeCanvas();
+      expect(engine.paintScrollPreview(2, target, 0)).toBe(true);
+      expect([target.width, target.height]).toEqual([180, 240]);
+      await engine.warmScrollPreview(2, controller.signal);
+      expect(engine.renderThumbnail).toHaveBeenCalledTimes(1);
+    }
   });
 });

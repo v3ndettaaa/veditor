@@ -6,6 +6,7 @@
 import 'katex/dist/katex.min.css';
 import { store } from './core/store';
 import { hasPendingMarkup, placePendingMarkup } from './ui/components/markup-placement';
+import { viewBudget } from './core/view-memory';
 import { pdfEngine } from './core/pdf-engine';
 import { getWordOrMathRangeAtPoint } from './core/pdf-text-layout';
 import {
@@ -169,8 +170,8 @@ declare global {
   }
 }
 
-export const MAX_STASH_PIXELS = 24 * 1024 * 1024;
-export const MAX_STASHED_TABS = 4;
+export const MAX_STASH_PIXELS = viewBudget.stashPixels;
+export const MAX_STASHED_TABS = viewBudget.stashTabs;
 
 export interface PageDomStashPage {
   container: HTMLElement;
@@ -1104,6 +1105,7 @@ class VeditorApp {
 
     // Clear active selection / PDF text selection when clicking on the outer viewport background outside pages
     this._scrollContainer.addEventListener('pointerdown', (e) => {
+      this._previewJob?.abort();
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (
@@ -2506,7 +2508,69 @@ class VeditorApp {
     }
   }
 
+  private _previewJob?: AbortController;
+  private _scrollPreviews = new Map<number, HTMLCanvasElement>();
+
+  private clearScrollPreviews(keep?: ReadonlySet<number>): void {
+    for (const [index, canvas] of this._scrollPreviews) {
+      if (keep?.has(index) && canvas.isConnected &&
+          canvas.dataset.rotation === String(store.pageRotations[index] || 0) &&
+          canvas.dataset.readingTint === store.readingTint &&
+          !canvas.parentElement?.classList.contains('is-page-rendered')) continue;
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+      this._scrollPreviews.delete(index);
+    }
+  }
+
+  private showScrollPreviews(indices: ReadonlySet<number>): void {
+    if (store.activeDocument?.id !== pdfEngine.currentDocId) {
+      this.clearScrollPreviews();
+      return;
+    }
+    this.clearScrollPreviews(indices);
+    for (const index of indices) {
+      if (this._scrollPreviews.size >= 4) break;
+      const shell = this._pageShells.get(index);
+      if (!shell || this._renderedPages.has(index) || this._scrollPreviews.has(index)) continue;
+      if (!pdfEngine.hasCachedBitmap(index)) continue;
+      const preview = document.createElement('canvas');
+      if (!pdfEngine.paintScrollPreview(index, preview, store.pageRotations[index] || 0)) continue;
+      preview.dataset.rotation = String(store.pageRotations[index] || 0);
+      preview.className = 'scroll-preview';
+      preview.setAttribute('aria-hidden', 'true');
+      shell.appendChild(preview);
+      this._scrollPreviews.set(index, preview);
+    }
+  }
+
+  private warmNearbyPages(docId: string, first: number, last: number, count: number): void {
+    if (!Number.isFinite(first) || store.viewMode === 'single') return;
+    const job = this._previewJob = new AbortController();
+    const warm = async () => {
+      for (let step = 1; step <= viewBudget.previewAhead; step++) {
+        for (const index of [last + step, first - step]) {
+          if (job.signal.aborted || document.hidden || this._isScrollingActive || this._isZoomGestureActive ||
+              pointerHandler.isPointerDown || pdfEngine.currentDocId !== docId) return;
+          if (index < 0 || index >= count || store.pageRotations[index] || store.activeDocument?.pages[index]?.rotation) continue;
+          if (pdfEngine.hasCachedBitmap(index)) continue;
+          await pdfEngine.warmScrollPreview(index, job.signal);
+          await new Promise<void>(resolve => window.setTimeout(resolve, 50));
+        }
+      }
+    };
+    const timer = window.setTimeout(() => void warm().catch(() => {}), 400);
+    job.signal.addEventListener('abort', () => window.clearTimeout(timer), { once: true });
+  }
+
   private clearTransientPageTimersAndRefs(): void {
+    this._previewJob?.abort();
+    this.clearScrollPreviews();
+    if (this._scrollIdleTimer !== null) window.clearTimeout(this._scrollIdleTimer);
+    if (this._chunkUpdateTimer !== null) window.clearTimeout(this._chunkUpdateTimer);
+    this._scrollIdleTimer = this._chunkUpdateTimer = null;
+    this._isScrollingActive = this._isFastScrolling = false;
+    this._fastScrollStreak = this._slowScrollStreak = 0;
     pointerHandler.clearHover();
     if (this._scrollMountRafId !== null) {
       window.cancelAnimationFrame(this._scrollMountRafId);
@@ -3426,6 +3490,13 @@ class VeditorApp {
     viewportManager.setPreviewScale(1);
   }
 
+  // Image-heavy pages benefit from starting the tile decode immediately.
+  private shouldDeferZoomRaster(): boolean {
+    const doc = store.activeDocument;
+    const bytes = pdfEngine.currentDocByteLength || doc?.fileData?.byteLength || 0;
+    return !doc || bytes <= Math.max(1, doc.pageCount) * 350 * 1024;
+  }
+
   /**
    * Phase 2 of Two-Phase Live Zoom: exits GPU preview mode and executes ONE
    * atomic layout + focal-locked scroll commit + crisp PDF & High-DPI chunk render.
@@ -3492,7 +3563,10 @@ class VeditorApp {
       this._lastScrollTime = performance.now();
     }
     this.updateCanvasCursors();
-    this.updateVisiblePageChunks(true, true);
+    // Keep the scaled PDF visible through the first post-gesture paint.
+    // Align ink immediately and refresh the sharp PDF tile once input settles.
+    if (this.shouldDeferZoomRaster()) this.scheduleChunkUpdate(45);
+    else this.updateVisiblePageChunks(true, true);
     if (isElectron() && store.activeDocument) {
       this.scheduleScratchpadPrewarm(store.activePageIndex, 180);
     }
@@ -4549,6 +4623,7 @@ class VeditorApp {
     // Wheel zoom: Ctrl + Wheel (or trackpad pinch to zoom). Feeds the lag-free
     // preview; the real zoom commits once the gesture pauses.
     const processDocumentWheel = (e: WheelEvent): boolean => {
+      this._previewJob?.abort();
       // A missed touch release can leave a stale pan anchored at page one.
       // A new wheel sequence owns the viewport from its current offset.
       if (this._handPan?.isTouchPan) {
@@ -4889,6 +4964,7 @@ class VeditorApp {
     // detection pauses heavy canvas allocations so lightweight placeholder
     // pages glide by smoothly with zero black GPU tile flashes.
     this._scrollContainer.addEventListener('scroll', () => {
+      this._previewJob?.abort();
       if (this._scratchPrewarmTimer !== null) {
         window.clearTimeout(this._scratchPrewarmTimer);
         this._scratchPrewarmTimer = null;
@@ -4918,6 +4994,13 @@ class VeditorApp {
 
         if (isElectron() && this._scrollContainer.dataset.kineticScrolling === '1') {
           this._isFastScrolling = true;
+          if (!store.isDocSwitching && !store.isZoomAdjusting) {
+            const center = viewportManager.findCenterPageForScroll(
+              this._scrollContainer.scrollTop, this._scrollContainer.clientHeight
+            );
+            this.syncPlaceholderShells(center);
+            this.showScrollPreviews(new Set([center, center - 1, center + 1]));
+          }
           this.syncAnnotationFallbackDuringFastScroll();
           return;
         }
@@ -5062,6 +5145,7 @@ class VeditorApp {
     // place old-doc pages at new-doc tops. The post-switch updateLayout does
     // the one true mount pass. Same for focal-anchored zoom steps.
     if (store.isDocSwitching || store.isZoomAdjusting) return;
+    this._previewJob?.abort();
     const renderGen = ++this._visibleRenderGen;
     const doc = store.activeDocument;
     if (!doc) return;
@@ -5118,14 +5202,12 @@ class VeditorApp {
     // PIPE_4: Cancel in-flight render tasks for pages outside the visible + preload window
     pdfEngine.cancelOutdatedRenderTasks(new Set(visibleIndices));
 
-    // During fast or kinetic scrolling, skip BOTH GPU canvas teardown and new
-    // <canvas> allocations altogether so Chromium/Firefox's compositor glides over
-    // the pre-mounted designed placeholder pages at full refresh rate with zero
-    // mid-scroll stalls or black GPU tile flashes. Eviction + fresh mount run in
-    // one clean pass as soon as scroll momentum settles.
+    // Show small cached copies without starting PDF.js renders during a fling.
     if (this._isFastScrolling || this._scrollContainer.dataset.kineticScrolling === '1') {
+      this.showScrollPreviews(onScreenSet);
       return;
     }
+    this.clearScrollPreviews(onScreenSet);
 
     // PIPE_3: VRAM Pool Guard - Retain pages within the preload window + 1 warm margin.
     // Evicted pages downgrade cleanly back to their lightweight placeholder shell
@@ -5188,6 +5270,10 @@ class VeditorApp {
     for (const idx of onScreenSet) {
       if (idx < minOnScreenIdx) minOnScreenIdx = idx;
       if (idx > maxOnScreenIdx) maxOnScreenIdx = idx;
+    }
+
+    if (!this._isScrollingActive && !this._isZoomGestureActive) {
+      this.warmNearbyPages(docId, minOnScreenIdx, maxOnScreenIdx, doc.pageCount);
     }
 
     // 2. Mount: upgrade placeholder shells for visible + preload pages with canvas stacks.
@@ -5379,14 +5465,13 @@ class VeditorApp {
       return;
     }
 
-    // Update High-DPI Viewport Chunks synchronously right in the layout/render pass
-    // unless actively scrolling or inside commitZoomPreview's own single-pass guard.
-    if (!this._suppressChunkUpdateInRender) {
-      if (this._isScrollingActive) {
-        this.scheduleChunkUpdate(110);
-      } else {
-        this.updateVisiblePageChunks(true, false);
-      }
+    // Align ink in this pass so a zoom commit does not paint it twice.
+    if (this._suppressChunkUpdateInRender) {
+      if (this.shouldDeferZoomRaster()) this.updateVisiblePageChunks(false, true);
+    } else if (this._isScrollingActive) {
+      this.scheduleChunkUpdate(110);
+    } else {
+      this.updateVisiblePageChunks(true, false);
     }
 
     // 4a. Tier 1 Priority Render: Pages currently on-screen get 100% PDF.js worker

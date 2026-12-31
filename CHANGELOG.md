@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [11.9.0]
+
+### English
+
+- When you scroll quickly, nearby pages can appear as small previews while the full page loads.
+- Zoom keeps the page visible as details sharpen. Pages with lots of image data start rendering immediately.
+- On devices that report 4 GB of RAM or less, veditor keeps fewer inactive tabs and page images in memory.
+
+### فارسی
+
+- وقتی سریع اسکرول می‌کنید، تا آماده شدن تصویر واضح صفحه می‌توانید پیش‌نمایش صفحه‌های نزدیک را ببینید.
+- هنگام زوم، صفحه در حین واضح‌تر شدن جزئیات روی نمایشگر می‌ماند. برای فایل‌هایی با تصاویر حجیم، رسم جزئیات بلافاصله شروع می‌شود.
+- روی دستگاه‌هایی که ۴ گیگابایت رم یا کمتر گزارش می‌کنند، برنامه تصویرهای کمتری از صفحه‌ها و تب‌های غیرفعال در حافظه نگه می‌دارد.
+
 ## [11.8.0]
 
 ### English
