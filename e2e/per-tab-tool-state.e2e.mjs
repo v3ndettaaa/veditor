@@ -221,3 +221,22 @@ test('Custom shape slot options and badges stay synchronized and independent per
   await expect(page.locator('[data-shape-opt="snapAngle15"]:visible').first()).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-shape-opt="connectLines"]:visible').first()).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('pen thickness survives closing the editor and reopening in a fresh page', async ({ editor: page }) => {
+  await prepareAndOpenPdf(page, 'before.pdf');
+  await page.locator('.toolbar-main-row .tool-btn[data-tool="pen"]').first().dblclick();
+  await page.locator('.pen-readout').fill('7');
+  await page.locator('.pen-readout').dispatchEvent('change');
+  await expect(page.locator('.pen-meta-badge')).toHaveText('7px');
+  const url = page.url();
+  await page.close();
+  const next = await page.context().newPage();
+  try {
+    await next.addInitScript(() => { window.showOpenFilePicker = async () => [window.fixtureHandle]; });
+    await next.goto(url);
+    await prepareAndOpenPdf(next, 'after.pdf');
+    await expect(next.locator('.pen-meta-badge')).toHaveText('7px');
+  } finally {
+    await next.close();
+  }
+});

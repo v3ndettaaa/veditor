@@ -33,6 +33,8 @@ export interface CustomToolbarSlot {
 }
 
 export interface PersistedToolbarState {
+  activeId?: string;
+  workingSlots?: Record<string, Pick<CustomToolbarSlot, 'settings' | 'options'>>;
   order: string[];
   hidden: string[];
   customSlots: CustomToolbarSlot[];
@@ -580,7 +582,19 @@ export function parsePersistedToolbarState(raw: string | null): PersistedToolbar
       }
     }
 
-    return { order, hidden, customSlots, builtinSnapshots };
+    const workingSlots: NonNullable<PersistedToolbarState['workingSlots']> = {};
+    for (const { id, tool } of customSlots) {
+      const edit = parsed.workingSlots?.[id];
+      if (!edit?.settings || typeof edit.settings !== 'object') continue;
+      const settings = Object.fromEntries(getToolSettingKeys(tool)
+        .filter(key => Object.hasOwn(edit.settings, key)).map(key => [key, edit.settings[key]]));
+      workingSlots[id] = { settings, ...(edit.options ? { options: edit.options } : {}) };
+    }
+    return {
+      order, hidden, customSlots, builtinSnapshots,
+      ...(typeof parsed.activeId === 'string' && known.has(parsed.activeId) ? { activeId: parsed.activeId } : {}),
+      ...(Object.keys(workingSlots).length ? { workingSlots } : {}),
+    };
   } catch {
     return null;
   }

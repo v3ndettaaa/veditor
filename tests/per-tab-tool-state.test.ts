@@ -1057,3 +1057,69 @@ describe('Phase 1: Independent per-tab tool state', () => {
     }
   });
 });
+
+describe('Toolbar restart preferences', () => {
+  const Store = store.constructor as new () => typeof store;
+  beforeEach(() => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+    };
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('window', { localStorage: storage });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('merges independent tab edits and restores order, hidden tools and the selected tool', () => {
+    const first = new Store();
+    first.setToolbarHidden(['eraser', 'lasso']);
+    first.setToolbarOrder(['hand', 'highlighter', 'pen']);
+    first.setActiveDocument(makeDoc('a'));
+    first.setActiveTool('pen');
+    first.updateToolSettings({ penWidth: 7, penColor: '#123456' });
+    first.updateShapeToolSettings('rectangle', { shapeWidth: 9 });
+    first.setActiveDocument(makeDoc('b'));
+    first.setActiveTool('highlighter');
+    first.updateToolSettings({ highlighterWidth: 33 });
+    first.updateShapeToolSettings('ellipse', { shapeWidth: 4 });
+    const next = new Store();
+    next.setActiveDocument(makeDoc('b'));
+    expect(next.activeTool).toBe('highlighter');
+    expect(next.toolbarLayout).toEqual(first.toolbarLayout);
+    expect(next.toolSettings).toMatchObject({ penWidth: 7, penColor: '#123456', highlighterWidth: 33 });
+    expect(next.getShapeToolSettings('rectangle').shapeWidth).toBe(9);
+    expect(next.getShapeToolSettings('ellipse').shapeWidth).toBe(4);
+  });
+
+  it('restores custom pen, shape and segment edits separately from the built-in tools', () => {
+    const first = new Store();
+    first.appendToolbarTool('pen');
+    first.setActiveDocument(makeDoc('a'));
+    first.setActiveTool('pen');
+    first.updateToolSettings({ penWidth: 5 });
+    const pen = first.addCustomToolbarSlot('pen');
+    const line = first.addCustomToolbarSlot('line');
+    first.updateShapeToolSettings('line', { shapeWidth: 8 }, line.id);
+    first.setCustomSlotOption(line.id, 'snapAngle15', true);
+    first.activateToolbarSlot(pen.id);
+    first.updateToolSettings({ penWidth: 12 });
+    first.updateGuidesSettings({ defaultConnectLines: true });
+    first.closeAllDocumentTabs();
+    const next = new Store();
+    next.setActiveDocument(makeDoc('a'));
+    expect(next.activeToolbarSlotId).toBe(pen.id);
+    expect(next.toolSettings.penWidth).toBe(12);
+    expect(next.getEffectiveCustomToolbarSlot(line.id)).toMatchObject({
+      settings: { shapeWidth: 8 }, options: { snapAngle15: true },
+    });
+    next.setActiveTool('pen');
+    expect(next.toolSettings.penWidth).toBe(5);
+    next.removeCustomToolbarSlot(pen.id);
+    const reopened = new Store();
+    reopened.setActiveDocument(makeDoc('a'));
+    expect(reopened.getCustomToolbarSlot(pen.id)).toBeUndefined();
+    expect(reopened.activeToolbarSlotId).toBeNull();
+  });
+});

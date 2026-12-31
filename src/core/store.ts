@@ -364,6 +364,12 @@ class StateStore {
   private _customToolbarSlots: CustomToolbarSlot[] = [];
   private _activeToolbarSlotId: string | null = null;
   private _tabSlotOverrides: TabSlotOverrideMap = {};
+  // Restart preferences are separate from both shared presets and live tabs.
+  private _workingSlots: TabSlotOverrideMap = {};
+  private _startupSlots: TabSlotOverrideMap = {};
+  private _lastToolId?: string;
+  private _startupSlotId: string | null = null;
+  private _savedTools = createDefaultToolSettings();
   private _builtinToolSnapshots: BuiltinToolSnapshotMap = {};
 
   // UI Panels State
@@ -486,7 +492,12 @@ class StateStore {
     } catch (e) {
       console.warn('Failed to load toolbar layout from localStorage:', e);
     }
-    if (this._toolbarHidden.includes(this._activeTool)) this._activeTool = 'hand';
+    const last = this.toolbarLayout.find(item => item.visible && item.id === this._lastToolId);
+    if (last) {
+      this._activeTool = last.tool;
+      this._startupSlotId = last.customSlot?.id ?? null;
+    } else if (this._toolbarHidden.includes(this._activeTool)) this._activeTool = 'hand';
+    this._savedTools = cloneToolSettings(this._toolSettings);
     this._defaultActiveTool = this._activeTool;
     this._defaultToolSettings = cloneToolSettings(this._toolSettings);
   }
@@ -654,6 +665,7 @@ class StateStore {
         if (this._activeToolbarSlotId === targetSlot.id) {
           this._toolSettings = { ...this._toolSettings, ...cleanPatch };
         }
+        this.rememberSlot(targetSlot.id, { settings: cleanPatch });
         this.notify();
         return;
       }
@@ -684,7 +696,7 @@ class StateStore {
         },
       };
     }
-    this.persistToolSettingsSafe();
+    this.persistToolSettingsSafe(cleanPatch, shapeTool);
     if (!this._activeDocument) {
       this._defaultToolSettings = cloneToolSettings(this.getBuiltinToolSettings());
     }
@@ -745,6 +757,7 @@ class StateStore {
         const next = { ...(this._toolSettings[key] || {}), [slot.tool]: value };
         this._toolSettings = { ...this._toolSettings, [key]: next } as ToolSettings;
       }
+      this.rememberSlot(slotId, { settings: {}, options: { [key]: value } });
       this.notify();
       return;
     }
@@ -847,11 +860,12 @@ class StateStore {
     }
     return {
       activeTool,
-      activeToolbarSlotId: null,
+      activeToolbarSlotId: readOnly || !this._activeDocument || this._toolbarHidden.includes(this._startupSlotId ?? '')
+        ? null : this._startupSlotId,
       textOnlySelection: false,
       toolSettings,
       builtinToolSnapshots: {},
-      slotOverrides: {},
+      slotOverrides: structuredClone(this._startupSlots),
     };
   }
 
@@ -912,6 +926,7 @@ class StateStore {
         // Reconcile any explicit shared preset edits with this tab's local working
         // overrides while preserving built-in snapshots and local overrides.
         const effectiveSlot = this.getEffectiveCustomToolbarSlot(slot.id) ?? slot;
+        if (!this._builtinToolSnapshots[getToolSettingsGroup(slot.tool)]) this.captureBuiltinSnapshotForGroup(slot.tool);
         this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(slot.tool));
         const { toolSettings, activeTool } = this.layerCustomSlotSettings(effectiveSlot);
         this._toolSettings = toolSettings;
@@ -1335,11 +1350,35 @@ class StateStore {
     }
   }
 
-  private persistToolSettingsSafe(): void {
+  private rememberSlot(id: string, edit: TabSlotOverride): void {
+    const prev = this._workingSlots[id];
+    this._workingSlots[id] = {
+      settings: { ...prev?.settings, ...edit.settings },
+      ...(prev?.options || edit.options ? { options: { ...prev?.options, ...edit.options } } : {}),
+    };
+    this.persistToolbarLayout();
+  }
+
+  private rememberActiveTool(): void {
+    if (this._activeDocument?.readOnly) return;
+    const id = this._activeToolbarSlotId ?? this._activeTool;
+    if (id === this._lastToolId || !this._toolbarOrder.includes(id) || this._toolbarHidden.includes(id)) return;
+    this._lastToolId = id;
+    this.persistToolbarLayout();
+  }
+
+  private persistToolSettingsSafe(patch: Partial<ToolSettings>, shape?: ShapeToolType): void {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        const toSave = this.getBuiltinToolSettings();
-        localStorage.setItem('veditor_tool_settings', JSON.stringify(toSave));
+        // A tab can still have old values for tools edited in another tab.
+        // Persist only the changed fields so those other edits survive.
+        const next = { ...this._savedTools, ...patch };
+        if (shape) {
+          const map = this._savedTools.shapeToolSettings;
+          next.shapeToolSettings = { ...map, [shape]: { ...map?.[shape], ...extractShapePatch(patch) } };
+        }
+        localStorage.setItem('veditor_tool_settings', JSON.stringify(next));
+        this._savedTools = next;
       }
     } catch (e) {
       console.warn('Failed to persist tool settings:', e);
@@ -1395,6 +1434,7 @@ class StateStore {
       this._defaultActiveTool = this._activeTool;
     }
     if (changed) {
+      this.rememberActiveTool();
       this.notify(hadSelection ? undefined : { kind: 'ui-only' });
     }
   }
@@ -1439,6 +1479,7 @@ class StateStore {
       this._selectedAnnotationIds.clear();
       this._textSelection = null;
     }
+    this.rememberActiveTool();
     this.notify(hadSelection ? undefined : { kind: 'ui-only' });
   }
 
@@ -1451,6 +1492,7 @@ class StateStore {
 
     if (activeSlot) {
       const ownedKeys = new Set<keyof ToolSettings>(getToolSettingKeys(activeSlot.tool));
+      const edit: TabSlotOverride = { settings: {} };
       let slotMutated = false;
       const prevTabOverride = this._tabSlotOverrides[activeSlot.id];
       const nextSlotSettings: Partial<ToolSettings> = this._activeDocument
@@ -1465,11 +1507,13 @@ class StateStore {
       for (const [rawKey, val] of Object.entries(partial) as Array<[keyof ToolSettings, unknown]>) {
         if (ownedKeys.has(rawKey)) {
           (nextSlotSettings as Record<string, unknown>)[rawKey] = val;
+          (edit.settings as Record<string, unknown>)[rawKey] = val;
           slotMutated = true;
         } else if (rawKey === 'snapAngle15' || rawKey === 'connectLines') {
           if (SEGMENT_TOOLS.includes(activeSlot.tool)) {
             const map = val as Partial<Record<ToolType, boolean>> | undefined;
             if (map && map[activeSlot.tool] !== undefined) {
+              edit.options = { ...edit.options, [rawKey]: map[activeSlot.tool] === true };
               updatedOptions = {
                 ...(updatedOptions ?? {}),
                 [rawKey]: map[activeSlot.tool] === true,
@@ -1488,10 +1532,9 @@ class StateStore {
             settings: nextSlotSettings,
             ...(updatedOptions ? { options: updatedOptions } : {}),
           };
+          this.rememberSlot(activeSlot.id, edit);
         } else {
-          activeSlot.settings = nextSlotSettings;
-          if (updatedOptions) activeSlot.options = updatedOptions;
-          this.persistToolbarLayout();
+          this.updateCustomToolbarSlot(activeSlot.id, edit);
         }
       }
       if (Object.keys(builtinPatch).length > 0) {
@@ -1504,7 +1547,7 @@ class StateStore {
             }
           }
         }
-        this.persistToolSettingsSafe();
+        this.persistToolSettingsSafe(builtinPatch);
       }
     } else {
       // Built-in tool is active: isolate shape setting updates to the active shape tool only
@@ -1534,7 +1577,7 @@ class StateStore {
           }
         }
       }
-      this.persistToolSettingsSafe();
+      this.persistToolSettingsSafe(partial, isShapeTool(this._activeTool) ? this._activeTool : undefined);
       if (this._customToolbarSlots.length > 0) {
         this.persistToolbarLayout();
       }
@@ -1596,13 +1639,7 @@ class StateStore {
       for (const tabState of this._tabToolStates.values()) {
         tabState.toolSettings = { ...tabState.toolSettings, ...toolPatch };
       }
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          localStorage.setItem('veditor_tool_settings', JSON.stringify(this._toolSettings));
-        }
-      } catch (_) {
-        // Ignore storage quota errors
-      }
+      this.persistToolSettingsSafe(toolPatch);
     }
     this.updateAppSettings({
       guides: normalizeGuidesSettings({ ...this.guidesSettings, ...partial }),
@@ -1623,11 +1660,18 @@ class StateStore {
       console.warn('Failed to clear settings from localStorage:', e);
     }
     this._toolSettings = createDefaultToolSettings();
+    this._savedTools = createDefaultToolSettings();
+    this._startupSlots = {};
+    this._workingSlots = {};
+    this._startupSlotId = null;
+    this._activeToolbarSlotId = null;
+    this._lastToolId = undefined;
     this._defaultToolSettings = createDefaultToolSettings();
     this._defaultActiveTool = this._toolbarHidden.includes('pen') ? 'hand' : 'pen';
     this._builtinToolSnapshots = {};
     this._tabSlotOverrides = {};
     this._tabToolStates.clear();
+    this.persistToolbarLayout();
     if (this._activeDocument) {
       this.saveActiveTabToolState();
     }
@@ -1839,6 +1883,8 @@ class StateStore {
       name: this._profileName,
       groups: this.toolbarGroups,
       layout: {
+        activeId: this._lastToolId,
+        workingSlots: this._workingSlots,
         order: this._toolbarOrder,
         hidden: this._toolbarHidden,
         customSlots: this._customToolbarSlots,
@@ -1849,6 +1895,10 @@ class StateStore {
   private loadProfile({ name, layout, groups }: ToolbarProfile) {
     this._groups = groups;
     this._profileName = name;
+    this._lastToolId = layout.activeId;
+    this._startupSlotId = null;
+    this._workingSlots = layout.workingSlots ?? {};
+    this._startupSlots = structuredClone(this._workingSlots);
     this._toolbarOrder = layout.order;
     this._toolbarHidden = layout.hidden.filter((id) => !pinnedTools.includes(id));
     if (!this._toolbarHidden.includes('lasso')) this._toolbarHidden.push('lasso');
@@ -1869,6 +1919,10 @@ class StateStore {
   public cloneToolbarProfile(name: string) {
     const next = this.uniqueProfileName(name);
     this._otherProfiles.push(structuredClone(this.currentProfile()));
+    // Clone the shared presets, not this document's temporary edits.
+    this._workingSlots = {};
+    this._startupSlots = {};
+    this._startupSlotId = null;
     this._profileName = next;
     this.persistToolbarLayout();
     this.notify();
@@ -1903,6 +1957,10 @@ class StateStore {
       tabState.slotOverrides = {};
     }
     this.loadProfile(next);
+    this._tabSlotOverrides = structuredClone(this._startupSlots);
+    for (const tabState of this._tabToolStates.values()) {
+      tabState.slotOverrides = structuredClone(this._startupSlots);
+    }
     this.persistToolbarLayout();
     this.notify();
   }
@@ -1939,6 +1997,8 @@ class StateStore {
             name: this._profileName,
             others: this._otherProfiles,
             groups: this.toolbarGroups,
+            activeId: this._lastToolId,
+            workingSlots: this._workingSlots,
             order: this._toolbarOrder,
             hidden: this._toolbarHidden,
             customSlots: this._customToolbarSlots,
@@ -1967,6 +2027,9 @@ class StateStore {
   public setToolbarHidden(ids: string[]) {
     const known = new Set<string>([...DEFAULT_TOOLBAR_ORDER, ...this._customToolbarSlots.map((s) => s.id)]);
     this._toolbarHidden = [...new Set(ids.filter((id) => known.has(id) && !pinnedTools.includes(id)))];
+    if (this._toolbarHidden.includes(this._activeToolbarSlotId ?? this._activeTool)) {
+      this.setActiveTool('hand');
+    }
     this.persistToolbarLayout();
     this.notify();
   }
@@ -2027,8 +2090,9 @@ class StateStore {
 
     // If this custom slot is explicitly edited via shared preset management,
     // clear matching keys from the active tab's working override and mirror live.
-    if (this._tabSlotOverrides[slotId]) {
-      const ov = this._tabSlotOverrides[slotId];
+    for (const overrides of [this._tabSlotOverrides, this._workingSlots, this._startupSlots]) {
+      const ov = overrides[slotId];
+      if (!ov) continue;
       if (patch.settings) {
         for (const k of Object.keys(patch.settings) as Array<keyof ToolSettings>) {
           delete ov.settings[k];
@@ -2073,6 +2137,9 @@ class StateStore {
       this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(target.tool));
     }
     delete this._tabSlotOverrides[slotId];
+    delete this._workingSlots[slotId];
+    delete this._startupSlots[slotId];
+    if (this._startupSlotId === slotId) this._startupSlotId = null;
     for (const tabState of this._tabToolStates.values()) {
       delete tabState.slotOverrides[slotId];
     }
@@ -2092,6 +2159,10 @@ class StateStore {
         this.restoreBuiltinSnapshotForGroup(getToolSettingsGroup(prevSlot.tool));
       }
     }
+    this._workingSlots = {};
+    this._startupSlots = {};
+    this._startupSlotId = null;
+    this._lastToolId = 'hand';
     this._customToolbarSlots = [];
     this._toolbarOrder = [...DEFAULT_TOOLBAR_ORDER];
     this._groups = undefined;

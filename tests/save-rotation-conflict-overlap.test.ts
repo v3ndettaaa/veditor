@@ -827,3 +827,30 @@ describe('P2 Overlap: Queued overlapping saves with newer edits & error safety',
     expect(isDocumentDirty(doc.id)).toBe(false);
   });
 });
+
+it('keeps the last successful save isolated from subsequent strokes after repeated writes', async () => {
+  const { doc, original } = await openElectronDoc([401, 401]);
+  doc.annotations = { 0: [makePen('first', [{ x: 10, y: 20 }, { x: 30, y: 40 }])], 1: [] };
+  for (let i = 0; i < 16; i++) {
+    doc.annotations[1].push({
+      ...makePen('stroke-' + i, [{ x: i, y: 10 }, { x: i + 10, y: 20 }]),
+      pageIndex: 1,
+    });
+    doc.lastModifiedAt++;
+    expect(await saveActiveDocument()).toBe(true);
+  }
+  // Change nested data while the library write may still be queued.
+  (doc.annotations[0][0] as PenAnnotation).points[0].x = 99;
+  doc.annotations[1].pop();
+  doc.lastModifiedAt++;
+  await flushPendingSessionSave();
+  const saved = await getDocumentSession(doc.id);
+  expect(saved?.annotations[1]).toHaveLength(16);
+  expect((saved?.annotations[0][0] as PenAnnotation).points[0].x).toBe(10);
+  const pdf = await PDFDocument.load(await readFile(original));
+  expect(extractInkAnnotations(pdf, 0)).toHaveLength(1);
+  expect(extractInkAnnotations(pdf, 1)).toHaveLength(16);
+  expect(await discardDocumentChanges(doc.id)).toBe(true);
+  expect((doc.annotations[0][0] as PenAnnotation).points[0].x).toBe(10);
+  expect(doc.annotations[1]).toHaveLength(16);
+}, 20000);

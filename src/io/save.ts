@@ -363,6 +363,18 @@ function captureSaveSignature(
   };
 }
 
+// The content was rechecked when accepting the write. Only the file identity
+// and revision chain changed in the synchronous commit that followed.
+function completedSignature(doc: DocumentSession, checked: SaveStateSignature): SaveStateSignature {
+  return {
+    ...checked,
+    fileData: doc.fileData,
+    name: doc.name,
+    deltasLength: doc.incrementalDeltas?.length ?? 0,
+    lastDelta: doc.incrementalDeltas?.at(-1),
+  };
+}
+
 function sameSaveSignature(a: SaveStateSignature, b: SaveStateSignature): boolean {
   return (
     a.lastModifiedAt === b.lastModifiedAt &&
@@ -406,7 +418,8 @@ function storeSavedSnapshot(
   doc: DocumentSession,
   canAppend: boolean,
   rotations?: Record<number, number>,
-  persisted?: PersistedSnapshotOverrides
+  persisted?: PersistedSnapshotOverrides,
+  detached?: DocumentSession
 ): void {
   if (!doc || doc.readOnly || !doc.fileData) return;
   if (!discardPendingDocIds.has(doc.id)) {
@@ -420,9 +433,9 @@ function storeSavedSnapshot(
     canAppend,
     diskRevision: doc.diskRevision,
     importedAnnotationIds: doc.importedAnnotationIds?.slice(),
-    annotations: cloneSnapshotData(doc.annotations || {}),
-    userBookmarks: cloneSnapshotData(doc.userBookmarks || []),
-    formValues: cloneSnapshotData(doc.formValues || {}),
+    annotations: detached?.annotations ?? cloneSnapshotData(doc.annotations || {}),
+    userBookmarks: detached?.userBookmarks ?? cloneSnapshotData(doc.userBookmarks || []),
+    formValues: detached?.formValues ?? cloneSnapshotData(doc.formValues || {}),
     pages: cloneSnapshotData(doc.pages || []),
     pageCount: doc.pageCount,
     pageRotations: normalizedRotations,
@@ -671,14 +684,14 @@ interface BackgroundPersistOverrides {
 
 const pendingBackgroundPersists = new Map<string, PendingBackgroundPersistEntry>();
 
-function persistSessionInBackground(doc: any, overrides?: BackgroundPersistOverrides): void {
+function persistSessionInBackground(doc: DocumentSession, overrides?: BackgroundPersistOverrides, detached?: DocumentSession): void {
   if (!doc || discardPendingDocIds.has(doc.id)) return;
   const docId = doc.id;
   // If this tab was closed and a new session with the same docId was reopened,
   // do not overwrite the reopened session's IndexedDB record with stale data.
   if (hasOtherLiveDocumentSession(doc)) return;
   const targetFileData = overrides?.fileData ?? doc.fileData;
-  const isHugeNative = Boolean(doc?.nativeFilePath && targetFileData?.byteLength > 40 * 1024 * 1024);
+  const isHugeNative = Boolean(doc?.nativeFilePath && (targetFileData?.byteLength ?? 0) > 40 * 1024 * 1024);
   const includeBytes = overrides?.includeBytes ?? !isHugeNative;
   const liveRotations = isLiveDocumentSession(doc)
     ? store.getPageRotationsForDoc(docId)
@@ -686,7 +699,7 @@ function persistSessionInBackground(doc: any, overrides?: BackgroundPersistOverr
   const resolvedRotations = overrides && 'pageRotations' in overrides
     ? normalizePageRotations(overrides.pageRotations)
     : normalizePageRotations(liveRotations);
-  const snapshot = snapshotForExport(doc, resolvedRotations);
+  const snapshot = snapshotForExport(doc, resolvedRotations, detached);
   if (overrides?.fileData !== undefined) {
     snapshot.fileData = overrides.fileData;
   }
@@ -908,14 +921,16 @@ function reportRestoreFailure(): void {
   ), 'error');
 }
 
-function snapshotForExport(doc: DocumentSession, rotations?: Record<number, number>): DocumentSession {
+// Reuse only content already detached from the live editor. Metadata (including
+// the PDF base, revision and file handle) must always come from the current doc.
+function snapshotForExport(doc: DocumentSession, rotations?: Record<number, number>, detached?: DocumentSession): DocumentSession {
   const normalizedRotations = normalizePageRotations(rotations);
   const snapshot: DocumentSession = {
     ...doc,
     incrementalDeltas: doc.incrementalDeltas?.slice(),
-    annotations: cloneSnapshotData(doc.annotations),
-    formValues: cloneSnapshotData(doc.formValues ?? {}),
-    userBookmarks: cloneSnapshotData(doc.userBookmarks ?? []),
+    annotations: detached?.annotations ?? cloneSnapshotData(doc.annotations),
+    formValues: detached?.formValues ?? cloneSnapshotData(doc.formValues ?? {}),
+    userBookmarks: detached?.userBookmarks ?? cloneSnapshotData(doc.userBookmarks ?? []),
   };
   if (normalizedRotations) snapshot.pageRotations = normalizedRotations;
   else delete snapshot.pageRotations;
@@ -946,7 +961,7 @@ function acceptSavedBytes(
     importedAnnotationIds?: string[];
     persisted?: PersistedSnapshotOverrides;
   } = {}
-): void {
+): boolean {
   // A page edit, annotation edit, rotation, or undo may have changed the live
   // document while the writer was running. Advance the disk baseline without
   // dropping newer edits or losing dirty state (even within the same ms).
@@ -983,10 +998,12 @@ function acceptSavedBytes(
       },
       canAppend,
       rotations,
-      persisted
+      persisted,
+      snapshot
     );
     if (doc.lastModifiedAt <= doc.lastSavedAt) void autoRecover.deleteSnapshot(doc.id);
   }
+  return unchangedContent;
 }
 
 function acceptIncrementalSave(
@@ -995,18 +1012,18 @@ function acceptIncrementalSave(
   deltaBytes: Uint8Array,
   revision?: string,
   snapshotSig?: SaveStateSignature
-): void {
+): boolean {
   const base = snapshot.fileData!;
   if (base.byteLength > HEAVY_INCREMENTAL_BYTES) {
     const parts = deltaBytes.byteLength
       ? [...(snapshot.incrementalDeltas ?? []), deltaBytes]
       : snapshot.incrementalDeltas;
-    acceptSavedBytes(doc, snapshot, base, revision, { deltas: parts, snapshotSig });
+    return acceptSavedBytes(doc, snapshot, base, revision, { deltas: parts, snapshotSig });
   } else {
     const bytes = deltaBytes.byteLength || snapshot.incrementalDeltas?.length
       ? mergeDeltaBytes(base, snapshot.incrementalDeltas, deltaBytes)
       : base;
-    acceptSavedBytes(doc, snapshot, bytes, revision, { snapshotSig });
+    return acceptSavedBytes(doc, snapshot, bytes, revision, { snapshotSig });
   }
 }
 
@@ -1398,9 +1415,9 @@ async function saveRequestedDocument(
           ]);
           doc.nativeFilePath = desktopPath;
           doc.name = desktopPath.split(/[\\/]/).pop() || doc.name;
-          acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRevision, snapshotSig);
-          onCompleted?.(captureSaveSignature(doc));
-          persistSessionInBackground(doc, { bakedPageRotations: null });
+          const unchanged = acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRevision, snapshotSig);
+          onCompleted?.(unchanged ? completedSignature(doc, snapshotSig) : captureSaveSignature(doc));
+          persistSessionInBackground(doc, { bakedPageRotations: null }, unchanged ? snapshot : undefined);
           showToast(tr('Saved', 'ذخیره شد'), 'success');
           store.notify({ kind: 'ui-only' });
           profile?.finish(true);
@@ -1434,9 +1451,9 @@ async function saveRequestedDocument(
             : incremental.deltaBytes.byteLength === 0 && existingDestination && snapshot.diskRevision
               ? snapshot.diskRevision
               : await pdfRevisionParts(parts);
-          acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRev, snapshotSig);
-          onCompleted?.(captureSaveSignature(doc));
-          persistSessionInBackground(doc, { bakedPageRotations: null });
+          const unchanged = acceptIncrementalSave(doc, snapshot, incremental.deltaBytes, finalRev, snapshotSig);
+          onCompleted?.(unchanged ? completedSignature(doc, snapshotSig) : captureSaveSignature(doc));
+          persistSessionInBackground(doc, { bakedPageRotations: null }, unchanged ? snapshot : undefined);
           showToast(tr('Saved', 'ذخیره شد'), 'success');
           store.notify({ kind: 'ui-only' });
           return true;

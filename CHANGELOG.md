@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [11.8.0]
+
+### English
+
+- Repeated saves take less work on heavily annotated PDFs. When you keep writing during a save, your newer strokes stay separate from the saved copy.
+- The toolbar remembers your last selected tool and custom pen and shape settings when you reopen the app.
+- Changing a tool in one tab no longer overwrites unrelated settings from another tab. You can adjust the highlighter in one document without losing the pen width you chose in another.
+
+### فارسی
+
+- ذخیره‌های پیاپی در فایل‌های پر از دست‌نوشته سبک‌تر شده‌اند. اگر هنگام ذخیره به نوشتن ادامه دهید، نوشته‌های جدید از نسخهٔ ذخیره‌شده جدا می‌مانند.
+- با باز کردن دوبارهٔ برنامه، آخرین ابزار انتخاب‌شده و تنظیمات قلم‌ها و شکل‌های سفارشی برمی‌گردند.
+- تغییر یک ابزار در یک تب دیگر تنظیمات ابزارهای دیگر را در تب‌های قبلی بازنویسی نمی‌کند. مثلاً می‌توانید هایلایتر یک سند را تنظیم کنید و ضخامت قلمی را که در سند دیگری انتخاب کرده‌اید حفظ کنید.
+
 ## [11.7.1]
 
 ### English
