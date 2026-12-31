@@ -4,6 +4,9 @@ const { open } = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 
 const CHUNK_SIZE = 4 * 1024 * 1024;
+// The first and last IPC messages are copied across the desktop bridge.
+// Leave the bulk of large files to the streaming pipe.
+const STREAM_EDGE = 64 * 1024;
 const STREAM_BLOCK = 1024 * 1024;
 const STREAM_THRESHOLD = 16 * 1024 * 1024;
 
@@ -53,8 +56,8 @@ function createPdfReader() {
         if (!state.stat.isFile() || !state.stat.size) throw new Error('Invalid PDF file');
       }
       const { size, mtimeMs } = state.stat;
-      const first = state.offset === 0;
-      const chunk = await readBlock(state, Math.min(CHUNK_SIZE, size - state.offset));
+      const stream = state.offset === 0 && size >= STREAM_THRESHOLD;
+      const chunk = await readBlock(state, Math.min(stream ? STREAM_EDGE : CHUNK_SIZE, size - state.offset));
       state.offset += chunk.length;
       state.hash.update(chunk);
       if (state.offset === size) {
@@ -63,7 +66,7 @@ function createPdfReader() {
         return { size, chunk, revision: state.hash.digest('hex') };
       }
       park(id, state);
-      return { size, chunk, id, stream: first && size >= STREAM_THRESHOLD };
+      return { size, chunk, id, stream };
     } finally {
       if (!pending.has(id)) await state.file.close();
     }
@@ -73,11 +76,11 @@ function createPdfReader() {
   // Keep the tail on IPC so only a completed, stat-checked read returns a revision.
   function stream(id) {
     const state = pending.get(id);
-    if (!state || state.controller || state.stat.size - state.offset <= STREAM_BLOCK) {
+    if (!state || state.controller || state.stat.size - state.offset <= STREAM_EDGE) {
       return new Response(null, { status: 404 });
     }
     state.timeout.refresh();
-    const end = state.stat.size - STREAM_BLOCK;
+    const end = state.stat.size - STREAM_EDGE;
     const length = end - state.offset;
     const readNext = () => readBlock(state, Math.min(STREAM_BLOCK, end - state.offset));
     let next;

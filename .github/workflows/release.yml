@@ -65,7 +65,7 @@ jobs:
           NOTES="$RUNNER_TEMP/release-notes.md"
           node scripts/release-notes.mjs > "$NOTES"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file "$NOTES"
+            echo "Keeping existing download links until packaging finishes."
           else
             gh release create "$TAG" --target "$GITHUB_SHA" --title "veditor $TAG" --notes-file "$NOTES"
           fi
@@ -199,3 +199,21 @@ jobs:
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: '-- --locked'
+
+  publish-notes:
+    needs: [prepare-release, build-electron-linux, build-tauri-windows]
+    # Include successful uploads even for Linux-only runs or partial builds.
+    if: ${{ !cancelled() && needs.prepare-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link uploaded packages in the bilingual release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets' > "$RUNNER_TEMP/assets.json"
+          node scripts/release-notes.mjs "$RUNNER_TEMP/assets.json" > "$RUNNER_TEMP/release-notes.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"

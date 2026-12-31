@@ -74,24 +74,16 @@ function bytesMatchAsciiAt(bytes: Uint8Array, offset: number, token: string): bo
  */
 export function classifyPdfAnnotationScan(bytes: Uint8Array): 'direct' | 'objstm-only' | 'none' {
   let sawObjStm = false;
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
-    if (b === 0x2f /* '/' */) {
-      if (
-        bytesMatchAsciiAt(bytes, i, '/Annots') ||
-        bytesMatchAsciiAt(bytes, i, '/AcroForm') ||
-        bytesMatchAsciiAt(bytes, i, '/Ink')
-      ) {
-        return 'direct';
-      }
-      if (!sawObjStm && bytesMatchAsciiAt(bytes, i, '/ObjStm')) {
-        sawObjStm = true;
-      }
-    } else if (b === 0x56 /* 'V' */) {
-      if (bytesMatchAsciiAt(bytes, i, 'VEditor')) {
-        return 'direct';
-      }
+  for (let i = bytes.indexOf(0x2f); i !== -1; i = bytes.indexOf(0x2f, i + 1)) {
+    const next = bytes[i + 1];
+    if (next === 0x41 && (bytesMatchAsciiAt(bytes, i, '/Annots') || bytesMatchAsciiAt(bytes, i, '/AcroForm'))) {
+      return 'direct';
     }
+    if (next === 0x49 && bytesMatchAsciiAt(bytes, i, '/Ink')) return 'direct';
+    if (!sawObjStm && next === 0x4f && bytesMatchAsciiAt(bytes, i, '/ObjStm')) sawObjStm = true;
+  }
+  for (let i = bytes.indexOf(0x56); i !== -1; i = bytes.indexOf(0x56, i + 1)) {
+    if (bytes[i + 1] === 0x45 && bytesMatchAsciiAt(bytes, i, 'VEditor')) return 'direct';
   }
   return sawObjStm ? 'objstm-only' : 'none';
 }
@@ -1259,6 +1251,7 @@ export class PDFEngine {
     // Prefer lightweight xref/annotation indexing across all PDF sizes so
     // editable marks are hidden via a tiny in-memory delta without full re-serialization.
     this.prefetched.delete(data);
+    this.cleanScans.delete(data);
     let myPrefetchedEntry: unknown = undefined;
     let strippedRenderBytes: Uint8Array | null = null;
     const large = data.byteLength > HEAVY_PDFLIB_SKIP_GENERIC_ANNOTS_BYTES;
@@ -1352,7 +1345,7 @@ export class PDFEngine {
       const parse = large ? await scanLargePdf(data) : scanKind === 'direct' ||
         (scanKind === 'objstm-only' && data.byteLength <= HEAVY_OBJSTM_ONLY_SKIP_BYTES);
       throwIfAborted(myPrefetchedEntry);
-      if (large && !parse) this.cleanScans.add(data);
+      if (scanKind === 'none' || (large && !parse)) this.cleanScans.add(data);
       if (parse) {
         try { await prepare(null); }
         catch (error: any) {

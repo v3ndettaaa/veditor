@@ -847,6 +847,7 @@ test('large PDF streams preserve byte order, the final revision and exclusive re
     fs.writeFileSync(file, source);
     const first = await reader.read(file);
     assert.equal(first.stream, true);
+    assert.ok(first.chunk.length <= 64 * 1024);
     assert.equal(reader.stream(file).status, 404);
     const response = reader.stream(first.id);
     assert.equal(response.status, 200);
@@ -858,6 +859,7 @@ test('large PDF streams preserve byte order, the final revision and exclusive re
       parts.push(part);
     }
     const last = await reader.read(file, first.id);
+    assert.ok(last.chunk.length <= 64 * 1024);
     assert.equal(Number(response.headers.get('content-length')), source.length - first.chunk.length - last.chunk.length);
     assert.equal(last.revision, createHash('sha256').update(source).digest('hex'));
     assert.deepEqual(Buffer.concat([...parts, last.chunk]), source);

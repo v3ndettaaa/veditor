@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [11.7.1]
+
+### English
+
+- PDFs with long handwritten notes open faster. The biggest improvement is during the pause around 28%, when veditor reads saved annotations.
+- Opening a PDF can now continue even if the window is in the background and the screen stops refreshing.
+- The Linux desktop app copies less data when opening large PDFs. Files without annotations also skip a second scan.
+- GitHub releases now list direct downloads and file sizes for each platform. The in-app update notice shows just the changes in your language.
+
+### فارسی
+
+- فایل‌های PDF با دست‌نوشته‌های طولانی سریع‌تر باز می‌شوند. بیشترین بهبود هنگام خواندن یادداشت‌های ذخیره‌شده و مکث روی ۲۸ درصد است.
+- وقتی پنجرهٔ برنامه در پس‌زمینه است و تصویر آن به‌روز نمی‌شود، باز کردن فایل همچنان ادامه پیدا می‌کند.
+- نسخهٔ لینوکس هنگام باز کردن فایل‌های حجیم دادهٔ کمتری کپی می‌کند. برنامه از بررسی دوبارهٔ فایل‌هایی که یادداشت ندارند هم صرف‌نظر می‌کند.
+- صفحهٔ انتشار در گیت‌هاب حالا لینک مستقیم دانلود و حجم هر بسته را نشان می‌دهد. در اعلان به‌روزرسانی داخل برنامه فقط تغییرات را به زبان انتخابی خود می‌بینید.
+
 ## [11.7.0]
 
 ### English

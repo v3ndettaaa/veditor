@@ -83,15 +83,23 @@ function decodeLargePdfDocEncodingBytes(bytes: Uint8Array): string {
 
 function decodeHexToBytes(raw: string, maxBytes?: number): Uint8Array | null {
   const len = raw.length;
+  // Native decoding validates the digits too. Only try it when the entire
+  // unpadded token fits the caller's limit, before allocating any output.
+  if (fromHex && len % 2 === 0 && (maxBytes === undefined || len / 2 <= maxBytes)) {
+    try {
+      return fromHex(raw);
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) throw err;
+      // PDF also permits embedded whitespace and odd digit counts.
+    }
+  }
   let digitCount = 0;
-  let hasWhitespace = false;
   for (let i = 0; i < len; i++) {
     const code = raw.charCodeAt(i);
     if (code >= 128) return null;
     const nibble = HEX_TABLE[code];
-    if (nibble === 254) {
-      hasWhitespace = true;
-    } else if (nibble === 255) {
+    if (nibble === 254) continue;
+    if (nibble === 255) {
       return null;
     } else {
       digitCount++;
@@ -102,9 +110,6 @@ function decodeHexToBytes(raw: string, maxBytes?: number): Uint8Array | null {
     throw new Error(`PDF hex string exceeds maximum decoded size (${maxBytes} bytes)`);
   }
   if (byteLen === 0) return new Uint8Array(0);
-  if (!hasWhitespace && fromHex && (digitCount & 1) === 0) {
-    return fromHex(raw);
-  }
   const out = new Uint8Array(byteLen);
   let outPos = 0;
   let high = -1;
@@ -135,10 +140,17 @@ Object.assign(PDFObjectParser.prototype, {
     bytes.assertNext(CharCodes.LessThan);
     const start = bytes.offset();
     const close = CharCodes.GreaterThan;
-    while (!bytes.done() && bytes.peek() !== close) bytes.next();
-    const end = bytes.offset();
-    bytes.assertNext(CharCodes.GreaterThan);
     const backing = (bytes as unknown as { bytes?: Uint8Array }).bytes;
+    if (backing instanceof Uint8Array) {
+      // Incomplete incremental windows are retried. Scan each window in native
+      // code rather than calling peek/next for every byte of a large note.
+      const terminator = backing.indexOf(close, start);
+      bytes.moveTo(terminator < 0 ? backing.length : terminator);
+    } else {
+      while (!bytes.done() && bytes.peek() !== close) bytes.next();
+    }
+    const end = bytes.offset();
+    bytes.assertNext(close);
     const raw = backing instanceof Uint8Array
       ? backing.subarray(start, end)
       : bytes.slice(start, end);

@@ -327,6 +327,26 @@ test('pen contact after scrolling at high zoom moves only the live layer until r
   })).toBeGreaterThan(0);
 });
 
+test('PDF parsing can start and finish while animation frames are suspended', async ({ editor: page }) => {
+  await prepareFile(page);
+  await page.evaluate(() => {
+    window.restoreFrames = window.requestAnimationFrame;
+    window.requestAnimationFrame = () => 0;
+    document.getElementById('shelf-import-file-btn').click();
+  });
+  try {
+    await page.waitForFunction(() =>
+      parseInt(document.getElementById('pdf-loading-pct').textContent, 10) > 28,
+      undefined, { polling: 50, timeout: 5000 });
+  } finally {
+    await page.evaluate(() => {
+      window.requestAnimationFrame = window.restoreFrames;
+      delete window.restoreFrames;
+    });
+  }
+  await expect(page.locator('.doc-tab-title').first()).toContainText('sample.pdf');
+});
+
 test('Saved ink survives a PDF round trip', async ({ editor: page }) => {
   const size = await prepareFile(page);
   await openFile(page);

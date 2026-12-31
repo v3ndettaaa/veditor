@@ -33,13 +33,18 @@ export interface ReleaseCheckResult {
 
 // The release workflow puts Persian translations in a GitHub disclosure.
 export function releaseNoteItems(body: string | undefined, language: 'en' | 'fa'): string[] {
-  const text = body?.trim();
+  // Older releases contain only the bilingual lists without markers.
+  const notes = body?.match(/<!-- veditor:notes -->([\s\S]*?)<!-- \/veditor:notes -->/)?.[1];
+  const text = (notes ?? body)?.trim();
   if (!text || text.startsWith('See the assets below to download and install veditor')) return [];
   const translation = /<details>\s*<summary>فارسی<\/summary>\s*<div dir="rtl">([\s\S]*?)<\/div>\s*<\/details>/i;
   const persian = text.match(translation)?.[1].trim();
   const english = text.replace(translation, '').trim();
   const selected = language === 'fa' && persian ? persian : english || persian || '';
-  return selected.split(/\r?\n/).map(line => line.trim().replace(/^[-*] +/, '')).filter(Boolean);
+  return selected.split(/\r?\n/).map(line => {
+    const item = line.trim().replace(/^[-*] +/, '');
+    return notes ? item.replace(/^\*\*(.+?)\*\*/, '$1') : item;
+  }).filter(Boolean);
 }
 
 export function normalizeVersion(raw: string): string {

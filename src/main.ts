@@ -1369,13 +1369,22 @@ class VeditorApp {
     void this._landingPage.render();
   }
 
-  private waitForNextPaint(): Promise<void> {
-    return new Promise((resolve) => {
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => window.setTimeout(resolve, 0));
-      } else {
+  /** Give the loading overlay a chance to paint before CPU-heavy parsing.
+   * Hidden or occluded webviews can throttle animation frames for seconds. */
+  private yieldBeforePdfParse(): Promise<void> {
+    return new Promise(resolve => {
+      if (document.hidden || typeof requestAnimationFrame !== 'function') {
         window.setTimeout(resolve, 0);
+        return;
       }
+      const timeout = window.setTimeout(() => {
+        cancelAnimationFrame(frame);
+        resolve();
+      }, 32);
+      const frame = requestAnimationFrame(() => {
+        window.clearTimeout(timeout);
+        window.setTimeout(resolve, 0);
+      });
     });
   }
 
@@ -1424,7 +1433,6 @@ class VeditorApp {
     }
 
     this.showPdfLoading(recentDoc?.name || 'Document.pdf', libraryStatus, 10);
-    await this.waitForNextPaint();
 
     let session: DocumentSession | undefined;
     try {
@@ -1713,7 +1721,6 @@ class VeditorApp {
             12,
             '1 / 3'
           );
-          await this.waitForNextPaint();
           let bytes: Uint8Array;
           try {
             bytes = new Uint8Array(await file.arrayBuffer());
@@ -1789,7 +1796,6 @@ class VeditorApp {
       '1 / 3'
     );
     stopBackgroundThumbnailQueue();
-    await this.waitForNextPaint();
     let progress = 12;
     try {
       const [{ session: stored, recent: existingRecent }, { bytes: disk, revision: diskRevision }] = await Promise.all([
@@ -1855,7 +1861,6 @@ class VeditorApp {
       id = await this.openNativeFile(path, folder);
     } else {
       this.showPdfLoading(file.name, tr('Reading PDF file…', 'در حال خواندن فایل پی‌دی‌اف…'), 12);
-      await this.waitForNextPaint();
       try {
         id = await this.loadPDF(file.name, new Uint8Array(await file.arrayBuffer()), undefined, undefined, undefined, undefined, folder);
       } catch (error) {
@@ -1883,7 +1888,6 @@ class VeditorApp {
           12,
           '1 / 3'
         );
-        await this.waitForNextPaint();
         try {
           const bytes = new Uint8Array(await file.arrayBuffer());
           await this.loadPDF(
@@ -2055,7 +2059,7 @@ class VeditorApp {
         '1 / 3'
       );
       showToast(`Loading ${bidiIsolate(name)}…`, 'progress');
-      await this.waitForNextPaint();
+      await this.yieldBeforePdfParse();
 
       const isReadOnly = Boolean(initialState?.readOnly);
       let resolvedExistingDocId = existingDocId;

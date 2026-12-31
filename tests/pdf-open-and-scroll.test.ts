@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { describe, expect, it, vi } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFContext, PDFDocument, PDFHexString, PDFObjectParser } from 'pdf-lib';
+import { decodePdfText } from '../src/core/pdf-hex';
 import * as pdfjsLib from 'pdfjs-dist';
 import { resolve } from 'node:path';
 import {
@@ -17,7 +18,31 @@ import {
 import { pdfResourceOptions } from '../src/core/pdf-assets';
 import { getDocumentSession, saveDocumentSession } from '../src/io/storage';
 
+describe('PDF hex tokens during incremental opening', () => {
+  it('stops at the first terminator and never reads beyond a sliced window', () => {
+    const data = new TextEncoder().encode('prefix<FEFF' + '0041'.repeat(65536) + '><42>');
+    const parse = (end: number) => PDFObjectParser.forBytes(data.subarray(6, end), PDFContext.create());
+    expect(() => parse(data.length - 5).parseObject()).toThrow();
+    const parser = parse(data.length);
+    const note = parser.parseObject() as PDFHexString;
+    expect(decodePdfText(note, 65536)).toBe('A'.repeat(65536));
+    expect(() => decodePdfText(note, 65535)).toThrow(/exceeds maximum/);
+    expect(decodePdfText(parser.parseObject() as PDFHexString)).toBe('B');
+  });
+
+  it('accepts PDF whitespace and pads an odd last digit', () => {
+    expect(decodePdfText(PDFHexString.of('FE FF\n0041'))).toBe('A');
+    expect(decodePdfText(PDFHexString.of('FEFF004'))).toBe('@');
+  });
+});
+
 describe('Fast PDF annotation scan classification', () => {
+  it.each(['/AcroForm', '/Ink', '/Annots', 'VEditor'])('recognizes a trailing %s after binary data', token => {
+    const data = new TextEncoder().encode('/ObjStm\u0000\u00ff/V' + token);
+    expect(classifyPdfAnnotationScan(data.subarray(0, -1))).toBe('objstm-only');
+    expect(classifyPdfAnnotationScan(data)).toBe('direct');
+  });
+
   it('distinguishes clean, objstm-only, and directly annotated buffers', () => {
     const enc = new TextEncoder();
     const clean = enc.encode('%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF');
