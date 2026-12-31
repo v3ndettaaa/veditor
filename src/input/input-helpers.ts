@@ -152,3 +152,33 @@ export function isActiveStrokeMoveEvent(
   }
   return true;
 }
+
+/** A lift can precede pointerup by several batches. Only a new press starts another stroke. */
+export class StrokeContact {
+  private mask = 0;
+  private hadPressure = false;
+  private ended = false;
+
+  public begin(event: StrokeMoveContactLike): void {
+    this.mask = (event.buttons ?? 0) & STROKE_CONTACT_BUTTON_MASK;
+    this.hadPressure = false;
+    this.ended = false;
+    this.observePressure(event);
+  }
+
+  private observePressure(event: StrokeMoveContactLike): void {
+    if ((event.pointerType === 'pen' || event.pointerType === 'eraser') && (event.pressure ?? 0) > 0) {
+      this.hadPressure = true;
+    }
+  }
+
+  public accept(event: StrokeMoveContactLike, ink = true): boolean {
+    if (this.ended) return false;
+    if (!isActiveStrokeMoveEvent(event, this.mask, this.hadPressure)) {
+      if (ink) this.ended = true;
+      return false;
+    }
+    this.observePressure(event);
+    return true;
+  }
+}

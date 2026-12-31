@@ -6,6 +6,7 @@ import { GestureEngine } from '../src/input/gestures';
 import {
   classifyTouchPointerDown,
   isActiveStrokeMoveEvent,
+  StrokeContact,
   STROKE_CONTACT_BUTTON_MASK,
 } from '../src/input/input-helpers';
 
@@ -221,5 +222,23 @@ describe('Surface Touch, Pinch Zoom, Toolbar Tap & Palm Rejection', () => {
     expect(isActiveStrokeMoveEvent({ pointerType: 'pen', buttons: 0, pressure: 0.5 }, 32, true)).toBe(false);
     // Synthetic events without buttons still pass when contactMask is 0
     expect(isActiveStrokeMoveEvent({ pointerType: 'mouse' }, 0, false)).toBe(true);
+  });
+});
+
+describe('Stroke contact lifetime', () => {
+  it('ignores pressure rebounds until the next stroke and supports pressureless pens', () => {
+    const contact = new StrokeContact();
+    const pen = { pointerType: 'pen', buttons: 1, pressure: 0.3 };
+    contact.begin(pen);
+    expect(contact.accept(pen)).toBe(true);
+    expect(contact.accept({ ...pen, pressure: 0 })).toBe(false);
+    expect(contact.accept(pen)).toBe(false);
+    contact.begin({ ...pen, pressure: 0 });
+    expect(contact.accept({ ...pen, pressure: 0 })).toBe(true);
+    expect(contact.accept(pen)).toBe(true);
+    expect(contact.accept({ ...pen, buttons: 0 })).toBe(false);
+    expect(contact.accept(pen)).toBe(false);
+    contact.begin(pen);
+    expect(contact.accept(pen)).toBe(true);
   });
 });

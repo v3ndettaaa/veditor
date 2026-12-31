@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [11.7.0]
+
+### English
+
+- Pen strokes now appear as movement arrives. The default smoothing setting follows the pen tip more closely, and stray movements after lift-off no longer extend the stroke.
+- Selection frames have clearer resize handles, hover feedback and a dedicated rotation button. Controls stay easy to see as you zoom.
+- Dragging a rectangle corner now keeps the shape rectangular by default. Hold Shift to preserve proportions or choose Free Vertex to move one corner independently.
+- You can select imported PDF highlights by their highlighted lines. Extending a straight highlight along the text keeps its thickness.
+
+### فارسی
+
+- دست‌خط هم‌زمان با دریافت حرکت قلم نمایش داده می‌شود. در حالت پیش‌فرض، خط دقیق‌تر نوک قلم را دنبال می‌کند و حرکت‌های ناخواسته پس از برداشتن قلم به انتهای خط اضافه نمی‌شوند.
+- کادر انتخاب، دستگیره‌های تغییر اندازه و دکمهٔ چرخش واضح‌تر شده‌اند. با حرکت نشانگر روی دستگیره‌ها، محل گرفتن آن‌ها مشخص می‌شود و هنگام بزرگ‌نمایی هم به‌راحتی دیده می‌شوند.
+- با کشیدن گوشهٔ مستطیل، شکل به‌طور پیش‌فرض مستطیل می‌ماند. برای حفظ تناسب ابعاد Shift را نگه دارید یا برای جابه‌جایی مستقل یک گوشه، «گوشه آزاد» را انتخاب کنید.
+- حالا می‌توانید هایلایت‌های موجود در PDF را با کلیک روی سطرهای رنگی انتخاب کنید. با افزایش طول هایلایت مستقیم در امتداد متن، ضخامت آن ثابت می‌ماند.
+
 ## [11.6.0]
 
 ### English

@@ -7,7 +7,8 @@ import { Point, BoundingBox, Annotation, ShapeAnnotation, MeasurementAnnotation,
 import { isPointInBox, isPointInPolygon, distance, distanceToSegment, polygonArea, mergeBoundingBoxes, boxesIntersect, computePointsBoundingBox } from '../utils/geometry';
 import { stickyNoteTool, getStickyNoteContentRect } from './tools/sticky-note';
 import { computeMeasurementValue } from './tools/measure';
-import { isElectron } from '../core/platform';
+import { highlightQuads } from './highlight-geometry';
+import { paintSelectionFrame, type Grip, type SelectionFrame } from './selection-frame';
 
 /**
  * Recomputes `measuredValue` and formatted `label` for distance, angle, and area
@@ -83,24 +84,14 @@ export function computeConvexHull(points: Point[]): Point[] {
   return lower.concat(upper);
 }
 
-function expandPolygonOutward(hull: Point[], pad: number): Point[] {
-  if (hull.length < 3 || pad <= 0) return hull;
-  const cx = hull.reduce((s, p) => s + p.x, 0) / hull.length;
-  const cy = hull.reduce((s, p) => s + p.y, 0) / hull.length;
-  return hull.map(p => {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
-    const len = Math.hypot(dx, dy) || 1;
-    return { x: p.x + (dx / len) * pad, y: p.y + (dy / len) * pad };
-  });
-}
-
 function isPointOnInkAnnotation(point: Point, ann: Annotation, extraPad = 6): boolean {
+  const local = ann.rotation ? rotatePoint(point, boxCenter(ann.box), -ann.rotation) : point;
+  if (ann.type === 'highlighter' && ann.quadPoints) {
+    return highlightQuads(ann).some(quad => isPointInPolygon(local, quad) ||
+      quad.some((p, i) => distanceToSegment(local, p, quad[(i + 1) % quad.length]) < 0.01));
+  }
   const pts = (ann as { points?: Point[] }).points;
   if (!Array.isArray(pts) || pts.length === 0) return false;
-  const center = boxCenter(ann.box);
-  const rot = ann.rotation || 0;
-  const local = rot ? rotatePoint(point, center, -rot) : point;
   const tol = Math.max(extraPad, ((ann as any).strokeWidth || 2) / 2 + 5);
   if (pts.length === 1) return distance(local, pts[0]) <= tol;
   for (let i = 0; i + 1 < pts.length; i++) {
@@ -127,6 +118,9 @@ function isPointInEllipseAnnotation(point: Point, ann: Annotation, edgePad = 4):
  */
 export function doesAnnotationCoverBox(ann: Annotation, target: BoundingBox): boolean {
   const box = getAnnotationSelectionBox(ann);
+  if (ann.type === 'highlighter' && ann.quadPoints) {
+    return selectionManager.highlightIntersectsRect(ann, target);
+  }
   if (!boxesIntersect(box, target)) return false;
 
   const samplePoints: Point[] = [
@@ -336,44 +330,31 @@ export function isVertexSelectionShape(ann: Annotation): boolean {
   );
 }
 
-/**
- * Returns the page-space vertices (with rotation applied) for any vertex-editable shape.
- */
+function boxCorners(b: BoundingBox): Point[] {
+  return [
+    { x: b.x, y: b.y },
+    { x: b.x + b.width, y: b.y },
+    { x: b.x + b.width, y: b.y + b.height },
+    { x: b.x, y: b.y + b.height }
+  ];
+}
+
+function localVertices(ann: Annotation): Point[] | null {
+  // Rectangles are painted from the box, even if an imported shape also has points.
+  if (ann.type === 'rectangle') return boxCorners(ann.box);
+  if (!isVertexSelectionShape(ann)) return null;
+  const points = (ann as ShapeAnnotation | MeasurementAnnotation).points;
+  return points && points.length >= 2 ? points : null;
+}
+
+/** Returns page-space vertices including rotation, without exposing mutable source points. */
 export function getAnnotationVertices(ann: Annotation): Point[] | null {
   if (ann.locked) return null;
+  const vertices = localVertices(ann);
+  if (!vertices) return null;
   const center = boxCenter(ann.box);
   const rot = ann.rotation || 0;
-
-  if (
-    ann.type === 'polygon' ||
-    ann.type === 'freeform-shape' ||
-    ann.type === 'line' ||
-    ann.type === 'arrow' ||
-    ann.type === 'measure-distance' ||
-    ann.type === 'measure-angle' ||
-    ann.type === 'measure-area'
-  ) {
-    const pts = (ann as { points?: Point[] }).points;
-    if (!Array.isArray(pts) || pts.length < 2) return null;
-    return pts.map(p => (rot ? rotatePoint(p, center, rot) : { x: p.x, y: p.y }));
-  }
-
-  if (ann.type === 'rectangle') {
-    const pts = (ann as ShapeAnnotation).points;
-    if (Array.isArray(pts) && pts.length >= 3) {
-      return pts.map(p => (rot ? rotatePoint(p, center, rot) : { x: p.x, y: p.y }));
-    }
-    const b = ann.box;
-    const corners: Point[] = [
-      { x: b.x, y: b.y },
-      { x: b.x + b.width, y: b.y },
-      { x: b.x + b.width, y: b.y + b.height },
-      { x: b.x, y: b.y + b.height }
-    ];
-    return corners.map(p => (rot ? rotatePoint(p, center, rot) : p));
-  }
-
-  return null;
+  return vertices.map(p => rot ? rotatePoint(p, center, rot) : { x: p.x, y: p.y });
 }
 
 /**
@@ -404,15 +385,15 @@ export function moveAnnotationVertex(
       const center = boxCenter(ann.box);
       const rot = ann.rotation || 0;
       const localTarget = rot ? rotatePoint(target, center, -rot) : target;
-      const b = ann.box;
-      const oppCorners: Point[] = [
-        { x: b.x + b.width, y: b.y + b.height }, // opposite of 0 (NW) is SE
-        { x: b.x, y: b.y + b.height },           // opposite of 1 (NE) is SW
-        { x: b.x, y: b.y },                      // opposite of 2 (SE) is NW
-        { x: b.x + b.width, y: b.y }             // opposite of 3 (SW) is NE
-      ];
-      const anchor = oppCorners[vertexIndex] || oppCorners[0];
+      const anchor = boxCorners(ann.box)[(vertexIndex + 2) % 4];
       const nextBox = normalizeDragBox(anchor, localTarget, 8);
+      // The resized box rotates about its new center. Keep the opposite corner fixed in page space.
+      if (rot) {
+        const nextCenter = boxCenter(nextBox);
+        const pageCenter = rotatePoint(nextCenter, center, rot);
+        nextBox.x += pageCenter.x - nextCenter.x;
+        nextBox.y += pageCenter.y - nextCenter.y;
+      }
       return {
         ...shapeAnn,
         box: nextBox,
@@ -495,7 +476,20 @@ export function transformAnnotation<T extends Annotation>(ann: T, t: BoxTransfor
     next.points = a.points;
   }
   if ('strokeWidth' in a && typeof a.strokeWidth === 'number') {
-    next.strokeWidth = Math.max(0.5, a.strokeWidth * meanScale);
+    // Stretching a straight highlight along the text must not thicken it over adjacent lines.
+    let thicknessScale = meanScale;
+    if (ann.type === 'highlighter' && !ann.quadPoints && ann.points.length >= 2 &&
+        (ann.straightLine || ann.points.length === 2)) {
+      const first = ann.points[0];
+      const last = ann.points[ann.points.length - 1];
+      const dx = last.x - first.x;
+      const dy = last.y - first.y;
+      const scaledLength = Math.hypot(dx * t.scaleX, dy * t.scaleY);
+      if (scaledLength > 0) {
+        thicknessScale = Math.abs(t.scaleX * t.scaleY) * Math.hypot(dx, dy) / scaledLength;
+      }
+    }
+    next.strokeWidth = Math.max(0.5, a.strokeWidth * thicknessScale);
   }
   if ('cornerRadius' in a && typeof a.cornerRadius === 'number') {
     next.cornerRadius = Math.max(0, a.cornerRadius * meanScale);
@@ -786,7 +780,8 @@ export function computeSelectionBoxTransform(
   handle: string,
   startPt: Point,
   cur: Point,
-  shiftKey: boolean = false
+  shiftKey: boolean = false,
+  rotation = 0
 ): BoxTransform {
   if (mode === 'move') {
     return {
@@ -805,6 +800,18 @@ export function computeSelectionBoxTransform(
   let y1 = m.y;
   let x2 = m.x + m.width;
   let y2 = m.y + m.height;
+
+  // Drag deltas are in the unrotated frame. Rotate the center displacement back
+  // to the page so the opposite edge stays stationary as the box changes size.
+  const resize = (scaleX: number, scaleY: number): BoxTransform => {
+    const nextCenter = { x: x1 + m.width * scaleX / 2, y: y1 + m.height * scaleY / 2 };
+    const pageCenter = rotation ? rotatePoint(nextCenter, boxCenter(m), rotation) : nextCenter;
+    return {
+      dx: x1 - m.x + (pageCenter.x - nextCenter.x),
+      dy: y1 - m.y + (pageCenter.y - nextCenter.y),
+      scaleX, scaleY, originX: m.x, originY: m.y
+    };
+  };
 
   const isBoxResizeHandle =
     handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw' ||
@@ -861,14 +868,7 @@ export function computeSelectionBoxTransform(
       x1 = (m.x + m.width) - nextW;
     }
 
-    return {
-      dx: x1 - m.x,
-      dy: y1 - m.y,
-      scaleX: uniformScale,
-      scaleY: uniformScale,
-      originX: m.x,
-      originY: m.y
-    };
+    return resize(uniformScale, uniformScale);
   }
 
   if (handle.includes('e')) x2 += dx;
@@ -883,14 +883,7 @@ export function computeSelectionBoxTransform(
     if (handle.includes('n')) y1 = y2 - 8; else y2 = y1 + 8;
   }
 
-  return {
-    dx: x1 - m.x,
-    dy: y1 - m.y,
-    scaleX: m.width > 0.5 ? (x2 - x1) / m.width : 1,
-    scaleY: m.height > 0.5 ? (y2 - y1) / m.height : 1,
-    originX: m.x,
-    originY: m.y
-  };
+  return resize(m.width > 0.5 ? (x2 - x1) / m.width : 1, m.height > 0.5 ? (y2 - y1) / m.height : 1);
 }
 
 /**
@@ -907,27 +900,7 @@ export function computeVertexResizeTransform(
   const center = boxCenter(orig.box);
   const localTarget = rot ? rotatePoint(targetPagePt, center, -rot) : targetPagePt;
 
-  let localVerts: Point[] | null = null;
-  if (orig.type === 'rectangle') {
-    const pts = (orig as ShapeAnnotation).points;
-    if (Array.isArray(pts) && pts.length >= 3) {
-      localVerts = pts.map(p => ({ x: p.x, y: p.y }));
-    } else {
-      const b = orig.box;
-      localVerts = [
-        { x: b.x, y: b.y },
-        { x: b.x + b.width, y: b.y },
-        { x: b.x + b.width, y: b.y + b.height },
-        { x: b.x, y: b.y + b.height }
-      ];
-    }
-  } else {
-    const pts = (orig as { points?: Point[] }).points;
-    if (Array.isArray(pts) && pts.length >= 2) {
-      localVerts = pts.map(p => ({ x: p.x, y: p.y }));
-    }
-  }
-
+  const localVerts = localVertices(orig);
   if (!localVerts || vertexIndex < 0 || vertexIndex >= localVerts.length) return null;
   const dragOrig = localVerts[vertexIndex];
 
@@ -1009,9 +982,9 @@ export type HandleType =
 export interface ShapeHandleMetrics {
   /** Characteristic span of the shape (shortest edge or minimum box dimension, in page units). */
   characteristicSpan: number;
-  /** Normalized scale factor in [0.36, 1.0] proportional to shape size. */
+  /** Normalized scale factor in [0, 1] proportional to shape size. */
   sizeFactor: number;
-  /** Inner white/indigo circle radius for vertex & endpoint handles (in page units). */
+  /** Inner white circle radius for vertex & endpoint handles (in page units). */
   handleRadius: number;
   /** Soft outer halo radius around vertex handles (in page units). */
   outerRadius: number;
@@ -1061,30 +1034,20 @@ export function computeShapeHandleMetrics(
     characteristicSpan = Math.max(4, Math.hypot(box.width || 0, box.height || 0));
   }
 
-  const safeZoom = Math.max(0.5, zoom || 1);
-  const zoomDampen = safeZoom > 1 ? 1 / Math.pow(safeZoom, 0.5) : 1;
-  const t = Math.max(0, Math.min(1, (characteristicSpan - 6) / (72 - 6)));
-  const sizeFactor = (0.32 + 0.68 * t) * zoomDampen;
-  const handleRadius = Math.max(1.35, Math.min(4.2 * sizeFactor, characteristicSpan * 0.14));
-  const outerRadius = handleRadius * 1.36;
-  const centerDotRadius = Math.max(0.55, handleRadius * 0.32);
-  const strokeWidth = Math.max(0.95, Math.min(1.65, 1.65 * sizeFactor));
-  const boxHandleSize = Math.max(2.4, Math.min(6.8 * sizeFactor, characteristicSpan * 0.22));
-  const rotDist = Math.max(10, Math.round(22 * (0.42 + 0.58 * t) * zoomDampen));
-  const edgePillLong = Math.max(4.5, 8.5 * sizeFactor);
-  const edgePillShort = Math.max(2.0, 3.4 * sizeFactor);
-
+  const pixel = 1 / Math.max(0.01, zoom);
+  const t = Math.max(0, Math.min(1, (characteristicSpan / pixel - 12) / 28));
+  const handleRadius = (2 + 2.5 * t) * pixel;
   return {
     characteristicSpan,
-    sizeFactor,
+    sizeFactor: t,
     handleRadius,
-    outerRadius,
-    centerDotRadius,
-    strokeWidth,
-    boxHandleSize,
-    rotDist,
-    edgePillLong,
-    edgePillShort
+    outerRadius: handleRadius * 1.36,
+    centerDotRadius: handleRadius * 0.32,
+    strokeWidth: (1.25 + 0.45 * t) * pixel,
+    boxHandleSize: (4 + 4.5 * t) * pixel,
+    rotDist: (22 + 6 * t) * pixel,
+    edgePillLong: (11 + 3 * t) * pixel,
+    edgePillShort: (4 + 1.5 * t) * pixel
   };
 }
 
@@ -1175,203 +1138,101 @@ export function resolveDraggedHandleTargetPoint(
   return ann.rotation ? rotatePoint(pt, { x: cx, y: cy }, ann.rotation) : pt;
 }
 
-export class SelectionManager {
-  private _handleSize = 8;
-  private _rotHandleDistance = 24;
-
-  public hitTestSelection(point: Point, annotations: Annotation[], scale: number = 1.0): HandleType {
-    if (annotations.length === 0 || annotations.some(ann => ann.locked)) return null;
-
-    if (annotations.length === 1) {
-      const ann = annotations[0];
-      const safeScale = Math.max(scale, 0.25);
-
-      // 1. Two-point line / arrow endpoint handles ('start' and 'end')
-      const endpoints = getAnnotationEndpoints(ann);
-      if (endpoints) {
-        const segLen = distance(endpoints[0], endpoints[1]);
-        const endpointGrab = Math.min(10 / safeScale, Math.max(4.5 / safeScale, segLen * 0.34));
-        const startDistance = distance(point, endpoints[0]);
-        const endDistance = distance(point, endpoints[1]);
-        if (Math.min(startDistance, endDistance) <= endpointGrab) {
-          return startDistance <= endDistance ? 'start' : 'end';
-        }
-        const strokePad = Math.max(8 / safeScale, ((ann as ShapeAnnotation).strokeWidth || 2) * 0.75);
-        if (distanceToSegment(point, endpoints[0], endpoints[1]) <= strokePad) {
-          return 'body';
-        }
-        return null;
-      }
-
-      // 2. Vertex-based shapes (polygon, freeform-shape, multi-point line/arrow, rectangle, measure-*)
-      if (isVertexSelectionShape(ann)) {
-        const vertices = getAnnotationVertices(ann);
-        if (vertices && vertices.length >= 2) {
-          const isClosed =
-            ann.type === 'polygon' ||
-            ann.type === 'freeform-shape' ||
-            ann.type === 'rectangle' ||
-            ann.type === 'measure-area';
-          const metrics = computeShapeHandleMetrics(ann.box, vertices, isClosed);
-          const grabRadius = Math.min(
-            10.5 / safeScale,
-            Math.max(4.5 / safeScale, metrics.characteristicSpan * 0.34)
-          );
-          let bestIdx = -1;
-          let bestDist = grabRadius;
-          for (let i = 0; i < vertices.length; i++) {
-            const d = distance(point, vertices[i]);
-            if (d <= bestDist) {
-              bestDist = d;
-              bestIdx = i;
-            }
-          }
-          if (bestIdx !== -1) {
-            return `vertex:${bestIdx}`;
-          }
-
-          const box = ann.box;
-          const rot = ann.rotation || 0;
-          const local = rot ? rotatePoint(point, boxCenter(box), -rot) : point;
-          const cx = box.x + box.width / 2;
-          const cy = box.y + box.height / 2;
-
-          // Rotation handle above shape
-          const rotPt: Point = { x: cx, y: box.y - metrics.rotDist };
-          if (distance(local, rotPt) <= 10 / safeScale) {
-            return 'rot';
-          }
-
-          // For rectangles, keep the 4 edge-midpoint handles (n, e, s, w) active so
-          // users can also resize width/height directly from the sides
-          if (ann.type === 'rectangle' && box.width >= 24 && box.height >= 24) {
-            const edgeHandles: Record<'n' | 'e' | 's' | 'w', Point> = {
-              n: { x: cx, y: box.y },
-              e: { x: box.x + box.width, y: cy },
-              s: { x: cx, y: box.y + box.height },
-              w: { x: box.x, y: cy }
-            };
-            const edgeGrab = Math.min(9.5 / safeScale, Math.max(4 / safeScale, metrics.characteristicSpan * 0.25));
-            for (const [k, pt] of Object.entries(edgeHandles) as Array<['n' | 'e' | 's' | 'w', Point]>) {
-              if (distance(local, pt) <= edgeGrab) {
-                return k;
-              }
-            }
-          }
-
-          // Contour / interior body hit-test
-          const strokePad = Math.max(8 / safeScale, ((ann as any).strokeWidth || 2) * 0.75);
-          if (ann.type === 'rectangle') {
-            if (isPointInBox(local, box)) return 'body';
-            return null;
-          }
-
-          for (let i = 0; i + 1 < vertices.length; i++) {
-            if (distanceToSegment(point, vertices[i], vertices[i + 1]) <= strokePad) {
-              return 'body';
-            }
-          }
-          if (isClosed && vertices.length >= 3) {
-            if (distanceToSegment(point, vertices[vertices.length - 1], vertices[0]) <= strokePad) {
-              return 'body';
-            }
-            if (isPointInPolygon(point, vertices)) {
-              return 'body';
-            }
-          }
-          return null;
-        }
-      }
+/** Shared local geometry for painting, hover feedback and pointer picking. */
+export function selectionFrame(box: BoundingBox, zoom: number, ann?: Annotation): SelectionFrame {
+  zoom = Math.max(0.01, zoom);
+  const rectangle = ann?.type === 'rectangle';
+  const contour = ann && !rectangle ? localVertices(ann) : null;
+  const closed = !contour || ann?.type === 'polygon' || ann?.type === 'freeform-shape' || ann?.type === 'measure-area';
+  const metrics = computeShapeHandleMetrics(box, contour, closed, zoom);
+  let pad = 0;
+  if (rectangle || ann?.type === 'ellipse') {
+    const outline = ann.outline !== false && !ann.highlightMode ? ann.strokeWidth / 2 : 0;
+    pad = 3.5 / zoom + outline;
+  } else if (ann?.type === 'highlighter' && ann.quadPoints) {
+    pad = 4 / zoom;
+  }
+  // Separate adjacent corner grips even on ink dots and very thin marks at low zoom.
+  const minSpan = contour ? 0 : 14 / zoom;
+  const padX = Math.max(pad, (minSpan - box.width) / 2);
+  const padY = Math.max(pad, (minSpan - box.height) / 2);
+  const bounds = {
+    x: box.x - padX, y: box.y - padY, width: box.width + 2 * padX, height: box.height + 2 * padY
+  };
+  const { x, y, width, height } = bounds;
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const grips: Grip[] = [];
+  const grabRadius = Math.min(10 / zoom, Math.max(4 / zoom, metrics.characteristicSpan * 0.34, pad * 1.45));
+  const endpoints = ann?.type === 'line' || ann?.type === 'arrow';
+  if (contour) {
+    contour.forEach((pt, i) => {
+      if (endpoints && i !== 0 && i !== contour.length - 1) return;
+      grips.push({
+        ...pt, kind: 'vertex', grabRadius,
+        id: endpoints ? (i ? 'end' : 'start') : `vertex:${i}`
+      });
+    });
+  } else {
+    const ids = ['nw', 'ne', 'se', 'sw'] as const;
+    boxCorners(bounds).forEach((corner, i) => {
+      grips.push({ ...corner, id: rectangle ? `vertex:${i}` : ids[i], kind: 'corner', grabRadius });
+    });
+    // Leave the middle clear for moving narrow highlights and small shapes.
+    if (width * zoom >= 44 && height * zoom >= 24) {
+      grips.push({ id: 'n', kind: 'horizontal', x: cx, y, grabRadius: 9 / zoom },
+        { id: 's', kind: 'horizontal', x: cx, y: y + height, grabRadius: 9 / zoom });
     }
+    const narrowHighlight = ann?.type === 'highlighter' && width * zoom >= 60 && height * zoom >= 24;
+    if (narrowHighlight || (height * zoom >= 44 && width * zoom >= 24)) {
+      const sideGrab = Math.min(9 / zoom, height / 4);
+      grips.push({ id: 'w', kind: 'vertical', x, y: cy, grabRadius: sideGrab },
+        { id: 'e', kind: 'vertical', x: x + width, y: cy, grabRadius: sideGrab });
+    }
+  }
+  if (!endpoints || !contour) {
+    grips.push({ id: 'rot', kind: 'rotate', x: cx, y: y - metrics.rotDist, grabRadius: 12 / zoom });
+  }
+  return { bounds, contour, closed, grips, metrics, zoom };
+}
 
-    return this.hitTestHandles(
-      point,
-      mergeBoundingBoxes(annotations.map(getAnnotationSelectionBox)),
-      scale,
-      annotations.length === 1 ? annotations[0].rotation || 0 : 0,
-      annotations.length === 1 ? annotations[0] : undefined
-    );
+export class SelectionManager {
+  public hitTestSelection(point: Point, annotations: Annotation[], zoom = 1): HandleType {
+    if (!annotations.length || annotations.some(a => a.locked)) return null;
+    const single = annotations.length === 1 ? annotations[0] : undefined;
+    const box = single ? getAnnotationSelectionBox(single) : mergeBoundingBoxes(annotations.map(getAnnotationSelectionBox));
+    return this.hitTestHandles(point, box, zoom, single?.rotation, single);
   }
 
-  /**
-   * Hit tests a point against the active selection's bounding box and handles.
-   * When the selection is rotated, the point is mapped into the unrotated
-   * frame first so handles stay grabbable at any angle.
-   */
-  public hitTestHandles(
-    point: Point,
-    box: BoundingBox,
-    scale: number = 1.0,
-    rotation: number = 0,
-    singleAnn?: Annotation
-  ): HandleType {
+  public hitTestHandles(point: Point, box: BoundingBox, zoom = 1, rotation = 0, ann?: Annotation): HandleType {
     const local = rotation ? rotatePoint(point, boxCenter(box), -rotation) : point;
-    const safeScale = Math.max(scale, 0.25);
-    const metrics = computeShapeHandleMetrics(box);
-    const hs = metrics.boxHandleSize;
-    const rotDist = metrics.rotDist;
-
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
-
-    let bestHandle: HandleType | null = null;
-    const handleGrab = Math.min(
-      Math.max(hs * 1.9, 9 / safeScale),
-      Math.max(4.5 / safeScale, metrics.characteristicSpan * 0.36)
-    );
-    let bestDist = handleGrab * 1.15;
-
-    // Rotation handle (tested in the unrotated frame like everything else)
-    const rotPt: Point = { x: cx, y: box.y - rotDist };
-    const dRot = distance(local, rotPt);
-    if (dRot <= Math.max(hs * 2.0, 9 / safeScale)) {
-      bestHandle = 'rot';
-      bestDist = dRot;
-    }
-
-    // Corner handles (always active)
-    const handles: Record<string, Point> = {
-      nw: { x: box.x, y: box.y },
-      ne: { x: box.x + box.width, y: box.y },
-      se: { x: box.x + box.width, y: box.y + box.height },
-      sw: { x: box.x, y: box.y + box.height }
-    };
-
-    // Midpoint edge handles only if the box is wide and tall enough to prevent crowding
-    const isCompact = box.width < 36 || box.height < 36;
-    if (!isCompact) {
-      handles.n = { x: cx, y: box.y };
-      handles.e = { x: box.x + box.width, y: cy };
-      handles.s = { x: cx, y: box.y + box.height };
-      handles.w = { x: box.x, y: cy };
-    }
-
-    for (const [key, pt] of Object.entries(handles)) {
-      const d = distance(local, pt);
-      if (d <= handleGrab && d < bestDist) {
-        bestDist = d;
-        bestHandle = key as HandleType;
+    const frame = selectionFrame(box, zoom, ann);
+    let best: Grip | undefined;
+    let closest = Infinity;
+    for (const grip of frame.grips) {
+      const d = distance(local, grip);
+      if (d <= grip.grabRadius && d < closest) {
+        best = grip;
+        closest = d;
       }
     }
+    if (best) return best.id;
 
-    if (bestHandle) {
-      return bestHandle;
+    if (ann?.type === 'pen' || ann?.type === 'highlighter') {
+      return isPointOnInkAnnotation(point, ann, 8 / frame.zoom) ? 'body' : null;
     }
-
-    if (singleAnn) {
-      if (singleAnn.type === 'pen' || singleAnn.type === 'highlighter') {
-        return isPointOnInkAnnotation(point, singleAnn, 8 / safeScale) ? 'body' : null;
+    if (ann?.type === 'ellipse') {
+      return isPointInEllipseAnnotation(point, ann, 4 / frame.zoom) ? 'body' : null;
+    }
+    const { contour, closed } = frame;
+    if (contour) {
+      const pad = Math.max(8 / frame.zoom, ((ann as ShapeAnnotation).strokeWidth || 2) * 0.75);
+      for (let i = 0; i < contour.length - (closed ? 0 : 1); i++) {
+        if (distanceToSegment(local, contour[i], contour[(i + 1) % contour.length]) <= pad) return 'body';
       }
-      if (singleAnn.type === 'ellipse') {
-        return isPointInEllipseAnnotation(point, singleAnn, 4 / safeScale) ? 'body' : null;
-      }
+      return closed && isPointInPolygon(local, contour) ? 'body' : null;
     }
-
-    if (isPointInBox(local, box)) {
-      return 'body';
-    }
-
-    return null;
+    return isPointInBox(local, ann?.type === 'rectangle' ? frame.bounds : box) ? 'body' : null;
   }
 
   /**
@@ -1450,7 +1311,19 @@ export class SelectionManager {
       { x: rect.x + rect.width, y: rect.y + rect.height },
       0
     );
-    return annotations.filter(a => !a.locked && boxesIntersect(norm, getAnnotationSelectionBox(a)));
+    return annotations.filter(a => !a.locked && (a.type === 'highlighter' && a.quadPoints
+      ? this.highlightIntersectsRect(a, norm)
+      : boxesIntersect(norm, getAnnotationSelectionBox(a))));
+  }
+
+  public highlightIntersectsRect(ann: Extract<Annotation, { type: 'highlighter' }>, rect: BoundingBox): boolean {
+    if (!ann.rotation && !boxesIntersect(ann.box, rect)) return false;
+    const center = boxCenter(ann.box);
+    return highlightQuads(ann).some(quad => {
+      const points = ann.rotation ? quad.map(p => rotatePoint(p, center, ann.rotation!)) : quad;
+      return points.some(p => isPointInBox(p, rect)) || isPointInPolygon(boxCenter(rect), points) ||
+        this.loopEdgesCrossBox(points, rect);
+    });
   }
 
   /**
@@ -1468,7 +1341,7 @@ export class SelectionManager {
     for (const ann of annotations) {
       if (ann.locked) continue;
       const selBox = getAnnotationSelectionBox(ann);
-      if (!boxesIntersect(lassoBox, selBox)) continue;
+      if (!ann.rotation && !boxesIntersect(lassoBox, selBox)) continue;
       // Test in the annotation's unrotated frame (boxes stay unrotated).
       const center = boxCenter(selBox);
       const rot = ann.rotation || 0;
@@ -1479,12 +1352,7 @@ export class SelectionManager {
   }
 
   private annotationIntersectsPolygon(ann: Annotation, poly: Point[], strokePad: number): boolean {
-    const corners = [
-      { x: ann.box.x, y: ann.box.y },
-      { x: ann.box.x + ann.box.width, y: ann.box.y },
-      { x: ann.box.x + ann.box.width, y: ann.box.y + ann.box.height },
-      { x: ann.box.x, y: ann.box.y + ann.box.height }
-    ];
+    const corners = boxCorners(ann.box);
     const boxHitsPoly = corners.some(c => isPointInPolygon(c, poly));
     const polyHitsBox = poly.some(p => isPointInBox(p, ann.box));
     const edgesCross = this.loopEdgesCrossBox(poly, ann.box);
@@ -1494,6 +1362,12 @@ export class SelectionManager {
           ann.type === 'stamp' || ann.type === 'signature' || ann.type === 'link') {
         return true;
       }
+    }
+    if (ann.type === 'highlighter' && ann.quadPoints) {
+      return highlightQuads(ann).some(quad =>
+        poly.some(p => isPointInPolygon(p, quad)) ||
+        quad.some((p, i) => isPointInPolygon(p, poly) ||
+          this.segmentNearLoop(p, quad[(i + 1) % quad.length], poly, strokePad)));
     }
     // Stroke-like annotations: require ink contact, not just box overlap.
     const paths = this.annotationPaths(ann);
@@ -1543,12 +1417,7 @@ export class SelectionManager {
   }
 
   private loopEdgesCrossBox(poly: Point[], box: BoundingBox): boolean {
-    const corners = [
-      { x: box.x, y: box.y },
-      { x: box.x + box.width, y: box.y },
-      { x: box.x + box.width, y: box.y + box.height },
-      { x: box.x, y: box.y + box.height }
-    ];
+    const corners = boxCorners(box);
     for (let i = 0; i < 4; i++) {
       const a = corners[i];
       const b = corners[(i + 1) % 4];
@@ -1569,515 +1438,20 @@ export class SelectionManager {
     return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
   }
 
-  /**
-   * Renders the selection highlight for the given annotations.
-   * Single geometric shapes render contour-hugging dashed outlines and direct
-   * circular vertex handles on their actual corners/vertices (never an outer box).
-   */
-  public render(ctx: CanvasRenderingContext2D, annotations: Annotation[], scale: number = 1.0): void {
-    if (annotations.length === 0) return;
-
-    if (annotations.length === 1) {
-      const ann = annotations[0];
-      if (isVertexSelectionShape(ann)) {
-        this.renderVertexSelection(ctx, ann, scale);
-        return;
-      }
-      if (ann.type === 'ellipse') {
-        this.renderEllipseSelection(ctx, ann, scale);
-        return;
-      }
-      if (ann.type === 'pen' || ann.type === 'highlighter') {
-        this.renderInkSelection(ctx, ann, scale);
-        return;
-      }
-    }
-
-    // Multi-selection or inherently rectangular annotations (text, stamp, sticky-note)
-    const rotation = annotations.length === 1 ? annotations[0].rotation || 0 : 0;
-    this.renderSelectionBox(
-      ctx,
-      mergeBoundingBoxes(annotations.map(getAnnotationSelectionBox)),
-      scale,
-      rotation
-    );
+  /** Scale includes backing-store density. Zoom is always CSS pixels per page unit. */
+  public render(ctx: CanvasRenderingContext2D, annotations: Annotation[], scale = 1, zoom = scale): void {
+    if (!annotations.length) return;
+    const single = annotations.length === 1 ? annotations[0] : undefined;
+    const box = single ? getAnnotationSelectionBox(single) : mergeBoundingBoxes(annotations.map(getAnnotationSelectionBox));
+    const frame = selectionFrame(box, zoom, single);
+    if (annotations.some(a => a.locked)) frame.grips = [];
+    paintSelectionFrame(ctx, frame, scale, single?.rotation || 0);
   }
 
-  /**
-   * Renders a tight contour-hull selection envelope around a pen/highlighter stroke
-   * with subtle corner/rotation grips (no loose oversized box obscuring adjacent text).
-   */
-  private renderInkSelection(
-    ctx: CanvasRenderingContext2D,
-    ann: Annotation,
-    scale: number = 1.0
-  ): void {
-    const pts = (ann as { points?: Point[] }).points;
-    if (!Array.isArray(pts) || pts.length < 2) {
-      this.renderSelectionBox(ctx, getAnnotationSelectionBox(ann), scale, ann.rotation || 0);
-      return;
-    }
-
-    const box = getAnnotationSelectionBox(ann);
-    const rotation = ann.rotation || 0;
-    const hull = expandPolygonOutward(computeConvexHull(pts), Math.max(4, ((ann as any).strokeWidth || 2) / 2 + 2));
-
-    ctx.save();
-    ctx.scale(scale, scale);
-    if (rotation) {
-      const c = boxCenter(box);
-      ctx.translate(c.x, c.y);
-      ctx.rotate(rotation);
-      ctx.translate(-c.x, -c.y);
-    }
-
-    if (hull.length >= 3) {
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = 1.35;
-      ctx.setLineDash([5, 3]);
-      ctx.beginPath();
-      ctx.moveTo(hull[0].x, hull[0].y);
-      for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y);
-      ctx.closePath();
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = 1.35;
-      ctx.setLineDash([5, 3]);
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-      ctx.stroke();
-    }
-
-    if (ann.locked) {
-      ctx.restore();
-      return;
-    }
-
-    const metrics = computeShapeHandleMetrics(box);
-    const hs = metrics.boxHandleSize;
-    const rotDist = metrics.rotDist;
-    const cx = box.x + box.width / 2;
-
-    // Subtle rotation handle above top center
-    ctx.setLineDash([]);
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(cx, box.y);
-    ctx.lineTo(cx, box.y - rotDist);
-    ctx.stroke();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(cx, box.y - rotDist, (hs + 1) / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Subtle circular corner resize handles at the four corners
-    const corners: Point[] = [
-      { x: box.x, y: box.y },
-      { x: box.x + box.width, y: box.y },
-      { x: box.x + box.width, y: box.y + box.height },
-      { x: box.x, y: box.y + box.height }
-    ];
-    const r = Math.max(2.2, metrics.handleRadius * 0.85);
-    for (const cPt of corners) {
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = metrics.strokeWidth;
-      ctx.beginPath();
-      ctx.arc(cPt.x, cPt.y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
-  /**
-   * Renders a contour-hugging selection highlight and draggable vertex handles
-   * directly on the corners/vertices of a shape annotation.
-   */
-  private renderVertexSelection(
-    ctx: CanvasRenderingContext2D,
-    ann: Annotation,
-    scale: number = 1.0
-  ): void {
-    const vertices = getAnnotationVertices(ann) || getAnnotationEndpoints(ann);
-    if (!vertices || vertices.length === 0) return;
-
-    ctx.save();
-    ctx.scale(scale, scale);
-
-    // 1. Dashed contour highlight directly along the shape's geometry
-    const isClosed =
-      ann.type === 'polygon' ||
-      ann.type === 'freeform-shape' ||
-      ann.type === 'rectangle' ||
-      ann.type === 'measure-area';
-
-    ctx.save();
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 3]);
-    ctx.beginPath();
-    ctx.moveTo(vertices[0].x, vertices[0].y);
-    for (let i = 1; i < vertices.length; i++) {
-      ctx.lineTo(vertices[i].x, vertices[i].y);
-    }
-    if (isClosed && vertices.length >= 3) {
-      ctx.closePath();
-    }
-    ctx.stroke();
-    ctx.restore();
-
-    if (ann.locked) {
-      ctx.restore();
-      return;
-    }
-
-    const metrics = computeShapeHandleMetrics(ann.box, vertices, isClosed);
-
-    // 2. Rotation stem & handle + side handles for rectangles (in rotated frame)
-    const endpoints = getAnnotationEndpoints(ann);
-    if (!endpoints) {
-      const box = ann.box;
-      const rot = ann.rotation || 0;
-      const cx = box.x + box.width / 2;
-      const cy = box.y + box.height / 2;
-      const rotDist = metrics.rotDist;
-      const hs = metrics.boxHandleSize;
-
-      ctx.save();
-      if (rot) {
-        ctx.translate(cx, cy);
-        ctx.rotate(rot);
-        ctx.translate(-cx, -cy);
-      }
-
-      // Rotation stem and handle
-      ctx.beginPath();
-      ctx.setLineDash([]);
-      ctx.moveTo(cx, box.y);
-      ctx.lineTo(cx, box.y - rotDist);
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = Math.max(1.0, 1.4 * metrics.sizeFactor);
-      ctx.stroke();
-
-      ctx.save();
-      if (!isElectron()) {
-        ctx.shadowColor = 'rgba(15, 23, 42, 0.25)';
-        ctx.shadowBlur = 4;
-        ctx.shadowOffsetY = 1;
-      }
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(cx, box.y - rotDist, (hs + 1) / 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = metrics.strokeWidth;
-      ctx.stroke();
-
-      ctx.fillStyle = '#4f46e5';
-      ctx.beginPath();
-      ctx.arc(cx, box.y - rotDist, metrics.centerDotRadius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // For rectangles, also render subtle edge-midpoint handles (n, e, s, w)
-      // so both free-corner dragging (via corner circles) and 90-degree edge resizing work seamlessly
-      if (ann.type === 'rectangle' && box.width >= 24 && box.height >= 24) {
-        const ehLong = metrics.edgePillLong;
-        const ehShort = metrics.edgePillShort;
-        const edgeHandles = [
-          { x: cx, y: box.y, w: ehLong, h: ehShort },
-          { x: box.x + box.width, y: cy, w: ehShort, h: ehLong },
-          { x: cx, y: box.y + box.height, w: ehLong, h: ehShort },
-          { x: box.x, y: cy, w: ehShort, h: ehLong }
-        ];
-        ctx.save();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = '#4f46e5';
-        ctx.lineWidth = Math.max(1.0, 1.4 * metrics.sizeFactor);
-        for (const eh of edgeHandles) {
-          ctx.beginPath();
-          if ((ctx as any).roundRect) {
-            (ctx as any).roundRect(eh.x - eh.w / 2, eh.y - eh.h / 2, eh.w, eh.h, 2);
-          } else {
-            ctx.rect(eh.x - eh.w / 2, eh.y - eh.h / 2, eh.w, eh.h);
-          }
-          ctx.fill();
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      ctx.restore();
-    }
-
-    // 3. Circular draggable vertex handles on every corner / vertex of the shape,
-    // scaled proportionally to the shape's dimensions so small shapes stay clean and unobstructed.
-    ctx.save();
-    ctx.setLineDash([]);
-    const outerRadius = metrics.outerRadius;
-    const handleRadius = metrics.handleRadius;
-    for (const pt of vertices) {
-      // Soft halo for clear visual affordance
-      ctx.fillStyle = 'rgba(79, 70, 229, 0.16)';
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, outerRadius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Crisp white vertex circle with indigo ring
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = metrics.strokeWidth;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, handleRadius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Precision center dot
-      ctx.fillStyle = '#4f46e5';
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, metrics.centerDotRadius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    ctx.restore();
-  }
-
-  /**
-   * Renders a contour-hugging dashed selection border directly on an ellipse's perimeter
-   * instead of an outer rectangular bounding box.
-   */
-  private renderEllipseSelection(
-    ctx: CanvasRenderingContext2D,
-    ann: Annotation,
-    scale: number = 1.0
-  ): void {
-    const box = ann.box;
-    const rotation = ann.rotation || 0;
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
-    const rx = Math.max(1, box.width / 2);
-    const ry = Math.max(1, box.height / 2);
-    const metrics = computeShapeHandleMetrics(box);
-    const hs = metrics.boxHandleSize;
-    const rotDist = metrics.rotDist;
-
-    ctx.save();
-    ctx.scale(scale, scale);
-    if (rotation) {
-      ctx.translate(cx, cy);
-      ctx.rotate(rotation);
-      ctx.translate(-cx, -cy);
-    }
-
-    // Dashed contour hugging the ellipse itself
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 3]);
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.stroke();
-
-    if (ann.locked) {
-      ctx.restore();
-      return;
-    }
-
-    // Rotation stem and handle from top cardinal point
-    ctx.beginPath();
-    ctx.setLineDash([]);
-    ctx.moveTo(cx, box.y);
-    ctx.lineTo(cx, box.y - rotDist);
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = Math.max(1.0, 1.4 * metrics.sizeFactor);
-    ctx.stroke();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = metrics.strokeWidth;
-    ctx.beginPath();
-    ctx.arc(cx, box.y - rotDist, (hs + 1) / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Cardinal & corner handles scaled proportionally to ellipse size
-    const handles: Point[] = [
-      { x: cx, y: box.y },
-      { x: box.x + box.width, y: cy },
-      { x: cx, y: box.y + box.height },
-      { x: box.x, y: cy },
-      { x: box.x, y: box.y },
-      { x: box.x + box.width, y: box.y },
-      { x: box.x + box.width, y: box.y + box.height },
-      { x: box.x, y: box.y + box.height }
-    ];
-    const ellipseHandleR = Math.max(1.8, metrics.handleRadius * 0.92);
-    for (const h of handles) {
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = metrics.strokeWidth;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y, ellipseHandleR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
-  /**
-   * Renders selection bounding box, handles, rotation pin, and dimension badge on canvas.
-   */
   public renderSelectionBox(
-    ctx: CanvasRenderingContext2D,
-    box: BoundingBox,
-    scale: number = 1.0,
-    rotation: number = 0,
-    isIconOnly: boolean = false
+    ctx: CanvasRenderingContext2D, box: BoundingBox, scale: number, rotation: number, zoom: number, ann?: Annotation
   ): void {
-    ctx.save();
-    ctx.scale(scale, scale);
-    if (rotation) {
-      const c = boxCenter(box);
-      ctx.translate(c.x, c.y);
-      ctx.rotate(rotation);
-      ctx.translate(-c.x, -c.y);
-    }
-
-    const metrics = computeShapeHandleMetrics(box);
-    const hs = metrics.boxHandleSize;
-    const rotDist = metrics.rotDist;
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
-    const isCompact = box.width < 36 || box.height < 36;
-
-    // Elegant modern selection border with rounded corners
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 3]);
-    ctx.beginPath();
-    if ((ctx as any).roundRect) {
-      (ctx as any).roundRect(box.x, box.y, box.width, box.height, 4);
-    } else {
-      ctx.rect(box.x, box.y, box.width, box.height);
-    }
-    ctx.stroke();
-
-    if (isIconOnly) {
-      // Icon-only selection: clean border without cluttering resize handles.
-      ctx.restore();
-      return;
-    }
-
-    // Modern floating dimension badge below box (only when large enough to prevent clutter)
-    if (!isCompact && box.width >= 36 && box.height >= 36) {
-      const dimText = rotation
-        ? `${Math.round(box.width)} × ${Math.round(box.height)} • ${Math.round((rotation * 180) / Math.PI)}°`
-        : `${Math.round(box.width)} × ${Math.round(box.height)}`;
-      ctx.save();
-      ctx.font = '600 10px "JetBrains Mono", "Manrope", "Vazirmatn", -apple-system, sans-serif';
-      const tw = ctx.measureText(dimText).width;
-      const pw = tw + 12;
-      const ph = 18;
-      const px = cx - pw / 2;
-      const py = box.y + box.height + 6;
-
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-      ctx.beginPath();
-      if ((ctx as any).roundRect) {
-        (ctx as any).roundRect(px, py, pw, ph, 4);
-      } else {
-        ctx.rect(px, py, pw, ph);
-      }
-      ctx.fill();
-
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(dimText, cx, py + ph / 2);
-      ctx.restore();
-    }
-
-    // Rotation stem line & pivot handle
-    ctx.beginPath();
-    ctx.setLineDash([]);
-    ctx.moveTo(cx, box.y);
-    ctx.lineTo(cx, box.y - rotDist);
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    ctx.save();
-    if (!isElectron()) {
-      ctx.shadowColor = 'rgba(15, 23, 42, 0.25)';
-      ctx.shadowBlur = 4;
-      ctx.shadowOffsetY = 1;
-    }
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(cx, box.y - rotDist, (hs + 1) / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#4f46e5';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    // Small pivot center dot
-    ctx.fillStyle = '#4f46e5';
-    ctx.beginPath();
-    ctx.arc(cx, box.y - rotDist, 1.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Corner handles (always present)
-    const handles = [
-      { x: box.x, y: box.y, cursor: 'nwse-resize' },
-      { x: box.x + box.width, y: box.y, cursor: 'nesw-resize' },
-      { x: box.x + box.width, y: box.y + box.height, cursor: 'nwse-resize' },
-      { x: box.x, y: box.y + box.height, cursor: 'nesw-resize' }
-    ];
-
-    // Midpoint edge handles only if large enough to avoid collision
-    if (!isCompact) {
-      handles.push(
-        { x: cx, y: box.y, cursor: 'ns-resize' },
-        { x: box.x + box.width, y: cy, cursor: 'ew-resize' },
-        { x: cx, y: box.y + box.height, cursor: 'ns-resize' },
-        { x: box.x, y: cy, cursor: 'ew-resize' }
-      );
-    }
-
-    ctx.save();
-    if (!isElectron()) {
-      ctx.shadowColor = 'rgba(15, 23, 42, 0.2)';
-      ctx.shadowBlur = 4;
-      ctx.shadowOffsetY = 1;
-    }
-
-    for (const h of handles) {
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      if ((ctx as any).roundRect) {
-        (ctx as any).roundRect(h.x - hs / 2, h.y - hs / 2, hs, hs, 2);
-      } else {
-        ctx.rect(h.x - hs / 2, h.y - hs / 2, hs, hs);
-      }
-      ctx.fill();
-
-      ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    ctx.restore();
+    paintSelectionFrame(ctx, selectionFrame(box, zoom, ann), scale, rotation);
   }
 
   /**

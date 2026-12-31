@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   selectionManager,
+  selectionFrame,
+  computeSelectionBoxTransform,
+  doesAnnotationCoverBox,
   normalizeDragBox,
   transformAnnotation,
   rotatePoint,
@@ -14,7 +17,7 @@ import {
   moveAnnotationVertex
 } from '../src/annotations/selection';
 import { store } from '../src/core/store';
-import { PenAnnotation, ShapeAnnotation, Point } from '../src/core/types';
+import { HighlighterAnnotation, PenAnnotation, ShapeAnnotation, Point } from '../src/core/types';
 import { history } from '../src/core/history';
 import { PointerHandler } from '../src/input/pointer-handler';
 import { computePointsBoundingBox } from '../src/utils/geometry';
@@ -154,11 +157,12 @@ describe('Annotation transforms', () => {
     expect(moved.rotation).toBe(0.5);
   });
 
-  it('grabs the rotation pin at any zoom (pin is drawn unscaled)', () => {
-    const box = { x: 0, y: 100, width: 200, height: 60 };
-    const pin = { x: 100, y: 100 - 24 };
+  it('keeps rotation at a fixed screen distance across zoom levels', () => {
+    const box = { x: 0, y: 100, width: 200, height: 100 };
     for (const scale of [0.5, 1, 2, 2.81, 5]) {
+      const pin = { x: 100, y: 100 - 28 / scale };
       expect(selectionManager.hitTestHandles(pin, box, scale)).toBe('rot');
+      expect(selectionManager.hitTestHandles({ ...pin, y: pin.y - 15 / scale }, box, scale)).toBeNull();
     }
   });
 
@@ -327,6 +331,38 @@ describe('Vertex-based shape selection and corner dragging', () => {
     updatedAt: 0
   });
 
+  it('keeps visible controls aligned with hit targets at different rotations and zooms', () => {
+    const ann = { ...rect(), rotation: Math.PI / 5 };
+    for (const zoom of [0.25, 0.5, 1, 2.8, 6]) {
+      const frame = selectionFrame(ann.box, zoom, ann);
+      for (const grip of frame.grips) {
+        const pagePt = rotatePoint(grip, boxCenter(ann.box), ann.rotation);
+        expect(selectionManager.hitTestSelection(pagePt, [ann], zoom)).toBe(grip.id);
+      }
+      expect(selectionManager.hitTestSelection(boxCenter(ann.box), [ann], zoom)).toBe('body');
+      if (zoom >= 1) expect(frame.metrics.boxHandleSize * zoom).toBeCloseTo(8.5);
+    }
+  });
+
+  it('anchors the opposite corner and edge when resizing rotated rectangles', () => {
+    const ann = { ...rect(), rotation: Math.PI / 3 };
+    const corners = getAnnotationVertices(ann)!;
+    const target = { x: corners[2].x + 20, y: corners[2].y + 30 };
+    const resized = moveAnnotationVertex(ann, 2, target, true);
+    const next = getAnnotationVertices(resized)!;
+    expect(next[0].x).toBeCloseTo(corners[0].x);
+    expect(next[0].y).toBeCloseTo(corners[0].y);
+    expect(next[2].x).toBeCloseTo(target.x);
+    expect(next[2].y).toBeCloseTo(target.y);
+    const t = computeSelectionBoxTransform(ann.box, 'resize', 'e',
+      { x: 140, y: 80 }, { x: 160, y: 80 }, false, ann.rotation);
+    const wider = getAnnotationVertices(transformAnnotation(ann, t))!;
+    for (const index of [0, 3]) {
+      expect(wider[index].x).toBeCloseTo(corners[index].x);
+      expect(wider[index].y).toBeCloseTo(corners[index].y);
+    }
+  });
+
   it('hit-tests polygon vertices directly and moves individual vertices', () => {
     const p = poly();
     expect(getAnnotationVertices(p)).toEqual([
@@ -375,3 +411,56 @@ describe('Vertex-based shape selection and corner dragging', () => {
   });
 });
 
+
+describe('Highlighter selection', () => {
+  const mark: HighlighterAnnotation = {
+    ...pen('mark', 10, 20, 140, 24), type: 'highlighter', blendMode: 'multiply',
+    strokeWidth: 12, points: [{ x: 22, y: 32, pressure: 0.5 }, { x: 138, y: 32, pressure: 0.5 }]
+  };
+
+  it('keeps a thin highlight movable and only picks visible handles', () => {
+    expect(selectionManager.hitTestSelection({ x: 80, y: 32 }, [mark], 0.5)).toBe('body');
+    expect(selectionManager.hitTestSelection({ x: 150, y: 32 }, [mark], 1)).toBe('e');
+    expect(selectionManager.hitTestSelection({ x: 80, y: 20 }, [mark], 1)).toBe('n');
+    const frame = selectionFrame(mark.box, 0.5, mark);
+    expect(frame.grips.map(g => g.id)).toEqual(['nw', 'ne', 'se', 'sw', 'rot']);
+    expect(selectionManager.hitTestSelection({ x: 80, y: 20 }, [mark], 0.5)).not.toBe('n');
+  });
+
+  it('leaves the center of a small ink dot available to move at low zoom', () => {
+    const dot = { ...mark, box: { x: 18, y: 28, width: 8, height: 8 }, points: [mark.points[0]] };
+    const frame = selectionFrame(dot.box, 0.25, dot);
+    expect(selectionManager.hitTestSelection(mark.points[0], [dot], 0.25)).toBe('body');
+    for (const grip of frame.grips) {
+      expect(selectionManager.hitTestSelection(grip, [dot], 0.25)).toBe(grip.id);
+    }
+  });
+
+  it('extends a straight highlight along the text without increasing its thickness', () => {
+    const t = { originX: 10, originY: 20, dx: 0, dy: 0, scaleX: 3, scaleY: 1 };
+    expect(transformAnnotation(mark, t).strokeWidth).toBe(12);
+    expect(transformAnnotation(mark, { ...t, scaleY: 2 }).strokeWidth).toBe(24);
+  });
+
+  it('selects native PDF quads in Z order while preserving gaps across lines', () => {
+    const quad = (y: number) => [{ x: 0, y }, { x: 1, y }, { x: 0, y: y + 0.3 }, { x: 1, y: y + 0.3 }];
+    const pdf = { ...mark, points: [], box: { x: 10, y: 20, width: 140, height: 60 }, quadPoints: [quad(0), quad(0.7)] };
+    for (const y of [29, 50, 71]) {
+      const hit = y !== 50;
+      const point = { x: 45, y };
+      expect(selectionManager.findAnnotationAtPoint(point, [pdf])).toBe(hit ? pdf : null);
+      expect(selectionManager.hitTestSelection(point, [pdf])).toBe(hit ? 'body' : null);
+      const area = { x: 41, y: y - 4, width: 8, height: 8 };
+      const loop = [{ x: 41, y: y - 4 }, { x: 49, y: y - 4 }, { x: 49, y: y + 4 }, { x: 41, y: y + 4 }];
+      expect(doesAnnotationCoverBox(pdf, area)).toBe(hit);
+      expect(selectionManager.findAnnotationsInRect(area, [pdf])).toHaveLength(hit ? 1 : 0);
+      expect(selectionManager.findAnnotationsInPolygon(loop, [pdf])).toHaveLength(hit ? 1 : 0);
+      const rotated = { ...pdf, rotation: Math.PI / 2 };
+      const p = rotatePoint(point, boxCenter(pdf.box), rotated.rotation);
+      expect(selectionManager.findAnnotationAtPoint(p, [rotated])).toBe(hit ? rotated : null);
+      expect(selectionManager.findAnnotationsInPolygon(
+        loop.map(v => rotatePoint(v, boxCenter(pdf.box), rotated.rotation)), [rotated]
+      )).toHaveLength(hit ? 1 : 0);
+    }
+  });
+});

@@ -1041,7 +1041,9 @@ describe('Phase 1: Independent per-tab tool state', () => {
       pointerHandler.handlePointerMove(mixedMove, 0, canvas, repaint);
       // Case 2: stylus move with buttons still 1 but pressure dropped to 0 on lift-off
       pointerHandler.handlePointerMove(fakePointerEvent('pointermove', 280, 100, 0), 0, canvas, repaint);
-      pointerHandler.handlePointerUp(fakePointerEvent('pointerup', 280, 100, 0), 0, canvas, repaint);
+      // The driver can send another positive reading before the final pointerup.
+      pointerHandler.handlePointerMove(fakePointerEvent('pointermove', 300, 100, 0.2), 0, canvas, repaint);
+      pointerHandler.handlePointerUp(fakePointerEvent('pointerup', 300, 100, 0), 0, canvas, repaint);
 
       const anns = store.activeDocument!.annotations[0];
       expect(anns.length).toBe(1);

@@ -226,3 +226,22 @@ test('getStickyNoteLayoutMetrics preserves fixed header on standard notes and cr
   assert.ok(flat.btnCenterY > 100 && flat.btnCenterY < 100 + flat.headerHeight);
   assert.ok(flat.btnCenterX > 100 + 379 - 40 && flat.btnCenterX < 100 + 379);
 });
+
+test('default pen tracks actual subpixel turns and commits the last live point at every zoom', () => {
+  for (const zoom of [0.5, 1, 2.2, 6]) {
+    const pen = new PenTool();
+    const points = [[0, 0], [60, 0], [60, 20], [59.6, 20], [59.6, 19.7]].map(([x, y], i) => ({
+      x: x / zoom, y: y / zoom, pressure: 0.4 + 0.1 * i, time: i * 4
+    }));
+    pen.start(points[0], 0, '#000', 3, 'linear');
+    for (const point of points.slice(1)) {
+      pen.move(point, zoom);
+      const current = pen.getActivePoints().at(-1)!;
+      assert.equal(current.x, point.x);
+      assert.equal(current.y, point.y);
+    }
+    const live = [...pen.getActivePoints()];
+    pen.move({ ...points.at(-1)!, time: 200, pressure: 0.05 }, zoom);
+    assert.deepEqual(pen.finish('layer-default')!.points, live);
+  }
+});

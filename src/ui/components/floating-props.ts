@@ -211,31 +211,16 @@ export class FloatingPropsBarComponent {
    * Called from pointer-handler / canvas when hovering over the selected item.
    */
   public setHoverState(isHovered: boolean): void {
-    if (isElectron()) {
-      if (isHovered && pointerHandler.isPointerDown) return;
-      this._isHoveredOverItem = isHovered;
-      if (isHovered && store.suppressAutoPanels) return;
-      if (isHovered) {
-        if (this._hoverTimeout !== null) {
-          window.clearTimeout(this._hoverTimeout);
-          this._hoverTimeout = null;
-        }
-        if (this._isVisible) return;
-        this.show();
-      } else {
-        if (!this._isVisible && this._hoverTimeout === null) return;
-        this.scheduleHide();
-      }
-      return;
-    }
-
+    if (isHovered && pointerHandler.isPointerDown) return;
     this._isHoveredOverItem = isHovered;
-    // Programmatic selection after creation must not summon the contextual
-    // bar; hovering remains the only implicit trigger.
     if (isHovered && store.suppressAutoPanels) return;
     if (isHovered) {
-      this.show();
-    } else {
+      if (this._hoverTimeout !== null) {
+        window.clearTimeout(this._hoverTimeout);
+        this._hoverTimeout = null;
+      }
+      if (!this._isVisible) this.show();
+    } else if (this._isVisible) {
       this.scheduleHide();
     }
   }
@@ -356,15 +341,16 @@ export class FloatingPropsBarComponent {
     // Position centered horizontally over the bounding box
     const centerX = boxScreenX + boxScreenW / 2;
 
-    // Check vertical space:
-    // Place below the selection by default (16px gap), which guarantees
-    // zero collision with the top rotation handle and its stem line.
+    // A tilted selection may extend well beyond the original box vertically.
+    const angle = annotations.length === 1 ? annotations[0].rotation || 0 : 0;
+    const verticalExtra = (Math.abs(Math.sin(angle)) * merged.width +
+      (Math.abs(Math.cos(angle)) - 1) * merged.height) * zoom / 2;
     const barHeight = 44;
-    const boxBottom = boxScreenY + merged.height * zoom;
+    const boxBottom = boxScreenY + merged.height * zoom + verticalExtra;
     let posY = boxBottom + (annotations.length > 0 ? 34 : 14);
     if (posY + barHeight > window.innerHeight - 30) {
       // If close to bottom of screen, flip above with generous clearance
-      posY = boxScreenY - barHeight - (annotations.length > 0 ? 48 : 14);
+      posY = boxScreenY - verticalExtra - barHeight - (annotations.length > 0 ? 48 : 14);
     }
 
     const toolbarWidth = this._container.offsetWidth || 340;
@@ -524,8 +510,8 @@ export class FloatingPropsBarComponent {
               ${isSingleRect ? `
                 <button class="props-pill-btn ${rectLockActive ? 'active' : ''}" id="fp-rect-corner-mode-btn"
                         title="${rectLockActive
-                          ? tr('Corner drag keeps 90° rectangle (click for Free Corner, or hold Shift while dragging)', 'کشیدن گوشه مستطیل ۹۰ درجه را حفظ می‌کند (برای جابه‌جایی آزاد گوشه کلیک کنید یا Shift را نگه دارید)')
-                          : tr('Corner drag moves single vertex freely (click to lock 90° Rectangle, or hold Shift while dragging)', 'کشیدن گوشه فقط همان رأس را آزادانه جابه‌جا می‌کند (برای قفل مستطیل ۹۰ درجه کلیک کنید یا Shift را نگه دارید)')}">
+                          ? tr('Resize rectangle. Hold Shift to keep proportions. Click for free corners.', 'تغییر اندازهٔ مستطیل. برای حفظ تناسب Shift را نگه دارید. برای آزاد کردن گوشه‌ها کلیک کنید.')
+                          : tr('Move one corner freely. Click to resize as a rectangle.', 'جابه‌جایی آزاد یک گوشه. برای تغییر اندازهٔ مستطیل کلیک کنید.')}">
                   ${rectLockActive ? tr('90° Rect', 'مستطیل ۹۰°') : tr('Free Vertex', 'گوشه آزاد')}
                 </button>
               ` : ''}

@@ -33,6 +33,7 @@ import { renderLiveStroke, calculateStrokeWidth } from '../annotations/spline';
 import {
   getAnalyticalAA2DContext,
   OneEuroStrokeFilter,
+  penPositionFilter,
   StreamingInkRenderer,
   StreamingHighlighterRenderer
 } from '../annotations/ink-engine';
@@ -67,6 +68,7 @@ import {
 } from '../core/pdf-text-layout';
 import {
   selectionManager,
+  selectionFrame,
   normalizeDragBox,
   cloneAnnotation,
   transformAnnotation,
@@ -98,8 +100,7 @@ import { isElectron } from '../core/platform';
 import {
   isStylusEraserPointerEvent,
   shouldKeepStylusEraserCursorOnUp,
-  isActiveStrokeMoveEvent,
-  STROKE_CONTACT_BUTTON_MASK,
+  StrokeContact,
 } from './input-helpers';
 
 /**
@@ -135,8 +136,7 @@ export class PointerHandler {
    */
   private _activePointerId: number = -1;
   private _activePointerType: string = '';
-  private _activePointerContactMask: number = 0;
-  private _activePointerHadStylusPressure: boolean = false;
+  private readonly _strokeContact = new StrokeContact();
   private _activePageIndex: number = -1;
   private _lastHoverTarget: { pageIndex: number; canvas: HTMLCanvasElement; pt: Point } | null = null;
   private _pageScratchCanvas: HTMLCanvasElement | null = null;
@@ -221,12 +221,8 @@ export class PointerHandler {
   private readonly _stickyStrokeFilter = new OneEuroStrokeFilter();
   private readonly _stickyInkRenderer = new StreamingInkRenderer();
   private readonly _stickyHighlighterRenderer = new StreamingHighlighterRenderer();
-  /**
-   * When true, dragging a rectangle's corner handle keeps 90° rectangular corners
-   * (resizing the rectangle); when false (default), dragging a corner moves that
-   * individual corner freely (holding Shift always toggles the opposite behavior).
-   */
-  private _rectCornerLockMode: boolean = false;
+  /** Keep rectangles rectangular unless the user explicitly enables free vertices. */
+  private _rectCornerLockMode = true;
   /** Current page-space target coordinate of the active handle-drag magnifier loupe, or null. */
   private _activeLoupeTarget: Point | null = null;
 
@@ -375,7 +371,6 @@ export class PointerHandler {
 
   // Reusable zero-GC hot-path buffers & bound rAF callbacks (avoids 240Hz closure/array churn)
   private _movePtsBuffer: StrokePoint[] = [];
-  private _predictedPtsBuffer: StrokePoint[] = [];
   private _liveHighlighterShiftKey: boolean = false;
 
   private readonly _livePenPaintFn = (): void => {
@@ -400,7 +395,7 @@ export class PointerHandler {
     } else {
       const ox = (parseFloat(cv.dataset.offsetX || '0') || 0) * dpr;
       const oy = (parseFloat(cv.dataset.offsetY || '0') || 0) * dpr;
-      penTool.renderScratchpadIncremental(c, cv, rs, ox, oy, this._predictedPtsBuffer);
+      penTool.renderScratchpadIncremental(c, cv, rs, ox, oy);
       this.setScratchpadDirtyFromPageBox(penTool.getLiveBoundingBox(), rs);
     }
   };
@@ -579,7 +574,7 @@ export class PointerHandler {
       annotationEngine.renderCommittedAnnotations(ctx, regularItems, [], spriteScale);
     }
     if (includeSelectionHandles) {
-      selectionManager.render(ctx, drag.originalsList, spriteScale);
+      selectionManager.render(ctx, drag.originalsList, spriteScale, store.zoom);
     }
     ctx.restore();
 
@@ -681,7 +676,6 @@ export class PointerHandler {
     this._isPointerDown = false;
     this._strokeTool = null;
     this._activePageIndex = -1;
-    this._predictedPtsBuffer.length = 0;
   }
 
   private mergeGuideDirtyBox(
@@ -1336,6 +1330,7 @@ export class PointerHandler {
     scratchCanvas: HTMLCanvasElement,
     onNeedRepaint: (dirtyPageBox?: BoundingBox | null) => void
   ): void {
+    this.clearSelectionHover();
     const tSettings = store.toolSettings;
 
     // Never allow hand touch to draw/erase/place tools in PDF view when touch pan is active
@@ -1374,18 +1369,13 @@ export class PointerHandler {
     this._isPointerDown = true;
     this._activePointerId = typeof e.pointerId === 'number' ? e.pointerId : -1;
     this._activePointerType = e.pointerType || 'mouse';
-    this._activePointerContactMask = typeof e.buttons === 'number' ? (e.buttons & STROKE_CONTACT_BUTTON_MASK) : 0;
-    this._activePointerHadStylusPressure =
-      (e.pointerType === 'pen' || e.pointerType === 'eraser') &&
-      typeof e.pressure === 'number' &&
-      e.pressure > 0;
+    this._strokeContact.begin(e);
     this._activePageIndex = pageIndex;
     const renderCanvas = this.resolveRenderScratchCanvas(scratchCanvas);
     this._pageScratchCanvas = renderCanvas;
     this._pageScratchCtx = getAnalyticalAA2DContext(renderCanvas);
     this._activeCanvasRect = scratchCanvas.getBoundingClientRect();
     this._scratchDirtyRect = null;
-    this._predictedPtsBuffer.length = 0;
     this._eraserPendingPts.length = 0;
     this._stickyEraserPendingPts.length = 0;
     this._stickyEraserPendingNoteId = null;
@@ -1802,7 +1792,7 @@ export class PointerHandler {
             : rawSmoothing === 'heavy'
               ? 'high'
               : rawSmoothing;
-          this._stickyStrokeFilter.reset(normalizedSmoothing);
+          this._stickyStrokeFilter.reset(mode === 'pen' ? penPositionFilter(normalizedSmoothing) : normalizedSmoothing);
           const filteredStart = this._stickyStrokeFilter.filter(
             clampedPt.x,
             clampedPt.y,
@@ -2326,8 +2316,8 @@ export class PointerHandler {
         const selectedOnPage = store.selectedAnnotationIds.size > 0
           ? pageAnns.filter(a => store.selectedAnnotationIds.has(a.id))
           : [];
-        const activeHandleHit = !additive && selectedOnPage.length > 0
-          ? selectionManager.hitTestSelection(pt, selectedOnPage, store.zoom * this.renderDpr())
+        const activeHandleHit = !e.ctrlKey && !e.metaKey && selectedOnPage.length > 0
+          ? selectionManager.hitTestSelection(pt, selectedOnPage, store.zoom)
           : null;
         if (
           e.button === 0 &&
@@ -2351,7 +2341,8 @@ export class PointerHandler {
         }
 
         // 1. Grab a transform handle or the selection body to start a drag.
-        if (!additive && this.tryBeginSelectDrag(pt, pageIndex, scratchCanvas)) {
+        const shiftOnGrip = e.shiftKey && activeHandleHit && activeHandleHit !== 'body';
+        if ((!additive || shiftOnGrip) && this.tryBeginSelectDrag(pt, pageIndex, scratchCanvas)) {
           store.setTextSelection(null);
           break;
         }
@@ -2427,7 +2418,7 @@ export class PointerHandler {
     // Lone rotated annotations hit-test in their rotated frame.
     const singleRot = selected.length === 1 ? selected[0].rotation || 0 : 0;
     const hit = selectionManager.hitTestSelection(
-      pt, selected, store.zoom * this.renderDpr()
+      pt, selected, store.zoom
     );
     if (!hit) return false;
 
@@ -2490,9 +2481,7 @@ export class PointerHandler {
       shiftKey: false,
       hasLifted: false
     };
-    if (isElectron()) {
-      floatingPropsBar?.hideForProgrammaticSelection();
-    }
+    floatingPropsBar?.hideForProgrammaticSelection();
     if (mode === 'resize') {
       const targetPt = resolveDraggedHandleTargetPoint(selected[0], hit, pt);
       this._activeLoupeTarget = targetPt;
@@ -2689,7 +2678,6 @@ export class PointerHandler {
     // Only the owning pointer may extend the stroke.
     if (!this.isStrokeOwnerEvent(e)) return;
 
-    if (this.penContact && (e.buttons & 1)) this.penContact[0] = e;
     const tool = this._strokeTool ?? store.activeTool;
     const ctx = this._pageScratchCtx;
     if (!ctx) return;
@@ -2703,33 +2691,21 @@ export class PointerHandler {
         tool === 'ellipse' ||
         tool === 'line' ||
         tool === 'arrow');
-    const pushIfInContact = (ev: PointerEvent): boolean => {
-      if (!isActiveStrokeMoveEvent(ev, this._activePointerContactMask, this._activePointerHadStylusPressure)) {
-        return false;
+    const ink = tool === 'pen' || tool === 'highlighter';
+    const samples = skipCoalesced ? undefined : e.getCoalescedEvents?.();
+    // Keep the valid prefix of a mixed batch. The dispatch event can itself
+    // signal lift even when the driver only includes earlier samples in the list.
+    if (samples?.length) {
+      for (const sample of samples) {
+        if (!this._strokeContact.accept(sample, ink)) break;
+        pts.push(this.getPointInPage(sample, scratchCanvas));
       }
-      if (
-        (ev.pointerType === 'pen' || ev.pointerType === 'eraser') &&
-        typeof ev.pressure === 'number' &&
-        ev.pressure > 0
-      ) {
-        this._activePointerHadStylusPressure = true;
-      }
-      pts.push(this.getPointInPage(ev, scratchCanvas));
-      return true;
-    };
-    if (skipCoalesced) {
-      pushIfInContact(e);
-    } else {
-      const coalescedEvents: PointerEvent[] =
-        typeof (e as any).getCoalescedEvents === 'function' ? (e as any).getCoalescedEvents() : [e];
-      const evCount = coalescedEvents.length;
-      if (evCount === 0) {
-        pushIfInContact(e);
-      } else {
-        for (let i = 0; i < evCount; i++) {
-          if (!pushIfInContact(coalescedEvents[i])) break;
-        }
-      }
+    }
+    const inContact = this._strokeContact.accept(e, ink);
+    if (!inContact && ink) this.clearHoldTimer();
+    if (inContact) {
+      if (!samples?.length) pts.push(this.getPointInPage(e, scratchCanvas));
+      if (this.penContact && (e.buttons & 1)) this.penContact[0] = e;
     }
     if (pts.length === 0) return;
     const lastPt = pts[pts.length - 1];
@@ -2920,7 +2896,7 @@ export class PointerHandler {
               }
             }
           }
-          this.scheduleLiveInkPaint(() => {
+          const paintNote = () => {
             if (!this._isPointerDown || !this._pageScratchCtx || !this._pageScratchCanvas) return;
             const c = this._pageScratchCtx;
             const cv = this._pageScratchCanvas;
@@ -3009,13 +2985,15 @@ export class PointerHandler {
               width: currentNote.box.width + pad * 2,
               height: currentNote.box.height + pad * 2
             }, rs);
-          });
+          };
+          if (s.mode === 'pen' && !this._holdFired) paintNote();
+          else this.scheduleLiveInkPaint(paintNote);
         }
       }
       return;
     }
 
-    // Coalesced rAF paint for freehand ink & highlighter (zero-GC hot path)
+    // Paint freehand ink once per delivered hardware batch, before pointerup can commit it.
     if (tool === 'pen') {
       const zoom = store.zoom;
       // Once draw-and-hold shape recognition has triggered, keep the shape locked
@@ -3063,7 +3041,7 @@ export class PointerHandler {
         this._morphHandle = null;
         this.startHoldTimer(lastPt);
       }
-      this.scheduleLiveInkPaint(this._livePenPaintFn);
+      this._livePenPaintFn();
       return;
     }
 
@@ -3163,7 +3141,7 @@ export class PointerHandler {
             this.withScratchOffset(c, cv, () => {
               annotationEngine.renderCommittedAnnotations(c, [updatedNote], [], rs);
               if (store.selectedAnnotationIds.has(updatedNote.id)) {
-                selectionManager.render(c, [updatedNote], rs);
+                selectionManager.render(c, [updatedNote], rs, store.zoom);
               }
             });
             const dirtyBox = this.computeSelectionDirtyBox(getAnnotationSelectionBox(updatedNote), [updatedNote]);
@@ -3281,7 +3259,7 @@ export class PointerHandler {
                 c.save();
                 c.translate(dx * rs, dy * rs);
                 annotationEngine.renderCommittedAnnotations(c, drag.originalsList, [], rs);
-                selectionManager.render(c, drag.originalsList, rs);
+                selectionManager.render(c, drag.originalsList, rs, store.zoom);
                 c.restore();
               });
               if (this._smartGuides) {
@@ -3318,7 +3296,7 @@ export class PointerHandler {
                 c.rotate(delta);
                 c.translate(-center.x * rs, -center.y * rs);
                 annotationEngine.renderCommittedAnnotations(c, drag.originalsList, [], rs);
-                selectionManager.render(c, drag.originalsList, rs);
+                selectionManager.render(c, drag.originalsList, rs, store.zoom);
                 c.restore();
               });
               this.setScratchpadDirtyFromPageBox(
@@ -3417,8 +3395,8 @@ export class PointerHandler {
                       }
                     }
                   }
-                  // 3. Draw crisp selection border, all 8 handles, and dimension pill STRICTLY ON TOP
-                  selectionManager.render(c, [lightPreviewNote], rs);
+                  // Keep selection controls above the preview.
+                  selectionManager.render(c, [lightPreviewNote], rs, store.zoom);
                 });
                 this.setScratchpadDirtyFromPageBox(
                   this.computeSelectionDirtyBox(preview.nextBox, [lightPreviewNote]),
@@ -3477,7 +3455,8 @@ export class PointerHandler {
                   if (resizeSmart) {
                     renderSmartGuides(c, resizeSmart, rs, store.zoom);
                   }
-                  selectionManager.renderSelectionBox(c, preview.nextBox, rs, singleRot);
+                  selectionManager.renderSelectionBox(c, preview.nextBox, rs, singleRot, zoom,
+                    drag.originalsList.length === 1 ? drag.originalsList[0] : undefined);
                 });
                 if (resizeSmart) {
                   this._scratchDirtyRect = null;
@@ -3535,7 +3514,7 @@ export class PointerHandler {
                   renderSmartGuides(c, resizeSmart, rs, store.zoom);
                 }
                 annotationEngine.renderCommittedAnnotations(c, updatedList, [], rs);
-                selectionManager.render(c, updatedList, rs);
+                selectionManager.render(c, updatedList, rs, store.zoom);
                 loupeBox = this.renderHandleLoupe(c, scratchCanvas, pageIndex, targetPt, rs);
               });
               if (resizeSmart) {
@@ -3828,8 +3807,6 @@ export class PointerHandler {
     this._isPointerDown = false;
     this._activePointerId = -1;
     this._activePointerType = '';
-    this._activePointerContactMask = 0;
-    this._activePointerHadStylusPressure = false;
     this._activeCanvasRect = null;
     if (this._rulerSnapSession) {
       this._rulerSnapSession = null;
@@ -3870,7 +3847,6 @@ export class PointerHandler {
             rs
           );
         }
-        this._predictedPtsBuffer.length = 0;
         this.restoreStylusEraserCursor(_e);
         return;
       }
@@ -4240,7 +4216,6 @@ export class PointerHandler {
         this._morphHandle?.cancel();
         this._morphHandle = null;
         this.clearHoldTimer();
-        this._predictedPtsBuffer.length = 0;
         if (snapped) {
           // Two-step history: add the raw freehand stroke, then replace it
           // with the recognized shape. Undo #1 restores the original ink;
@@ -4565,7 +4540,6 @@ export class PointerHandler {
     this._pageScratchCanvas = null;
     this._pageScratchCtx = null;
     this._scratchDirtyRect = null;
-    this._predictedPtsBuffer.length = 0;
     this.restoreStylusEraserCursor(_e);
     if (!handledIncrementally) {
       onNeedRepaint();
@@ -4681,7 +4655,8 @@ export class PointerHandler {
       String(drag.handle),
       drag.startPt,
       cur,
-      shiftKey
+      shiftKey,
+      drag.originalsList.length === 1 ? drag.originalsList[0].rotation : 0
     );
   }
 
@@ -4770,16 +4745,19 @@ export class PointerHandler {
 
     if (typeof drag.handle === 'string' && drag.handle.startsWith('vertex:')) {
       const vertexIdx = parseInt(drag.handle.slice(7), 10);
+      // Apply the pointer delta to the actual vertex so an offset grip never makes the shape jump.
+      const start = resolveDraggedHandleTargetPoint(drag.originalsList[0], drag.handle, drag.startPt);
+      const target = { x: start.x + curPt.x - drag.startPt.x, y: start.y + curPt.y - drag.startPt.y };
       const keepRect = this._rectCornerLockMode;
       for (let i = 0; i < pageAnns.length; i++) {
         const orig = drag.originals.get(pageAnns[i].id);
         if (!orig) continue;
         let nextAnn: Annotation;
         if (shiftKey) {
-          const vt = computeVertexResizeTransform(orig, vertexIdx, curPt);
-          nextAnn = vt ? transformAnnotation(orig, vt) : moveAnnotationVertex(orig, vertexIdx, curPt, keepRect);
+          const vt = computeVertexResizeTransform(orig, vertexIdx, target);
+          nextAnn = vt ? transformAnnotation(orig, vt) : moveAnnotationVertex(orig, vertexIdx, target, keepRect);
         } else {
-          nextAnn = moveAnnotationVertex(orig, vertexIdx, curPt, keepRect);
+          nextAnn = moveAnnotationVertex(orig, vertexIdx, target, keepRect);
         }
         pageAnns[i] = nextAnn;
         updated.push(nextAnn);
@@ -5257,8 +5235,28 @@ export class PointerHandler {
     );
   }
 
+  private _selectionHover: HTMLDivElement | null = null;
+
+  public clearSelectionHover(): void {
+    this._selectionHover?.remove();
+    this._selectionHover = null;
+  }
+
+  /** Hover feedback lives above the page, without repainting its annotations on pointermove. */
+  private showSelectionHover(canvas: HTMLCanvasElement, bounds: BoundingBox, rotation: number, grip = false): void {
+    const parent = canvas.parentElement;
+    if (!parent) return;
+    const el = this._selectionHover ??= document.createElement('div');
+    el.className = grip ? 'selection-hover is-grip' : 'selection-hover';
+    el.style.width = bounds.width + 'px';
+    el.style.height = bounds.height + 'px';
+    el.style.transform = `translate(${bounds.x}px, ${bounds.y}px) rotate(${rotation}rad)`;
+    if (el.parentElement !== parent) parent.appendChild(el);
+  }
+
   public clearHover(pageIndex?: number): void {
     if (pageIndex === undefined || this._lastHoverTarget?.pageIndex === pageIndex) {
+      this.clearSelectionHover();
       this._lastHoverTarget = null;
     }
     if (!this._isPointerDown && this._stylusEraserCursorCanvas) {
@@ -5342,12 +5340,13 @@ export class PointerHandler {
 
   public handleHover(e: PointerEvent, pageIndex: number, canvas: HTMLCanvasElement, precomputedPt?: Point): void {
     const doc = store.activeDocument;
-    if (!doc) return;
+    if (!doc) return this.clearSelectionHover();
     const pageAnns = doc.annotations[pageIndex] || [];
     const pt = precomputedPt ?? this.getPointInPage(e, canvas);
     this._lastHoverTarget = { pageIndex, canvas, pt: { x: pt.x, y: pt.y } };
 
     if (this.syncStylusEraserCursor(e, canvas)) {
+      this.clearSelectionHover();
       floatingPropsBar?.setHoverState(false);
       return;
     }
@@ -5361,15 +5360,17 @@ export class PointerHandler {
         store.activeTool === 'measure-angle') &&
         this.isPolygonActiveOnPage(pageIndex))
     ) {
+      this.clearSelectionHover();
       floatingPropsBar?.setHoverState(false);
       this.setCanvasCursor(canvas, this.getCachedDrawingCursor());
       return;
     }
 
     const selected = pageAnns.filter(a => store.selectedAnnotationIds.has(a.id));
-    if (selected.length > 0) {
+    if (selected.length > 0 && !store.textOnlySelection) {
       if (selected.length === 1 && selected[0].type === 'sticky-note' && !selected[0].collapsed) {
         if (stickyNoteTool.hitTestCollapseButton(selected[0], pt)) {
+          this.clearSelectionHover();
           this.setCanvasCursor(canvas, 'pointer');
           floatingPropsBar?.setHoverState(true);
           return;
@@ -5378,22 +5379,8 @@ export class PointerHandler {
 
       const merged = mergeBoundingBoxes(selected.map(getAnnotationSelectionBox));
       const hit = selectionManager.hitTestSelection(
-        pt, selected, store.zoom * this.renderDpr()
+        pt, selected, store.zoom
       );
-      const cursorByHandle: Record<string, string> = {
-        nw: 'nwse-resize',
-        se: 'nwse-resize',
-        ne: 'nesw-resize',
-        sw: 'nesw-resize',
-        n: 'ns-resize',
-        s: 'ns-resize',
-        e: 'ew-resize',
-        w: 'ew-resize',
-        rot: 'crosshair',
-        start: 'crosshair',
-        end: 'crosshair',
-        body: 'move'
-      };
       const isNearOrOver = hit !== null || (
         pt.x >= merged.x - 10 &&
         pt.x <= merged.x + merged.width + 10 &&
@@ -5402,24 +5389,52 @@ export class PointerHandler {
       );
       floatingPropsBar?.setHoverState(isNearOrOver);
 
+      if (hit === 'body') {
+        this.clearSelectionHover();
+        this.setCanvasCursor(canvas, selected.length === 1 && selected[0].type === 'link' ? 'pointer' : 'move');
+        return;
+      }
       if (hit) {
-        if (hit === 'body' && selected.length === 1 && selected[0].type === 'link') {
-          this.setCanvasCursor(canvas, 'pointer');
-        } else {
-          this.setCanvasCursor(canvas, hit.startsWith('vertex:') ? 'crosshair' : (cursorByHandle[hit] || 'pointer'));
+        const single = selected.length === 1 ? selected[0] : undefined;
+        const rotation = single?.rotation || 0;
+        const grip = selectionFrame(merged, store.zoom, single).grips.find(g => g.id === hit);
+        if (grip) {
+          const center = rotatePoint(grip, boxCenter(merged), rotation);
+          const size = hit === 'rot' ? 28 : 22;
+          this.showSelectionHover(canvas, {
+            x: center.x * store.zoom - size / 2, y: center.y * store.zoom - size / 2,
+            width: size, height: size
+          }, 0, true);
         }
+        const corner = single?.type === 'rectangle' && this._rectCornerLockMode && hit.startsWith('vertex:')
+          ? ['nw', 'ne', 'se', 'sw'][Number(hit.slice(7))] : hit;
+        const axis = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'].indexOf(corner);
+        const angle = Math.round(rotation / (Math.PI / 4));
+        const cursor = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][(axis + angle) & 3];
+        this.setCanvasCursor(canvas, axis >= 0 ? cursor : hit === 'rot' ? 'grab' : 'crosshair');
         return;
       }
     }
 
+    if (store.activeTool !== 'select' || store.textOnlySelection) this.clearSelectionHover();
     // When Select tool is active and not over a selection handle, switch cursor to
     // pointer over unselected annotations or I-beam ('text') over selectable PDF text.
     if (store.activeTool === 'select') {
-      const hoverAnn = selectionManager.findAnnotationAtPoint(pt, pageAnns);
+      const hoverAnn = store.textOnlySelection ? null : selectionManager.findAnnotationAtPoint(pt, pageAnns);
       if (hoverAnn) {
+        if (!store.selectedAnnotationIds.has(hoverAnn.id)) {
+          const { x, y, width, height } = getAnnotationSelectionBox(hoverAnn);
+          this.showSelectionHover(canvas, {
+            x: x * store.zoom - 3, y: y * store.zoom - 3,
+            width: width * store.zoom + 6, height: height * store.zoom + 6
+          }, hoverAnn.rotation || 0);
+        } else {
+          this.clearSelectionHover();
+        }
         this.setCanvasCursor(canvas, 'pointer');
         return;
       }
+      this.clearSelectionHover();
       const layout = pdfEngine.getCachedPageTextLayout(pageIndex);
       if (layout) {
         const textHit = hitTestPageTextPoint(layout, pt.x, pt.y, 4, false);
@@ -5476,7 +5491,7 @@ export class PointerHandler {
     if (selected.length === 0) return false;
     const point = this.getPointInPage(e, canvas);
     return selectionManager.hitTestSelection(
-      point, selected, store.zoom * this.renderDpr()
+      point, selected, store.zoom
     ) !== null;
   }
 
@@ -5554,15 +5569,12 @@ export class PointerHandler {
     this._isPointerDown = false;
     this._activePointerId = -1;
     this._activePointerType = '';
-    this._activePointerContactMask = 0;
-    this._activePointerHadStylusPressure = false;
     this._strokeTool = null;
     this._activePageIndex = -1;
     this._pageScratchCanvas = null;
     this._pageScratchCtx = null;
     this._activeCanvasRect = null;
     this._scratchDirtyRect = null;
-    this._predictedPtsBuffer.length = 0;
     this._cachedShapeVertices = null;
     this.restoreStylusEraserCursor();
   }

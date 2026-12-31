@@ -27,6 +27,12 @@ export const INK_MIN_DOT_WIDTH = 0.75;
 
 export type SmoothingPreset = 'none' | 'subtle' | 'medium' | 'high';
 
+/** The pen already interpolates its centerline. Avoid a second positional
+ * low-pass at the default setting, while retaining pressure filtering. */
+export function penPositionFilter(preset: SmoothingPreset): SmoothingPreset {
+  return preset === 'subtle' ? 'none' : preset;
+}
+
 export interface OneEuroParams {
   /** Base cutoff frequency (Hz) at rest; lower = stronger jitter removal on small writing. */
   minCutoff: number;

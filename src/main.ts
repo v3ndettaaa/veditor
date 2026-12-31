@@ -2503,6 +2503,7 @@ class VeditorApp {
   }
 
   private clearTransientPageTimersAndRefs(): void {
+    pointerHandler.clearHover();
     if (this._scrollMountRafId !== null) {
       window.cancelAnimationFrame(this._scrollMountRafId);
       this._scrollMountRafId = null;
@@ -2800,6 +2801,7 @@ class VeditorApp {
   }
 
   private async handleStoreUpdate() {
+    pointerHandler.clearSelectionHover();
     this.syncAutoRecoverConfig();
     const floatingToolbar = document.getElementById('app-floating-toolbar');
     const viewControls = document.getElementById('app-view-controls');
@@ -4504,7 +4506,7 @@ class VeditorApp {
         const pageAnns = doc.annotations[pageIndex] || [];
         const selected = pageAnns.filter(a => store.selectedAnnotationIds.has(a.id));
         if (selected.length > 0) {
-          selectionManager.render(ctx, selected, scale);
+          selectionManager.render(ctx, selected, scale, store.zoom);
         }
       }
     }
@@ -6105,7 +6107,7 @@ class VeditorApp {
           const pageAnns = doc.annotations[pageIndex] || [];
           const selected = pageAnns.filter(a => store.selectedAnnotationIds.has(a.id));
           if (selected.length > 0) {
-            selectionManager.render(annCtx, selected, scale);
+            selectionManager.render(annCtx, selected, scale, store.zoom);
           }
         }
       }
@@ -7194,15 +7196,18 @@ class VeditorApp {
     // compositor frame, and once more after Wayland surface/tablet-tool remap
     // settles so no stale arrow cursor ever survives proximity_in or workspace switch.
     this.invalidateAndReapplyCanvasCursors();
+    // A delayed reset must not overwrite the resize/rotate cursor set by a newer hover.
+    const retry = () => {
+      if (this._handPan || store.activeTool === 'select' || store.activeTool === 'lasso') return;
+      this.invalidateAndReapplyCanvasCursors();
+    };
     this._cursorReapplyRafId = window.requestAnimationFrame(() => {
       this._cursorReapplyRafId = null;
-      if (!this._handPan) this.invalidateAndReapplyCanvasCursors();
+      retry();
     });
     this._cursorReapplyTimerId = window.setTimeout(() => {
       this._cursorReapplyTimerId = null;
-      if (!this._handPan && !document.hidden) {
-        this.invalidateAndReapplyCanvasCursors();
-      }
+      if (!document.hidden) retry();
     }, 140);
   }
 

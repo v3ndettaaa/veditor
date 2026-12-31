@@ -8,7 +8,7 @@ import { paintNib } from '../calligraphy';
 import type { PenMode } from '../../core/types';
 import { StrokePoint, PenAnnotation, BoundingBox } from '../../core/types';
 import { renderLiveStroke, IncrementalLivePen } from '../spline';
-import { OneEuroStrokeFilter } from '../ink-engine';
+import { OneEuroStrokeFilter, penPositionFilter } from '../ink-engine';
 import { computePointsBoundingBox } from '../../utils/geometry';
 
 export class PenTool {
@@ -17,7 +17,6 @@ export class PenTool {
   private liveCanvas?: HTMLCanvasElement;
   private nibCount = 0;
   private _activePoints: StrokePoint[] = [];
-  private _liveTip: StrokePoint | null = null;
   private _pageIndex: number = 0;
   private _color: string = '#4f46e5';
   private _width: number = 3;
@@ -49,7 +48,7 @@ export class PenTool {
     this.mode = mode;
     this.opacity = opacity;
     this.nibCount = 0;
-    this._filter.reset(smoothing);
+    this._filter.reset(penPositionFilter(smoothing));
     const first = this._filter.filter(
       point.x,
       point.y,
@@ -60,7 +59,6 @@ export class PenTool {
       point.tiltY
     );
     this._activePoints = [first];
-    this._liveTip = null;
     this._pageIndex = pageIndex;
     this._color = color;
     this._width = width;
@@ -81,24 +79,14 @@ export class PenTool {
 
     const prev = this._activePoints[len - 1];
     const effZoom = Math.max(0.25, zoom);
-    // Space live spline knots by ~1.25–3.0 screen px based on smoothing preset so
-    // midpoint quadratic B-splines flow into smooth arcs in real time instead of
-    // bending tightly around every 1px integer mouse step (no post-smoothing needed).
-    const targetScreenSpacing =
-      this._smoothing === 'none'
-        ? 0.45
-        : this._smoothing === 'subtle'
-          ? 1.25
-          : this._smoothing === 'high'
-            ? 3.0
-            : 2.0;
-    const minDist = Math.min(targetScreenSpacing, Math.max(0.18, targetScreenSpacing / effZoom));
-    const rawDist = Math.hypot(point.x - prev.x, point.y - prev.y);
-    if (rawDist < minDist) {
-      // Keep already-rendered settled points strictly immutable so lifting the pen
-      // never alters the committed width or tail relative to the live stroke.
-      return;
-    }
+    // Retain subpixel turns and short finishing strokes. Only explicit stronger
+    // stabilization presets use wider spacing between spline knots.
+    const spacing = this._smoothing === 'high' ? 3 : this._smoothing === 'medium' ? 2 :
+      this._smoothing === 'subtle' ? 0.2 : 0;
+    const minDist = spacing / Math.max(1, effZoom);
+    const dx = point.x - prev.x;
+    const dy = point.y - prev.y;
+    if (dx * dx + dy * dy <= minDist * minDist) return;
 
     const filtered = this._filter.filter(
       point.x,
@@ -115,7 +103,6 @@ export class PenTool {
     if (filtered.x > this._maxX) this._maxX = filtered.x;
     if (filtered.y > this._maxY) this._maxY = filtered.y;
 
-    this._liveTip = null;
     this._activePoints.push(filtered);
   }
 
@@ -139,7 +126,7 @@ export class PenTool {
   public renderScratchpad(ctx: CanvasRenderingContext2D, scale: number): void {
     if (this._activePoints.length === 0) return;
 
-    const pts = this._liveTip ? [...this._activePoints, this._liveTip] : this._activePoints;
+    const pts = this._activePoints;
 
     ctx.save();
     ctx.scale(scale, scale);
@@ -165,8 +152,7 @@ export class PenTool {
     canvas: HTMLCanvasElement,
     scale: number,
     offsetPxX: number = 0,
-    offsetPxY: number = 0,
-    predictedPoints?: readonly StrokePoint[] | null
+    offsetPxY: number = 0
   ): void {
     if (this._activePoints.length === 0) return;
     if (canvas !== this.liveCanvas) {
@@ -195,9 +181,7 @@ export class PenTool {
       this._smoothing,
       scale,
       offsetPxX,
-      offsetPxY,
-      this._liveTip,
-      predictedPoints
+      offsetPxY
     );
   }
 
@@ -215,8 +199,7 @@ export class PenTool {
   public finish(layerId: string): PenAnnotation | null {
     if (this._activePoints.length === 0) return null;
 
-    // Points are already causally One-Euro smoothed during live drawing; commit verbatim
-    // so the ink never shifts or snaps on pen lift.
+    // Commit the identical samples used for live ink, without adding a release point.
     const finalizedPoints = [...this._activePoints];
     const box: BoundingBox = computePointsBoundingBox(finalizedPoints, this._width);
 
@@ -248,7 +231,6 @@ export class PenTool {
     if (this.liveCanvas) this.liveCanvas.style.opacity = '';
     this.liveCanvas = undefined;
     this._activePoints = [];
-    this._liveTip = null;
     this._minX = Infinity;
     this._minY = Infinity;
     this._maxX = -Infinity;

@@ -4484,6 +4484,24 @@ body.invert-pdf-document .scratch-chunk-canvas.is-highlighter-blending {
   mix-blend-mode: screen;
 }
 
+.selection-hover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 7;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 1.5px solid rgb(37 99 235 / 72%);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 70%);
+}
+
+.selection-hover.is-grip {
+  border: 1px solid rgb(37 99 235 / 40%);
+  border-radius: 50%;
+  background: rgb(37 99 235 / 14%);
+}
+
 /* The cursor itself is set inline from src/ui/cursor.ts, which draws the
    size-indicating cursors at the brush's real on-screen size. `crosshair` here
    is the pre-paint default and the fallback for oversized brushes. */

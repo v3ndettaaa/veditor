@@ -52,6 +52,7 @@ import { traceRoundedPolygon, fillLineRibbon, computeArrowHeadGeometry, drawArro
 /** Default fillet radius (page pt) for shape corners; ~”a little radius”. */
 export const SHAPE_CORNER_RADIUS = 0.75;
 import { renderSmoothStroke } from './spline';
+import { highlightQuads } from './highlight-geometry';
 import { resolveHighlighterPaint } from './highlighter-color';
 import { textTool } from './tools/text';
 import { stickyNoteTool } from './tools/sticky-note';
@@ -393,13 +394,8 @@ export class AnnotationEngine {
           });
           ctx.fillStyle = quadPaint.rgbaColor;
           ctx.beginPath();
-          for (const quad of ann.quadPoints) {
-            const cx = quad.reduce((sum, p) => sum + p.x, 0) / quad.length;
-            const cy = quad.reduce((sum, p) => sum + p.y, 0) / quad.length;
-            const ordered = [...quad].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
-            ordered.forEach((p, index) => {
-              const x = ann.box.x + p.x * ann.box.width;
-              const y = ann.box.y + p.y * ann.box.height;
+          for (const quad of highlightQuads(ann)) {
+            quad.forEach(({ x, y }, index) => {
               if (index === 0) ctx.moveTo(x, y);
               else ctx.lineTo(x, y);
             });
