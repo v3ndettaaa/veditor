@@ -111,7 +111,7 @@ describe('JSON Backup Export & Safe Restore (Audit Section 9)', () => {
     const json = dataExporter.exportToJSON();
     const parsed = JSON.parse(json);
 
-    expect(parsed.version).toBe('12.2.0');
+    expect(parsed.version).toBe('12.3.0');
     expect(parsed.generator).toBe('veditor');
     expect(parsed.layers[0]).toHaveLength(2);
     expect(parsed.layers[0][1].name).toBe('Notes');

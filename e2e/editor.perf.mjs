@@ -97,6 +97,18 @@ for (const [name, pages, scanned] of [['text', 700, false], ['scan', 256, true]]
       return window.previewCount;
     });
     expect(metrics.zoom.previewExits).toBeGreaterThan(0);
+
+    // Cross the preload boundary, then reverse without an idle pause.
+    // A short wheel burst alone only exercises pages that were already hot.
+    metrics.fling = await measure(page, () => scroll.evaluate(async el => {
+      for (const step of [85, -85]) {
+        for (let frame = 0; frame < 180; frame++) {
+          el.scrollTop += step;
+          await new Promise(requestAnimationFrame);
+        }
+      }
+    }));
+    await page.waitForTimeout(500);
     await openSidebar(page);
     const sidebar = page.locator('#sidebar-tab-content');
     await sidebar.hover();

@@ -51,6 +51,9 @@ import {
 import { extractPageTextLayout, getTextRangeRects, PageTextLayout } from './pdf-text-layout';
 import pdfWorkerAssetUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
+const SCROLL_PREVIEW_EDGE = viewBudget.bitmapScale < 1 ? 384 : 640;
+const EVICTED_PREVIEW_EDGE = 260;
+
 /** Backing-store multiplier over CSS pixels for the current target DPI. */
 function effectiveDpr(): number {
   try {
@@ -757,7 +760,7 @@ interface CachedDocSession {
   pageCache: Map<number, pdfjsLib.PDFPageProxy>;
   /** Keyed by page+scale+rotation so zooming back hits cache instantly. */
   renderedBitmaps: Map<string, CachedBitmap>;
-  /** Lightweight ~240px previews kept across long scrolls for <1ms recall. */
+  /** Small lookahead and eviction previews, bounded by total pixel count. */
   previewBitmaps: Map<number, CachedBitmap>;
   /** Range transport retained while the PDF.js worker is alive; aborted on dispose. */
   range?: MemoryPDFDataRangeTransport | null;
@@ -1074,13 +1077,7 @@ export class PDFEngine {
       }
       session.renderedBitmaps.delete(oldestKey);
     }
-    while (session.previewBitmaps.size > maxPreviews) {
-      const oldestKey = session.previewBitmaps.keys().next().value;
-      if (oldestKey === undefined) break;
-      const entry = session.previewBitmaps.get(oldestKey);
-      this.zeroCanvas(entry?.canvas);
-      session.previewBitmaps.delete(oldestKey);
-    }
+    this.trimPreviewCache(session.previewBitmaps, maxPreviews);
     try {
       if (typeof (session.doc as any).cleanup === 'function') {
         void Promise.resolve((session.doc as any).cleanup()).catch(() => {});
@@ -2177,16 +2174,17 @@ export class PDFEngine {
     this._previewBitmaps.clear();
   }
 
-  /** Idle-only lookahead. A thumbnail must never be mistaken for an exact raster. */
-  public async warmScrollPreview(pageIndex: number, signal: AbortSignal): Promise<void> {
+  /** Lookahead for the viewport. A preview never satisfies an exact raster request. */
+  public async warmScrollPreview(pageIndex: number, signal: AbortSignal, rotation = 0): Promise<void> {
     const doc = this._pdfDoc;
-    if (!doc || signal.aborted || this.hasCachedBitmap(pageIndex) || this._activeRenderTasks.has(pageIndex)) return;
-    const canvas = await this.renderThumbnail(pageIndex, 240, 240, signal, 'scroll');
+    const angle = ((rotation % 360) + 360) % 360;
+    if (!doc || signal.aborted || this.findAnyBitmap(pageIndex, angle) || this._activeRenderTasks.has(pageIndex)) return;
+    const canvas = await this.renderThumbnail(pageIndex, SCROLL_PREVIEW_EDGE, SCROLL_PREVIEW_EDGE, signal, 'scroll', angle);
     if (!canvas) return;
     try {
-      if (doc !== this._pdfDoc || signal.aborted || this.hasCachedBitmap(pageIndex)) return;
+      if (doc !== this._pdfDoc || signal.aborted || this.findAnyBitmap(pageIndex, angle)) return;
       this.saveLightweightPreview({
-        pageIndex, canvas, width: canvas.width, height: canvas.height, scale: 0, rotation: 0,
+        pageIndex, canvas, width: canvas.width, height: canvas.height, scale: 0, rotation: angle,
       });
     } finally {
       this.zeroCanvas(canvas);
@@ -2196,7 +2194,7 @@ export class PDFEngine {
   public paintScrollPreview(pageIndex: number, canvas: HTMLCanvasElement, rotation: number): boolean {
     const cached = this.findAnyBitmap(pageIndex, ((rotation % 360) + 360) % 360);
     if (!cached) return false;
-    const ratio = Math.min(1, 260 / Math.max(cached.width, cached.height));
+    const ratio = Math.min(1, SCROLL_PREVIEW_EDGE / Math.max(cached.width, cached.height));
     return blitPdfBitmap(cached.canvas, canvas, Math.max(1, Math.round(cached.width * ratio)),
       Math.max(1, Math.round(cached.height * ratio)), getActiveReadingTint(), false, false);
   }
@@ -2280,7 +2278,7 @@ export class PDFEngine {
     if (maxPreviews <= 0) return;
     const existing = targetMap.get(entry.pageIndex);
     if (existing && existing.rotation === entry.rotation) return;
-    const maxDim = 260;
+    const maxDim = entry.scale === 0 ? SCROLL_PREVIEW_EDGE : EVICTED_PREVIEW_EDGE;
     const ratio = Math.min(1, maxDim / Math.max(entry.width, entry.height));
     const pw = Math.max(1, Math.round(entry.width * ratio));
     const ph = Math.max(1, Math.round(entry.height * ratio));
@@ -2297,19 +2295,9 @@ export class PDFEngine {
     pctx.imageSmoothingQuality = 'low';
     pctx.drawImage(entry.canvas, 0, 0, pw, ph);
 
-    if (existing?.canvas) {
-      existing.canvas.width = 0;
-      existing.canvas.height = 0;
-    }
-    while (targetMap.size >= maxPreviews) {
-      const oldestKey = targetMap.keys().next().value;
-      if (oldestKey === undefined) break;
-      const old = targetMap.get(oldestKey);
-      if (old?.canvas) {
-        old.canvas.width = 0;
-        old.canvas.height = 0;
-      }
-      targetMap.delete(oldestKey);
+    if (existing) {
+      this.zeroCanvas(existing.canvas);
+      targetMap.delete(entry.pageIndex);
     }
     targetMap.set(entry.pageIndex, {
       pageIndex: entry.pageIndex,
@@ -2319,6 +2307,21 @@ export class PDFEngine {
       rotation: entry.rotation,
       canvas: preview
     });
+    this.trimPreviewCache(targetMap, maxPreviews);
+  }
+
+  // Spend the old thumbnail budget on fewer, sharper previews close to the
+  // viewport. Apply the smaller inactive budget even if the count still fits.
+  private trimPreviewCache(cache: Map<number, CachedBitmap>, limit: number): void {
+    const pixelBudget = limit * EVICTED_PREVIEW_EDGE ** 2;
+    let pixels = 0;
+    for (const entry of cache.values()) pixels += entry.width * entry.height;
+    for (const [index, entry] of cache) {
+      if (cache.size <= limit && pixels <= pixelBudget) break;
+      pixels -= entry.width * entry.height;
+      this.zeroCanvas(entry.canvas);
+      cache.delete(index);
+    }
   }
 
   /** Any cached scale of a page (full-res first, then lightweight preview) for instant recall. */
@@ -2660,10 +2663,11 @@ export class PDFEngine {
       maxPixels
     );
 
-    // Zero-blank frame double buffering: paint any cached bitmap for this page
-    // immediately (matching exact rotation!) so the user never sees white canvas space while re-rendering.
+    // The small scroll canvas stays visible underneath until the real raster
+    // arrives. Stretching it into a second full-size texture here also marked
+    // cancelled renders as complete, leaving the page blurry on return.
     const cached = this._renderedBitmaps.get(exactKey) ?? this.findAnyBitmap(pageIndex, totalRotation);
-    if (cached && cached.canvas && cached.canvas.width > 0 && cached.canvas.height > 0) {
+    if (cached && cached !== this._previewBitmaps.get(pageIndex) && cached.canvas.width > 0 && cached.canvas.height > 0) {
       const blitted = blitPdfBitmap(cached.canvas, canvas, targetWidth, targetHeight, getActiveReadingTint(), true);
       if (
         blitted &&
@@ -2690,7 +2694,9 @@ export class PDFEngine {
     // Proactively enforce cache memory limits before allocating offscreen canvas
     this.trimBitmapCacheForIncoming(targetWidth * targetHeight, exactKey);
 
-    const tilePixelThreshold = this._currentDocIsHeavy ? 2_400_000 : 3_200_000;
+    // A normal laptop-size scan fits in one pass. Each strip would replay
+    // the same PDF operators and upload the same source image all over again.
+    const tilePixelThreshold = this._currentDocIsHeavy && viewBudget.bitmapScale < 1 ? 2_400_000 : 3_200_000;
     const tileBudget = this._currentDocIsHeavy ? 900_000 : 1_500_000;
     const shouldTilePrimary = targetWidth * targetHeight > tilePixelThreshold;
 
@@ -2898,15 +2904,16 @@ export class PDFEngine {
   /**
    * Renders ONLY the visible viewport intersection chunk `(rect.x, rect.y, rect.width, rect.height)`
    * (in CSS pixels relative to the page container) at full native DPI using PDF.js's
-   * `offsetX`/`offsetY` viewport clipping. Keeps high-zoom (200%-800%) pages vector-sharp
-   * while using only ~2-3 megapixels of VRAM instead of 100+ MB.
+   * `offsetX`/`offsetY` viewport clipping. The viewport can adopt a finished,
+   * opaque tile directly when there is no reading tint to apply.
    */
   public async renderPageChunkToCanvas(
     pageIndex: number,
     chunkCanvas: HTMLCanvasElement,
     scale: number,
     rotation: number,
-    rect: { x: number; y: number; width: number; height: number }
+    rect: { x: number; y: number; width: number; height: number },
+    adopt?: (tile: HTMLCanvasElement) => void
   ): Promise<void> {
     if (!this._pdfDoc || rect.width < 8 || rect.height < 8) return;
     const renderDocId = this._currentDocId;
@@ -2961,9 +2968,6 @@ export class PDFEngine {
       return;
     }
 
-    offCtx.fillStyle = '#ffffff';
-    offCtx.fillRect(0, 0, chunkPixelW, chunkPixelH);
-
     this.renderSliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const task = page.render({
       canvas: offscreen,
@@ -2976,9 +2980,12 @@ export class PDFEngine {
     this._activeChunkTasks.set(pageIndex, task);
     this._activeChunkKeys.set(pageIndex, chunkKey);
 
+    let adopted = false;
     try {
       await task.promise;
       if (
+        this._activeChunkTasks.get(pageIndex) !== task ||
+        activeTint !== getActiveReadingTint() ||
         !chunkCanvas.isConnected ||
         renderDocId !== this._currentDocId ||
         this._pdfDoc !== activeProxy ||
@@ -2992,36 +2999,37 @@ export class PDFEngine {
         delete chunkCanvas.dataset.chunkKey;
         return;
       }
-      chunkCanvas.style.left = `${rect.x}px`;
-      chunkCanvas.style.top = `${rect.y}px`;
-      chunkCanvas.style.width = `${rect.width}px`;
-      chunkCanvas.style.height = `${rect.height}px`;
-      if (chunkCanvas.width !== chunkPixelW || chunkCanvas.height !== chunkPixelH) {
-        chunkCanvas.width = chunkPixelW;
-        chunkCanvas.height = chunkPixelH;
-      }
-      chunkCanvas.dataset.chunkKey = chunkKey;
-      chunkCanvas.dataset.baseZoom = String(scale);
-      chunkCanvas.dataset.baseLeft = String(rect.x);
-      chunkCanvas.dataset.baseTop = String(rect.y);
-      chunkCanvas.dataset.baseWidth = String(rect.width);
-      chunkCanvas.dataset.baseHeight = String(rect.height);
-
-      if (blitPdfBitmap(offscreen, chunkCanvas, chunkPixelW, chunkPixelH, activeTint, false, false)) {
-        chunkCanvas.style.display = 'block';
-      } else {
+      const tile = adopt && activeTint === 'normal' ? offscreen : chunkCanvas;
+      if (tile === chunkCanvas && !blitPdfBitmap(offscreen, tile, chunkPixelW, chunkPixelH, activeTint, false, false)) {
         chunkCanvas.style.display = 'none';
         delete chunkCanvas.dataset.chunkKey;
+        return;
+      }
+      tile.style.left = `${rect.x}px`;
+      tile.style.top = `${rect.y}px`;
+      tile.style.width = `${rect.width}px`;
+      tile.style.height = `${rect.height}px`;
+      tile.style.display = 'block';
+      tile.dataset.chunkKey = chunkKey;
+      tile.dataset.baseZoom = String(scale);
+      tile.dataset.baseLeft = String(rect.x);
+      tile.dataset.baseTop = String(rect.y);
+      tile.dataset.baseWidth = String(rect.width);
+      tile.dataset.baseHeight = String(rect.height);
+      if (tile === offscreen && adopt) {
+        tile.dataset.rendered = '1';
+        tile.dataset.readingTint = activeTint;
+        tile.dataset.darkMode = '0';
+        adopt(tile);
+        adopted = true;
+        this.zeroCanvas(chunkCanvas);
       }
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') {
         console.error(`Error rendering chunk for page ${pageIndex}:`, err);
       }
     } finally {
-      // Immediately collapse the temporary offscreen canvas to 0x0 so its
-      // 15–25MB GPU texture is freed deterministically without waiting for GC.
-      offscreen.width = 0;
-      offscreen.height = 0;
+      if (!adopted) this.zeroCanvas(offscreen);
       if (this._activeChunkTasks.get(pageIndex) === task) {
         this._activeChunkTasks.delete(pageIndex);
         this._activeChunkKeys.delete(pageIndex);
@@ -3137,7 +3145,7 @@ export class PDFEngine {
 
   public async renderThumbnail(
     pageIndex: number, maxWidth = 240, maxHeight = 312, signal?: AbortSignal,
-    purpose: 'thumbnail' | 'scroll' = 'thumbnail'
+    purpose: 'thumbnail' | 'scroll' = 'thumbnail', scrollRotation = 0
   ): Promise<HTMLCanvasElement | null> {
     if (!this._pdfDoc || signal?.aborted) return null;
 
@@ -3161,7 +3169,7 @@ export class PDFEngine {
         return null;
       }
     }
-    const rotation = purpose === 'scroll' ? 0 : page.rotate || 0;
+    const rotation = purpose === 'scroll' ? scrollRotation : page.rotate || 0;
     const base = page.getViewport({ scale: 1, rotation });
     const scale = Math.min(maxWidth / base.width, maxHeight / base.height);
     const viewport = page.getViewport({ scale, rotation });
@@ -3190,7 +3198,9 @@ export class PDFEngine {
         intent: 'display',
         annotationMode: pdfjsLib.AnnotationMode.ENABLE
       });
-      task.onContinue = this.continueDisplayRender;
+      // PDF.js already schedules display work on animation frames. The
+      // full-page fling delay would stall even the next small preview.
+      if (purpose !== 'scroll') task.onContinue = this.continueDisplayRender;
       const cancel = () => task.cancel();
       signal?.addEventListener('abort', cancel, { once: true });
       try {

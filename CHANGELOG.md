@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [12.3.0]
+
+### English
+
+- Scroll through long PDFs with fewer blank pages. Veditor prepares previews in the direction you’re moving and restores full detail as you slow down.
+- Scanned pages load more smoothly at high zoom. Veditor skips empty highlighter layers and avoids copying large images when using the original paper colors.
+
+### فارسی
+
+- هنگام مرور سریع PDFهای طولانی، کمتر با صفحهٔ خالی روبه‌رو می‌شوید. ودیتور پیش‌نمایش صفحه‌های جلوتر را در جهت حرکت آماده می‌کند و با کاهش سرعت، جزئیات کامل را نشان می‌دهد.
+- صفحه‌های اسکن‌شده در بزرگ‌نمایی بالا روان‌تر بارگذاری می‌شوند. ودیتور لایه‌های خالی هایلایتر را پردازش نمی‌کند و در حالت رنگ اصلی کاغذ، از کپی اضافهٔ تصویرهای بزرگ صرف‌نظر می‌کند.
+
 ## [12.2.0]
 
 ### English

@@ -4455,6 +4455,12 @@ body.invert-pdf-document .pdf-ph-num {
   display: none;
 }
 
+/* A zero-sized bitmap still has a page-sized CSS box. Avoid compositing
+   an empty blend layer on every scroll frame until there is ink to draw. */
+.pdf-page-container :is(.highlighter-canvas, .hl-chunk-canvas)[width="0"] {
+  display: none !important;
+}
+
 .annotation-canvas:not(.highlighter-canvas):not(.hl-chunk-canvas) {
   position: absolute;
   top: 0;

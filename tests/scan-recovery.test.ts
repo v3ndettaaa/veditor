@@ -62,6 +62,20 @@ it('keeps visible content when only a logo fails', async () => {
   expect(canvas.dataset.rendered).toBe('1');
 });
 
+it('keeps a cancelled full-page render retryable when a scroll preview exists', async () => {
+  const { engine, page, render, canvas } = setup();
+  await engine.warmScrollPreview(0, new AbortController().signal);
+  expect(engine.hasCachedBitmap(0)).toBe(true);
+  page.render.mockImplementationOnce(() => ({ promise: Promise.reject({ name: 'RenderingCancelledException' }) }));
+  await render();
+  expect(canvas.dataset.rendered).toBeUndefined();
+  expect(canvas.getContext().drawImage).not.toHaveBeenCalled();
+  expect(engine.hasExactCachedBitmap(0, 1)).toBe(false);
+  await render();
+  expect(canvas.dataset.rendered).toBe('1');
+  expect(engine.hasExactCachedBitmap(0, 1)).toBe(true);
+});
+
 it('does not publish the first strip when a later strip is cancelled', async () => {
   const { page, render, engine, canvas } = setup();
   page.getViewport = () => ({ width: 4000, height: 6000, rotation: 0 });

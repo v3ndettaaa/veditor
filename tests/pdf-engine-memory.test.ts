@@ -608,6 +608,59 @@ describe('PDFEngine cancelled loads, stale races, orphan sessions & safe disposa
 });
 
 describe('Viewport memory and scroll previews', () => {
+  it('keeps sharp rotated previews within the previous pixel budget across long flings', async () => {
+    const engine = new PDFEngine();
+    const internals = engine as any;
+    internals._pdfDoc = {};
+    internals._currentDocIsHeavy = true;
+    vi.stubGlobal('document', { createElement: () => makeFakeCanvas() });
+    const render = vi.spyOn(engine, 'renderThumbnail').mockImplementation(async () => makeFakeCanvas(640, 480));
+    const { signal } = new AbortController();
+    await engine.warmScrollPreview(0, signal, -90);
+    const first = internals._previewBitmaps.get(0).canvas;
+    expect(render).toHaveBeenCalledWith(0, 640, 640, signal, 'scroll', 270);
+    const target = makeFakeCanvas();
+    expect(engine.paintScrollPreview(0, target, 270)).toBe(true);
+    expect(target.width).toBe(640);
+    expect(engine.paintScrollPreview(0, target, 0)).toBe(false);
+    for (let index = 1; index < 60; index++) await engine.warmScrollPreview(index, signal);
+    expect(first.width).toBe(0);
+    expect(engine.hasCachedBitmap(59)).toBe(true);
+    const pixels = () => {
+      let total = 0;
+      for (const { canvas } of internals._previewBitmaps.values()) total += canvas.width * canvas.height;
+      return total;
+    };
+    expect(pixels()).toBeLessThanOrEqual(32 * 260 ** 2);
+    internals.trimPreviewCache(internals._previewBitmaps, MAX_INACTIVE_HEAVY_PREVIEW_BITMAPS);
+    expect(pixels()).toBeLessThanOrEqual(MAX_INACTIVE_HEAVY_PREVIEW_BITMAPS * 260 ** 2);
+  });
+
+  it.each(['finish', 'cancel'])('only adopts a live detail tile on %s and frees the unused surface', async action => {
+    const engine = new PDFEngine();
+    const tile = makeFakeCanvas();
+    const previous = makeFakeCanvas();
+    const task = { promise: Promise.resolve(), cancel: vi.fn() };
+    const page = { getViewport: vi.fn(), render: () => task };
+    Object.assign(engine, { _pdfDoc: {}, _pageCache: new Map([[0, page]]) });
+    vi.stubGlobal('document', { createElement: () => tile });
+    const adopt = vi.fn();
+    const job = engine.renderPageChunkToCanvas(0, previous, 3, 0,
+      { x: 16, y: 32, width: 400, height: 600 }, adopt);
+    if (action === 'cancel') engine.cancelPageChunkRender(0);
+    await job;
+    if (action === 'cancel') {
+      expect(adopt).not.toHaveBeenCalled();
+      expect(tile.width).toBe(0);
+      expect(previous.width).toBe(800);
+    } else {
+      expect(adopt).toHaveBeenCalledWith(tile);
+      expect(tile.dataset.baseTop).toBe('32');
+      expect(tile.width).toBeGreaterThan(0);
+      expect(previous.width).toBe(0);
+    }
+  });
+
   it('limits inactive tabs and rasters on small devices, with a bounded fallback', () => {
     expect(viewMemoryBudget(4)).toMatchObject({
       inactiveHeavy: 0, inactiveSessions: 1, stashTabs: 1,
