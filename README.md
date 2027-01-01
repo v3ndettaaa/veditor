@@ -13,14 +13,20 @@
 
 <p align="center">
   <a href="#install">Install</a> &nbsp; · &nbsp;
-  <a href="#workspace">Workspace</a> &nbsp; · &nbsp;
   <a href="#interface-styles">Interface styles</a> &nbsp; · &nbsp;
+  <a href="#workspace">Workspace</a> &nbsp; · &nbsp;
   <a href="#saving-and-recovery">Saving and recovery</a> &nbsp; · &nbsp;
   <a href="#shortcuts">Shortcuts</a> &nbsp; · &nbsp;
   <a href="#development">Development</a>
 </p>
 
-![The veditor library in dark mode with notebooks, starred documents and color-coded folders](docs/screenshots/showcase-1-library.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/noir-2-library-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/noir-1-library-dark.png">
+    <img src="docs/screenshots/noir-1-library-dark.png" alt="veditor library in NOIR mode with archival case-file folders, notebooks, and PDF documents" width="100%">
+  </picture>
+</p>
 
 ## Install
 
@@ -52,6 +58,61 @@ sudo apt install ./veditor-electron-*-linux-*.deb
 ```
 
 </details>
+
+## Interface styles
+
+Switch between three complete visual identities in **Settings → Appearance → Interface Style** (or via **Switch Interface Style** in the Command Palette): **NOIR**, **Neo-Brutalist**, and **Default Studio**.
+
+Every interface style reshapes the library, editor shell, sidebars, toolbars, popovers, and dialogs while keeping PDF canvas geometry, ink and highlighter colors, paper tones, right-to-left Persian layout, reading tints, and performance identical.
+
+### NOIR
+
+Inspired by 1940s cinema, **NOIR** pairs a rain-soaked library backdrop and custom logotype with archival case-file folders (framed by camera viewfinder corners on hover or keyboard focus), a filmstrip thumbnail sidebar with sprocket perforations, Venetian-blind light headers across modals and dialogs, and crisp black-and-white selection handles.
+
+NOIR supports **Silver Print (Dark)**, **Daylight Inverse (Light)**, and **Automatic (System)** modes, remembers its own accent color independently of other themes, and leaves your PDFs, ink strokes, and highlights in their true colors.
+
+| NOIR library (Dark · Silver Print) | NOIR library (Light · Daylight Inverse) |
+| :---: | :---: |
+| [![NOIR library in dark mode with rainy city banner and archival folders](docs/screenshots/noir-1-library-dark.png)](docs/screenshots/noir-1-library-dark.png) | [![NOIR library in light mode with daylight silver-print palette](docs/screenshots/noir-2-library-light.png)](docs/screenshots/noir-2-library-light.png) |
+
+| Dark editor, filmstrip sidebar & pen controls | Light editor & page settings |
+| :---: | :---: |
+| [![NOIR dark editor with filmstrip thumbnail sidebar and pen popover](docs/screenshots/noir-3-editor-dark.png)](docs/screenshots/noir-3-editor-dark.png) | [![NOIR light editor with page settings popover and reading tints](docs/screenshots/noir-4-editor-light.png)](docs/screenshots/noir-4-editor-light.png) |
+
+| Appearance settings & independent monochrome accent | Right-to-left Persian with full-edge toolbar |
+| :---: | :---: |
+| [![NOIR Appearance settings showing Default Studio, Neo-Brutalist, and NOIR](docs/screenshots/noir-5-settings-dark.png)](docs/screenshots/noir-5-settings-dark.png) | [![NOIR Persian right-to-left editor with mirrored filmstrip sidebar](docs/screenshots/noir-6-rtl-persian.png)](docs/screenshots/noir-6-rtl-persian.png) |
+
+### Neo-Brutalist
+
+**Neo-Brutalist** frames the entire workspace with crisp ink borders, flat zero-blur offset shadow plates, dot-grid backdrops, bold chromatic controls, and the **Number Font** (`Monospace` / `App Font`) preference across six dual-mode palettes.
+
+| Palette | Light mode | Dark mode |
+| --- | --- | --- |
+| **Classic Brut** | Slate-blue dot grid, warm cream cards & amber shadow plates | Petrol-blue dot grid, cool slate cards & neon acid-lime plates |
+| **Matcha Tangerine** | Botanical sage backdrop with warm tangerine plates | Deep forest slate with electric vermilion plates |
+| **Carbon Slate** | Deep charcoal dot grid, cool stone cards & smoked teal plates | Deep matte graphite backdrop & cards with smoked teal plates |
+| **Blueprint Gold** | Technical drafting blue with signal-yellow plates | Deep blueprint navy with gold-yellow plates |
+| **Swiss Ink** | Crisp editorial monochrome with high-contrast ink | Charcoal monochrome with sharp white & yellow accents |
+| **Custom Accent** | Automatically follows your chosen Accent Brand Color | Automatically follows your chosen Accent Brand Color |
+
+| Neo-Brutalist library (Dark · Classic Brut) | Neo-Brutalist library (Light · Classic Brut) |
+| :---: | :---: |
+| [![Library shelf in Neo-Brutalist Classic Brut dark mode](docs/screenshots/neo-brutalist-1-library-dark.png)](docs/screenshots/neo-brutalist-1-library-dark.png) | [![Library shelf in Neo-Brutalist Classic Brut light mode](docs/screenshots/neo-brutalist-2-library-light.png)](docs/screenshots/neo-brutalist-2-library-light.png) |
+
+| Editor and pen popover (Dark · Classic Brut) | Page settings and reading tints (Light · Matcha Tangerine) |
+| :---: | :---: |
+| [![PDF editor with thumbnail sidebar and pen controls in Neo-Brutalist dark mode](docs/screenshots/neo-brutalist-3-editor-dark.png)](docs/screenshots/neo-brutalist-3-editor-dark.png) | [![PDF editor with Matcha Tangerine palette and page settings popover](docs/screenshots/neo-brutalist-4-editor-light.png)](docs/screenshots/neo-brutalist-4-editor-light.png) |
+
+| Interface styles & 6 curated dual-mode palettes | Right-to-left Persian with edge bar (Dark · Carbon Slate) |
+| :---: | :---: |
+| [![Settings Appearance tab showing Default Studio, Neo-Brutalist, NOIR, and six dual-mode palettes](docs/screenshots/neo-brutalist-5-settings-palettes.png)](docs/screenshots/neo-brutalist-5-settings-palettes.png) | [![Persian right-to-left editor in Carbon Slate dark mode with full-edge toolbar](docs/screenshots/neo-brutalist-6-rtl-carbon-slate.png)](docs/screenshots/neo-brutalist-6-rtl-carbon-slate.png) |
+
+### Default Studio
+
+Prefer a calm, minimal obsidian-and-daylight workspace? **Default Studio** is enabled out of the box with subtle translucent surfaces, soft elevation, and custom brand accents—shown across the workspace tour below.
+
+![The veditor library in Default Studio dark mode with notebooks, starred documents, and color-coded folders](docs/screenshots/showcase-1-library.png)
 
 ## Workspace
 
@@ -91,34 +152,7 @@ Switch between English and right-to-left Persian, choose a theme and accent colo
 
 Follow a footnote or table-of-contents link, then press **Alt + ←** to return to your reading position. In windowed fullscreen, you can hide the tab bar and keep the writing tools in reach.
 
-The viewer prioritizes visible pages and nearby pages, recycles off-screen canvases and sharpens the view after zooming. Use the thumbnail sidebar to merge documents, extract selected pages or crop margins.
-
-## Interface styles
-
-veditor ships with **Default Studio** enabled by default and includes a built-in **Neo-Brutalist** interface style in **Settings → Appearance → Interface Style** (or via **Switch Interface Style** in the Command Palette).
-
-Neo-Brutalist redesigns the library, editor shell, sidebars, toolbars, popovers, and dialogs with crisp ink borders, flat zero-blur offset shadow plates, dot-grid backdrops, and bold chromatic controls—while keeping PDF canvas geometry, performance, right-to-left Persian layout, reading tints, toolbar modes, and the **Number Font** (`Monospace` / `App Font`) preference intact.
-
-| Palette | Light mode | Dark mode |
-| --- | --- | --- |
-| **Classic Brut** | Slate-blue dot grid, warm cream cards & amber shadow plates | Petrol-blue dot grid, cool slate cards & neon acid-lime plates |
-| **Matcha Tangerine** | Botanical sage backdrop with warm tangerine plates | Deep forest slate with electric vermilion plates |
-| **Carbon Slate** | Deep charcoal dot grid, cool stone cards & smoked teal plates | Deep matte graphite backdrop & cards with smoked teal plates |
-| **Blueprint Gold** | Technical drafting blue with signal-yellow plates | Deep blueprint navy with gold-yellow plates |
-| **Swiss Ink** | Crisp editorial monochrome with high-contrast ink | Charcoal monochrome with sharp white & yellow accents |
-| **Custom Accent** | Automatically follows your chosen Accent Brand Color | Automatically follows your chosen Accent Brand Color |
-
-| Neo-Brutalist library (Dark · Classic Brut) | Neo-Brutalist library (Light · Classic Brut) |
-| :---: | :---: |
-| [![Library shelf in Neo-Brutalist Classic Brut dark mode](docs/screenshots/neo-brutalist-1-library-dark.png)](docs/screenshots/neo-brutalist-1-library-dark.png) | [![Library shelf in Neo-Brutalist Classic Brut light mode](docs/screenshots/neo-brutalist-2-library-light.png)](docs/screenshots/neo-brutalist-2-library-light.png) |
-
-| Editor and pen popover (Dark · Classic Brut) | Page settings and reading tints (Light · Matcha Tangerine) |
-| :---: | :---: |
-| [![PDF editor with thumbnail sidebar and pen controls in Neo-Brutalist dark mode](docs/screenshots/neo-brutalist-3-editor-dark.png)](docs/screenshots/neo-brutalist-3-editor-dark.png) | [![PDF editor with Matcha Tangerine palette and page settings popover](docs/screenshots/neo-brutalist-4-editor-light.png)](docs/screenshots/neo-brutalist-4-editor-light.png) |
-
-| Interface style and 6 curated palettes | Right-to-left Persian with edge bar (Dark · Carbon Slate) |
-| :---: | :---: |
-| [![Settings Appearance tab showing Default Studio, Neo-Brutalist, and six dual-mode palettes](docs/screenshots/neo-brutalist-5-settings-palettes.png)](docs/screenshots/neo-brutalist-5-settings-palettes.png) | [![Persian right-to-left editor in Carbon Slate dark mode with full-edge toolbar](docs/screenshots/neo-brutalist-6-rtl-carbon-slate.png)](docs/screenshots/neo-brutalist-6-rtl-carbon-slate.png) |
+The viewer prepares directional previews ahead of fast scrolls, restores full detail as you slow down or zoom in, recycles off-screen canvases, and adapts memory limits automatically on lower-RAM devices. Use the thumbnail sidebar to merge documents, extract selected pages or crop margins.
 
 ## Saving and recovery
 
@@ -157,7 +191,7 @@ Read the [contributing guide](CONTRIBUTING.md) before committing changes. See th
 
 [![Release workflow](https://img.shields.io/github/actions/workflow/status/v3ndettaaa/veditor/release.yml?branch=main&style=flat-square&label=Release&color=5842d8)](https://github.com/v3ndettaaa/veditor/actions/workflows/release.yml)
 
-Use **Node.js 26** and npm for the full test suite. Start the development server at [localhost:3000](http://localhost:3000).
+Use **Node.js 26** and npm for the full test suite. On Debian or Ubuntu, install `qpdf` and `poppler-utils` (`sudo apt-get install qpdf poppler-utils`) for the PDF export validation tests. Start the development server at [localhost:3000](http://localhost:3000).
 
 ```bash
 git clone https://github.com/v3ndettaaa/veditor.git
