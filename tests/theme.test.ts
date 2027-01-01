@@ -73,7 +73,7 @@ describe('Automatic / System theme support', () => {
     store.resetSettingsToDefault();
     expect(store.appSettings.uiTheme).toBe('default');
     expect(store.appSettings.neoBrutalistPalette).toBe('classic');
-    expect(UI_THEME_REGISTRY.map((d) => d.id)).toEqual(['default', 'neo-brutalist']);
+    expect(UI_THEME_REGISTRY.map((d) => d.id)).toEqual(['default', 'neo-brutalist', 'noir']);
     expect(NEO_BRUTALIST_PALETTE_REGISTRY.length).toBe(6);
 
     expect(isUIThemeId('neo-brutalist')).toBe(true);

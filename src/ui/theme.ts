@@ -7,6 +7,7 @@
  * components used to drop whichever flags that component did not know about.
  */
 
+import { getHexRelativeLuminance } from '../utils/icons';
 import { store } from '../core/store';
 import {
   AppSettings,
@@ -48,7 +49,18 @@ export const UI_THEME_REGISTRY: readonly UIThemeDefinition[] = [
     captionEn: 'Bold ink frames, hard shadows & vivid color blocks',
     captionFa: 'قاب‌های ضخیم جوهری، سایه‌های تخت و بلوک‌های رنگی',
   },
+  {
+    id: 'noir',
+    nameEn: 'NOIR',
+    nameFa: 'نوآر',
+    captionEn: 'Silver light, deep shadows & film grain',
+    captionFa: 'نور نقره‌ای، سایه‌های عمیق و بافت فیلم',
+  },
 ] as const;
+
+export function noirAccent(mode: 'dark' | 'light'): string {
+  return mode === 'dark' ? '#ecebe6' : '#191919';
+}
 
 export interface NeoBrutalistPaletteDefinition {
   id: NeoBrutalistPaletteId;
@@ -171,7 +183,15 @@ function applyAppearance(settings: AppSettings, overrides: AppearanceOverrides =
   const uiTheme = resolveUITheme(settings.uiTheme);
   const nbPalette = resolveNeoBrutalistPalette(settings.neoBrutalistPalette);
 
-  root.style.setProperty('--accent', settings.accentColor || DEFAULT_ACCENT);
+  const accent = uiTheme === 'noir'
+    ? settings.noirAccent || noirAccent(effectiveTheme)
+    : settings.accentColor || DEFAULT_ACCENT;
+  root.style.setProperty('--accent', accent);
+  if (uiTheme === 'noir') {
+    root.style.setProperty('--noir-on-accent', (getHexRelativeLuminance(accent) ?? 0) > 0.18 ? '#000' : '#fff');
+  } else {
+    root.style.removeProperty('--noir-on-accent');
+  }
 
   root.setAttribute('dir', settings.language === 'fa' ? 'rtl' : 'ltr');
   root.setAttribute('lang', settings.language);

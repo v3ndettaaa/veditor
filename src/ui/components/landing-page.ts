@@ -1682,7 +1682,7 @@ export class LandingPageComponent {
   private renderQuickActionsStrip(): string {
     const activeFolderId = this.getTargetFolderId();
     return `
-      <div class="shelf-quick-actions ${activeFolderId ? 'has-three-actions' : ''}" role="group" aria-label="${tr('Quick actions', 'عملیات سریع')}">
+      <div class="shelf-quick-actions ${this._activeView === 'home' && !this._searchQuery.trim() ? 'is-home' : ''} ${activeFolderId ? 'has-three-actions' : ''}" role="group" aria-label="${tr('Quick actions', 'عملیات سریع')}">
         <button type="button" class="shelf-action-card" id="shelf-new-notebook-btn">
           <span class="shelf-action-badge is-notebook" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -2453,6 +2453,9 @@ export class LandingPageComponent {
     const slot = this._container.querySelector<HTMLElement>('#shelf-popover-slot');
     if (!slot) return;
 
+    // These triggers stay mounted while the menu opens and closes.
+    this._container.querySelector('#shelf-header-add-btn')?.setAttribute('aria-expanded', String(this._popover?.kind === 'create'));
+    this._container.querySelector('#shelf-header-sort-btn')?.setAttribute('aria-expanded', String(this._popover?.kind === 'sort'));
     slot.querySelector('.context-menu-shield')?.remove();
     if (!this._popover) {
       const existing = slot.querySelector<HTMLElement>('#shelf-active-popover');

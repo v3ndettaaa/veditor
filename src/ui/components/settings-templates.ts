@@ -12,6 +12,7 @@ import { t, tr } from '../i18n';
 import { AppSettings, ToolSettings, ToolType, isShapeTool, TOOL_ICON_STYLES } from '../../core/types';
 import {
   DEFAULT_ACCENT,
+  noirAccent,
   UI_THEME_REGISTRY,
   NEO_BRUTALIST_PALETTE_REGISTRY,
   resolveEffectiveTheme,
@@ -563,12 +564,14 @@ function renderGuidesTab(app: AppSettings): string {
  * 1. APPEARANCE
  * -------------------------------------------------------------------------- */
 function renderAppearanceTab(app: AppSettings): string {
-  const activeAccent = (app.accentColor || DEFAULT_ACCENT).toUpperCase();
   const activeUITheme = resolveUITheme(app.uiTheme);
   const activeNbPalette = resolveNeoBrutalistPalette(app.neoBrutalistPalette);
   const effectiveMode = resolveEffectiveTheme(app.theme);
   const isNeoBrutalist = activeUITheme === 'neo-brutalist';
+  const isNoir = activeUITheme === 'noir';
+  const activeAccent = (isNoir ? app.noirAccent || noirAccent(effectiveMode) : app.accentColor || DEFAULT_ACCENT).toUpperCase();
   const accents = [
+    ...(isNoir ? [{ name: tr('Monochrome', 'سیاه و سفید'), color: noirAccent(effectiveMode) }] : []),
     { name: tr('Indigo', 'نیلی'), color: DEFAULT_ACCENT },
     { name: tr('Violet', 'بنفش'), color: '#8b5cf6' },
     { name: tr('Emerald', 'زمردی'), color: '#10b981' },
@@ -592,6 +595,9 @@ function renderAppearanceTab(app: AppSettings): string {
   ];
 
   const renderStylePreview = (id: string): string => {
+    if (id === 'noir') {
+      return '<div class="sg-style-preview is-noir" aria-hidden="true"></div>';
+    }
     if (id === 'neo-brutalist') {
       return `
         <div class="sg-style-preview is-neo-brutalist" aria-hidden="true">
@@ -886,6 +892,7 @@ function renderAppearanceTab(app: AppSettings): string {
                       class="sg-accent-swatch ${selected ? 'is-selected' : ''}"
                       style="--swatch-color:${a.color};"
                       data-set-accent="${a.color}"
+                      ${isNoir && a.color === noirAccent(effectiveMode) ? 'data-noir-auto' : ''}
                       title="${a.name}"
                       aria-label="${a.name}"
                       aria-pressed="${selected}"
@@ -898,7 +905,7 @@ function renderAppearanceTab(app: AppSettings): string {
             </div>
             <label class="sg-custom-color" title="${tr('Pick any custom accent color', 'انتخاب رنگ دلخواه')}">
               <span class="sg-custom-swatch" style="background:${activeAccent};">
-                <input type="color" id="custom-accent-picker" class="sg-custom-input" value="${app.accentColor || DEFAULT_ACCENT}">
+                <input type="color" id="custom-accent-picker" class="sg-custom-input" value="${activeAccent}">
               </span>
               <span class="sg-custom-label">${tr('Custom', 'دلخواه')}</span>
             </label>

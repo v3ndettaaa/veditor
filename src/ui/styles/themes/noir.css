@@ -1,0 +1,615 @@
+/* The preview also appears in Studio and Neo-Brutalist. */
+.sg-style-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.sg-style-preview.is-noir {
+  width: 100%;
+  background:
+    url("./noir-title.svg") 10% 58% / 40% auto no-repeat,
+    linear-gradient(90deg, #070707 5%, transparent 60%),
+    #080808 url("./noir.webp") 59% 58% / cover no-repeat;
+}
+
+/* Silver print and its daylight inverse. Keep the paper and actual ink independent. */
+html[data-ui-theme="noir"] body.theme-dark {
+  --bg-app: #0a0a0a;
+  --bg-surface: #121212;
+  --bg-surface-elevated: #1b1b1b;
+  --bg-surface-hover: #282828;
+  --bg-surface-active: #343434;
+  --text-primary: #f4f3ef;
+  --text-secondary: #c0bfbc;
+  --text-muted: #999895;
+  --text-inverse: #101010;
+  --pdf-canvas-bg: #070707;
+  --border-subtle: #ffffff1c;
+  --border-medium: #ffffff30;
+  --border-strong: #ffffff59;
+  --noir-shadow: #0009;
+  --noir-light: #ffffff0c;
+}
+html[data-ui-theme="noir"] body.theme-light {
+  --bg-app: #e6e5e1;
+  --bg-surface: #f6f5f1;
+  --bg-surface-elevated: #fffefa;
+  --bg-surface-hover: #e0dfda;
+  --bg-surface-active: #d4d3ce;
+  --text-primary: #151515;
+  --text-secondary: #454442;
+  --text-muted: #62615e;
+  --text-inverse: #fffefa;
+  --pdf-canvas-bg: #cbc9c4;
+  --border-subtle: #0002;
+  --border-medium: #0003;
+  --border-strong: #0006;
+  --noir-shadow: #14131126;
+  --noir-light: #ffffff70;
+}
+html[data-ui-theme="noir"] body {
+  --text-tertiary: var(--text-muted);
+  --bg-glass: var(--bg-surface);
+  --selected-mark: color-mix(in srgb, var(--accent) 70%, var(--text-primary));
+  --selected-surface: color-mix(in srgb, var(--accent) 12%, var(--bg-surface));
+  --selected-border: color-mix(in srgb, var(--accent) 50%, transparent);
+  --field-surface: var(--bg-app);
+  --field-raised: var(--bg-surface-elevated);
+  --field-border: var(--border-medium);
+  --field-focus: var(--text-secondary);
+  --hover-wash: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --hover-highlight: var(--hover-wash);
+  --hover-surface-tint: var(--bg-surface-hover);
+  --hover-surface-strong: var(--bg-surface-active);
+  --accent-gradient: linear-gradient(var(--accent), var(--accent));
+  --accent-contrast: var(--noir-on-accent);
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--bg-app));
+  --accent-subtle: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-glow: transparent;
+  --shadow-float: 0 12px 30px var(--noir-shadow), inset 0 1px var(--noir-light);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --noir-rim: color-mix(in srgb, var(--text-primary) 34%, transparent);
+  --noir-edge: 2px;
+  --noir-reflection: linear-gradient(118deg, transparent 20%, #ffffff0a 21% 42%, #ffffff19 42.5%, transparent 66%);
+  --hover-enter: 155ms cubic-bezier(.2,.7,.3,1);
+  --hover-return: 120ms ease-out;
+  --noir-blinds: repeating-linear-gradient(154deg, transparent 0 11px, var(--noir-light) 12px 17px);
+  --noir-silver: linear-gradient(135deg, #fffef9, #c9c8c4);
+}
+.ui-theme-noir :focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+.ui-theme-noir :is(.header-logo-icon, .sg-rail-emblem, .header-docs-thumb img) {
+  filter: grayscale(1);
+}
+.ui-theme-noir .header-logo .header-logo-frame {
+  background: linear-gradient(145deg, #393939, #080808 68%);
+  border: 1px solid #707070;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 1px #ffffff38;
+}
+.ui-theme-noir .header-logo-ring { display: none; }
+.ui-theme-noir .header-logo .header-logo-wordmark {
+  background: none;
+  -webkit-text-fill-color: currentColor;
+  color: var(--text-primary);
+  font-family: var(--font-editorial-en);
+  font-weight: 650;
+  letter-spacing: -.045em;
+}
+
+/* Library navigation, typeset like an index rather than a wall of tiles. */
+html[data-ui-theme="noir"] .shelf-app {
+  --shelf-sidebar-bg: var(--bg-surface);
+  --shelf-stage-bg: var(--bg-app);
+  --shelf-border: var(--border-subtle);
+  --shelf-border-strong: var(--border-medium);
+  --shelf-ink: var(--text-primary);
+  --shelf-ink-muted: var(--text-secondary);
+  --shelf-ink-faint: var(--text-muted);
+  --shelf-star-gold: var(--text-primary);
+  --shelf-active-wash: var(--hover-wash);
+  --shelf-popover-bg: var(--bg-surface-elevated);
+  --tile-active-bg: var(--text-primary);
+  --tile-active-fg: var(--text-inverse);
+  --templates-bg: var(--bg-surface-elevated);
+  --templates-title: var(--text-primary);
+  --templates-sub: var(--text-secondary);
+  --templates-sheet-bg: var(--bg-surface);
+  --templates-sheet-border: var(--border-strong);
+  --action-card-bg: var(--bg-surface);
+  --action-card-border: var(--border-medium);
+  --action-card-shadow: none;
+  --cover-shadow: 0 7px 14px var(--noir-shadow), 0 0 0 1px var(--border-medium);
+}
+.ui-theme-noir .shelf-tiles {
+  grid-template-columns: 1fr;
+  gap: 3px;
+  margin-block-end: 20px;
+}
+.ui-theme-noir .shelf-tiles .shelf-tile {
+  --tile-bg: transparent;
+  flex-direction: row;
+  align-items: center;
+  justify-content: start;
+  height: 41px;
+  gap: 13px;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+.ui-theme-noir .shelf-tile-top { display: contents; }
+.ui-theme-noir .shelf-tile-count {
+  margin-inline-start: auto;
+  font-size: 11px;
+  order: 1;
+}
+.ui-theme-noir .shelf-tile-label { font-size: 13px; }
+.ui-theme-noir .shelf-templates-banner {
+  border-radius: var(--radius-sm);
+  border-color: var(--border-medium);
+  background-image: linear-gradient(90deg, transparent, var(--templates-bg) 55%), var(--noir-blinds);
+}
+.ui-theme-noir .shelf-templates-fan { filter: grayscale(1); }
+.ui-theme-noir .shelf-categories-heading { font-size: 17px; }
+.ui-theme-noir .shelf-header { background: var(--bg-surface); }
+.ui-theme-noir .shelf-header-title { font-size: 19px; }
+.ui-theme-noir .shelf-stage-inner { container-type: inline-size; }
+.ui-theme-noir .shelf-action-card {
+  height: 46px;
+  gap: 9px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.ui-theme-noir .shelf-action-card .shelf-action-badge {
+  background: none;
+  color: inherit;
+  width: 20px;
+  height: 20px;
+}
+.ui-theme-noir .shelf-action-badge svg { width: 18px; height: 18px; }
+
+/* A single still on Home. Keep search, subfolders and compact pickers dense. */
+.ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home {
+  display: flex;
+  position: relative;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  gap: 10px;
+  min-height: clamp(174px, 22cqi, 234px);
+  padding: 22px 4.4%;
+  background: #070707;
+  isolation: isolate;
+  border-radius: var(--radius-xl);
+  box-shadow: inset 0 0 0 1px #ffffff29, 0 6px 18px var(--noir-shadow);
+  overflow: hidden;
+}
+.ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 1px;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #070707 12%, #070707ac 31%, transparent 55%),
+    url("./noir.webp") right 56% / 86% auto no-repeat;
+}
+:where([dir="rtl"]) .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::before {
+  background: linear-gradient(270deg, #070707 14%, #070707cf 36%, transparent 57%),
+    url("./noir.webp") right 32cqi top 56% / 90% auto no-repeat;
+}
+.ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::after {
+  content: "";
+  order: -1;
+  flex-basis: 100%;
+  height: clamp(74px, 9cqi, 103px);
+  margin-block-end: 10px;
+  background: url("./noir-title.svg") left center / contain no-repeat;
+}
+[dir="rtl"] .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::after {
+  background-position: right center;
+}
+.ui-theme-noir .shelf-app:not(.is-compact-host) .is-home .shelf-action-card {
+  height: 39px;
+  padding: 0 15px;
+  background: #0c0c0ce6;
+  color: #fff;
+  border: 1px solid #ffffff91;
+  font-size: 12.5px;
+}
+.ui-theme-noir .shelf-app:not(.is-compact-host) .is-home #shelf-new-notebook-btn {
+  background: var(--noir-silver);
+  color: #101010;
+  border-color: #fff;
+}
+.ui-theme-noir .is-home .shelf-action-card {
+  position: relative;
+  overflow: hidden;
+  transition: box-shadow var(--hover-return), translate var(--hover-return);
+}
+.ui-theme-noir .is-home .shelf-action-card:active:not(:disabled) {
+  box-shadow: inset 0 2px 5px #0005;
+}
+.ui-theme-noir .is-home .shelf-action-card:focus-visible { outline-color: white; }
+.ui-theme-noir .shelf-empty-icon {
+  border-radius: var(--radius-sm);
+  background: var(--noir-blinds), var(--bg-surface);
+}
+.ui-theme-noir .shelf-empty-btn {
+  border-radius: var(--radius-sm);
+  font-weight: 650;
+}
+.ui-theme-noir .shelf-empty-btn.is-primary {
+  background: var(--text-primary);
+  color: var(--text-inverse);
+}
+.ui-theme-noir .shelf-folder-card { align-self: end; }
+.ui-theme-noir .shelf-folder-card .shelf-folder-visual {
+  aspect-ratio: 1;
+  padding: 4px;
+}
+/* Preserve the chosen filing color on contact and in the category editor. */
+.ui-theme-noir .shelf-folder-card .shelf-folder-svg {
+  background: url("./noir-file.svg") center / contain no-repeat;
+  filter: drop-shadow(0 7px 6px var(--noir-shadow));
+}
+.ui-theme-noir .shelf-folder-card .shelf-folder-svg > * { visibility: hidden; }
+.ui-theme-noir .shelf-folder-card .shelf-folder-emblem {
+  padding-top: 10%;
+  color: #272726;
+  transform: rotate(-3deg);
+}
+.ui-theme-noir .shelf-folder-card .shelf-folder-emblem svg { max-width: 16%; }
+.ui-theme-noir .shelf-cover-frame {
+  border-radius: var(--radius-md);
+  border-start-start-radius: 2px;
+  border-end-start-radius: 2px;
+}
+.ui-theme-noir .shelf-cover-sheen {
+  background: linear-gradient(125deg, #ffffff1c, transparent 52%);
+}
+.ui-theme-noir .shelf-item-card {
+  border-radius: var(--radius-md);
+  --bracket: linear-gradient(var(--noir-rim) 0 0);
+}
+/* Four viewfinder marks inside the card, clear of the drag/drop indicators. */
+.ui-theme-noir .shelf-folder-visual::before {
+  content: "";
+  position: absolute;
+  inset: 4% 1px;
+  pointer-events: none;
+  background:
+    var(--bracket) top left, var(--bracket) top right,
+    var(--bracket) bottom left, var(--bracket) bottom right,
+    var(--bracket) top left, var(--bracket) top right,
+    var(--bracket) bottom left, var(--bracket) bottom right;
+  background-size: 12px 1px, 12px 1px, 12px 1px, 12px 1px,
+                   1px 12px, 1px 12px, 1px 12px, 1px 12px;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity var(--hover-return), scale var(--hover-enter);
+}
+.ui-theme-noir .shelf-folder-card:is(:focus-visible, :focus-within) .shelf-folder-visual::before {
+  opacity: 1;
+}
+.ui-theme-noir .shelf-folder-card:is(:focus-visible, :focus-within) .shelf-folder-emblem {
+  color: color-mix(in srgb, var(--folder-color) 68%, #000);
+}
+.ui-theme-noir .shelf-recents-title {
+  font: 600 18px var(--font-editorial);
+}
+.ui-theme-noir .shelf-action-card .shelf-action-badge.is-notebook {
+  color: inherit;
+  background: none;
+}
+.ui-theme-noir .shelf-recent-card { border-radius: var(--radius-sm); }
+.ui-theme-noir .shelf-caption-sub { color: var(--text-muted); }
+
+/* Editing surfaces. The frame stays outside the PDF and its canvas stack. */
+.ui-theme-noir :is(.app-header, .app-sidebar, .app-properties-panel, .document-tabs-bar) {
+  background: var(--bg-surface);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.ui-theme-noir :is(.app-viewport-container, .document-scroll-container) {
+  background-color: var(--pdf-canvas-bg);
+}
+/* Match nested corners to the inset of their trays. Leave ink wells,
+   switch thumbs, round controls and document content at their native shape. */
+.ui-theme-noir :is(.header-btn, .doc-tab.header-tab-pill, .header-docs-trigger,
+  .doc-tab-add, .doc-tab-close, .sidebar-tab-btn, .sidebar-page-action-btn,
+  .thumbnail-frame, .thumbnail-add-card, .thumbnail-bookmark-btn, .thumbnail-more-btn,
+  .toolbar-main-row .tool-btn, .tl-trigger, .gn-icon-tile, .gn-preview-stage,
+  .gn-num-badge, .gn-card-meta, .hex-type-input, .vc-tile, .history-btn,
+  .settings-tab-btn, .sg-search-input, .sg-seg-btn, .sg-pattern-thumb, .sg-custom-swatch,
+  .sg-accent-swatch, .sg-primary-btn, .sg-secondary-btn, .sg-close-btn, .app-dialog-btn,
+  .shelf-list-row, .shelf-icon-btn, .shelf-category-item, .shelf-categories-header,
+  .shelf-recents-toggle, .shelf-chevron-btn, .shelf-pop-item, .palette-item, .palette-dialog .kbd,
+  .annotation-context-item, .header-docs-item, .snap-menu-item) {
+  border-radius: var(--radius-sm);
+}
+.ui-theme-noir :is(.header-logo, .header-save-group, .shelf-search-shell,
+  .shelf-drop-icon, .sg-custom-color, .sg-rail-emblem, .sg-rail-search,
+  .thumbnail-card, .tl-stack, .sg-segmented, .sg-note) {
+  border-radius: var(--radius-md);
+}
+.ui-theme-noir :is(.document-tabs-bar, .sidebar-tabs-nav, .gn-tile-grid, .sg-group,
+  .sg-theme-card, .sg-pattern-card, .sg-curve-card, .sg-dock-card) {
+  border-radius: var(--radius-lg);
+}
+.ui-theme-noir :is(.pdf-loading-stage, .shelf-drop-card, .modal-dialog, .app-dialog) {
+  border-radius: var(--radius-xl);
+}
+.ui-theme-noir .header-save-group .header-btn {
+  border-radius: 0;
+}
+.ui-theme-noir .header-save-group .header-save-primary {
+  border-start-start-radius: var(--radius-sm);
+  border-end-start-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow: none;
+}
+.ui-theme-noir .header-save-group .header-save-secondary {
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+}
+.ui-theme-noir .header-save-group .header-save-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--accent-contrast);
+}
+.ui-theme-noir .doc-tab.header-tab-pill.active::after {
+  width: 75%;
+  height: 1px;
+}
+.ui-theme-noir :is(.floating-toolbar .toolbar-main-row, .floating-history-controls,
+  .props-bar-inner, .vc-trigger-pill, .gn-popover, .vc-popover, .vcp-popover,
+  .header-docs-menu, .shelf-popover, .annotation-context-menu, .context-menu,
+  .gn-config-modal-card, .tool-hover-card) {
+  background: var(--bg-surface);
+  border-color: var(--border-medium);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: none;
+}
+.ui-theme-noir .floating-toolbar .toolbar-main-row {
+  background: linear-gradient(170deg, var(--bg-surface-elevated), var(--bg-surface) 68%);
+  border-color: var(--border-strong);
+}
+.ui-theme-noir .tool-hover-card.gn-popover {
+  --gn-popover-bg: var(--bg-surface);
+  border-radius: var(--radius-xl);
+}
+.ui-theme-noir .toolbar-main-row .tool-btn.active {
+  border-color: var(--selected-mark);
+  background: var(--selected-surface);
+  box-shadow: inset 0 -2px var(--selected-mark);
+}
+.ui-theme-noir .tool-btn.active::after { display: none; }
+.ui-theme-noir .toolbar-separator { background: var(--border-medium); }
+.ui-theme-noir .sidebar-content:has(> .thumbnail-list) {
+  /* A contact sheet. The perforations occupy the existing margins only. */
+  --perforations: repeating-linear-gradient(var(--border-medium) 0 6px, transparent 6px 16px);
+  background: var(--perforations) left 4px top / 4px 100% no-repeat,
+    var(--perforations) right 4px top / 4px 100% no-repeat, var(--bg-app);
+}
+.ui-theme-noir .gn-preview-stage {
+  background: radial-gradient(#ffffff25 1px, transparent 1px) center / 12px 12px, #191919;
+}
+.ui-theme-noir .gn-preview-stage:has(.tl-dark-ink) { background-color: #959595; }
+.ui-theme-noir .thumbnail-card:is(.is-active, .is-selected) .thumbnail-frame::after {
+  border-color: var(--text-inverse);
+}
+.ui-theme-noir .thumbnail-card:is(.is-active, .is-selected) .thumbnail-frame {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.ui-theme-noir .modal-dialog.settings-dialog {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  border-radius: var(--radius-xl);
+}
+.ui-theme-noir .settings-dialog .settings-nav {
+  background: var(--bg-app);
+}
+.ui-theme-noir .settings-dialog .sg-stage-head {
+  background: linear-gradient(90deg, var(--bg-surface) 45%, transparent), var(--noir-blinds);
+}
+[dir="rtl"] .ui-theme-noir .settings-dialog .sg-stage-head {
+  background: linear-gradient(-90deg, var(--bg-surface) 45%, transparent), var(--noir-blinds);
+}
+.ui-theme-noir :is(.sg-stage-title, .sg-rail-title, .gn-card-title, .app-dialog-title) {
+  font-family: var(--font-editorial);
+}
+.ui-theme-noir .settings-tab-btn.active {
+  background: var(--text-primary);
+  color: var(--text-inverse);
+}
+.ui-theme-noir .settings-tab-btn.active .sg-nav-icon { color: inherit; }
+.ui-theme-noir .sg-theme-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: none;
+}
+html[data-ui-theme="noir"][dir="ltr"] .sg-style-card.is-style-noir .sg-theme-name {
+  letter-spacing: .14em;
+  font-weight: 800;
+}
+.ui-theme-noir :is(.sg-primary-btn, .sg-stack-count-badge) { color: var(--accent-contrast); }
+.ui-theme-noir .app-dialog-file-check:checked { background-color: #252525; border-color: #999; }
+
+@media (max-width: 680px) {
+  .ui-theme-noir .shelf-header-center {
+    position: static;
+    transform: none;
+    margin-inline-end: auto;
+    flex: 1;
+  }
+  .ui-theme-noir .shelf-header { gap: 6px; }
+  .ui-theme-noir .shelf-header-right { gap: 2px; flex-shrink: 0; }
+}
+@media (max-width: 440px) {
+  .ui-theme-noir .shelf-header-center { opacity: 0; position: absolute; }
+  .ui-theme-noir .shelf-header-right .shelf-icon-btn { width: 30px; }
+}
+@container (max-width: 680px) {
+  .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::before {
+    background-size: 100% 100%, cover;
+  }
+  .ui-theme-noir .shelf-action-card {
+    padding-inline: 8px;
+    justify-content: center;
+  }
+  .ui-theme-noir .shelf-app:not(.is-compact-host) .is-home .shelf-action-card {
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+}
+@container (max-width: 480px) {
+  .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home {
+    padding: 14px;
+    gap: 8px;
+  }
+  .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::before {
+    background-position: center, 63% center;
+    background-size: 100% 100%, auto 100%;
+  }
+  [dir="rtl"] .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::before {
+    background-position: center, right 33cqi center;
+  }
+  .ui-theme-noir .shelf-app:not(.is-compact-host) .is-home .shelf-action-card {
+    font-size: 11.5px;
+    padding-inline: 8px;
+    height: 36px;
+  }
+  .ui-theme-noir .shelf-app:not(.is-compact-host) .shelf-quick-actions.is-home::after {
+    height: 56px;
+    margin-bottom: 20px;
+  }
+  .ui-theme-noir .shelf-quick-actions .shelf-action-badge { display: none; }
+  .ui-theme-noir .shelf-quick-actions.has-three-actions { grid-template-columns: 1fr; }
+}
+
+[dir="rtl"] .ui-theme-noir { --noir-edge: -2px; }
+
+/* NOIR interaction states. Light crosses the face of a key, never the ink. */
+.ui-theme-noir .shelf-popover {
+  animation-name: noir-menu-in;
+  animation-duration: 150ms;
+}
+.ui-theme-noir .shelf-popover.is-closing {
+  animation-name: noir-menu-out;
+  animation-duration: 110ms;
+}
+@keyframes noir-menu-in {
+  from { opacity: 0; translate: 0 -4px; }
+  to { opacity: 1; translate: none; }
+}
+@keyframes noir-menu-out {
+  to { opacity: 0; translate: 0 -3px; }
+}
+.ui-theme-noir .shelf-pop-item.is-selected,
+.ui-theme-noir .shelf-icon-btn[aria-haspopup][aria-expanded="true"] {
+  background: var(--selected-surface);
+  color: var(--text-primary);
+}
+.ui-theme-noir .shelf-pop-item.is-selected .shelf-pop-check { color: var(--selected-mark); }
+.ui-theme-noir .gn-tile-grid .gn-icon-tile.active {
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+  box-shadow: inset 0 -2px var(--selected-mark);
+}
+.ui-theme-noir .sg-accent-swatch.is-selected { color: var(--accent-contrast); }
+.ui-theme-noir .sg-theme-card .sg-theme-foot {
+  width: 100%;
+  flex: 1;
+}
+.ui-theme-noir .sg-theme-card .sg-theme-meta { align-self: flex-start; }
+.ui-theme-noir .sg-rail-search:focus-within {
+  border-color: var(--field-focus);
+  box-shadow: 0 0 0 2px var(--accent-subtle);
+}
+.ui-theme-noir .settings-tab-btn.active .sg-nav-badge {
+  background: var(--text-inverse);
+  color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .ui-theme-noir :is(.shelf-tile, .settings-tab-btn, .shelf-pop-item, .header-docs-item,
+    .shelf-list-row):not(.is-active, .active, .is-danger, :disabled, [aria-disabled="true"]):hover {
+    background-color: var(--hover-surface-tint);
+    color: var(--text-primary);
+    box-shadow: inset var(--noir-edge) 0 var(--noir-rim);
+  }
+  .ui-theme-noir .shelf-folder-card:hover .shelf-folder-visual::before { opacity: 1; }
+  .ui-theme-noir .shelf-folder-card:hover .shelf-folder-emblem {
+    color: color-mix(in srgb, var(--folder-color) 68%, #000);
+  }
+  .ui-theme-noir .shelf-folder-card:hover .shelf-chevron-btn {
+    color: var(--text-primary);
+    background: var(--hover-wash);
+  }
+  .ui-theme-noir .shelf-doc-card:hover .shelf-cover-frame {
+    box-shadow: var(--cover-shadow), 0 0 0 1px var(--noir-rim);
+  }
+  .ui-theme-noir :is(.tool-btn, .shelf-icon-btn, .gn-icon-tile, .sidebar-page-action-btn,
+    .doc-tab-add, .header-save-secondary, .sg-theme-card, .sg-pattern-card, .thumbnail-add-card
+  ):hover:not(:disabled, [aria-disabled="true"], .active, .is-selected, [aria-haspopup][aria-expanded="true"], .tl-sorting *) {
+    background-color: var(--hover-surface-tint);
+    border-color: var(--noir-rim);
+    box-shadow: inset 0 1px var(--noir-light);
+  }
+  .ui-theme-noir .toolbar-main-row .tool-btn.active:hover {
+    background: color-mix(in srgb, var(--selected-mark) 19%, var(--bg-surface));
+  }
+  .ui-theme-noir .is-home .shelf-action-card:hover:not(:active, :disabled) {
+    box-shadow: 0 4px 12px #0009, inset 0 0 0 1px #ffffff45;
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .ui-theme-noir :is(.tool-btn, .header-btn, .view-btn, .shelf-icon-btn, .gn-icon-tile)::before {
+    background: var(--noir-reflection);
+    scale: none;
+  }
+  .ui-theme-noir .shelf-folder-visual::before { scale: .93; }
+  .ui-theme-noir .shelf-folder-card:is(:hover, :focus-within) .shelf-folder-visual::before {
+    scale: 1;
+  }
+  .ui-theme-noir .shelf-folder-emblem { transition: color var(--hover-enter); }
+  .ui-theme-noir .is-home .shelf-action-card::before {
+    inset: 0;
+    height: auto;
+    scale: none;
+    background: linear-gradient(112deg, transparent 28%, #fff4 46%, transparent 60%);
+    translate: -100% 0;
+    transition: none;
+  }
+  .ui-theme-noir .is-home .shelf-action-card:hover:not(:disabled, :active) {
+    translate: 0 -1px;
+  }
+  .ui-theme-noir .is-home .shelf-action-card:hover:not(:disabled, :active)::before {
+    opacity: 1;
+    translate: 100% 0;
+    transition: translate 460ms cubic-bezier(.25,.6,.35,1);
+  }
+}
+.ui-theme-noir :is(.tool-btn, .gn-icon-tile, .doc-tab-add, .shelf-icon-btn,
+  .settings-tab-btn, .shelf-pop-item, .sidebar-page-action-btn):active:not(
+  :disabled, [aria-disabled="true"], .active, .is-danger, .tl-sorting *) {
+  background-color: var(--hover-surface-strong);
+  box-shadow: inset 0 2px 4px #0003;
+}
+
+/* Inset rings survive scroll clipping and keep split buttons visually joined. */
+.ui-theme-noir :is(.toolbar-main-row, .sidebar-tabs-nav, .shelf-tiles, .settings-nav,
+  .shelf-popover, .palette-dialog, .header-save-group, .document-tabs-bar) button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-theme-noir .shelf-popover { animation-name: none; }
+  .ui-theme-noir .shelf-icon-btn:active { transform: none; }
+  .ui-theme-noir .shelf-item-card:is(:hover, :active) :is(.shelf-folder-visual, .shelf-cover-frame),
+  .ui-theme-noir .shelf-tile:active { transform: none; }
+}

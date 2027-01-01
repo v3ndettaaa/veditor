@@ -87,7 +87,7 @@ export type ViewMode = 'continuous' | 'single' | 'two-page';
 export type ThemeMode = 'dark' | 'light' | 'system';
 
 /** Selectable top-level UI visual styles. `'default'` preserves the classic Studio theme. */
-export const UI_THEMES = ['default', 'neo-brutalist'] as const;
+export const UI_THEMES = ['default', 'neo-brutalist', 'noir'] as const;
 export type UIThemeId = typeof UI_THEMES[number];
 export function isUIThemeId(value: unknown): value is UIThemeId {
   return UI_THEMES.some((id) => id === value);
@@ -862,8 +862,9 @@ export interface ToolSettings {
 
 export interface AppSettings {
   theme: ThemeMode;
-  /** Top-level UI style (`'default'` = Studio, `'neo-brutalist'` = Neo-Brutalist). */
   uiTheme?: UIThemeId;
+  /** Optional spot color. Unset follows NOIR's silver/ink color scheme. */
+  noirAccent?: string;
   /** Color palette used when `uiTheme === 'neo-brutalist'`. */
   neoBrutalistPalette?: NeoBrutalistPaletteId;
   accentColor: string;

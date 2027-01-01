@@ -18,7 +18,7 @@ import { escapeHtml } from '../../utils/html';
 import { toggleFullscreen } from '../fullscreen';
 import { getAdjacentTabId, formatShortcutKeyLabel, shortcutManager } from '../../input/shortcuts';
 import { t, tr } from '../i18n';
-import { resolveEffectiveTheme, resolveUITheme } from '../theme';
+import { resolveEffectiveTheme, resolveUITheme, UI_THEME_REGISTRY } from '../theme';
 
 interface PaletteCommand {
   id: string;
@@ -175,17 +175,14 @@ export class CommandPaletteComponent {
           store.updateAppSettings({ theme: 'system' });
         }
       },
-      {
-        id: 'ui-theme-toggle',
-        title: resolveUITheme(store.appSettings.uiTheme) === 'neo-brutalist'
-          ? tr('Switch Interface Style to Default Studio', 'تغییر سبک رابط کاربری به استودیو پیش‌فرض')
-          : tr('Switch Interface Style to Neo-Brutalist', 'تغییر سبک رابط کاربری به نئوبروتالیست'),
-        category: catSettings,
-        action: () => {
-          const next = resolveUITheme(store.appSettings.uiTheme) === 'neo-brutalist' ? 'default' : 'neo-brutalist';
-          store.updateAppSettings({ uiTheme: next });
-        }
-      },
+      ...UI_THEME_REGISTRY
+        .filter(style => style.id !== resolveUITheme(store.appSettings.uiTheme))
+        .map(style => ({
+          id: `ui-theme-${style.id}`,
+          title: tr(`Switch Interface Style to ${style.nameEn}`, `تغییر سبک رابط کاربری به ${style.nameFa}`),
+          category: catSettings,
+          action: () => store.updateAppSettings({ uiTheme: style.id }),
+        })),
       {
         id: 'lang-toggle',
         title: store.appSettings.language === 'en'

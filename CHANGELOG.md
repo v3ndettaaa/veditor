@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [12.0.0]
+
+### English
+
+- **NOIR** brings a rain-soaked city skyline, case-file folders and a filmstrip of page thumbnails to veditor. Choose **Settings → Appearance → Interface Style → NOIR**.
+- Switch between light and dark or follow your system. NOIR remembers its own accent color and keeps your PDF and ink colors intact.
+- Viewfinder corners frame folders on hover or keyboard focus. Selected tools stay distinct as you move across the toolbar.
+
+### فارسی
+
+- **نوآر** با خیابان بارانی، پوشه‌های بایگانی و پیش‌نمایش صفحه‌ها به سبک نوار فیلم به ودیتور اضافه شد. از مسیر **تنظیمات ← ظاهر و پوسته ← سبک رابط کاربری ← نوآر** فعالش کنید.
+- حالت روشن، تاریک یا هماهنگ با سیستم را انتخاب کنید. نوآر رنگ شاخص خودش را جداگانه ذخیره می‌کند و رنگ سند و دست‌نوشته‌ها را تغییر نمی‌دهد.
+- با حرکت ماوس یا جابه‌جایی با صفحه‌کلید، چهار گوشهٔ منظره‌یاب دور پوشه ظاهر می‌شود. در نوار ابزار هم ابزار انتخاب‌شده هنگام حرکت روی دکمه‌های دیگر مشخص می‌ماند.
+
 ## [11.9.0]
 
 ### English

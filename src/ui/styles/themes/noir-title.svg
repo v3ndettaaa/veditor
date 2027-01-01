@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 266 110">
+  <!-- Lettering on an ascending baseline, cut by a sliver of light. -->
+  <defs>
+    <path id="type" fill-rule="evenodd" d="M0 0H21L38 48V0H56V90H36L18 41V90H0Z
+      M62 19Q62 -2 90 -2T118 19V71Q118 92 90 92T62 71Z
+      M84 19V71Q84 77 90 77T96 71V19Q96 13 90 13T84 19Z
+      M125 0H148V90H125Z
+      M155 0H188Q213 0 213 20V30Q213 43 201 46L218 90H194L181 51H177V90H155Z
+      M177 15V36H183Q191 36 191 29V22Q191 15 183 15Z"/>
+    <clipPath id="slash"><path d="M0 95L230 38V100H0Z"/></clipPath>
+  </defs>
+  <g transform="translate(33 17) skewY(-4) skewX(-16)">
+    <use href="#type" x="4" y="4" fill="#000" stroke="#aaa" stroke-width=".6"/>
+    <use href="#type" fill="#fffef8"/>
+    <use href="#type" fill="#c6c5c0" clip-path="url(#slash)"/>
+  </g>
+</svg>

@@ -470,6 +470,9 @@ class StateStore {
           if (!isUIThemeId(this._appSettings.uiTheme)) {
             this._appSettings.uiTheme = 'default';
           }
+          if (typeof this._appSettings.noirAccent !== 'string' || !/^#[a-f0-9]{6}$/i.test(this._appSettings.noirAccent)) {
+            delete this._appSettings.noirAccent;
+          }
           if (!isNeoBrutalistPaletteId(this._appSettings.neoBrutalistPalette)) {
             this._appSettings.neoBrutalistPalette = 'classic';
           }

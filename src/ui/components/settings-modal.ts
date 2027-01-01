@@ -747,6 +747,10 @@ export class SettingsModalComponent {
       btn.addEventListener('click', () => {
         const accent = btn.getAttribute('data-set-accent');
         if (accent) {
+          if (store.appSettings.uiTheme === 'noir') {
+            store.updateAppSettings({ noirAccent: btn.hasAttribute('data-noir-auto') ? undefined : accent });
+            return;
+          }
           const patch: Partial<AppSettings> = { accentColor: accent };
           if (store.appSettings.uiTheme === 'neo-brutalist') {
             patch.neoBrutalistPalette = 'custom';
@@ -763,6 +767,10 @@ export class SettingsModalComponent {
       if (accentHexEl) accentHexEl.textContent = customAccent.value.toUpperCase();
       const swatchWrap = customAccent.parentElement;
       if (swatchWrap) swatchWrap.style.background = customAccent.value;
+      if (store.appSettings.uiTheme === 'noir') {
+        store.updateAppSettings({ noirAccent: customAccent.value });
+        return;
+      }
       const patch: Partial<AppSettings> = { accentColor: customAccent.value };
       if (store.appSettings.uiTheme === 'neo-brutalist') {
         patch.neoBrutalistPalette = 'custom';

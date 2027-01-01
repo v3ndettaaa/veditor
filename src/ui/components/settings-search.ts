@@ -62,10 +62,10 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchItem[] = [
     icon: 'palette',
     titleEn: 'Interface Style',
     titleFa: 'سبک رابط کاربری',
-    descEn: 'Switch between Default Studio and Neo-Brutalist visual styles',
-    descFa: 'انتخاب بین سبک استودیو پیش‌فرض و طراحی کامل نئوبروتالیست',
+    descEn: 'Choose Default Studio, Neo-Brutalist or NOIR',
+    descFa: 'انتخاب سبک استودیو پیش‌فرض، نئوبروتالیست یا نوآر',
     keywords: [
-      'interface', 'style', 'skin', 'ui', 'neo', 'brutalist', 'neobrutalist', 'neo-brutalist', 'studio', 'design', 'look',
+      'interface', 'style', 'skin', 'ui', 'noir', 'نوآر', 'monochrome', 'neo', 'brutalist', 'neobrutalist', 'neo-brutalist', 'studio', 'design', 'look',
       'سبک', 'طراحی', 'نئوبروتالیست', 'نئوبروتالیسم', 'بروتالیست', 'استایل', 'پوسته گرافیکی', 'رابط کاربری',
     ],
   },
@@ -881,6 +881,7 @@ export function searchSettings(
 ): SettingsSearchResult[] {
   const normQuery = normalizeSearchText(query);
   if (!normQuery) return [];
+  const spelling = query.trim().toLowerCase();
   const tokens = normQuery.split(' ').filter(Boolean);
   if (tokens.length === 0) return [];
 
@@ -915,6 +916,9 @@ export function searchSettings(
 
       if (primaryTitle === tok || altTitle === tok) {
         tokenScore = 120;
+      } else if (spelling !== normQuery && item.keywords.includes(spelling)) {
+        // An exact spelling like نوآر beats an unrelated normalized prefix like نوار.
+        tokenScore = 100;
       } else if (primaryTitle.startsWith(tok) || altTitle.startsWith(tok)) {
         tokenScore = 95;
       } else if (primaryTitle.includes(tok)) {
