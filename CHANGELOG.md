@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [12.2.0]
+
+### English
+
+- Windows on Arm now has a native ARM64 MSI installer. The updater checks the installed architecture before choosing a Windows package.
+
+### فارسی
+
+- برای ویندوز روی پردازنده‌های ARM64 نصب‌کنندهٔ بومی MSI اضافه شد. به‌روزرسان برنامه پیش از انتخاب فایل ویندوز، معماری نسخهٔ نصب‌شده را بررسی می‌کند.
+
 ## [12.1.0]
 
 ### English

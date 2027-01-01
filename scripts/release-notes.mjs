@@ -41,18 +41,20 @@ const assets = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], 'utf8'
 const uploaded = new Map(assets.filter(asset => asset.state === 'uploaded').map(asset => [asset.name, asset.size]));
 const linux = `veditor-electron-${version}-linux`;
 const windows = `veditor_${version}_x64`;
+const armMsi = `veditor_${version}_arm64_en-US.msi`;
 const appImage = `${linux}-x86_64.AppImage`;
 const packages = [
-  [`${windows}-setup.exe`, 'Windows', 'Setup', 'Standard installation'],
-  [`${windows}_en-US.msi`, 'Windows', 'MSI', 'Managed installations'],
-  [appImage, 'Linux', 'AppImage', 'Portable app'],
-  [`${linux}-amd64.deb`, 'Debian / Ubuntu', 'DEB', 'Software installer'],
+  [`${windows}-setup.exe`, 'Windows · x64', 'Setup', 'Standard installation'],
+  [`${windows}_en-US.msi`, 'Windows · x64', 'MSI', 'Managed installations'],
+  [armMsi, 'Windows · ARM64', 'MSI', 'Windows on Arm, including Snapdragon PCs'],
+  [appImage, 'Linux · x64', 'AppImage', 'Portable app'],
+  [`${linux}-amd64.deb`, 'Debian / Ubuntu · amd64', 'DEB', 'Software installer'],
 ];
 const url = name => `${root}/releases/download/${tag}/${encodeURIComponent(name)}`;
 const rows = packages.filter(([name]) => uploaded.has(name)).map(([name, os, label, purpose]) =>
   `| **${os}** | [**↓ ${label}**](${url(name)}) | ${purpose} | ${(uploaded.get(name) / 1048576).toFixed(1)} MiB |`
 );
-const downloads = rows.length ? `| Platform · x64 | Download | Choose this for | Size |
+const downloads = rows.length ? `| Platform | Download | Choose this for | Size |
 | :--- | :--- | :--- | ---: |
 ${rows.join('\n')}` : 'Check **Assets** below for available packages while builds finish.';
 const tips = [];
@@ -66,7 +68,10 @@ chmod +x ./${appImage}
   }
 }
 if (uploaded.has(windows + '-setup.exe')) {
-  tips.push('**Windows** · Download **Setup** and run the installer. If your organization manages your device, ask whether it uses MSI.');
+  tips.push('**Windows x64** · Download **Setup** and run the installer. If your organization manages your device, ask whether it uses MSI.');
+}
+if (uploaded.has(armMsi)) {
+  tips.push('**Windows ARM64** · Open **Settings → System → About**. If **System type** lists an ARM-based processor, download the **ARM64 MSI**.');
 }
 const guide = tips.length ? `\n\n<details>
 <summary>Installation tips</summary>

@@ -58,7 +58,24 @@ describe('Auto-Updater Security & Asset Matching', () => {
     expect(selectReleaseAsset(assets, 'linux')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
     expect(selectReleaseAsset(assets, 'linux', 'x64', 'appimage')?.name).toBe('veditor-electron-7.0.0-linux-x64.AppImage');
     expect(selectReleaseAsset(assets, 'linux', 'x64', 'deb')?.name).toBe('veditor_7.0.0_amd64.deb');
-    expect(selectReleaseAsset(assets, 'windows')?.name).toBe('veditor_7.1.0_x64-setup.exe');
+    expect(selectReleaseAsset(assets, 'windows', 'x64')?.name).toBe('veditor_7.1.0_x64-setup.exe');
+  });
+
+  it('matches Windows architecture before preferring Setup, including partial releases', () => {
+    const asset = (name: string) => ({ name, browserDownloadUrl: 'https://github.com/.../download', size: 80000 });
+    const setup = asset('veditor_1.2.3_x64-setup.exe');
+    const msi = asset('veditor_1.2.3_x64_en-US.msi');
+    const arm = asset('veditor_1.2.3_arm64_en-US.msi');
+    for (const files of [[setup, msi, arm], [arm, msi, setup]]) {
+      expect(selectReleaseAsset(files, 'windows', 'arm64')).toBe(arm);
+      expect(selectReleaseAsset(files, 'windows', 'x64')).toBe(setup);
+    }
+    expect(selectReleaseAsset([arm, msi], 'windows', 'x64')).toBe(msi);
+    expect(selectReleaseAsset([arm], 'windows', 'x64')).toBeNull();
+    expect(selectReleaseAsset([setup, msi], 'windows', 'arm64')).toBeNull();
+    expect(selectReleaseAsset([asset('veditor_arm64_en-US.msi.sig')], 'windows', 'arm64')).toBeNull();
+    const alias = asset('veditor-AARCH64.MSI');
+    expect(selectReleaseAsset([setup, alias], 'windows', 'arm64')).toBe(alias);
   });
 
   it('never substitutes another platform’s package when the installer is missing', () => {

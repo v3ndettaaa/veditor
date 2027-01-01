@@ -33,6 +33,18 @@ it('keeps release artwork, downloads and formatting out of the in-app notes', ()
   expect(releaseNoteItems(body, 'fa')).toEqual(['سریع‌تر شد. امتحان کنید.']);
 });
 
+it('labels Windows downloads by architecture and handles an ARM64-only upload', () => {
+  const arm = 'veditor_1.2.3_arm64_en-US.msi';
+  const x64 = 'veditor_1.2.3_x64-setup.exe';
+  const body = render([arm, x64, 'veditor_1.2.2_arm64_en-US.msi']);
+  expect(body).toContain('**Windows · ARM64** | [**↓ MSI**]');
+  expect(body).toContain('/releases/download/v1.2.3/' + arm);
+  expect(body).toContain('**Windows · x64** | [**↓ Setup**]');
+  expect(body).not.toContain('1.2.2_arm64');
+  expect(body).not.toContain('Platform · x64');
+  expect(render([arm])).not.toContain('x64');
+});
+
 it('links only completed packages for the current version on Linux-only runs', () => {
   const image = 'veditor-electron-1.2.3-linux-x86_64.AppImage';
   const body = render([image, image + '.zsync', 'veditor-electron-1.2.3-linux-amd64.deb', 'veditor_1.2.2_x64-setup.exe']);

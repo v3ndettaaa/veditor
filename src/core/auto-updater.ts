@@ -114,20 +114,25 @@ export function selectReleaseAsset(
 ): ReleaseAssetInfo | null {
   if (!Array.isArray(assets) || assets.length === 0) return null;
 
-  const targetExts =
-    platform === 'linux'
-      ? (linuxPkgHint === 'deb' ? ['.deb', '.appimage'] : ['.appimage', '.deb'])
-      : ['.exe', '.msi'];
+  // Windows ARM64 ships as MSI only. An x64 Setup must never outrank it,
+  // even when release assets arrive at different times.
+  if (platform === 'windows') {
+    const architecture = archHint === 'arm64'
+      ? /(?:^|[_.-])(?:arm64|aarch64)(?=[_.-])/i
+      : /(?:^|[_.-])(?:x64|x86_64|amd64)(?=[_.-])/i;
+    const compatible = assets.filter(asset => architecture.test(asset.name));
+    return compatible.find(asset => /setup\.exe$/i.test(asset.name))
+      ?? compatible.find(asset => /\.exe$/i.test(asset.name))
+      ?? compatible.find(asset => /\.msi$/i.test(asset.name))
+      ?? null;
+  }
+
+  const targetExts = linuxPkgHint === 'deb' ? ['.deb', '.appimage'] : ['.appimage', '.deb'];
 
   for (const ext of targetExts) {
     const matches = assets.filter((a) => a.name.toLowerCase().endsWith(ext));
     if (matches.length === 0) continue;
     if (matches.length === 1) return matches[0];
-
-    if (platform === 'windows' && ext === '.exe') {
-      const setupMatch = matches.find((a) => a.name.toLowerCase().includes('setup'));
-      if (setupMatch) return setupMatch;
-    }
 
     const archTokens = archHint === 'arm64' ? ['aarch64', 'arm64'] : ['x64', 'x86_64', 'amd64'];
     const archMatch = matches.find((a) =>

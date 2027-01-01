@@ -30,7 +30,8 @@ Choose your installer from the [latest release](https://github.com/v3ndettaaa/ve
 | --- | --- | --- |
 | Linux · x86_64 | AppImage | Make the file executable and open it. Works on Arch and other distributions with AppImage support. |
 | Debian / Ubuntu · amd64 | .deb | Open the package with your software installer. |
-| Windows · x64 | .exe | Run the setup wizard. |
+| Windows · x64 | .exe or .msi | Run Setup or use the MSI for managed installations. |
+| Windows · ARM64 | .msi | Choose the ARM64 MSI for Windows on Arm devices, including Snapdragon PCs. |
 
 <details>
 <summary><strong>Linux terminal instructions</strong></summary>
@@ -193,6 +194,13 @@ Install Rust stable and the [Tauri platform prerequisites](https://v2.tauri.app/
 
 ```bash
 npm run build:app
+```
+
+For an ARM64 MSI, install the Visual Studio C++ ARM64 build tools on Windows, then run:
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+npm run tauri -- build --target aarch64-pc-windows-msvc --bundles msi -- --locked
 ```
 
 See the [release workflow](.github/workflows/release.yml) for platform-specific packaging steps.

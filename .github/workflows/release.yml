@@ -171,6 +171,10 @@ jobs:
   build-tauri-windows:
     needs: prepare-release
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     permissions:
       contents: write
     runs-on: windows-latest
@@ -187,10 +191,15 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Windows ARM64 Rust target
+        if: matrix.arch == 'arm64'
+        run: rustup target add aarch64-pc-windows-msvc
+
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Tauri Desktop Application (Windows)
+      - name: Build and upload Windows x64 Setup and MSI
+        if: matrix.arch == 'x64'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -199,6 +208,26 @@ jobs:
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: '-- --locked'
+
+      - name: Build Windows ARM64 MSI
+        if: matrix.arch == 'arm64'
+        run: npm run tauri -- build --target aarch64-pc-windows-msvc --bundles msi -- --locked
+
+      - name: Verify and upload Windows ARM64 MSI
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          $msi = Get-Item "src-tauri/target/aarch64-pc-windows-msvc/release/bundle/msi/veditor_${env:VERSION}_arm64_en-US.msi" -ErrorAction Stop
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $summary = $installer.SummaryInformation($msi.FullName, 0)
+          # MSI summary property 7 contains the platform and language codes.
+          $template = $summary.Property(7)
+          if ($template -notmatch '^Arm64;') { throw "Unexpected MSI platform: $template" }
+          gh release upload "$env:TAG" "$($msi.FullName)" --clobber
 
   publish-notes:
     needs: [prepare-release, build-electron-linux, build-tauri-windows]
