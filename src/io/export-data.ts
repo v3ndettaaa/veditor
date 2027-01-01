@@ -485,7 +485,7 @@ export class DataExporter {
 
     return JSON.stringify(
       {
-        version: '12.0.0',
+        version: '12.1.0',
         generator: 'veditor',
         documentName: doc.name,
         pageCount: doc.pageCount,

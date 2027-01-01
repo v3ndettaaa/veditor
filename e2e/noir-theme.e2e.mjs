@@ -89,6 +89,12 @@ for (const language of ['en', 'fa']) {
     await save.hover();
     await expect(save).toHaveCSS('background-color', disabledBg);
 
+    const anchors = page.locator('.toolbar-main-row .toolbar-scroll-anchor');
+    await expect(anchors).toHaveCount(2);
+    for (const anchor of await anchors.all()) {
+      await expect(anchor).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    }
+
     const tool = page.locator('.toolbar-main-row [data-tool="hand"]').first();
     const before = await tool.boundingBox();
     const color = await tool.evaluate(el => getComputedStyle(el).backgroundColor);
@@ -98,5 +104,73 @@ for (const language of ['en', 'fa']) {
     if (language === 'fa') {
       expect(await tool.evaluate(el => getComputedStyle(el, '::before').content)).toBe('none');
     }
+  });
+}
+
+test('NOIR dialog styling follows live style changes without leaking into Studio', async ({ editor: page }) => {
+  const changeStyle = async style => {
+    await page.locator('#shelf-settings-btn').click();
+    await page.locator(`[data-set-ui-theme="${style}"]`).click();
+    await page.locator('#close-settings-btn').click();
+    await expect(page.locator('#settings-overlay')).toBeHidden();
+  };
+  const notebook = async () => {
+    await page.locator('#shelf-new-notebook-btn').click();
+    const header = page.locator('.nb-studio-topbar');
+    await expect(header).toBeVisible();
+    const styles = await header.evaluate(el => ({
+      background: getComputedStyle(el).backgroundImage,
+      buttonRadius: getComputedStyle(document.getElementById('nb-submit')).borderRadius,
+      loadingArt: getComputedStyle(document.querySelector('.pdf-loading-art')).filter,
+    }));
+    await page.locator('#nb-close').click();
+    await expect(header).toBeHidden();
+    return styles;
+  };
+
+  const original = await notebook();
+  await changeStyle('noir');
+  const noir = await notebook();
+  expect(noir.background).toContain('repeating-linear-gradient');
+  expect(noir.buttonRadius).toBe('4px');
+  expect(noir.loadingArt).toContain('grayscale(1)');
+  await page.locator('#shelf-header-add-btn').click();
+  await page.locator('[data-pop-action="new-category"]').click();
+  await expect(page.locator('.cat-btn-primary')).toHaveCSS('background-image', 'none');
+  const colors = page.locator('.cat-color-dot');
+  const first = await colors.first().evaluate(el => getComputedStyle(el).backgroundColor);
+  await expect(colors.nth(1)).not.toHaveCSS('background-color', first);
+  await page.locator('#cancel-folder-btn').click();
+  await changeStyle('default');
+  expect(await notebook()).toEqual(original);
+});
+
+for (const [language, theme] of [['en', 'dark'], ['fa', 'light']]) {
+  test(`NOIR keeps export controls legible in ${language} / ${theme}`, async ({ editor: page }) => {
+    await page.evaluate(settings => localStorage.setItem('veditor_app_settings', JSON.stringify(settings)), {
+      language, theme, uiTheme: 'noir',
+    });
+    await page.reload();
+    await prepareFile(page, 2);
+    await openFile(page);
+    await page.locator('#header-saveas-btn').click();
+    await expect(page.locator('.saveas-header')).toHaveCSS('background-image', /repeating-linear-gradient/);
+    await page.locator('#saveas-flatten-group').click();
+    await expect(page.locator('#saveas-flatten')).toBeChecked();
+    const action = page.locator('#saveas-submit');
+    const [fill, ink] = await action.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.color];
+    });
+    expect(ink).not.toBe(fill);
+    const track = page.locator('#saveas-flatten + .saveas-switch-track');
+    await expect(track).toHaveCSS('background-color', fill);
+    await expect.poll(() => track.evaluate(el => getComputedStyle(el, '::after').backgroundColor)).toBe(ink);
+    await page.locator('#saveas-close').click();
+    await page.locator('#header-print-btn').click();
+    await expect(page.locator('.print-theme-dialog')).toHaveCSS('border-radius', '12px');
+    await expect(page.locator('#print-choice-submit')).toHaveCSS('color', ink);
+    await page.locator('#print-theme-close').click();
+    await expect(page.locator('#print-theme-overlay')).toBeHidden();
   });
 }

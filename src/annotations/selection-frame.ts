@@ -16,9 +16,7 @@ export interface SelectionFrame {
   zoom: number;
 }
 
-const accent = '#2563eb';
-
-function paintRotationButton(ctx: CanvasRenderingContext2D): void {
+function paintRotationButton(ctx: CanvasRenderingContext2D, accent: string): void {
   ctx.beginPath();
   ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
   ctx.fillStyle = accent;
@@ -39,6 +37,9 @@ function paintRotationButton(ctx: CanvasRenderingContext2D): void {
 export function paintSelectionFrame(
   ctx: CanvasRenderingContext2D, frame: SelectionFrame, scale: number, rotation: number
 ): void {
+  // Use the owning window's theme, including detached drag canvases. No style
+  // measurement on pointer moves, and no changes to the underlying ink.
+  const accent = ctx.canvas?.ownerDocument?.documentElement.dataset.uiTheme === 'noir' ? '#171717' : '#2563eb';
   const { bounds, contour, closed, grips, metrics: m, zoom } = frame;
   const { x, y, width, height } = bounds;
   const cx = x + width / 2;
@@ -66,7 +67,7 @@ export function paintSelectionFrame(
     ctx.moveTo(button.x, y);
     ctx.lineTo(button.x, button.y);
   }
-  // A narrow light keyline keeps the blue visible on photos and dark pages.
+  // A narrow light keyline keeps the frame visible on photos and dark pages.
   ctx.strokeStyle = 'rgba(255,255,255,0.88)';
   ctx.lineWidth = 3 / zoom;
   ctx.stroke();
@@ -80,7 +81,7 @@ export function paintSelectionFrame(
       ctx.save();
       ctx.translate(grip.x, grip.y);
       ctx.scale(1 / zoom, 1 / zoom);
-      paintRotationButton(ctx);
+      paintRotationButton(ctx, accent);
       ctx.restore();
       continue;
     }

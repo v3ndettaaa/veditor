@@ -55,6 +55,7 @@ html[data-ui-theme="noir"] body {
   --field-raised: var(--bg-surface-elevated);
   --field-border: var(--border-medium);
   --field-focus: var(--text-secondary);
+  --field-shadow: inset 0 1px 2px #0001;
   --hover-wash: color-mix(in srgb, var(--text-primary) 7%, transparent);
   --hover-highlight: var(--hover-wash);
   --hover-surface-tint: var(--bg-surface-hover);
@@ -71,11 +72,19 @@ html[data-ui-theme="noir"] body {
   --radius-xl: 12px;
   --noir-rim: color-mix(in srgb, var(--text-primary) 34%, transparent);
   --noir-edge: 2px;
+  --noir-direction: 90deg;
   --noir-reflection: linear-gradient(118deg, transparent 20%, #ffffff0a 21% 42%, #ffffff19 42.5%, transparent 66%);
   --hover-enter: 155ms cubic-bezier(.2,.7,.3,1);
   --hover-return: 120ms ease-out;
   --noir-blinds: repeating-linear-gradient(154deg, transparent 0 11px, var(--noir-light) 12px 17px);
+  --noir-header: linear-gradient(var(--noir-direction), var(--bg-surface) 42%, transparent),
+    var(--noir-blinds), var(--bg-surface);
+  --noir-perforations: repeating-linear-gradient(var(--border-medium) 0 6px, transparent 6px 16px);
   --noir-silver: linear-gradient(135deg, #fffef9, #c9c8c4);
+}
+html[data-ui-theme="noir"][dir="rtl"] body {
+  --noir-edge: -2px;
+  --noir-direction: -90deg;
 }
 .ui-theme-noir :focus-visible {
   outline: 2px solid var(--text-primary);
@@ -101,7 +110,7 @@ html[data-ui-theme="noir"] body {
 }
 
 /* Library navigation, typeset like an index rather than a wall of tiles. */
-html[data-ui-theme="noir"] .shelf-app {
+html[data-ui-theme="noir"] :is(.shelf-app, .cat-modal-overlay) {
   --shelf-sidebar-bg: var(--bg-surface);
   --shelf-stage-bg: var(--bg-app);
   --shelf-border: var(--border-subtle);
@@ -162,7 +171,7 @@ html[data-ui-theme="noir"] .shelf-app {
   border-radius: var(--radius-sm);
   font-size: 13px;
 }
-.ui-theme-noir .shelf-action-card .shelf-action-badge {
+html[data-ui-theme="noir"] .shelf-action-card .shelf-action-badge {
   background: none;
   color: inherit;
   width: 20px;
@@ -299,10 +308,6 @@ html[data-ui-theme="noir"] .shelf-app {
 .ui-theme-noir .shelf-recents-title {
   font: 600 18px var(--font-editorial);
 }
-.ui-theme-noir .shelf-action-card .shelf-action-badge.is-notebook {
-  color: inherit;
-  background: none;
-}
 .ui-theme-noir .shelf-recent-card { border-radius: var(--radius-sm); }
 .ui-theme-noir .shelf-caption-sub { color: var(--text-muted); }
 
@@ -338,7 +343,7 @@ html[data-ui-theme="noir"] .shelf-app {
   .sg-theme-card, .sg-pattern-card, .sg-curve-card, .sg-dock-card) {
   border-radius: var(--radius-lg);
 }
-.ui-theme-noir :is(.pdf-loading-stage, .shelf-drop-card, .modal-dialog, .app-dialog) {
+.ui-theme-noir :is(.pdf-loading-stage, .shelf-drop-card) {
   border-radius: var(--radius-xl);
 }
 .ui-theme-noir .header-save-group .header-btn {
@@ -363,21 +368,21 @@ html[data-ui-theme="noir"] .shelf-app {
   width: 75%;
   height: 1px;
 }
-.ui-theme-noir :is(.floating-toolbar .toolbar-main-row, .floating-history-controls,
+html[data-ui-theme="noir"] body :is(.floating-toolbar .toolbar-main-row, .floating-history-controls,
   .props-bar-inner, .vc-trigger-pill, .gn-popover, .vc-popover, .vcp-popover,
   .header-docs-menu, .shelf-popover, .annotation-context-menu, .context-menu,
-  .gn-config-modal-card, .tool-hover-card) {
+  .tl-panel, .snap-bar-inner, .snap-send-menu, .scratchpad-panel, .update-banner) {
   background: var(--bg-surface);
   border-color: var(--border-medium);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-float);
   backdrop-filter: none;
 }
-.ui-theme-noir .floating-toolbar .toolbar-main-row {
+html[data-ui-theme="noir"] body .floating-toolbar .toolbar-main-row {
   background: linear-gradient(170deg, var(--bg-surface-elevated), var(--bg-surface) 68%);
   border-color: var(--border-strong);
 }
-.ui-theme-noir .tool-hover-card.gn-popover {
+html[data-ui-theme="noir"] body .tool-hover-card.gn-popover {
   --gn-popover-bg: var(--bg-surface);
   border-radius: var(--radius-xl);
 }
@@ -387,12 +392,12 @@ html[data-ui-theme="noir"] .shelf-app {
   box-shadow: inset 0 -2px var(--selected-mark);
 }
 .ui-theme-noir .tool-btn.active::after { display: none; }
-.ui-theme-noir .toolbar-separator { background: var(--border-medium); }
+/* Scroll anchors draw their own hairline over a wider transparent hit area. */
+.ui-theme-noir .toolbar-separator:not(.toolbar-scroll-anchor) { background: var(--border-medium); }
 .ui-theme-noir .sidebar-content:has(> .thumbnail-list) {
   /* A contact sheet. The perforations occupy the existing margins only. */
-  --perforations: repeating-linear-gradient(var(--border-medium) 0 6px, transparent 6px 16px);
-  background: var(--perforations) left 4px top / 4px 100% no-repeat,
-    var(--perforations) right 4px top / 4px 100% no-repeat, var(--bg-app);
+  background: var(--noir-perforations) left 4px top / 4px 100% no-repeat,
+    var(--noir-perforations) right 4px top / 4px 100% no-repeat, var(--bg-app);
 }
 .ui-theme-noir .gn-preview-stage {
   background: radial-gradient(#ffffff25 1px, transparent 1px) center / 12px 12px, #191919;
@@ -405,19 +410,8 @@ html[data-ui-theme="noir"] .shelf-app {
   outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
-.ui-theme-noir .modal-dialog.settings-dialog {
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
-  border-radius: var(--radius-xl);
-}
 .ui-theme-noir .settings-dialog .settings-nav {
   background: var(--bg-app);
-}
-.ui-theme-noir .settings-dialog .sg-stage-head {
-  background: linear-gradient(90deg, var(--bg-surface) 45%, transparent), var(--noir-blinds);
-}
-[dir="rtl"] .ui-theme-noir .settings-dialog .sg-stage-head {
-  background: linear-gradient(-90deg, var(--bg-surface) 45%, transparent), var(--noir-blinds);
 }
 .ui-theme-noir :is(.sg-stage-title, .sg-rail-title, .gn-card-title, .app-dialog-title) {
   font-family: var(--font-editorial);
@@ -437,6 +431,394 @@ html[data-ui-theme="noir"][dir="ltr"] .sg-style-card.is-style-noir .sg-theme-nam
 }
 .ui-theme-noir :is(.sg-primary-btn, .sg-stack-count-badge) { color: var(--accent-contrast); }
 .ui-theme-noir .app-dialog-file-check:checked { background-color: #252525; border-color: #999; }
+
+/* Opening a document. The perforations stay in the card padding. */
+html[data-ui-theme="noir"] body .pdf-loading-aura {
+  background: radial-gradient(ellipse at 50% 50%, var(--bg-surface-hover), transparent 58%);
+}
+html[data-ui-theme="noir"] body .pdf-loading-stage {
+  background:
+    var(--noir-perforations) left 6px top / 4px 100% no-repeat,
+    var(--noir-perforations) right 6px top / 4px 100% no-repeat,
+    linear-gradient(170deg, var(--bg-surface-elevated), var(--bg-surface) 70%);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-float);
+}
+.ui-theme-noir .pdf-loading-art { filter: grayscale(1) contrast(1.1); }
+.ui-theme-noir :is(.pdf-loading-progress-track, .pdf-loading-progress-bar) {
+  border-radius: 1px;
+  box-shadow: none;
+}
+.ui-theme-noir .pdf-loading-progress-track { background: var(--bg-surface-active); }
+.ui-theme-noir .pdf-loading-progress-bar { background: var(--text-primary); }
+.ui-theme-noir .pdf-loading-progress-bar::before { content: none; }
+.ui-theme-noir .pdf-loading-pct { color: var(--text-primary); }
+/* The skeleton sits under the rendered page, including in tinted reading modes. */
+.ui-theme-noir .pdf-ph-sheet {
+  --ph-ink: #171717;
+}
+.ui-theme-noir.invert-pdf-document .pdf-ph-sheet { --ph-ink: #eee; }
+.ui-theme-noir .pdf-ph-sheet :is(.pdf-ph-line, .pdf-ph-title, .pdf-ph-kicker) {
+  background: color-mix(in srgb, var(--ph-ink) 9%, transparent);
+  border-radius: 2px;
+}
+.ui-theme-noir .pdf-ph-sheet .pdf-ph-block {
+  background: color-mix(in srgb, var(--ph-ink) 5%, transparent);
+}
+.ui-theme-noir .pdf-ph-sheet .pdf-ph-num {
+  color: color-mix(in srgb, var(--ph-ink) 48%, transparent);
+}
+
+/* Shared dialog chrome, including panels mounted outside the main app. */
+html[data-ui-theme="noir"] body.ui-theme-noir :is(.modal-dialog, .modal-dialog.form-dialog.print-theme-dialog,
+  .cat-studio-dialog, .crop-modal-dialog, .gn-config-modal-card, .star-prompt-card) {
+  border-color: var(--border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-float);
+}
+html[data-ui-theme="noir"] body.ui-theme-noir :is(.modal-dialog, .modal-dialog.form-dialog,
+  .cat-studio-dialog, .crop-modal-dialog, .gn-config-modal-card, .star-prompt-card):not(.is-tone-danger, .is-tone-warning) {
+  background: var(--bg-surface);
+}
+html[data-ui-theme="noir"] body :is(.gn-config-modal-overlay, .app-dialog-overlay,
+  .star-prompt-overlay, .cat-modal-overlay) {
+  background: #0009;
+}
+html[data-ui-theme="noir"] body.theme-light :is(.gn-config-modal-overlay, .app-dialog-overlay,
+  .star-prompt-overlay, .cat-modal-overlay) {
+  background: #14131159;
+}
+html[data-ui-theme="noir"] body :is(.settings-dialog .sg-stage-head, .cat-studio-header, .nb-studio-topbar,
+  .saveas-header, .print-dialog-head, .crop-modal-header, .gn-config-modal-head,
+  .palette-search, .scratchpad-header, .modal-dialog .panel-header) {
+  background: var(--noir-header);
+  border-block-end-color: var(--border-medium);
+}
+html[data-ui-theme="noir"] :is(.cat-studio-footer, .nb-studio-footer, .saveas-footer,
+  .crop-modal-footer, .gn-config-modal-footer, .tlm-footer, .palette-footer, .scratchpad-footer) {
+  background: var(--bg-app);
+  border-block-start-color: var(--border-medium);
+}
+html[data-ui-theme="noir"] :is(.saveas-title, .print-dialog-title, .crop-modal-title,
+  .cat-studio-title, .pdf-loading-title, .scratchpad-title, .star-prompt-title,
+  .tl-panel header, .nb-rail-heading, .modal-dialog .panel-header-title, .update-banner-title) {
+  font-family: var(--font-editorial);
+  font-weight: 600;
+}
+.ui-theme-noir :is(.saveas-title, .print-dialog-title, .crop-modal-title, .cat-studio-title) {
+  font-size: 21px;
+}
+html[data-ui-theme="noir"] :is(.app-dialog-input, .app-dialog-file-item, .app-dialog-icon,
+  .cat-name-input, .cat-icon-search-input, .cat-sidebar-mini, .nb-title-input.field,
+  .nb-size-select-wrap, .nb-orient-group, .nb-cover-frame, .nb-rail-card,
+  .nb-custom-cover-empty, .nb-pdf-empty-card, .saveas-filename-box, .saveas-pwd-input,
+  .saveas-segment-rail, .print-segmented, .print-dialog-icon, .crop-input-box,
+  .crop-radio-row, .crop-modal-icon, .gn-config-modal-icon, .gn-latex-preview-card) {
+  border-radius: var(--radius-md);
+}
+html[data-ui-theme="noir"] body :is(.primary-btn, .secondary-btn, .app-dialog-btn,
+  .app-dialog-close, .cat-btn, .cat-icon-tab, .cat-icon-tile, .nb-orient-btn,
+  .nb-symbol, .nb-emoji-toggle, .nb-section-toggle, .saveas-close-btn, .saveas-ghost-btn,
+  .saveas-secondary-btn, .saveas-primary-btn, .saveas-seg-btn, .saveas-pwd-eye,
+  .print-seg-btn, .print-dialog-close, .crop-dimensions-pill, .crop-input-field,
+  .crop-preset-btn, .gn-config-close-btn, .gn-latex-chip, .gn-latex-preset-pill,
+  .pdf-loading-step-badge, .gn-latex-stage-toggle) {
+  border-radius: var(--radius-sm);
+}
+html[data-ui-theme="noir"] body :is(.cat-btn-primary, .saveas-primary-btn,
+  .app-dialog-btn.is-primary, .primary-btn, .sg-primary-btn, .tlm-done-btn, .snap-btn-primary) {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: transparent;
+  box-shadow: inset 0 1px #ffffff30;
+}
+html[data-ui-theme="noir"] body :is(.cat-btn-primary, .saveas-primary-btn,
+  .app-dialog-btn.is-primary, .primary-btn, .sg-primary-btn, .tlm-done-btn, .snap-btn-primary):enabled:hover {
+  background: var(--accent-hover);
+  color: var(--accent-contrast);
+  box-shadow: inset 0 0 0 1px var(--noir-rim);
+  transform: none;
+}
+html[data-ui-theme="noir"] :is(.saveas-segment-rail, .nb-orient-group, .nb-size-select-wrap,
+  .print-segmented, .sg-segmented, .gn-tile-grid, .vc-tile-group) {
+  background: var(--bg-app);
+  border-color: var(--border-medium);
+}
+html[data-ui-theme="noir"] body :is(.saveas-seg-btn.active, .print-seg-btn.active,
+  .nb-orient-btn.is-active, .cat-icon-tab.is-active, .sg-seg-btn.is-active,
+  .tlm-cat-tab.is-active, .vc-tile.is-active) {
+  background: var(--selected-surface);
+  color: var(--text-primary);
+  border-color: var(--selected-border);
+  box-shadow: inset 0 -2px var(--selected-mark);
+}
+html[data-ui-theme="noir"] body :is(.setting-switch input:checked + .setting-slider,
+  .saveas-switch input:checked + .saveas-switch-track, .vc-switch-row.is-on .vc-switch-track,
+  .gn-switch.is-on) {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: none;
+}
+html[data-ui-theme="noir"] .setting-switch input:checked + .setting-slider::before,
+html[data-ui-theme="noir"] .saveas-switch input:checked + .saveas-switch-track::after,
+html[data-ui-theme="noir"] body :is(.vc-switch-row.is-on .vc-switch-thumb, .gn-switch.is-on .gn-switch-thumb) {
+  background: var(--accent-contrast);
+  box-shadow: none;
+}
+
+/* Category and notebook studios. Preserve swatches, paper, symbols and covers. */
+html[data-ui-theme="noir"] :is(.nb-studio-rail, .cat-studio-left, .print-studio-preview,
+  .crop-preview-column) {
+  background: var(--bg-app);
+}
+.ui-theme-noir .nb-rail-heading { font-size: 16px; }
+.ui-theme-noir .nb-rail-card.is-active {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-strong);
+  box-shadow: inset var(--noir-edge) 0 var(--selected-mark);
+}
+.ui-theme-noir .nb-cover-tile.is-selected .nb-cover-frame {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px var(--selected-mark);
+}
+.ui-theme-noir .cat-preview-stage {
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-elevated);
+}
+html[data-ui-theme="noir"] body .cat-preview-glow {
+  background: var(--noir-blinds);
+  inset: 0;
+  height: auto;
+  mask-image: linear-gradient(black, transparent 80%);
+}
+html[data-ui-theme="noir"] body .cat-preview-emblem {
+  color: color-mix(in srgb, var(--folder-color) 68%, #000);
+  padding-top: 10%;
+  rotate: -3deg;
+  filter: none;
+}
+.ui-theme-noir .cat-preview-emblem svg { width: 22px; }
+html[data-ui-theme="noir"] .cat-icon-tile.is-selected {
+  background: var(--selected-surface);
+  border-color: var(--selected-mark);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+
+/* Use a light and a dark edge wherever the control can cross arbitrary page content. */
+.ui-theme-noir .selection-hover {
+  border-color: #171717cf;
+  box-shadow: 0 0 0 1px #fffd;
+}
+.ui-theme-noir .selection-hover.is-grip { background: #17171726; }
+.ui-theme-noir .crop-box-overlay {
+  border-color: #fafafa;
+  box-shadow: 0 0 0 1px #111, inset 0 0 0 1px #1119;
+}
+.ui-theme-noir .crop-grid-line { background: #1116; box-shadow: 0 0 1px #fff; }
+.ui-theme-noir .crop-selection-shade { background: #0009; }
+.ui-theme-noir .crop-handle {
+  border-radius: 3px;
+  background: #fff;
+  border: 2px solid #161616;
+}
+.ui-theme-noir .crop-handle:hover { background: #161616; border-color: white; }
+html[data-ui-theme="noir"] body :is(.print-preview-strip, .print-option-group, .print-tint-toggle-row) {
+  border-color: var(--border-medium);
+  background: var(--bg-surface-elevated);
+  border-radius: var(--radius-lg);
+}
+.ui-theme-noir :is(.print-sheet-caption, .print-preview-empty) { color: var(--text-secondary); }
+.ui-theme-noir .print-dialog-head {
+  margin: -24px -24px 0;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--border-medium);
+}
+.ui-theme-noir .app-dialog-btn.is-secondary:not(:hover) {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-medium);
+  box-shadow: none;
+}
+
+/* Put the focus ring around grouped fields instead of inside the editable area. */
+.ui-theme-noir :is(.saveas-filename-box, .saveas-pwd-input, .tlm-search-box, .markup-search):focus-within {
+  border-color: var(--field-focus);
+  box-shadow: 0 0 0 2px var(--accent-subtle);
+}
+.ui-theme-noir :is(.saveas-filename-input, .saveas-pwd-input, .tlm-search-input, .palette-input):focus-visible {
+  outline: none;
+}
+.ui-theme-noir .palette-search:focus-within { box-shadow: inset 0 -2px var(--selected-mark); }
+
+/* Settings and the title card. Keep type specimens and style previews intact. */
+.ui-theme-noir :is(.sg-theme-preview, .sg-tab-preview, .sg-icon-style-preview) {
+  filter: grayscale(1);
+}
+.ui-theme-noir :is(.sg-lang-card, .sc-row, .sc-ref-item,
+  .about-links-list, .about-update-card, .dc-listen) {
+  border-radius: var(--radius-lg);
+}
+html[data-ui-theme="noir"] :is(.sg-inline-btn, .sg-profile-pill, .sg-tool-icon,
+  .sg-pinned-chip, .sg-order-btn, .sg-search-kbd, .sc-binding, .sc-keycap,
+  .sg-search-result, .sg-search-keycap, .sg-search-chip, .sg-toolbar-add-btn,
+  .about-copy-btn, .about-kbd, .about-link-icon, .dc-badge, .dc-reset) {
+  border-radius: var(--radius-sm);
+}
+.ui-theme-noir :is(.sc-keycap, .sg-search-kbd, .about-kbd) {
+  background: var(--bg-app);
+  border: 1px solid var(--border-medium);
+  box-shadow: 0 1px var(--border-medium);
+  color: var(--text-secondary);
+}
+.ui-theme-noir .dc-drawing { filter: drop-shadow(0 6px 6px var(--noir-shadow)); }
+/* Only desaturate hardware artwork. Live presses and assignment dots carry meaning. */
+.ui-theme-noir .dc-drawing :is(rect, path, ellipse, circle):not(.dc-key *) {
+  filter: grayscale(1);
+}
+.ui-theme-noir .dc-key:not(.dc-hit, [aria-pressed="true"]) > :is(rect, path) {
+  fill: #383838;
+  stroke: #101010;
+}
+.ui-theme-noir .dc-key:not(.dc-hit, [aria-pressed="true"]):is(:hover, :focus-visible) > :is(rect, path) {
+  stroke: white;
+  fill: #555;
+}
+.ui-theme-noir .dc-key:not([aria-pressed="true"]) text { fill: #eee; }
+.ui-theme-noir .dc-drawing [id="dc-ink"] stop { stop-color: #eee; }
+.ui-theme-noir .dc-drawing [id="dc-ink"] stop:first-child { stop-color: #aaa; }
+
+html[data-ui-theme="noir"] body .about-pane .about-masthead {
+  isolation: isolate;
+  background: #070707;
+  border-color: var(--border-medium);
+  border-radius: var(--radius-lg);
+  --text-primary: #f4f3ef;
+  --text-secondary: #cfceca;
+  --text-muted: #a6a6a6;
+}
+.ui-theme-noir .about-masthead::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(var(--noir-direction), #070707 46%, #070707ec 57%, transparent 79%),
+    url("./noir.webp") var(--noir-scene-x, 35%) 54% / cover no-repeat;
+}
+/* Reframe the street for RTL without reversing the lettering in the photograph. */
+[dir="rtl"] .ui-theme-noir .about-masthead { --noir-scene-x: calc(68% - 44cqi); }
+.ui-theme-noir .about-masthead-body {
+  max-width: 62%;
+  text-shadow: 0 1px 3px #000;
+}
+.ui-theme-noir .about-pane { container-type: inline-size; }
+@container (max-width: 480px) {
+  .ui-theme-noir .about-masthead::before {
+    background: linear-gradient(var(--noir-direction), #070707 46%, #07070775),
+      url("./noir.webp") var(--noir-scene-x, right) top / auto 120px no-repeat;
+    mask-image: linear-gradient(black 55px, transparent 120px);
+  }
+  .ui-theme-noir .about-masthead-body { max-width: 100%; }
+}
+html[data-ui-theme="noir"] body .about-emblem {
+  filter: grayscale(1);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 0 0 1px #ffffff42;
+}
+html[data-ui-theme="noir"] .about-pane .about-wordmark { font-family: var(--font-editorial); }
+.ui-theme-noir .about-masthead .about-version-val { color: var(--text-primary); }
+.ui-theme-noir .about-masthead .about-copy-btn:hover {
+  background: #ffffff24;
+  color: #fff;
+}
+
+/* Floating tools and their secondary menus. */
+html[data-ui-theme="noir"] body .vc-popover::after { background: var(--bg-surface); }
+.ui-theme-noir :is(.gn-link-input, .gn-link-upload-btn, .gn-link-auto-pill,
+  .props-icon-btn, .props-pill-btn, .props-num-badge, .props-size-badge,
+  .vcp-btn-primary, .vcp-btn-secondary, .annotation-context-shortcut,
+  .header-docs-search-wrap, .sidebar-search-nav-btn, .bookmark-add-btn,
+  .bookmark-page-pill, .bookmark-delete-btn, .sidebar-sel-btn, .jump-back-dismiss-btn) {
+  border-radius: var(--radius-sm);
+}
+.ui-theme-noir :is(.sidebar-search-box, .list-card, .bookmark-item, .bookmark-inline-editor,
+  .search-result-card, .sidebar-selection-bar, .bookmark-add-box, .toast) {
+  border-radius: var(--radius-md);
+}
+.ui-theme-noir :is(.sg-search-result.is-focused, .tl-panel button[aria-pressed="true"],
+  .bookmark-item.is-current, .palette-item.is-selected) {
+  background: var(--selected-surface);
+  color: var(--text-primary);
+  box-shadow: inset var(--noir-edge) 0 var(--selected-mark);
+}
+.ui-theme-noir .palette-item.is-selected::before { content: none; }
+.ui-theme-noir .gn-preview-stage.gn-link-preview-stage { background-color: #454545; }
+html[data-ui-theme="noir"] body :is(.gn-link-style-tile, .gn-link-quick-icons .gn-icon-tile):not(.active, :hover) {
+  background: var(--bg-surface-elevated);
+}
+.ui-theme-noir .tl-panel::backdrop { background: #0002; }
+.ui-theme-noir .tl-panel header { font-size: 17px; }
+html[data-ui-theme="noir"] :is(.tl-panel button, .tl-panel input, .tlm-cat-tab,
+  .tlm-tool-icon, .tlm-card-action, .markup-tabs button, .vc-switch-row,
+  .view-page-jump-box, .snap-btn, .snapshot-size-badge, .vcp-icon-btn, .sidebar-select-toggle,
+  .sidebar-close-btn, .jump-back-pill, .jump-back-main-btn, .update-banner-primary) {
+  border-radius: var(--radius-sm);
+}
+html[data-ui-theme="noir"] :is(.tlm-tool-card, .tlm-search-box, .markup-grid .markup-item,
+  .markup-search, .markup-tabs, .vc-tile-group, .tl-ghost-card, .sg-dock-frame) {
+  border-radius: var(--radius-md);
+}
+html[data-ui-theme="noir"] .tlm-tool-card {
+  background: var(--bg-surface-elevated);
+  border-color: var(--border-medium);
+}
+html[data-ui-theme="noir"] .tlm-tool-card.is-on-toolbar {
+  background: var(--selected-surface);
+  border-color: var(--selected-border);
+}
+html[data-ui-theme="noir"] .tlm-tool-card .tlm-tool-icon {
+  color: var(--text-primary);
+  background: var(--bg-app);
+}
+html[data-ui-theme="noir"] body .tl-groups section button svg:first-child { color: inherit; }
+.ui-theme-noir :is(.tl-ghost-badge, .update-banner-primary) { color: var(--accent-contrast); }
+.ui-theme-noir .gn-preview-stage.gn-latex-preview-stage:not(.is-dark-paper) { background-color: #494949; }
+.ui-theme-noir .gn-preview-stage.gn-latex-preview-stage.is-dark-paper { background-color: #161616; }
+html[data-ui-theme="noir"] body .gn-latex-chip { background: var(--bg-surface-elevated); }
+html[data-ui-theme="noir"] body .virtual-ruler {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 85%, transparent);
+  color: var(--text-primary);
+}
+html[data-ui-theme="noir"] body .vr-center-hud { background: var(--bg-surface); }
+.ui-theme-noir .snapshot-size-badge { background: #111e; color: #fff; }
+.ui-theme-noir :is(.star-prompt-hero, .trash-bin-glow, .trash-puff-dot, .update-banner-emblem) {
+  filter: grayscale(1);
+}
+.ui-theme-noir :is(.star-prompt-cta, .star-prompt-close, .star-prompt-repo-pill,
+  .star-prompt-badge, .update-banner-secondary, .update-banner-close, .update-banner-ver) {
+  border-radius: var(--radius-sm);
+}
+.ui-theme-noir .star-prompt-emblem { border-radius: var(--radius-lg); }
+.ui-theme-noir .star-prompt-cta-star { color: inherit; }
+.ui-theme-noir :is(.about-update-card, .update-banner) { --accent-color: var(--accent); }
+/* The updater inserts a white foreground inline, even on a silver button. */
+.ui-theme-noir button.about-update-download-link { color: var(--accent-contrast) !important; }
+
+@media (hover: hover) {
+  html[data-ui-theme="noir"] :is(.cat-icon-tile, .cat-icon-tab, .nb-rail-card,
+    .nb-orient-btn, .saveas-seg-btn, .print-seg-btn, .sg-seg-btn, .gn-latex-chip,
+    .sg-inline-btn, .tlm-cat-tab, .tlm-tool-card, .vc-tile, .crop-preset-btn,
+    .markup-item):hover:not(:disabled, [aria-disabled="true"], .active, .is-active, .is-selected, .is-locked) {
+    background-color: var(--bg-surface-hover);
+    border-color: var(--noir-rim);
+    color: var(--text-primary);
+    box-shadow: inset 0 1px var(--noir-light);
+  }
+  .ui-theme-noir :is(.sc-row, .about-link-row, .palette-item, .annotation-context-item):hover:not(
+    [aria-disabled="true"], .is-selected, .is-danger, :disabled) {
+    background-color: var(--hover-surface-tint);
+    box-shadow: inset var(--noir-edge) 0 var(--noir-rim);
+  }
+}
 
 @media (max-width: 680px) {
   .ui-theme-noir .shelf-header-center {
@@ -489,8 +871,6 @@ html[data-ui-theme="noir"][dir="ltr"] .sg-style-card.is-style-noir .sg-theme-nam
   .ui-theme-noir .shelf-quick-actions .shelf-action-badge { display: none; }
   .ui-theme-noir .shelf-quick-actions.has-three-actions { grid-template-columns: 1fr; }
 }
-
-[dir="rtl"] .ui-theme-noir { --noir-edge: -2px; }
 
 /* NOIR interaction states. Light crosses the face of a key, never the ink. */
 .ui-theme-noir .shelf-popover {

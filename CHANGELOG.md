@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [12.1.0]
+
+### English
+
+- NOIR now extends to more of the workspace. PDF loading, notebook and folder creation, tool menus, settings, Save As, printing and cropping share the same monochrome design.
+- Selection handles and rotation controls now use black and white in NOIR. Your ink, highlights and paper retain their original colors.
+- The gray blocks beside the active tool are gone. Thin dividers still turn into scroll arrows when the toolbar runs out of space.
+
+### فارسی
+
+- ظاهر NOIR در بخش‌های بیشتری از برنامه دیده می‌شود. بارگذاری PDF، ساخت دفترچه و پوشه، منوهای ابزار، تنظیمات، ذخیره با نام، چاپ و برش حالا طراحی سیاه‌وسفید یکدستی دارند.
+- قاب انتخاب و دستگیره‌های تغییر اندازه و چرخش در NOIR سیاه‌وسفید شده‌اند. رنگ جوهر، هایلایت‌ها و کاغذ شما حفظ می‌شود.
+- مستطیل‌های خاکستری دو طرف ابزار فعال حذف شدند. وقتی جا برای همهٔ ابزارها کافی نباشد، خط‌های باریک جداکننده همچنان به فلش پیمایش تبدیل می‌شوند.
+
 ## [12.0.0]
 
 ### English
